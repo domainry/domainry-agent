@@ -117,25 +117,27 @@ func (s *ConversationService) compactConversationExecutionStep(ctx context.Conte
 		return in, err
 	}
 	in.Messages = append([]agentsdk.ConversationStepMessage(nil), in.Messages...)
-	latestCall, latestResult := -1, -1
-	latestReads := map[string]bool{}
-	for index, message := range in.Messages {
-		if message.Role == "assistant" && len(message.ToolCalls) > 0 {
-			latestCall = index
-			latestReads = map[string]bool{}
-			for _, call := range message.ToolCalls {
-				latestReads[call.ID] = call.Name == "tool_result_read"
-			}
-		}
-		if message.Role == "tool" {
-			latestResult = index
-		}
-	}
-	changed := map[int]bool{}
+	changed := map[string]bool{}
 	// Keep the newest response for the next decision while older results and
 	// complete execution intervals can shrink. A requested result page is never
 	// replaced by another locator, which would create a read loop.
 	for preserveLatest := inputBytes > contextLimit; ; preserveLatest = false {
+		// Interval compaction removes messages, so all positional protection must
+		// be recomputed on every pass from the current slice.
+		latestCall, latestResult := -1, -1
+		latestReads := map[string]bool{}
+		for index, message := range in.Messages {
+			if message.Role == "assistant" && len(message.ToolCalls) > 0 {
+				latestCall = index
+				latestReads = map[string]bool{}
+				for _, call := range message.ToolCalls {
+					latestReads[call.ID] = call.Name == "tool_result_read"
+				}
+			}
+			if message.Role == "tool" {
+				latestResult = index
+			}
+		}
 		for _, limit := range []int{min(8192, contextLimit/4), 1024, 0} {
 			for index, message := range in.Messages {
 				if index > latestCall && latestReads[message.ToolCallID] || preserveLatest && index == latestResult {
@@ -156,7 +158,7 @@ func (s *ConversationService) compactConversationExecutionStep(ctx context.Conte
 					continue
 				}
 				in.Messages[index].Content = preview
-				changed[index] = true
+				changed[conversationDigest(message.ResultReference)] = true
 			}
 			if len(changed) > 0 {
 				if in.Compaction == nil {
@@ -193,7 +195,7 @@ func (s *ConversationService) compactConversationExecutionStep(ctx context.Conte
 			break
 		}
 		for {
-			compacted, ok, err := s.compactConversationExecutionIntervalsWithLimit(ctx, claim, in, len(original), contextLimit)
+			compacted, ok, err := s.compactConversationExecutionIntervals(ctx, claim, in, len(original))
 			if err != nil {
 				return in, err
 			}
@@ -216,6 +218,7 @@ func (s *ConversationService) compactConversationExecutionStep(ctx context.Conte
 type archivedConversationExecutionCall struct {
 	ID              string `json:"call_id"`
 	Name            string `json:"tool"`
+	Arguments       string `json:"arguments"`
 	ArgumentsSHA256 string `json:"arguments_sha256"`
 	Status          string `json:"status"`
 	ErrorCode       string `json:"error_code,omitempty"`
@@ -233,110 +236,98 @@ type archivedConversationExecutionInterval struct {
 }
 
 // Older completed model/tool intervals can discard opaque provider state and
-// inline bodies after every call/result pair has a current-authorized locator.
-// The durable execution record retains exact arguments; the compact checkpoint
-// binds them by hash and execution_read/tool_result_read restore exact bytes.
+// inline result bodies after every call/result pair has an authorized immutable
+// locator. The compact checkpoint retains exact arguments because execution_read
+// exposes execution metadata, not arguments. It also binds arguments and results
+// by hash; tool_result_read restores exact result bytes.
 func (s *ConversationService) compactConversationExecutionIntervals(ctx context.Context, claim persistence.ConversationClaim, in agentsdk.ConversationStepRequest, before int) (agentsdk.ConversationStepRequest, bool, error) {
-	return s.compactConversationExecutionIntervalsWithLimit(ctx, claim, in, before, s.conversationContextLimit(ctx))
-}
-
-func (s *ConversationService) compactConversationExecutionIntervalsWithLimit(ctx context.Context, claim persistence.ConversationClaim, in agentsdk.ConversationStepRequest, before int, contextLimit int) (agentsdk.ConversationStepRequest, bool, error) {
 	current, err := s.compiledConversationTools(in.Tools)
 	if err != nil {
 		return in, false, err
 	}
 	seen := map[string]bool{}
-	for {
-		latestCall := -1
-		for index, message := range in.Messages {
-			if message.Role == "assistant" && len(message.ToolCalls) > 0 {
-				latestCall = index
-			}
+	latestCall := -1
+	for index, message := range in.Messages {
+		if message.Role == "assistant" && len(message.ToolCalls) > 0 {
+			latestCall = index
 		}
-		compacted := false
-		for index := 0; index >= 0 && index < latestCall; index++ {
-			message := in.Messages[index]
-			if message.Role != "assistant" || len(message.ToolCalls) == 0 || index+len(message.ToolCalls) >= len(in.Messages) {
-				continue
+	}
+	for index := 0; index >= 0 && index < latestCall; index++ {
+		message := in.Messages[index]
+		if message.Role != "assistant" || len(message.ToolCalls) == 0 || index+len(message.ToolCalls) >= len(in.Messages) {
+			continue
+		}
+		results := make(map[string]agentsdk.ConversationStepMessage, len(message.ToolCalls))
+		valid := true
+		for offset := 1; offset <= len(message.ToolCalls); offset++ {
+			result := in.Messages[index+offset]
+			if result.Role != "tool" || result.ResultReference == nil {
+				valid = false
+				break
 			}
-			results := make(map[string]agentsdk.ConversationStepMessage, len(message.ToolCalls))
-			valid := true
-			for offset := 1; offset <= len(message.ToolCalls); offset++ {
-				result := in.Messages[index+offset]
-				if result.Role != "tool" || result.ResultReference == nil {
-					valid = false
-					break
-				}
-				results[result.ToolCallID] = result
+			results[result.ToolCallID] = result
+		}
+		if !valid || len(results) != len(message.ToolCalls) {
+			continue
+		}
+		archive := archivedConversationExecutionInterval{Representation: "archived_execution_interval", ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID, AssistantText: message.Content, Calls: make([]archivedConversationExecutionCall, 0, len(message.ToolCalls))}
+		for callIndex, call := range message.ToolCalls {
+			result, ok := results[call.ID]
+			if !ok {
+				valid = false
+				break
 			}
-			if !valid || len(results) != len(message.ToolCalls) {
-				continue
+			// A frozen locator alone is insufficient. Recheck the immutable stored
+			// receipt and owner scope before removing the inline body. A locator
+			// crossing a conversation boundary additionally rechecks collaboration,
+			// current tool definition, and original tool authorization.
+			stored, readErr := s.authorizedConversationResult(ctx, *result.ResultReference, claim.Authority, current, seen, claim.Run.ConversationID)
+			if readErr != nil {
+				return in, false, readErr
 			}
-			archive := archivedConversationExecutionInterval{Representation: "archived_execution_interval", ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID, AssistantText: message.Content, Calls: make([]archivedConversationExecutionCall, 0, len(message.ToolCalls))}
-			for callIndex, call := range message.ToolCalls {
-				result, ok := results[call.ID]
-				if !ok {
-					valid = false
-					break
-				}
-				// A frozen locator proves identity, not current read access. Recheck
-				// the producer and original tool authorization before removing the
-				// inline body, including when that body was already small.
-				stored, readErr := s.authorizedConversationResult(ctx, *result.ResultReference, claim.Authority, current, seen, claim.Run.ConversationID)
-				if readErr != nil {
-					return in, false, readErr
-				}
-				item := archivedConversationExecutionCall{ID: call.ID, Name: call.Name, ArgumentsSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(call.Arguments))), Status: stored.Status, ErrorCode: stored.ErrorCode, ResourceID: stored.ResourceID, ResultSHA256: result.ResultReference.SHA256}
-				if callIndex == 0 {
-					archive.Step = result.ResultReference.Step
-				} else if archive.Step != result.ResultReference.Step {
-					valid = false
-					break
-				}
-				archive.Calls = append(archive.Calls, item)
+			item := archivedConversationExecutionCall{ID: call.ID, Name: call.Name, Arguments: call.Arguments, ArgumentsSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(call.Arguments))), Status: stored.Status, ErrorCode: stored.ErrorCode, ResourceID: stored.ResourceID, ResultSHA256: result.ResultReference.SHA256}
+			if callIndex == 0 {
+				archive.Step = result.ResultReference.Step
+			} else if archive.Step != result.ResultReference.Step {
+				valid = false
+				break
 			}
-			if !valid {
-				continue
-			}
-			content := conversationJSONText(archive)
-			replacement := agentsdk.ConversationStepMessage{Role: "assistant", Content: content}
-			oldRaw, _ := json.Marshal(in.Messages[index : index+len(message.ToolCalls)+1])
-			newRaw, _ := json.Marshal(replacement)
-			if len(newRaw) >= len(oldRaw) {
-				continue
-			}
-			messages := append([]agentsdk.ConversationStepMessage(nil), in.Messages[:index]...)
-			messages = append(messages, replacement)
-			messages = append(messages, in.Messages[index+len(message.ToolCalls)+1:]...)
-			in.Messages = messages
-			if in.Compaction == nil {
-				in.Compaction = &agentsdk.ConversationContextCompaction{Version: 1, BeforeBytes: before}
-			}
-			in.Compaction.Intervals++
-			compacted = true
-			for iteration := 0; iteration < 8; iteration++ {
-				raw, err := json.Marshal(in)
-				if err != nil {
-					return in, false, err
-				}
-				if in.Compaction.AfterBytes == len(raw) {
-					break
-				}
-				in.Compaction.AfterBytes = len(raw)
-			}
-			inputBytes, err := s.conversationStepInputBytes(ctx, in)
+			archive.Calls = append(archive.Calls, item)
+		}
+		if !valid {
+			continue
+		}
+		content := conversationJSONText(archive)
+		replacement := agentsdk.ConversationStepMessage{Role: "assistant", Content: content}
+		oldRaw, _ := json.Marshal(in.Messages[index : index+len(message.ToolCalls)+1])
+		newRaw, _ := json.Marshal(replacement)
+		if len(newRaw) >= len(oldRaw) {
+			continue
+		}
+		messages := append([]agentsdk.ConversationStepMessage(nil), in.Messages[:index]...)
+		messages = append(messages, replacement)
+		messages = append(messages, in.Messages[index+len(message.ToolCalls)+1:]...)
+		in.Messages = messages
+		if in.Compaction == nil {
+			in.Compaction = &agentsdk.ConversationContextCompaction{Version: 1, BeforeBytes: before}
+		}
+		in.Compaction.Intervals++
+		for iteration := 0; iteration < 8; iteration++ {
+			raw, err := json.Marshal(in)
 			if err != nil {
 				return in, false, err
 			}
-			if inputBytes <= contextLimit {
-				return in, true, nil
+			if in.Compaction.AfterBytes == len(raw) {
+				break
 			}
-			break
+			in.Compaction.AfterBytes = len(raw)
 		}
-		if !compacted {
-			return in, false, nil
-		}
+		// Report every net-smaller checkpoint as progress. The caller persists
+		// it and re-measures before asking for another interval. Returning false
+		// here when the first checkpoint was insufficient would discard it.
+		return in, true, nil
 	}
+	return in, false, nil
 }
 
 func previewConversationResult(result agentsdk.ConversationToolResult, ref agentsdk.ConversationResultReference, limit int) (string, error) {

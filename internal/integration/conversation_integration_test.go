@@ -44,7 +44,7 @@ func conversationAuthority() agentsdk.ConversationAuthority {
 	return agentsdk.ConversationAuthority{Known: true, RuntimeID: "conversation-runtime", WorkspaceID: "workspace", UserID: "user"}
 }
 func conversationOptions() agentapplication.ConversationOptions {
-	return agentapplication.ConversationOptions{ContextBytes: 4096, MaxInputBytes: 512, MaxOutputBytes: 512, SummaryBytes: 512, Workers: 1, Lease: 300 * time.Millisecond, Poll: 10 * time.Millisecond, RunTimeout: 5 * time.Second}
+	return agentapplication.ConversationOptions{ContextBytes: 8192, MaxInputBytes: 512, MaxOutputBytes: 512, SummaryBytes: 512, Workers: 1, Lease: 300 * time.Millisecond, Poll: 10 * time.Millisecond, RunTimeout: 5 * time.Second}
 }
 func conversationRepository(t *testing.T) *agentstore.ConversationStore {
 	return conversationRepositoryWithArtifactContent(t, nil)
@@ -148,7 +148,7 @@ func TestConversationCompactionMemoryAndOriginalHistory(t *testing.T) {
 		requests = append(requests, in)
 		mu.Unlock()
 		raw, _ := json.Marshal(in.Messages)
-		if len(raw) > 4096 {
+		if len(raw) > 8192 {
 			return agentsdk.ConversationModelResult{}, fmt.Errorf("unbounded context: %d", len(raw))
 		}
 		if in.Purpose == "memory" {
@@ -246,9 +246,9 @@ func TestConversationInvalidSummaryIsRecoverableWithoutLosingMessages(t *testing
 			fail := bad
 			mu.Unlock()
 			if fail {
-				return agentsdk.ConversationModelResult{Content: "invalid JSON"}, nil
+				return agentsdk.ConversationModelResult{Content: "   "}, nil
 			}
-			return agentsdk.ConversationModelResult{Content: `{"goal":"continue","facts":["retained"]}`}, nil
+			return agentsdk.ConversationModelResult{Content: "Continue with the retained conversation state."}, nil
 		}
 		return agentsdk.ConversationModelResult{Content: strings.Repeat("r", 280)}, nil
 	})

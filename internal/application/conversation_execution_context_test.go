@@ -214,10 +214,17 @@ func TestCompletedExecutionIntervalCompactionKeepsCorrectionsAndImmutableResults
 	s := &ConversationService{repo: repo, model: meter, options: ConversationOptions{ContextBytes: initialBytes - 5000, ToolHost: host}}
 	raw, _ := json.Marshal(input)
 	claim := persistence.ConversationClaim{Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}, Run: agentsdk.ConversationRun{ID: "run", ConversationID: "conversation"}}
+	progressService := *s
+	progressService.options.ContextBytes = 1
+	progress, progressed, err := progressService.compactConversationExecutionIntervals(t.Context(), claim, input, len(raw))
+	if err != nil || !progressed || progress.Compaction == nil || progress.Compaction.Intervals != 1 {
+		t.Fatal("net-smaller interval progress was discarded before the full budget could be reached", progress.Compaction, err)
+	}
 	compacted, ok, err := s.compactConversationExecutionIntervals(t.Context(), claim, input, len(raw))
 	if err != nil || !ok || compacted.Compaction == nil || compacted.Compaction.Intervals != 1 || compacted.Compaction.AfterBytes >= compacted.Compaction.BeforeBytes {
 		t.Fatal("old completed interval did not compact into a recoverable checkpoint", compacted.Compaction, err)
 	}
+	t.Logf("execution_interval before_bytes=%d after_bytes=%d ratio=%.2fx", compacted.Compaction.BeforeBytes, compacted.Compaction.AfterBytes, float64(compacted.Compaction.BeforeBytes)/float64(compacted.Compaction.AfterBytes))
 	encoded, _ := json.Marshal(compacted.Messages)
 	if strings.Contains(string(encoded), "opaque-old") || !strings.Contains(string(encoded), "old assistant conclusion") || !strings.Contains(string(encoded), "correction: use Q2, not Q3") {
 		t.Fatal("interval compaction lost required history or retained opaque state")
@@ -230,7 +237,7 @@ func TestCompletedExecutionIntervalCompactionKeepsCorrectionsAndImmutableResults
 		}
 	}
 	argumentsSHA := fmt.Sprintf("%x", sha256.Sum256([]byte(oldCall.Arguments)))
-	if archive.Representation != "archived_execution_interval" || archive.ConversationID != claim.Run.ConversationID || archive.RunID != claim.Run.ID || archive.Step != oldRef.Step || archive.AssistantText != "old assistant conclusion" || len(archive.Calls) != 1 || archive.Calls[0].ID != oldCall.ID || archive.Calls[0].Name != oldCall.Name || archive.Calls[0].ArgumentsSHA256 != argumentsSHA || archive.Calls[0].ResultSHA256 != oldRef.SHA256 {
+	if archive.Representation != "archived_execution_interval" || archive.ConversationID != claim.Run.ConversationID || archive.RunID != claim.Run.ID || archive.Step != oldRef.Step || archive.AssistantText != "old assistant conclusion" || len(archive.Calls) != 1 || archive.Calls[0].ID != oldCall.ID || archive.Calls[0].Name != oldCall.Name || archive.Calls[0].Arguments != oldCall.Arguments || archive.Calls[0].ArgumentsSHA256 != argumentsSHA || archive.Calls[0].ResultSHA256 != oldRef.SHA256 {
 		t.Fatal("recoverable archive changed the original call", archive)
 	}
 	var savedLatest *agentsdk.ConversationStepMessage

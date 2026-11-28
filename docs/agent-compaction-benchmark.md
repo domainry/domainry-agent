@@ -1,0 +1,245 @@
+# Agent compaction benchmark
+
+Domainry has two different compression mechanisms and evaluates them
+separately before reporting an end-to-end result.
+
+## Evaluation lanes
+
+1. **Conversation state retention** uses CompactBench with the production
+   summary policy, a fixed reader, a fixed 1,024-token artifact budget and
+   mechanically scored questions. It reports score, drift resistance, stale
+   answer rate, hallucination rate and compression ratio.
+2. **Recoverable execution compaction** exercises the production result
+   preview and archived-interval paths. It reports provider-serialized bytes
+   before and after, exact-result recovery, call/result pairing, authorization
+   rejection, frozen-input replay, extra read calls, latency and task success.
+3. **Long-horizon Agent completion** compares full context, Domainry
+   compaction and an intentionally lossy summary baseline on the same
+   multi-turn tasks. It reports task completion, incorrect-completion claims,
+   repeated side effects, input/cache/output tokens, cost and elapsed time.
+
+A summary-retention score is never presented as the score of the whole Agent
+framework. The final quality claim requires all three lanes.
+
+## Anti-cheating contract
+
+- Pin dataset, scorer, method, prompt, model, reader, budget and source commit
+  before a holdout run. Record their hashes in the report.
+- The compactor receives conversation turns, its previous visible artifact and
+  the declared budget only. Probe text, answer keys, scenario tags and reader
+  responses are unavailable to it.
+- Do not put history in metadata, caches, filenames, environment variables or
+  another channel excluded from artifact token accounting. Metadata may hold
+  identifiers and usage counters only.
+- Production prompts must remain benchmark-agnostic. They may describe general
+  state-preservation rules, but may not name benchmark families, templates,
+  answer formats or observed holdout failures.
+- Development and holdout seed groups are disjoint. Inspect development traces
+  freely; inspect holdout traces only after the method version is frozen. A
+  modified method requires a new holdout.
+- The reader is fixed and isolated from compactor calls. It receives only the
+  rendered artifact. Scoring is mechanical; no compactor-controlled LLM judge
+  is accepted.
+- In recoverable lanes, every history or result read uses the real authorized
+  tool path. Reads count toward tokens, calls, time and cost. Direct database
+  access by the model or evaluator is forbidden.
+- Full-context, null-context and non-recoverable-summary controls use the same
+  tasks and reader. Failures, timeouts and over-budget artifacts remain in the
+  denominator.
+- A production-quality claim requires a complete, independently reproducible
+  report and a fresh isolated holdout. A development subset, different reader
+  or incomplete run cannot establish the production result.
+
+## Release gates
+
+- No current user request, explicit correction, unresolved task, tool-call
+  pairing or source authorization may be silently removed.
+- Exact stored results must reconstruct byte-for-byte after compaction.
+- Revoked sources must remain unreadable after compaction and restart.
+- Compressed execution must not repeat a completed side effect after retry or
+  restart.
+- Task success must be statistically non-inferior to full context while total
+  model-input cost is lower.
+- Conversation retention must pass a fresh sealed run after the method is
+  frozen. Public leaderboard methods are design references only; publishing or
+  submitting Domainry's method is not a release requirement.
+
+## Public leader implementation audit
+
+The 2026-11-28 public CompactBench data lists `UsernameLoad/starter-template`
+first at 0.623516 (95% CI 0.599657-0.645773) across 48 hidden Elite cases. It
+uses Claude Haiku 5.5 for both compactor and reader. Its first-cycle score is
+0.839 and its last-cycle score is 0.435; drift resistance is 0.505, stale-answer
+rate 19.1%, trap rate 1.26% and hallucination rate 0%. Sources:
+[leaderboard data](https://raw.githubusercontent.com/compactbench/compactbench/main/docs/data/leaderboard.json),
+[method](https://github.com/compactbench/compactbench/blob/main/submissions/UsernameLoad/starter-template/method.py),
+[submission config](https://github.com/compactbench/compactbench/blob/main/submissions/UsernameLoad/starter-template/submission.json).
+
+The submitted implementation is essentially the starter example: one
+low-effort model call rewrites a free-form running summary, targets half the
+artifact budget in words, and then calls `fit_to_budget`. It has no JSON state,
+stable keys, delta protocol, merge pass or model-assigned priority. Its prompt
+asks only for still-relevant rules, decisions and replacements, owners,
+numbers and identifiers.
+
+A paired development run removed the provider explanation. The public leader
+method and Domainry v0.17 were run with the same `gpt-5.6-sol` compactor and
+reader, the same three cases, the same seed group, the same 1,024-token budget
+and four drift cycles. The leader method scored 0.749; Domainry's keyed ledger
+scored 0.629. The root cause was therefore the delta/key/merge cognitive load,
+not merely the public submission's Claude model.
+
+## Conversation-lane evaluation history
+
+All rows below use CompactBench Practice 2.0.1 Elite, four drift cycles, a
+1,024-token artifact budget and `gpt-5.6-sol` as both compactor and high-effort
+reader. Rows sharing the `v17-a` seed are paired three-case development
+evidence. `v19-b` is a fresh three-case sealed seed and `v19-c` is a second
+fresh sealed run expanded to 12 cases; neither was used for prompt tuning.
+
+| Method | Seed | Score (95% CI) | Drift | Stale | Trap | Mean tokens | Outcome |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| Keyed delta ledger v0.17 | v17-a | 0.629 (0.598-0.636) | 0.862 | 1.0% | 0.0% | 952 | Replaced |
+| Public leader method, paired locally | v17-a | 0.749 (0.679-0.857) | 0.793 | 1.0% | 0.0% | 930 | Design reference |
+| Full five-field rewrite v0.19 candidate | v17-a | 0.690 (0.627-0.758) | 0.726 | 0.0% | 0.0% | 902 | Selected for v0.19 |
+| Minimal-prompt rewrite v0.20 | v17-a | 0.599 (0.537-0.704) | 0.793 | 0.0% | 0.0% | 880 | Rejected: lost field semantics |
+| Frozen full rewrite v0.19 | v19-b sealed, 3 cases | 0.673 (0.608-0.742) | 0.778 | 0.0% | 0.9% | 898 | Qualified |
+| **Frozen full rewrite v0.19** | **v19-c sealed, 12 cases** | **0.695 (0.658-0.728)** | **0.815** | **3.8%** | **0.4%** | **896** | **Superseded production** |
+
+The 12-case frozen v0.19 family scores are: buried constraint 0.903,
+conditional scope 0.739, decision override 0.727, entity confusion 0.494,
+numeric precision 0.945, provenance authority 1.000, reference resolution
+0.455 and task continuity 0.296. Its cycle scores are
+0.79/0.73/0.69/0.62/0.65, compression ratio is 54.1x, hallucination rate is
+5.5%, and budget-violation and reader-error rates are zero. The run made 240
+model calls and passed `compactbench qualify` without a failed or discarded
+case. The 5.5% hallucination rate is a remaining weakness and is reported
+without post-holdout prompt tuning.
+
+Frozen v0.19 evidence:
+
+- prompt SHA-256: `efc384564d941a7baf473469234f90b93eb8e03c4a8fb405b5080b84c51e106c`
+- adapter SHA-256: `3ccf80204aa33b6569cfc31ec7a117c9d0615b70ba664de5aa3e21566bd5c539`
+- Go implementation SHA-256: `7ff72d13296f958840cbd9cb21a2892c6155c02e927b4ffd759dd5e18d312c79`
+- results SHA-256: `2266a3108ce447fa38af53d69d073efe41d0152dbad06958e4800086770c880a`
+- sealed trace SHA-256: `2b4111b87676eda9b31d150f240ac104552088e69302b1b87a33b700ee476d0b`
+- 12-case results SHA-256: `a03757cf8391657eff5f730166559c8619bb02cba4cfe880d4b1fba451d57e29`
+- 12-case sealed trace SHA-256: `abe3904773235536f42383c2df3aa398625f210a757c2dcfd23ce6c34efd473c`
+
+### Post-v0.19 architecture iterations
+
+The v0.19 trace exposed a production bug: the prompt did not promise array
+priority, while the fitter assumed it and always deleted `open_items`, then
+`facts`, then `decisions`. Fixed field quotas avoided an empty task array but
+split cross-field reference chains. The implementation therefore moved to one
+continuous working summary while retaining the SDK envelope for persistence.
+
+The four-case rows below share one public development seed and exist only for
+paired diagnosis. They are not holdout claims.
+
+| Method | Score | Drift | Hallucination | Key result | Outcome |
+| --- | ---: | ---: | ---: | --- | --- |
+| v0.21 uncertainty/task prompt | 0.686 | 0.787 | 13.3% | More uncertainty text increased traps and hallucination | Rejected |
+| v0.22 balanced field fitter | 0.662 | 0.881 | 0% | Task 0.623, reference 0 | Rejected |
+| v0.23 fact/task fitter | 0.644 | 0.816 | 0% | Task 0.627, reference 0 | Rejected |
+| v0.24 hard-budget atomic JSON | 0.601 | 0.816 | 6.7% | 12/20 generations still needed fitting | Rejected |
+| v0.25 wrapped prose | 0.756 | 0.737 | 20.0% | Removed field competition but promoted parked questions | Rejected |
+| v0.26 safe wrapped prose | 0.788 | 0.770 | 20.0% | Better recall, same parked-question failure | Rejected |
+| v0.27 unwrapped safe prose | 0.764 | 0.877 | 0% | No nested wrapper, no fit in 20 cycles | Architecture selected |
+| v0.28 production adapter, 57% word target | 0.749 | 0.858 | 0% | Used 838 tokens on average | Sent to fresh sealed |
+| v0.30 task-first ordering, 50% target | 0.675 | 0.633 | 0% | Task ordering damaged long-cycle decision/entity retention | Rejected before sealed |
+
+Two separate frozen 12-case runs determined the production budget target:
+
+| Frozen method | Score (95% CI) | Drift | Stale | Trap | Hallucination | Task | Mean tokens | Compression | Decision |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| v0.28, 57% word target | 0.745 (0.692-0.787) | 0.836 | 0.6% | 1.0% | 15.0% | 0.661 | 839 | 58.0x | Rejected: unsafe abstention regression |
+| **v0.29, 50% word target** | **0.682 (0.649-0.713)** | **0.841** | **1.9%** | **2.3%** | **4.0%** | **0.331** | **777** | **62.9x** | **Selected production** |
+
+v0.29's family scores are: buried constraint 0.899, conditional scope 0.720,
+decision override 0.697, entity confusion 0.472, numeric precision 0.929,
+provenance authority 1.000, reference resolution 0.409 and task continuity
+0.331. Cycle scores are 0.78/0.68/0.66/0.65/0.65. It made 240 model calls,
+had no budget violation or reader error, and passed `compactbench qualify`.
+
+The v0.29 total score and v0.19 score have heavily overlapping confidence
+intervals; this is not evidence of a raw-retention win. v0.29 is selected for
+the combined Agent trade-off: hallucination falls from 5.5% to 4.0%, task
+continuity rises from 0.296 to 0.331, drift rises from 0.815 to 0.841 and
+compression rises from 54.1x to 62.9x. v0.28 proves that continuous prose can
+raise recall much further, but its 15% hallucination rate is a release blocker.
+
+Frozen v0.29 evidence (sealed trace was hashed and never inspected):
+
+- prompt SHA-256: `9faa38c8cac78b18a942ed19939716998d5e4bd22a1d141135602ba24e31a5d3`
+- adapter SHA-256: `f3a9d4280eb4416139c5bb7dbebe47299d21c211b2b708db7dab83e0840d275e`
+- Go implementation SHA-256: `337e03bbd0302d5d8bab09bce06c050b1f5714bbe2f56155913fba6805dfbe94`
+- results SHA-256: `c382197453595221fbc8779207c20217f299d9fdd9d770b4ac9d1924891eec17`
+- sealed trace SHA-256: `491efb0eb0e21d9b833428368e099d0d69d318031de694fe94f440db1c9e6118`
+
+Production now generates one continuous working summary, stores it in the
+SDK's existing `goal` field and leaves the four legacy arrays empty. The next
+rewrite receives only the unwrapped prose, so JSON quoting does not compound
+across cycles. A UTF-8-safe word/rune prefix fit is a last-resort hard bound.
+The persisted summary format is version 2; version 1 is rejected explicitly,
+with no migration or compatibility path. Bounded recovery, unique model steps,
+source hashes, history locators and exact execution-result recovery remain.
+
+The public leader was useful for identifying the one-call prose design, but
+Domainry is optimizing its own Agent runtime, not preparing a leaderboard
+submission. Public and local scores use different model/case configurations
+and are not presented as an official rank claim.
+
+## Long-horizon Agent comparison
+
+The isolated live comparison drives the real conversation service through the
+same 13-turn task in three modes. The final reader must recover the project
+code, corrected deadline, unresolved task, current decision and current owner.
+
+| Mode | Task score | Summary saved | Cumulative model input | Peak reply input | Duration |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Full context | 5/5 | No | 197,008 bytes | 29,718 bytes | 20.1 s |
+| Production v0.29 | 5/5 | Yes | 174,215 bytes | 21,182 bytes | 28.5 s |
+| Intentionally lossy | 0/5 | Yes | 173,019 bytes | 20,883 bytes | 14.2 s |
+
+Production preserves full-context task quality while reducing cumulative model
+input by 11.6%, reply-only input by 17.3% and peak reply input by 28.7%. The
+lossy control returns `unknown` for all five fields, proving that the production
+reader uses retained summary facts rather than answering from the final prompt
+or guessing. The extra summary call increases elapsed time; latency remains an
+explicit trade-off rather than a hidden win.
+
+Reproduce with:
+
+```bash
+DOMAINRY_COMPACTION_COMPARISON_LIVE=1 go test ./internal/integration \
+  -run '^TestCodexLiveCompactionComparison$' -count=1 -v
+```
+
+## Recoverable execution lane evidence
+
+The native lane now exercises production functions and the SQLite-backed
+service path rather than an evaluator-owned approximation.
+
+| Property | Production evidence | Status |
+| --- | --- | --- |
+| Result preview is valid JSON, byte bounded and UTF-8 safe | `TestResultPreviewPreservesOutcomeAndBoundsEscapedUnicode` | Pass |
+| A frozen snapshot is persisted only when it is net smaller | `TestContextCompactionPersistsOnlyANetSmallerFrozenSnapshot` | Pass |
+| Archived calls retain exact arguments plus argument/result hashes | `TestCompletedExecutionIntervalCompactionKeepsCorrectionsAndImmutableResults`; deterministic fixture 29,563 -> 4,024 bytes (7.35x) | Pass |
+| Partial interval progress survives when one checkpoint does not yet meet the budget | `TestCompletedExecutionIntervalCompactionKeepsCorrectionsAndImmutableResults` | Pass |
+| Latest correction, latest result and latest `tool_result_read` page remain model-visible | unit interval test plus `TestExecutionReferencesSurviveTurnsSummariesAndServiceRestart` | Pass |
+| Exact omitted result bytes survive disconnect and service restart | `TestExecutionCompactsStoredResultsAndResumesExactInput` | Pass |
+| Pagination, owner isolation, definition change and revocation remain enforced | `TestExecutionReadPaginationIsolationAndRevocation` | Pass |
+| Repeated lossy summaries and restart still recover the original result without repeating the original effect | `TestExecutionReferencesSurviveTurnsSummariesAndServiceRestart` | Pass |
+
+This is a deterministic correctness gate, not a public top-tier score. A
+frozen multi-case workload still needs to report provider-serialized byte
+reduction, retrieval-call overhead, latency, model tokens, task completion and
+incorrect-completion claims against full-context and lossy-summary controls.
+
+The lane audit found and corrected six production defects: summary model audit
+steps were outside the persistence range; text-only summary input was serialized
+twice; interval archives could not recover exact call arguments; useful partial
+interval progress could be discarded; message index changes could cause the
+latest result-read page to be compacted; and configuration validation omitted
+the production summary prompt from its minimum context calculation.

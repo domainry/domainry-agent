@@ -131,7 +131,7 @@ func TestExecutionReferencesSurviveTurnsSummariesAndServiceRestart(t *testing.T)
 		}
 		return agentsdk.ConversationStepResult{}, fmt.Errorf("unexpected tool")
 	}
-	options := application.ConversationOptions{ToolHost: host, ContextBytes: 20000, SummaryBytes: 512, Poll: 5 * time.Millisecond}
+	options := application.ConversationOptions{ToolHost: host, ContextBytes: 32768, SummaryBytes: 512, Poll: 5 * time.Millisecond}
 	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
