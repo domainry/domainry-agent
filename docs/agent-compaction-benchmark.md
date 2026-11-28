@@ -190,6 +190,21 @@ Domainry is optimizing its own Agent runtime, not preparing a leaderboard
 submission. Public and local scores use different model/case configurations
 and are not presented as an official rank claim.
 
+### 2026-11-29 relation-capsule boundary study
+
+Atomic entity/reference/task capsules, type-balanced whole-capsule fitting and
+4,608/4,736-byte variants were evaluated against the same paired three-case
+development seed. No variant met the total-score, drift, stale-answer and
+target-family gates together. The best-recall variant scored 0.730 but had
+0.807 drift and 4.9% stale answers; the safe RULE-capsule variant scored 0.697
+with 0.842 drift and 1.0% stale answers; a 128-byte expansion regressed to
+0.669, 0.826 and 3.9%. Production v0.29 remains unchanged and no sealed run was
+started.
+
+The full code audit, industry comparison, paired table, hashes, hard-limit
+argument and recommended layered current-state design are recorded in
+[`testing-2026-11-29-conversation-relation-compaction.md`](testing-2026-11-29-conversation-relation-compaction.md).
+
 ## Long-horizon Agent comparison
 
 The isolated live comparison drives the real conversation service through the
