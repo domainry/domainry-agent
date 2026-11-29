@@ -13,7 +13,11 @@ import (
 // the public durable task/completion and run attempt projections. Cross-run
 // state is rejected before it can be normalized into one fact.
 func SealTaskContractFactFromState(scenarioID string, task agentsdk.ConversationTask, run agentsdk.ConversationRun) (Fact, error) {
-	if strings.TrimSpace(task.ID) == "" || strings.TrimSpace(run.ID) == "" || task.ExecutionRunID != run.ID || task.ExecutionConversationID != run.ConversationID {
+	executionConversationID := task.ExecutionConversationID
+	if executionConversationID == "" {
+		executionConversationID = task.SourceConversationID
+	}
+	if strings.TrimSpace(task.ID) == "" || strings.TrimSpace(run.ID) == "" || task.ExecutionRunID != run.ID || executionConversationID != run.ConversationID {
 		return Fact{}, fmt.Errorf("task contract state does not belong to one execution run")
 	}
 	snapshot := TaskContractFact{CurrentAgreementRevision: task.AgreementRevision}

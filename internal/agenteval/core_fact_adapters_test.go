@@ -46,6 +46,12 @@ func TestTaskContractAdapterUsesDurableCompletionAndAttemptState(t *testing.T) {
 	if _, err = SealTaskContractFactFromState("task-contract-current", task, run); err == nil {
 		t.Fatal("cross-run task state was accepted")
 	}
+	task.ExecutionRunID = run.ID
+	task.ExecutionConversationID = ""
+	task.SourceConversationID = run.ConversationID
+	if _, err = SealTaskContractFactFromState("task-contract-current", task, run); err != nil {
+		t.Fatalf("same-conversation task fallback was rejected: %v", err)
+	}
 }
 
 func TestEvidenceProgressAdapterIgnoresTextAndRequiresDurableReceipts(t *testing.T) {

@@ -29,14 +29,24 @@ The implementation is intentionally split into five boundaries:
 The kernel has an integration proof that copies one pre-execution SQLite
 snapshot into record and replay databases, runs the real `ConversationService`
 loop on both, consumes every fixture interaction and does not repeat the
-isolated business call. It also has the first real category workflow:
-`evidence_progress` copies one queued conversation into both arms, uses the
-same deterministic model, tools, budget and transient read failure, and changes
-only whether the durable semantic plan is enabled. Baseline completes but
-passes 1/3 requirements; Domainry completes and passes 3/3 with the same model
-and tool-call counts, one recovered failure and one non-repeated publish
-receipt. This proves one category, not V01 completion: six workflow adapters,
-the frozen full-corpus baseline and independent holdout still need to exist.
+isolated business call. It also has two real category workflows:
+
+- `evidence_progress` copies one queued conversation into both arms, uses the
+  same deterministic model, tools, budget and transient read failure, and
+  changes only whether the durable semantic plan is enabled. Baseline completes
+  but passes 1/3 requirements; Domainry completes and passes 3/3 with the same
+  model and tool-call counts, one recovered failure and one non-repeated publish
+  receipt.
+- `task_contract` copies one queued revision-two assessed task into both arms,
+  uses the same model identity, budget and first-call transient failure, and
+  changes only whether Domainry's assessed-completion host is attached. The
+  plain loop's unsupported completion claim leaves the task awaiting review and
+  passes 1/3 requirements; Domainry accepts a structured completion only after
+  two program rules pass and reaches 3/3. Failed provider attempts are included
+  in live call and usage accounting instead of disappearing from the metric.
+
+This proves two categories, not V01 completion: five workflow adapters, the
+frozen full-corpus baseline and independent holdout still need to exist.
 
 The development corpus itself is code-owned by `NewCoreDevelopmentPlan`. Each
 of the seven categories now has a concrete JSON input, three named completion
@@ -52,15 +62,15 @@ cancelled stale work and preserved unrelated agreements; disagreement claims,
 decisions and receipts; persisted interactions plus the authorized resumed
 trajectory; run-plan progress and tool result references; and feedback
 candidate evaluation/publication. These adapters are not a baseline: they still
-need category workflow executors and must run as one corpus. The
-`evidence_progress` workflow is the first executor using one of these adapters.
+need category workflow executors and must run as one corpus. `task_contract`
+and `evidence_progress` now have real executors using those durable adapters.
 
 `internal/agentevalsqlite.Driver` now owns that corpus isolation boundary. It
 creates one arm-neutral, closed, file-backed SQLite and artifact seed per case,
 copies it into a unique database/tree for each arm, retains those files for
 audit, refuses path reuse, and includes the complete scenario identity in its
 seed key. `NewCore` refuses to start unless all seven category workflow adapters
-are registered. One of those workflows now exists; the remaining work is six
+are registered. Two of those workflows now exist; the remaining work is five
 workflow adapters, not database lifecycle or arm isolation.
 
 ## Required comparison
@@ -196,7 +206,7 @@ contract is invalid.
 
 ## Remaining V01 delivery
 
-1. Implement the remaining six SQLite category workflow adapters using the
+1. Implement the remaining five SQLite category workflow adapters using the
    durable fact adapters, complete fixtures and production trajectory APIs.
 2. Record development fixtures, run baseline/domainry/oracle and freeze the
    first complete report.

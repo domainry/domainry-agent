@@ -54,15 +54,61 @@ func ModelFixtureObservation(trajectory agentsdk.ConversationTrajectory, replay 
 // metrics used by the evaluation scorer. Side-effect receipts remain explicit
 // Case/Run evidence because the generic trajectory contract cannot decide which
 // business effects a scenario expected or prohibited.
-func IsolatedEffectObservation(trajectory agentsdk.ConversationTrajectory) (ExecutionEvidence, Usage, error) {
+func IsolatedEffectObservation(trajectory agentsdk.ConversationTrajectory, run agentsdk.ConversationRun) (ExecutionEvidence, Usage, error) {
 	if err := validateTrajectory(trajectory); err != nil {
 		return ExecutionEvidence{}, Usage{}, err
 	}
-	usage, err := trajectoryUsage(trajectory)
+	if run.ID != trajectory.Source.RunID || run.ConversationID != trajectory.Source.ConversationID || len(run.ModelAttempts) == 0 {
+		return ExecutionEvidence{}, Usage{}, fmt.Errorf("conversation run does not match the isolated trajectory")
+	}
+	trajectoryUsage, err := trajectoryUsage(trajectory)
 	if err != nil {
 		return ExecutionEvidence{}, Usage{}, err
 	}
+	usage, successful, err := modelAttemptUsage(run.ModelAttempts)
+	if err != nil {
+		return ExecutionEvidence{}, Usage{}, err
+	}
+	if successful.ModelCalls != trajectoryUsage.ModelCalls || successful.InputTokens != trajectoryUsage.InputTokens || successful.OutputTokens != trajectoryUsage.OutputTokens || successful.CostMicros != trajectoryUsage.CostMicros {
+		return ExecutionEvidence{}, Usage{}, fmt.Errorf("durable model attempts do not match the isolated trajectory")
+	}
+	usage.ToolCalls = trajectoryUsage.ToolCalls
 	return ExecutionEvidence{TrajectorySHA256: trajectory.SHA256, LiveProviderCalls: usage.ModelCalls, LiveToolCalls: usage.ToolCalls}, usage, nil
+}
+
+func modelAttemptUsage(attempts []agentsdk.ConversationModelAttempt) (Usage, Usage, error) {
+	all := Usage{ModelCalls: len(attempts)}
+	successful := Usage{}
+	for index, attempt := range attempts {
+		if attempt.Status != "completed" && attempt.Status != "failed" && attempt.Status != "retry_scheduled" {
+			return Usage{}, Usage{}, fmt.Errorf("model attempt %d has invalid terminal status", index)
+		}
+		input, inputFound, err := usageCount(attempt.Usage, "input_tokens", "prompt_tokens")
+		if err != nil {
+			return Usage{}, Usage{}, fmt.Errorf("model attempt %d input usage: %w", index, err)
+		}
+		output, outputFound, err := usageCount(attempt.Usage, "output_tokens", "completion_tokens")
+		if err != nil {
+			return Usage{}, Usage{}, fmt.Errorf("model attempt %d output usage: %w", index, err)
+		}
+		if attempt.Status == "completed" && (!inputFound || !outputFound) {
+			return Usage{}, Usage{}, fmt.Errorf("model attempt %d successful usage is incomplete", index)
+		}
+		cost, _, err := usageCount(attempt.Usage, "cost_micros")
+		if err != nil {
+			return Usage{}, Usage{}, fmt.Errorf("model attempt %d cost usage: %w", index, err)
+		}
+		all.InputTokens += input
+		all.OutputTokens += output
+		all.CostMicros += cost
+		if attempt.Status == "completed" {
+			successful.ModelCalls++
+			successful.InputTokens += input
+			successful.OutputTokens += output
+			successful.CostMicros += cost
+		}
+	}
+	return all, successful, nil
 }
 
 func validateTrajectory(trajectory agentsdk.ConversationTrajectory) error {

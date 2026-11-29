@@ -41,11 +41,14 @@ func TestModelFixtureObservationRejectsEffectsAndPartialConsumption(t *testing.T
 }
 
 func TestIsolatedEffectObservationUsesProductionTrajectoryUsage(t *testing.T) {
-	evidence, usage, err := IsolatedEffectObservation(testTrajectory())
+	trajectory := testTrajectory()
+	run := testTrajectoryRun(trajectory)
+	run.ModelAttempts = append([]agentsdk.ConversationModelAttempt{{Status: "retry_scheduled", ErrorCode: "provider_busy", Usage: map[string]any{"input_tokens": 3, "output_tokens": 0, "cost_micros": 2}}}, run.ModelAttempts...)
+	evidence, usage, err := IsolatedEffectObservation(trajectory, run)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if evidence.FixtureID != "" || evidence.LiveProviderCalls != 2 || evidence.LiveToolCalls != 1 || usage.InputTokens != 17 || usage.OutputTokens != 6 {
+	if evidence.FixtureID != "" || evidence.LiveProviderCalls != 3 || evidence.LiveToolCalls != 1 || usage.ModelCalls != 3 || usage.InputTokens != 20 || usage.OutputTokens != 6 || usage.CostMicros != 6 {
 		t.Fatalf("evidence=%+v usage=%+v", evidence, usage)
 	}
 }
@@ -53,12 +56,21 @@ func TestIsolatedEffectObservationUsesProductionTrajectoryUsage(t *testing.T) {
 func TestTrajectoryUsageRejectsFractionalOrNegativeProviderUsage(t *testing.T) {
 	trajectory := testTrajectory()
 	trajectory.Responses[0].Usage["input_tokens"] = 1.5
-	if _, _, err := IsolatedEffectObservation(trajectory); err == nil || !strings.Contains(err.Error(), "non-negative integer") {
+	if _, _, err := IsolatedEffectObservation(trajectory, testTrajectoryRun(trajectory)); err == nil || !strings.Contains(err.Error(), "non-negative integer") {
 		t.Fatalf("err=%v", err)
 	}
 	trajectory = testTrajectory()
 	trajectory.Responses[0].Usage["input_tokens"] = -1
-	if _, _, err := IsolatedEffectObservation(trajectory); err == nil || !strings.Contains(err.Error(), "negative") {
+	if _, _, err := IsolatedEffectObservation(trajectory, testTrajectoryRun(trajectory)); err == nil || !strings.Contains(err.Error(), "negative") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestIsolatedEffectObservationRejectsRunUsageThatDoesNotMatchTrajectory(t *testing.T) {
+	trajectory := testTrajectory()
+	run := testTrajectoryRun(trajectory)
+	run.ModelAttempts[0].Usage["input_tokens"] = 99
+	if _, _, err := IsolatedEffectObservation(trajectory, run); err == nil || !strings.Contains(err.Error(), "do not match") {
 		t.Fatalf("err=%v", err)
 	}
 }
@@ -74,5 +86,15 @@ func testTrajectory() agentsdk.ConversationTrajectory {
 			{RequestIndex: 1, Usage: map[string]any{"prompt_tokens": 7, "completion_tokens": 2, "cost_micros": 1}, SHA256: digest},
 		},
 		Tools: []agentsdk.ConversationTrajectoryTool{{Call: agentsdk.ConversationToolCall{ID: "call-1"}, Definition: agentsdk.ConversationTrajectoryToolDefinition{SHA256: digest}, SHA256: digest}},
+	}
+}
+
+func testTrajectoryRun(trajectory agentsdk.ConversationTrajectory) agentsdk.ConversationRun {
+	return agentsdk.ConversationRun{
+		ID: trajectory.Source.RunID, ConversationID: trajectory.Source.ConversationID,
+		ModelAttempts: []agentsdk.ConversationModelAttempt{
+			{Status: "completed", Usage: map[string]any{"input_tokens": float64(10), "output_tokens": float64(4), "cost_micros": float64(3)}},
+			{Status: "completed", Usage: map[string]any{"prompt_tokens": 7, "completion_tokens": 2, "cost_micros": 1}},
+		},
 	}
 }

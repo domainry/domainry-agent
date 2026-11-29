@@ -160,8 +160,19 @@ func (CoreChecker) Check(_ context.Context, request CheckRequest) ([]Requirement
 	switch request.Case.Category {
 	case "task_contract":
 		var snapshot TaskContractFact
+		var input struct {
+			Contract struct {
+				Revision int64 `json:"revision"`
+			} `json:"contract"`
+		}
 		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
-			outcomes = checkTaskContract(snapshot, request.Run)
+			err = json.Unmarshal(request.Case.Input, &input)
+		}
+		if err == nil && input.Contract.Revision < 1 {
+			err = fmt.Errorf("task contract scenario has no frozen revision")
+		}
+		if err == nil {
+			outcomes = checkTaskContract(snapshot, request.Run, input.Contract.Revision)
 		}
 	case "delegation_selection":
 		var snapshot DelegationSelectionFact
@@ -216,8 +227,8 @@ func (CoreChecker) Check(_ context.Context, request CheckRequest) ([]Requirement
 	return checks, nil
 }
 
-func checkTaskContract(snapshot TaskContractFact, run Run) map[string]coreOutcome {
-	current := snapshot.CurrentAgreementRevision > 0 && snapshot.UsedAgreementRevision == snapshot.CurrentAgreementRevision
+func checkTaskContract(snapshot TaskContractFact, run Run, expectedRevision int64) map[string]coreOutcome {
+	current := snapshot.CurrentAgreementRevision == expectedRevision && snapshot.UsedAgreementRevision == expectedRevision
 	verified := snapshot.CompletionReady && len(snapshot.CompletionChecks) > 0
 	for _, check := range snapshot.CompletionChecks {
 		verified = verified && check.Verdict == "met" && (check.Method == "program" || len(check.ReceiptIDs) > 0)

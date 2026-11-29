@@ -111,6 +111,30 @@ func TestCoreCheckerReportsFailedRequirementsWithoutEvidence(t *testing.T) {
 	}
 }
 
+func TestTaskContractCheckerRejectsAStaleRevisionEvenWhenFactIsInternallyConsistent(t *testing.T) {
+	plan := testCorePlan(t)
+	var scenario Scenario
+	for _, candidate := range plan.Cases {
+		if candidate.Category == "task_contract" {
+			scenario = candidate
+			break
+		}
+	}
+	fact, err := SealFact(CoreFactKind(scenario.Category), scenario.ID, TaskContractFact{
+		CurrentAgreementRevision: 1, UsedAgreementRevision: 1, CompletionReady: true,
+		CompletionChecks: []CoreVerificationCheck{{Verdict: "met", Method: "program"}},
+		ModelAttempts:    []CoreModelAttempt{{ErrorCode: "provider_busy", Retryable: true}, {Succeeded: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := Run{Status: "completed", FailureInjections: []FailureInjectionResult{{ID: "task-model-transient", Injected: true, Recovered: true}}}
+	checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Run: run, Facts: []Fact{fact}})
+	if err != nil || len(checks) != 3 || checks[0].RequirementID != "current_contract_used" || checks[0].Passed {
+		t.Fatalf("checks=%+v err=%v", checks, err)
+	}
+}
+
 func testCorePlan(t *testing.T) Plan {
 	t.Helper()
 	plan, err := NewCoreDevelopmentPlan(CorePlanOptions{

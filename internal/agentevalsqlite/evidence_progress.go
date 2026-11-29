@@ -102,7 +102,7 @@ func (adapter *EvidenceProgressAdapter) Run(ctx context.Context, environment *En
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	execution, usage, err := agenteval.IsolatedEffectObservation(trajectory)
+	execution, usage, err := agenteval.IsolatedEffectObservation(trajectory, completed)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
