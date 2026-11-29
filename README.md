@@ -32,5 +32,8 @@ docs/                 设计与验证资料
 - 进程内集成使用 `module.NewFactory`。
 - SaaS 远程集成使用 `module.NewSaaSFactory`。
 - 独立服务命令入口为 `go run ./cmd/domainry-agent`。
+- 隔离编码评测由部署方注入 `ConversationCodingRuntime` 后调用
+  `module.RunHeadless`。该入口运行真实 ConversationService、SQLite 状态机、
+  授权、确认、回执和用量记录；它不会在 Agent 内复制文件／Shell 实现。
 
 依赖统一使用已发布的 Go module 版本；仓库不依赖 `go.work` 或本地目录替换。

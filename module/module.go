@@ -3,11 +3,25 @@
 package module
 
 import (
+	"context"
+
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	moduleassembly "github.com/domainry/domainry-agent/internal/assembly/module"
 	saasassembly "github.com/domainry/domainry-agent/internal/assembly/saas"
+	headlessassembly "github.com/domainry/domainry-agent/internal/headless"
 	"github.com/domainry/domainry-agent/internal/infrastructure/provider"
 )
+
+type HeadlessRequest = headlessassembly.Request
+type HeadlessResult = headlessassembly.Result
+
+const HeadlessProfileVersion = headlessassembly.ProfileVersion
+
+// RunHeadless executes one coding task through the production conversation
+// loop. The deployment must inject its own restricted coding Runtime.
+func RunHeadless(ctx context.Context, request HeadlessRequest) (HeadlessResult, error) {
+	return headlessassembly.Run(ctx, request)
+}
 
 type ConversationOptions = moduleassembly.ConversationOptions
 type ConversationModelConfig = moduleassembly.ConversationModelConfig

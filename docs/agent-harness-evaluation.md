@@ -26,6 +26,33 @@ The implementation is intentionally split into five boundaries:
    `cmd/domainry-agent-eval` evaluates a detached JSON suite without connecting
    to a model, tool or database.
 
+## Open coding evaluation boundary
+
+The phase after V01 evaluates real model behavior on open repository tasks.
+`module.RunHeadless` is the Agent-owned one-shot boundary for that work. It
+does not replace the production loop with an Eval-specific shell script: every
+task runs the real `ConversationService`, a single isolated SQLite database,
+the versioned `domainry-coding-v1` profile, current tool authorization,
+write-confirmation receipts, idempotency, recovery, durable steps and metrics.
+The deployment must inject `ConversationCodingRuntime`; filesystem, terminal,
+process and LSP execution remain Runtime-owned.
+
+The headless boundary auto-approves only an exact pending confirmation for a
+registered coding tool in that one benchmark workspace. It rejects user-input,
+reconciliation and non-coding interactions instead of silently widening
+authority. Its default budget is 128 model steps, 64 tool calls, 256 KiB model
+input, 64 KiB model output and 256 KiB tool arguments, all explicitly bounded
+by the request contract.
+
+This boundary is necessary but not itself a quality result. A valid live
+comparison still requires the same benchmark instance set, model, reasoning
+level, timeout and attempt budget for Domainry and Claude Code; failed runs
+remain in the denominator. Each result must inspect execution status, verifier
+resolution/reward, Agent and evaluation errors, patch/artifacts, token and call
+usage, duration and the complete trace. The current next dependency is a
+portable Runtime host for the Linux EKS sandbox plus a code-registered Verdent
+Eval adapter.
+
 The kernel has an integration proof that copies one pre-execution SQLite
 snapshot into record and replay databases, runs the real `ConversationService`
 loop on both, consumes every fixture interaction and does not repeat the
