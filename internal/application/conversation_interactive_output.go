@@ -104,7 +104,7 @@ func interactiveConversationOutputContract(input agentsdk.ConversationStepReques
 		return nil, nil, true, errInteractiveConversationOutputInvalid
 	}
 	var projection interactiveConversationContextProjection
-	if json.Unmarshal([]byte(sourceEnvelope.Content), &projection) != nil || conversationDigest(projection.InteractiveOutputSchema) != conversationDigest(run.Agent.Profile.InteractiveOutputSchema) {
+	if json.Unmarshal([]byte(sourceEnvelope.Content), &projection) != nil || projection.InteractiveOutputContract != compactInteractiveOutputSchema(run.Agent.Profile.InteractiveOutputSchema) {
 		return nil, nil, true, errInteractiveConversationOutputInvalid
 	}
 	if run.Agent.Profile.InteractiveOutputSchema == nil {

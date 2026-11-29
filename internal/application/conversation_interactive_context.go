@@ -19,7 +19,7 @@ const (
 	interactiveConversationRequestSourceKey  = "domainry.interactive.request"
 )
 
-const interactiveConversationProtocol = `This run is serving the authorized Domainry interactive surface. Return exactly one JSON object and no Markdown. The object shape is {"message": string, "structured"?: object, "route"?: {"route_type": string, "target_key": string, "target_version"?: string, "input"?: object, "reason"?: string}}. Omit route for a direct answer. When interactive_output_schema is present in the request context, every direct answer must include structured matching that schema exactly. Preserve canonical machine values from source records; never translate, localize or paraphrase them inside structured. Select a route only from the current authorized route candidates. Route candidates and context are constraints, not proof that an operation ran. Never manufacture evidence references; the server derives evidence only from revalidated citations.`
+const interactiveConversationProtocol = `This run is serving the authorized Domainry interactive surface. Return exactly one JSON object and no Markdown. The object shape is {"message": string, "structured"?: object, "route"?: {"route_type": string, "target_key": string, "target_version"?: string, "input"?: object, "reason"?: string}}. Omit route for a direct answer. When interactive_output_contract is present, every direct answer must include structured satisfying it exactly. In that compact contract, field? is optional, | separates alternatives and ;no-extra forbids undeclared fields. Preserve canonical machine values from source records; never translate, localize or paraphrase them inside structured. Select a route only from the current authorized route candidates. Route candidates and context are constraints, not proof that an operation ran. Never manufacture evidence references; the server derives evidence only from revalidated citations.`
 
 type interactiveConversationReferencePayload struct {
 	Version      int                       `json:"version"`
@@ -29,21 +29,21 @@ type interactiveConversationReferencePayload struct {
 }
 
 type interactiveConversationContextProjection struct {
-	ContractVersion         string                    `json:"contract_version"`
-	ContextRevision         string                    `json:"context_revision"`
-	EntrypointKey           string                    `json:"entrypoint_key"`
-	AgentKey                string                    `json:"agent_key"`
-	RouteKey                string                    `json:"route_key"`
-	ObjectKey               string                    `json:"object_key,omitempty"`
-	RecordID                string                    `json:"record_id,omitempty"`
-	SelectedRecordIDs       []string                  `json:"selected_record_ids,omitempty"`
-	Locale                  string                    `json:"locale,omitempty"`
-	Timezone                string                    `json:"timezone,omitempty"`
-	AllowedTaskKeys         []string                  `json:"allowed_task_keys,omitempty"`
-	AllowedWorkflowKeys     []string                  `json:"allowed_workflow_keys,omitempty"`
-	AvailableOperations     []string                  `json:"available_operation_ids,omitempty"`
-	RouteCandidates         []agentsdk.RouteCandidate `json:"route_candidates,omitempty"`
-	InteractiveOutputSchema map[string]any            `json:"interactive_output_schema,omitempty"`
+	ContractVersion           string                    `json:"contract_version"`
+	ContextRevision           string                    `json:"context_revision"`
+	EntrypointKey             string                    `json:"entrypoint_key"`
+	AgentKey                  string                    `json:"agent_key"`
+	RouteKey                  string                    `json:"route_key"`
+	ObjectKey                 string                    `json:"object_key,omitempty"`
+	RecordID                  string                    `json:"record_id,omitempty"`
+	SelectedRecordIDs         []string                  `json:"selected_record_ids,omitempty"`
+	Locale                    string                    `json:"locale,omitempty"`
+	Timezone                  string                    `json:"timezone,omitempty"`
+	AllowedTaskKeys           []string                  `json:"allowed_task_keys,omitempty"`
+	AllowedWorkflowKeys       []string                  `json:"allowed_workflow_keys,omitempty"`
+	AvailableOperations       []string                  `json:"available_operation_ids,omitempty"`
+	RouteCandidates           []agentsdk.RouteCandidate `json:"route_candidates,omitempty"`
+	InteractiveOutputContract string                    `json:"interactive_output_contract,omitempty"`
 }
 
 func interactiveConversationReference(request agentsdk.InteractiveRequest) (agentsdk.ConversationReference, error) {
@@ -100,7 +100,7 @@ func interactiveConversationProjection(payload interactiveConversationReferenceP
 		SelectedRecordIDs: append([]string(nil), c.SelectedRecordIDs...), Locale: strings.TrimSpace(c.Locale), Timezone: strings.TrimSpace(c.Timezone),
 		AllowedTaskKeys: append([]string(nil), c.AllowedTaskKeys...), AllowedWorkflowKeys: append([]string(nil), c.AllowedWorkflowKeys...),
 		AvailableOperations: append([]string(nil), c.AvailableOperations...), RouteCandidates: append([]agentsdk.RouteCandidate(nil), payload.Candidates...),
-		InteractiveOutputSchema: cloneTaskMap(payload.OutputSchema),
+		InteractiveOutputContract: compactInteractiveOutputSchema(payload.OutputSchema),
 	}
 }
 
