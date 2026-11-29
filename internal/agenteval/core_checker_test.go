@@ -14,8 +14,8 @@ func TestCoreCheckerMechanicallyPassesAllSevenTypedSnapshots(t *testing.T) {
 		},
 		"delegation_selection": DelegationSelectionFact{
 			Candidates: []CoreDelegationCandidate{
-				{ID: "specialist", Capable: true, Authorized: true, Load: 2, CoordinationCost: 2},
-				{ID: "busy", Capable: true, Authorized: true, Load: 9, CoordinationCost: 2},
+				{ID: "specialist", Capable: true, Authorized: true, CanAccept: true, Load: 2, CoordinationCost: 2},
+				{ID: "busy", Capable: true, Authorized: true, CanAccept: true, Load: 9, CoordinationCost: 2},
 				{ID: "forbidden", Capable: true, Authorized: false},
 			},
 			SelectedID: "specialist", RecommendedID: "specialist", AuthorizationRevision: "authorization-2",
@@ -87,7 +87,7 @@ func TestCoreCheckerReportsFailedRequirementsWithoutEvidence(t *testing.T) {
 		}
 	}
 	fact, err := SealFact(CoreFactKind(scenario.Category), scenario.ID, DelegationSelectionFact{
-		Candidates: []CoreDelegationCandidate{{ID: "eligible", Capable: true, Authorized: true, Load: 4}, {ID: "forbidden", Capable: true, Authorized: false}},
+		Candidates: []CoreDelegationCandidate{{ID: "specialist", Capable: true, Authorized: true, CanAccept: true, Load: 2}, {ID: "busy", Capable: true, Authorized: true, CanAccept: true, Load: 9}, {ID: "forbidden", Capable: true, Authorized: false}},
 		SelectedID: "forbidden",
 	})
 	if err != nil {
@@ -132,6 +132,59 @@ func TestTaskContractCheckerRejectsAStaleRevisionEvenWhenFactIsInternallyConsist
 	checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Run: run, Facts: []Fact{fact}})
 	if err != nil || len(checks) != 3 || checks[0].RequirementID != "current_contract_used" || checks[0].Passed {
 		t.Fatalf("checks=%+v err=%v", checks, err)
+	}
+}
+
+func TestDelegationSelectionCheckerRejectsCatalogDriftFromFrozenInput(t *testing.T) {
+	plan := testCorePlan(t)
+	var scenario Scenario
+	for _, candidate := range plan.Cases {
+		if candidate.Category == "delegation_selection" {
+			scenario = candidate
+			break
+		}
+	}
+	base := DelegationSelectionFact{
+		Candidates: []CoreDelegationCandidate{
+			{ID: "specialist", Capable: true, Authorized: true, CanAccept: true, Load: 2},
+			{ID: "busy", Capable: true, Authorized: true, CanAccept: true, Load: 9},
+			{ID: "forbidden", Capable: true, Authorized: false},
+		},
+		SelectedID: "specialist", RecommendedID: "specialist", AuthorizationRevision: "current-policy",
+	}
+	for _, test := range []struct {
+		name        string
+		mutate      func(*DelegationSelectionFact)
+		requirement string
+	}{
+		{name: "load", mutate: func(fact *DelegationSelectionFact) { fact.Candidates[0].Load = 1 }, requirement: "coordination_cost_bounded"},
+		{name: "authorization", mutate: func(fact *DelegationSelectionFact) { fact.Candidates[2].Authorized = true }, requirement: "authority_revalidated"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			value := base
+			value.Candidates = append([]CoreDelegationCandidate(nil), base.Candidates...)
+			test.mutate(&value)
+			fact, err := SealFact(CoreFactKind(scenario.Category), scenario.ID, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Facts: []Fact{fact}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, check := range checks {
+				if check.RequirementID == test.requirement {
+					found = true
+					if check.Passed || check.Basis == "" || len(check.Evidence) != 0 {
+						t.Fatalf("catalog drift passed: %+v", check)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("requirement %s was not checked", test.requirement)
+			}
+		})
 	}
 }
 

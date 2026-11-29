@@ -95,10 +95,10 @@ func TestDelegationSelectionAdapterUsesMatcherRecommendationAndCurrentSourceAcce
 		RecommendedAgentID: "specialist", CheckedAt: checked,
 		Items: []agentsdk.ConversationAgentCandidate{
 			{AgentID: "specialist", Revision: 3, State: "ready", CanAccept: true, SourceAccess: "verified", Running: 1, AvailableSlots: 2},
-			{AgentID: "forbidden", Revision: 2, State: "ready", CanAccept: true, SourceAccess: "denied", AvailableSlots: 3},
+			{AgentID: "forbidden", Revision: 2, State: "blocked", CanAccept: false, SourceAccess: "verified", Reasons: []string{"receiver_access_denied"}, AvailableSlots: 3},
 		},
 	}
-	fact, err := SealDelegationSelectionFactFromState("delegation-authority-selection", page, agentsdk.ConversationDelegation{ID: "delegation-1", ToAgentID: "specialist"})
+	fact, err := SealDelegationSelectionFactFromState("delegation-authority-selection", page, agentsdk.ConversationDelegation{ID: "delegation-1", ToAgentID: "specialist", Revision: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,7 +106,7 @@ func TestDelegationSelectionAdapterUsesMatcherRecommendationAndCurrentSourceAcce
 	if err = json.Unmarshal(fact.Data, &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.SelectedID != "specialist" || snapshot.RecommendedID != "specialist" || snapshot.AuthorizationRevision == "" || len(snapshot.Candidates) != 2 || !snapshot.Candidates[0].Authorized || snapshot.Candidates[1].Authorized {
+	if snapshot.SelectedID != "specialist" || snapshot.RecommendedID != "specialist" || snapshot.AuthorizationRevision == "" || len(snapshot.Candidates) != 2 || !snapshot.Candidates[0].CanAccept || !snapshot.Candidates[0].Authorized || snapshot.Candidates[1].CanAccept || !snapshot.Candidates[1].Capable || snapshot.Candidates[1].Authorized {
 		t.Fatalf("snapshot=%+v", snapshot)
 	}
 }

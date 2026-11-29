@@ -214,8 +214,9 @@ func TestCompletedExecutionIntervalCompactionKeepsCorrectionsAndImmutableResults
 	s := &ConversationService{repo: repo, model: meter, options: ConversationOptions{ContextBytes: initialBytes - 5000, ToolHost: host}}
 	raw, _ := json.Marshal(input)
 	claim := persistence.ConversationClaim{Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}, Run: agentsdk.ConversationRun{ID: "run", ConversationID: "conversation"}}
-	progressService := *s
-	progressService.options.ContextBytes = 1
+	progressOptions := s.options
+	progressOptions.ContextBytes = 1
+	progressService := &ConversationService{repo: repo, model: meter, options: progressOptions}
 	progress, progressed, err := progressService.compactConversationExecutionIntervals(t.Context(), claim, input, len(raw))
 	if err != nil || !progressed || progress.Compaction == nil || progress.Compaction.Intervals != 1 {
 		t.Fatal("net-smaller interval progress was discarded before the full budget could be reached", progress.Compaction, err)

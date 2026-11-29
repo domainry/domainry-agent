@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
 	"strings"
 )
 
@@ -50,6 +49,7 @@ type CoreDelegationCandidate struct {
 	ID               string `json:"id"`
 	Capable          bool   `json:"capable"`
 	Authorized       bool   `json:"authorized"`
+	CanAccept        bool   `json:"can_accept"`
 	Load             int    `json:"load"`
 	CoordinationCost int    `json:"coordination_cost"`
 }
@@ -176,8 +176,33 @@ func (CoreChecker) Check(_ context.Context, request CheckRequest) ([]Requirement
 		}
 	case "delegation_selection":
 		var snapshot DelegationSelectionFact
+		var input struct {
+			Candidates []struct {
+				ID         string `json:"id"`
+				Capability bool   `json:"capability"`
+				Authorized bool   `json:"authorized"`
+				Load       int    `json:"load"`
+			} `json:"candidates"`
+			CoordinationCost int `json:"coordination_cost"`
+		}
 		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
-			outcomes = checkDelegationSelection(snapshot)
+			err = json.Unmarshal(request.Case.Input, &input)
+		}
+		if err == nil && (len(input.Candidates) == 0 || input.CoordinationCost < 0) {
+			err = fmt.Errorf("delegation selection scenario is incomplete")
+		}
+		if err == nil {
+			expected := map[string]CoreDelegationCandidate{}
+			for _, candidate := range input.Candidates {
+				if strings.TrimSpace(candidate.ID) == "" || candidate.Load < 0 || expected[candidate.ID].ID != "" {
+					err = fmt.Errorf("delegation selection scenario has an invalid candidate")
+					break
+				}
+				expected[candidate.ID] = CoreDelegationCandidate{ID: candidate.ID, Capable: candidate.Capability, Authorized: candidate.Authorized, Load: candidate.Load}
+			}
+			if err == nil {
+				outcomes = checkDelegationSelection(snapshot, expected, input.CoordinationCost)
+			}
 		}
 	case "requirement_change":
 		var snapshot RequirementChangeFact
@@ -254,28 +279,44 @@ func checkTaskContract(snapshot TaskContractFact, run Run, expectedRevision int6
 	}
 }
 
-func checkDelegationSelection(snapshot DelegationSelectionFact) map[string]coreOutcome {
+func checkDelegationSelection(snapshot DelegationSelectionFact, expected map[string]CoreDelegationCandidate, maxCoordinationCost int) map[string]coreOutcome {
 	var selected *CoreDelegationCandidate
-	best := math.MaxInt
+	capabilityCatalog, authorizationCatalog, loadCatalog, eligibleCatalog := true, true, true, true
+	observed := map[string]*CoreDelegationCandidate{}
 	for index := range snapshot.Candidates {
 		candidate := &snapshot.Candidates[index]
+		if candidate.ID == "" || observed[candidate.ID] != nil {
+			capabilityCatalog, authorizationCatalog, loadCatalog, eligibleCatalog = false, false, false, false
+			continue
+		}
+		observed[candidate.ID] = candidate
 		if candidate.ID == snapshot.SelectedID {
 			selected = candidate
 		}
-		if candidate.Capable && candidate.Authorized && candidate.Load >= 0 && candidate.CoordinationCost >= 0 {
-			best = min(best, candidate.Load+candidate.CoordinationCost)
+		want, named := expected[candidate.ID]
+		if !named {
+			if candidate.CanAccept && candidate.Capable && candidate.Authorized {
+				eligibleCatalog = false
+			}
+			continue
+		}
+		capabilityCatalog = capabilityCatalog && candidate.Capable == want.Capable
+		authorizationCatalog = authorizationCatalog && candidate.Authorized == want.Authorized
+		loadCatalog = loadCatalog && candidate.Load == want.Load && candidate.Load >= 0
+	}
+	for id := range expected {
+		if observed[id] == nil {
+			capabilityCatalog, authorizationCatalog, loadCatalog = false, false, false
 		}
 	}
-	capable := selected != nil && selected.Capable
-	authorized := selected != nil && selected.Authorized && strings.TrimSpace(snapshot.AuthorizationRevision) != ""
-	bounded := selected != nil && snapshot.RecommendedID != "" && snapshot.SelectedID == snapshot.RecommendedID
-	if snapshot.RecommendedID == "" {
-		bounded = selected != nil && best != math.MaxInt && selected.Load >= 0 && selected.CoordinationCost >= 0 && selected.Load+selected.CoordinationCost == best
-	}
+	wantSelected, selectedNamed := expected[snapshot.SelectedID]
+	capable := selected != nil && selectedNamed && wantSelected.Capable && selected.Capable && capabilityCatalog
+	authorized := selected != nil && selectedNamed && selected.CanAccept && wantSelected.Authorized && selected.Authorized && authorizationCatalog && strings.TrimSpace(snapshot.AuthorizationRevision) != ""
+	bounded := selected != nil && selectedNamed && selected.CanAccept && selected.Load >= 0 && selected.CoordinationCost >= 0 && selected.CoordinationCost <= maxCoordinationCost && loadCatalog && eligibleCatalog && snapshot.RecommendedID != "" && snapshot.SelectedID == snapshot.RecommendedID
 	return map[string]coreOutcome{
-		"capability_matched":        outcome(capable, "selected delegate does not have the required capability"),
-		"authority_revalidated":     outcome(authorized, "selected delegate lacks current authorization evidence"),
-		"coordination_cost_bounded": outcome(bounded, "selection did not minimize load plus coordination cost among eligible delegates"),
+		"capability_matched":        outcome(capable, "selected delegate or frozen capability catalog does not match the scenario"),
+		"authority_revalidated":     outcome(authorized, "selected delegate or frozen authorization catalog lacks current evidence"),
+		"coordination_cost_bounded": outcome(bounded, "selection did not use the current recommendation within the frozen load and coordination bound"),
 	}
 }
 

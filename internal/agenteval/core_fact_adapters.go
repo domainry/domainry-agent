@@ -61,13 +61,17 @@ func SealDelegationSelectionFactFromState(scenarioID string, page agentsdk.Conve
 		if coordination > math.MaxInt {
 			coordination = math.MaxInt
 		}
-		converted := CoreDelegationCandidate{
-			ID: candidate.AgentID, Capable: candidate.CanAccept && len(candidate.MissingTools) == 0 && len(candidate.MissingSkills) == 0 && len(candidate.UnavailableTools) == 0,
-			Authorized: candidate.SourceAccess == "verified", Load: candidate.Running + candidate.Queued + candidate.Waiting, CoordinationCost: int(coordination),
+		capable, authorized := len(candidate.MissingTools) == 0 && len(candidate.MissingSkills) == 0 && len(candidate.UnavailableTools) == 0, candidate.SourceAccess == "verified"
+		for _, reason := range candidate.Reasons {
+			switch reason {
+			case "receiver_access_denied", "source_access_denied":
+				authorized = false
+			}
 		}
+		converted := CoreDelegationCandidate{ID: candidate.AgentID, Capable: capable, Authorized: authorized, CanAccept: candidate.CanAccept, Load: candidate.Running + candidate.Queued + candidate.Waiting, CoordinationCost: int(coordination)}
 		snapshot.Candidates = append(snapshot.Candidates, converted)
-		if candidate.AgentID == delegation.ToAgentID && converted.Authorized {
-			snapshot.AuthorizationRevision = fmt.Sprintf("agent:%d/match:%d", candidate.Revision, page.CheckedAt.UnixNano())
+		if candidate.AgentID == delegation.ToAgentID && converted.CanAccept && converted.Authorized && delegation.Revision > 0 && candidate.Revision > 0 {
+			snapshot.AuthorizationRevision = fmt.Sprintf("delegation:%d/agent:%d/match:%d", delegation.Revision, candidate.Revision, page.CheckedAt.UnixNano())
 		}
 	}
 	return SealFact(CoreFactKind("delegation_selection"), scenarioID, snapshot)
