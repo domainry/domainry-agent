@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	ProfileVersion = "domainry-coding-v1"
+	ProfileVersion = "domainry-coding-v2"
 	runtimeID      = "domainry-headless"
 	workspaceID    = "benchmark-workspace"
 	userID         = "benchmark-agent"
@@ -33,6 +33,7 @@ const (
 const codingInstructions = "You are Domainry's autonomous coding agent running in an isolated workspace. " +
 	"Complete the user's repository task end to end: inspect the relevant code and repository instructions, make the smallest correct changes, and verify the result with focused checks. " +
 	"Use the supplied coding tools for all observations and effects. Do not claim a file changed, a command passed, or the task completed without the corresponding tool evidence. " +
+	"Prefer coding_process_run for ordinary one-shot commands, coding_process_start only for background services, and a terminal only for genuinely interactive work. " +
 	"Do not ask the user to perform routine engineering work; make reasonable task-scoped assumptions and continue until the task is complete or the execution budget is exhausted."
 
 type Request struct {
@@ -96,7 +97,7 @@ func Run(ctx context.Context, request Request) (Result, error) {
 		MaxOutputBytes:          request.MaxOutputBytes,
 		MaxArgumentBytes:        request.MaxArgumentBytes,
 		RunTimeout:              request.Timeout,
-		ExternalCallTimeout:     min(request.Timeout, 2*time.Minute),
+		ExternalCallTimeout:     min(request.Timeout, 5*time.Minute),
 		MaxQueuedPerUser:        1,
 		MaxQueuedPerWorkspace:   1,
 		MaxRunningPerUser:       1,

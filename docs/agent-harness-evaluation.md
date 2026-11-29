@@ -32,7 +32,7 @@ The phase after V01 evaluates real model behavior on open repository tasks.
 `module.RunHeadless` is the Agent-owned one-shot boundary for that work. It
 does not replace the production loop with an Eval-specific shell script: every
 task runs the real `ConversationService`, a single isolated SQLite database,
-the versioned `domainry-coding-v1` profile, current tool authorization,
+the versioned `domainry-coding-v2` profile, current tool authorization,
 write-confirmation receipts, idempotency, recovery, durable steps and metrics.
 The deployment must inject `ConversationCodingRuntime`; filesystem, terminal,
 process and LSP execution remain Runtime-owned.

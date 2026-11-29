@@ -41,14 +41,14 @@ func (model *testModel) StreamConversationStep(_ context.Context, request agents
 	if number == 1 {
 		visible := false
 		for _, definition := range request.Tools {
-			visible = visible || definition.Key == "coding_file_write"
+			visible = visible || definition.Key == "coding_process_run"
 		}
 		if !visible || len(request.Tools) != len(agentsdk.ConversationCodingTools()) {
 			return agentsdk.ConversationStepResult{}, fmt.Errorf("coding profile was not frozen")
 		}
 		return agentsdk.ConversationStepResult{
 			Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{
-				ID: "write-main", Name: "coding_file_write", Arguments: `{"path":"main.go","content":"package main\n","expected_sha256":"missing"}`,
+				ID: "test-repository", Name: "coding_process_run", Arguments: `{"argv":["go","test","./..."],"timeout_ms":300000}`,
 			}}},
 			FinishReason: "tool_calls", Model: "coding-model", Usage: map[string]any{"input_tokens": 11, "output_tokens": 5},
 		}, nil
@@ -75,10 +75,10 @@ func (runtime *testCodingRuntime) ExecuteConversationCoding(_ context.Context, r
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
 	runtime.requests = append(runtime.requests, request)
-	if request.Tool != "coding_file_write" || request.IdempotencyKey == "" || request.Reconcile || !json.Valid(request.Arguments) {
+	if request.Tool != "coding_process_run" || request.IdempotencyKey == "" || request.Reconcile || !json.Valid(request.Arguments) {
 		return agentsdk.ConversationToolResult{}, fmt.Errorf("unexpected coding request: %+v", request)
 	}
-	return agentsdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"path":"main.go","sha256":"written"}`)}, nil
+	return agentsdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"kind":"process_result","status":"exited","output":"ok","exit_code":0}`)}, nil
 }
 
 func (runtime *testCodingRuntime) CloseConversationCodingScope(_ context.Context, scope agentsdk.ConversationCodingScope) error {
@@ -117,7 +117,7 @@ func TestRunUsesProductionLoopAndExactCodingConfirmation(t *testing.T) {
 	model.mu.Lock()
 	requestsToModel := append([]agentsdk.ConversationStepRequest(nil), model.requests...)
 	model.mu.Unlock()
-	if len(requestsToModel) != 2 || len(requestsToModel[0].Messages) == 0 || !strings.Contains(requestsToModel[0].Messages[0].Content, "autonomous coding agent") {
+	if len(requestsToModel) != 2 || len(requestsToModel[0].Messages) == 0 || !strings.Contains(requestsToModel[0].Messages[0].Content, "autonomous coding agent") || !strings.Contains(requestsToModel[0].Messages[0].Content, "coding_process_run") {
 		t.Fatalf("versioned coding instructions were not supplied: %+v", requestsToModel)
 	}
 }
