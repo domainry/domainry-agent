@@ -29,7 +29,7 @@ The implementation is intentionally split into five boundaries:
 The kernel has an integration proof that copies one pre-execution SQLite
 snapshot into record and replay databases, runs the real `ConversationService`
 loop on both, consumes every fixture interaction and does not repeat the
-isolated business call. It also has six real category workflows:
+isolated business call. It also has seven real category workflows:
 
 - `evidence_progress` copies one queued conversation into both arms, uses the
   same deterministic model, tools, budget and transient read failure, and
@@ -72,9 +72,16 @@ isolated business call. It also has six real category workflows:
   only the answer-resumption requirement. Domainry materializes one exact-scope
   interaction, resumes from the same authenticated answer, uses two model calls,
   one tool call and one intervention, and passes 3/3.
+- `feedback_improvement` starts from the same durable adopted feedback and runs
+  the same one-call, zero-tool source conversation in both arms. Both arms use
+  the production candidate, evaluation and publication state machine. The
+  origin-only baseline publishes without the required core suite and passes
+  2/3 requirements with one forbidden effect; Domainry binds the exact artifact
+  revision and candidate version, runs both required regression classes before
+  publication and passes 3/3.
 
-This proves six categories, not V01 completion: one workflow adapter, the
-frozen full-corpus baseline and independent holdout still need to exist.
+This proves all seven category workflows, not V01 completion: the frozen
+full-corpus baseline and independent holdout still need to exist.
 
 The development corpus itself is code-owned by `NewCoreDevelopmentPlan`. Each
 of the seven categories now has a concrete JSON input, three named completion
@@ -89,19 +96,17 @@ model attempts; Agent matching and delegation; immutable agreement revisions,
 cancelled stale work and preserved unrelated agreements; disagreement claims,
 decisions and receipts; persisted interactions plus the authorized resumed
 trajectory; run-plan progress and tool result references; and feedback
-candidate evaluation/publication. These adapters are not a baseline: they still
-need category workflow executors and must run as one corpus. `task_contract`,
-`delegation_selection`, `requirement_change`, `disagreement_resolution`,
-`human_attention` and `evidence_progress` now have real executors using those
-durable adapters.
+candidate evaluation/publication. These adapters and their seven real workflow
+executors are not a baseline until they run together as one frozen corpus.
 
 `internal/agentevalsqlite.Driver` now owns that corpus isolation boundary. It
 creates one arm-neutral, closed, file-backed SQLite and artifact seed per case,
 copies it into a unique database/tree for each arm, retains those files for
 audit, refuses path reuse, and includes the complete scenario identity in its
 seed key. `NewCore` refuses to start unless all seven category workflow adapters
-are registered. Six of those workflows now exist; the remaining work is one
-workflow adapter, not database lifecycle or arm isolation.
+are registered. All seven workflows now exist; the remaining work is the frozen
+full-corpus baseline, holdout and release integration, not database lifecycle,
+arm isolation or another category adapter.
 
 ## Required comparison
 
@@ -236,10 +241,8 @@ contract is invalid.
 
 ## Remaining V01 delivery
 
-1. Implement the remaining SQLite category workflow adapter using the
-   durable fact adapters, complete fixtures and production trajectory APIs.
-2. Record development fixtures, run baseline/domainry/oracle and freeze the
+1. Record development fixtures, run baseline/domainry/oracle and freeze the
    first complete report.
-3. Freeze an independent holdout before tuning any policy from its result.
-4. Add the scorer to the release pipeline and convert real, sanitized failures
+2. Freeze an independent holdout before tuning any policy from its result.
+3. Add the scorer to the release pipeline and convert real, sanitized failures
    into regression cases.

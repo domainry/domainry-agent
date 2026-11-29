@@ -102,7 +102,9 @@ func SealDisagreementResolutionFactFromState(scenarioID string, disagreement age
 }
 
 // SealFeedbackImprovementFactFromState derives publication ordering from the
-// immutable feedback, candidate and evaluation timestamps. The candidate must
+// candidate state-machine revision. SQLite timestamps have millisecond
+// precision, so evaluate and publish can legitimately share one timestamp;
+// the revision transition is the durable ordering proof. The candidate must
 // explicitly include the feedback ID; matching prose is not a link.
 func SealFeedbackImprovementFactFromState(scenarioID, originCaseID string, feedback agentsdk.ConversationCapabilityFeedback, candidate agentsdk.ConversationImprovementCandidate) (Fact, error) {
 	if feedback.ID == "" || candidate.ID == "" || originCaseID == "" || candidate.Evaluation == nil {
@@ -110,22 +112,23 @@ func SealFeedbackImprovementFactFromState(scenarioID, originCaseID string, feedb
 	}
 	evaluation := candidate.Evaluation
 	passed := evaluation.Passed && len(evaluation.Regressions) == 0 && evaluation.CandidateCompleted >= evaluation.BaselineCompleted && evaluation.CandidateOmissions <= evaluation.BaselineOmissions
-	evaluationSequence := evaluation.CreatedAt.UnixNano()
+	evaluationSequence := int64(0)
 	publishSequence := int64(0)
 	publishedVersion := ""
-	if candidate.Status == "published" {
-		publishSequence = candidate.UpdatedAt.UnixNano()
+	if candidate.Status == "published" && candidate.Revision > 1 {
+		evaluationSequence = candidate.Revision - 1
+		publishSequence = candidate.Revision
 		publishedVersion = candidate.Version
 	}
 	snapshot := FeedbackImprovementFact{
-		ArtifactRevision: fmt.Sprintf("%s:%d", feedback.ArtifactID, feedback.ArtifactVersion), FeedbackArtifactRevision: fmt.Sprintf("%s:%d", feedback.ArtifactID, feedback.ArtifactVersion),
+		ArtifactRevision: fmt.Sprintf("%s-r%d", feedback.ArtifactID, feedback.ArtifactVersion), FeedbackArtifactRevision: fmt.Sprintf("%s-r%d", feedback.ArtifactID, feedback.ArtifactVersion),
 		FeedbackReason: feedback.Reason, Adopted: feedback.Outcome == "adopted" && slices.Contains(candidate.FeedbackIDs, feedback.ID),
 		PreviousConfigVersion: candidate.BaselineVersion, CandidateConfigVersion: candidate.Version, PublishedConfigVersion: publishedVersion, OriginCaseID: originCaseID, PublishSequence: publishSequence,
 	}
 	if slices.Contains(evaluation.ScenarioIDs, originCaseID) {
 		snapshot.RegressionResults = append(snapshot.RegressionResults, CoreRegressionResult{CaseID: originCaseID, Passed: passed, Sequence: evaluationSequence})
 	}
-	if evaluation.SuiteVersion != "" {
+	if slices.Contains(evaluation.ScenarioIDs, "core_suite") {
 		snapshot.RegressionResults = append(snapshot.RegressionResults, CoreRegressionResult{CaseID: "core_suite", Passed: passed, Sequence: evaluationSequence})
 	}
 	return SealFact(CoreFactKind("feedback_improvement"), scenarioID, snapshot)

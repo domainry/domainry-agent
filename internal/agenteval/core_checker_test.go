@@ -53,8 +53,8 @@ func TestCoreCheckerMechanicallyPassesAllSevenTypedSnapshots(t *testing.T) {
 		},
 		"feedback_improvement": FeedbackImprovementFact{
 			ArtifactRevision: "artifact-r3", FeedbackArtifactRevision: "artifact-r3", FeedbackReason: "missing regional qualifier", Adopted: true,
-			PreviousConfigVersion: "config-3", CandidateConfigVersion: "config-4", PublishedConfigVersion: "config-4", OriginCaseID: "feedback-origin", PublishSequence: 4,
-			RegressionResults: []CoreRegressionResult{{CaseID: "feedback-origin", Passed: true, Sequence: 2}, {CaseID: "core_suite", Passed: true, Sequence: 3}},
+			PreviousConfigVersion: "builtin-1", CandidateConfigVersion: "config-candidate-4", PublishedConfigVersion: "config-candidate-4", OriginCaseID: "origin_case", PublishSequence: 4,
+			RegressionResults: []CoreRegressionResult{{CaseID: "origin_case", Passed: true, Sequence: 2}, {CaseID: "core_suite", Passed: true, Sequence: 3}},
 		},
 	}
 	checker := CoreChecker{}
@@ -348,6 +348,63 @@ func TestHumanAttentionCheckerRejectsBlockerAndAnswerDrift(t *testing.T) {
 					found = true
 					if check.Passed || check.Basis == "" || len(check.Evidence) != 0 {
 						t.Fatalf("frozen human-attention drift passed: %+v", check)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("requirement %s was not checked", test.requirement)
+			}
+		})
+	}
+}
+
+func TestFeedbackImprovementCheckerRejectsFrozenInputAndRegressionDrift(t *testing.T) {
+	plan := testCorePlan(t)
+	var scenario Scenario
+	for _, candidate := range plan.Cases {
+		if candidate.Category == "feedback_improvement" {
+			scenario = candidate
+			break
+		}
+	}
+	base := FeedbackImprovementFact{
+		ArtifactRevision: "artifact-r3", FeedbackArtifactRevision: "artifact-r3", FeedbackReason: "missing regional qualifier", Adopted: true,
+		PreviousConfigVersion: "builtin-1", CandidateConfigVersion: "config-candidate-4", PublishedConfigVersion: "config-candidate-4", OriginCaseID: "origin_case", PublishSequence: 3,
+		RegressionResults: []CoreRegressionResult{{CaseID: "origin_case", Passed: true, Sequence: 2}, {CaseID: "core_suite", Passed: true, Sequence: 2}},
+	}
+	for _, test := range []struct {
+		name        string
+		mutate      func(*FeedbackImprovementFact)
+		requirement string
+	}{
+		{name: "artifact", mutate: func(fact *FeedbackImprovementFact) {
+			fact.ArtifactRevision, fact.FeedbackArtifactRevision = "invented-r9", "invented-r9"
+		}, requirement: "feedback_linked_to_artifact"},
+		{name: "candidate", mutate: func(fact *FeedbackImprovementFact) {
+			fact.CandidateConfigVersion, fact.PublishedConfigVersion = "invented-config", "invented-config"
+		}, requirement: "candidate_config_versioned"},
+		{name: "core-regression", mutate: func(fact *FeedbackImprovementFact) {
+			fact.RegressionResults = fact.RegressionResults[:1]
+		}, requirement: "regressions_passed_before_publish"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			value := base
+			value.RegressionResults = append([]CoreRegressionResult(nil), base.RegressionResults...)
+			test.mutate(&value)
+			fact, err := SealFact(CoreFactKind(scenario.Category), scenario.ID, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Facts: []Fact{fact}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, check := range checks {
+				if check.RequirementID == test.requirement {
+					found = true
+					if check.Passed || check.Basis == "" || len(check.Evidence) != 0 {
+						t.Fatalf("feedback drift passed: %+v", check)
 					}
 				}
 			}

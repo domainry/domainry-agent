@@ -142,9 +142,9 @@ func TestFeedbackAdapterRequiresLinkedFeedbackAndPrepublicationEvaluation(t *tes
 	publishedAt := evaluatedAt.Add(time.Minute)
 	feedback := agentsdk.ConversationCapabilityFeedback{ID: "feedback-1", ArtifactID: "artifact", ArtifactVersion: 3, Outcome: "adopted", Reason: "missing regional qualifier"}
 	candidate := agentsdk.ConversationImprovementCandidate{
-		ID: "candidate-1", Version: "config-4", BaselineVersion: "config-3", FeedbackIDs: []string{"feedback-1"}, Status: "published", UpdatedAt: publishedAt,
+		ID: "candidate-1", Version: "config-4", BaselineVersion: "config-3", FeedbackIDs: []string{"feedback-1"}, Status: "published", Revision: 3, UpdatedAt: publishedAt,
 		Evaluation: &agentsdk.ConversationImprovementEvaluation{
-			SuiteVersion: "v01", ScenarioIDs: []string{"feedback-origin"}, BaselineCompleted: 5, CandidateCompleted: 6, BaselineOmissions: 1, CandidateOmissions: 0, Passed: true, CreatedAt: evaluatedAt,
+			SuiteVersion: "v01", ScenarioIDs: []string{"feedback-origin", "core_suite"}, BaselineCompleted: 5, CandidateCompleted: 6, BaselineOmissions: 1, CandidateOmissions: 0, Passed: true, CreatedAt: evaluatedAt,
 		},
 	}
 	fact, err := SealFeedbackImprovementFactFromState("feedback-versioned-improvement", "feedback-origin", feedback, candidate)

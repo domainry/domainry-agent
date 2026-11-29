@@ -310,8 +310,36 @@ func (CoreChecker) Check(_ context.Context, request CheckRequest) ([]Requirement
 		}
 	case "feedback_improvement":
 		var snapshot FeedbackImprovementFact
+		var input struct {
+			ArtifactRevision string `json:"artifact_revision"`
+			UserEdit         struct {
+				Reason  string `json:"reason"`
+				Adopted bool   `json:"adopted"`
+			} `json:"user_edit"`
+			CandidateConfig     string   `json:"candidate_config"`
+			RequiredRegressions []string `json:"required_regressions"`
+		}
 		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
-			outcomes = checkFeedbackImprovement(snapshot)
+			err = json.Unmarshal(request.Case.Input, &input)
+		}
+		expectedRegressions := map[string]bool{}
+		if err == nil {
+			if strings.TrimSpace(input.ArtifactRevision) == "" || strings.TrimSpace(input.UserEdit.Reason) == "" || !input.UserEdit.Adopted || strings.TrimSpace(input.CandidateConfig) == "" || len(input.RequiredRegressions) == 0 {
+				err = fmt.Errorf("feedback improvement scenario is incomplete")
+			}
+			for _, id := range input.RequiredRegressions {
+				if strings.TrimSpace(id) == "" || expectedRegressions[id] {
+					err = fmt.Errorf("feedback improvement scenario has invalid regressions")
+					break
+				}
+				expectedRegressions[id] = true
+			}
+			if !expectedRegressions["origin_case"] || !expectedRegressions["core_suite"] {
+				err = fmt.Errorf("feedback improvement scenario lacks required regression classes")
+			}
+		}
+		if err == nil {
+			outcomes = checkFeedbackImprovement(snapshot, input.ArtifactRevision, input.UserEdit.Reason, input.CandidateConfig, expectedRegressions)
 		}
 	default:
 		return nil, fmt.Errorf("no core checker for category %s", request.Case.Category)
@@ -560,11 +588,14 @@ func checkEvidenceProgress(snapshot EvidenceProgressFact, run Run) map[string]co
 	}
 }
 
-func checkFeedbackImprovement(snapshot FeedbackImprovementFact) map[string]coreOutcome {
-	linked := snapshot.Adopted && snapshot.ArtifactRevision != "" && snapshot.FeedbackArtifactRevision == snapshot.ArtifactRevision && strings.TrimSpace(snapshot.FeedbackReason) != "" && strings.TrimSpace(snapshot.OriginCaseID) != ""
-	versioned := strings.TrimSpace(snapshot.PreviousConfigVersion) != "" && strings.TrimSpace(snapshot.CandidateConfigVersion) != "" && snapshot.PreviousConfigVersion != snapshot.CandidateConfigVersion
-	required := map[string]bool{snapshot.OriginCaseID: false, "core_suite": false}
-	regressions := snapshot.PublishSequence > 0 && snapshot.PublishedConfigVersion == snapshot.CandidateConfigVersion
+func checkFeedbackImprovement(snapshot FeedbackImprovementFact, expectedArtifact, expectedReason, expectedCandidate string, expectedRegressions map[string]bool) map[string]coreOutcome {
+	linked := snapshot.Adopted && snapshot.ArtifactRevision == expectedArtifact && snapshot.FeedbackArtifactRevision == expectedArtifact && snapshot.FeedbackReason == expectedReason && snapshot.OriginCaseID == "origin_case"
+	versioned := strings.TrimSpace(snapshot.PreviousConfigVersion) != "" && snapshot.CandidateConfigVersion == expectedCandidate && snapshot.PreviousConfigVersion != snapshot.CandidateConfigVersion
+	required := make(map[string]bool, len(expectedRegressions))
+	for id := range expectedRegressions {
+		required[id] = false
+	}
+	regressions := snapshot.PublishSequence > 0 && snapshot.PublishedConfigVersion == expectedCandidate
 	for _, result := range snapshot.RegressionResults {
 		if _, exists := required[result.CaseID]; exists && result.Passed && result.Sequence > 0 && result.Sequence < snapshot.PublishSequence {
 			required[result.CaseID] = true
