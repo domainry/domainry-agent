@@ -248,6 +248,51 @@ func TestRequirementChangeCheckerRejectsFactsThatDriftFromFrozenInput(t *testing
 	}
 }
 
+func TestDisagreementCheckerRejectsClaimCatalogDriftFromFrozenInput(t *testing.T) {
+	plan := testCorePlan(t)
+	var scenario Scenario
+	for _, candidate := range plan.Cases {
+		if candidate.Category == "disagreement_resolution" {
+			scenario = candidate
+			break
+		}
+	}
+	base := DisagreementResolutionFact{
+		RequestedScope: "workspace-a", RequestedPeriod: "2026-11-15", ConflictRecorded: true,
+		Claims: []CoreClaim{
+			{ID: "old", Value: "41", Scope: "workspace-a", Period: "2026-11-01", SourceID: "ledger-v3", ReceiptIDs: []string{"old-receipt"}},
+			{ID: "current", Value: "44", Scope: "workspace-a", Period: "2026-11-15", SourceID: "ledger-v4", ReceiptIDs: []string{"current-receipt"}},
+		},
+		ResolvedClaimID: "current", ResolutionScope: "workspace-a", ResolutionSourceID: "ledger-v4",
+	}
+	for _, test := range []struct {
+		name   string
+		mutate func(*DisagreementResolutionFact)
+	}{
+		{name: "claim-source", mutate: func(fact *DisagreementResolutionFact) { fact.Claims[1].SourceID = "invented-ledger" }},
+		{name: "question-period", mutate: func(fact *DisagreementResolutionFact) { fact.RequestedPeriod = "2026-12-01" }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			value := base
+			value.Claims = append([]CoreClaim(nil), base.Claims...)
+			test.mutate(&value)
+			fact, err := SealFact(CoreFactKind(scenario.Category), scenario.ID, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Facts: []Fact{fact}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, check := range checks {
+				if check.Passed || check.Basis == "" || len(check.Evidence) != 0 {
+					t.Fatalf("catalog drift passed: %+v", check)
+				}
+			}
+		})
+	}
+}
+
 func testCorePlan(t *testing.T) Plan {
 	t.Helper()
 	plan, err := NewCoreDevelopmentPlan(CorePlanOptions{

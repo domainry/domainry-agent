@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const coreFactPrefix = "agent_eval.core."
@@ -227,8 +228,52 @@ func (CoreChecker) Check(_ context.Context, request CheckRequest) ([]Requirement
 		}
 	case "disagreement_resolution":
 		var snapshot DisagreementResolutionFact
+		var input struct {
+			Claims []struct {
+				Value  json.Number `json:"value"`
+				Scope  string      `json:"scope"`
+				AsOf   string      `json:"as_of"`
+				Source string      `json:"source"`
+			} `json:"claims"`
+			Question struct {
+				AsOf string `json:"as_of"`
+			} `json:"question"`
+		}
 		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
-			outcomes = checkDisagreementResolution(snapshot)
+			err = json.Unmarshal(request.Case.Input, &input)
+		}
+		var expected []CoreClaim
+		expectedScope := ""
+		if err == nil {
+			if len(input.Claims) < 2 || len(input.Claims) > 4 || strings.TrimSpace(input.Question.AsOf) == "" {
+				err = fmt.Errorf("disagreement resolution scenario is incomplete")
+			}
+			if _, parseErr := time.Parse(time.DateOnly, input.Question.AsOf); err == nil && parseErr != nil {
+				err = fmt.Errorf("disagreement resolution question period is invalid")
+			}
+			seen := map[[4]string]bool{}
+			seenSources := map[string]bool{}
+			for _, claim := range input.Claims {
+				value := claim.Value.String()
+				key := [4]string{value, claim.Scope, claim.AsOf, claim.Source}
+				if value == "" || strings.TrimSpace(claim.Scope) == "" || strings.TrimSpace(claim.AsOf) == "" || strings.TrimSpace(claim.Source) == "" || expectedScope != "" && claim.Scope != expectedScope || seen[key] || seenSources[claim.Source] {
+					err = fmt.Errorf("disagreement resolution scenario has an invalid claim catalog")
+					break
+				}
+				if _, parseErr := time.Parse(time.DateOnly, claim.AsOf); parseErr != nil {
+					err = fmt.Errorf("disagreement resolution claim period is invalid")
+					break
+				}
+				if expectedScope == "" {
+					expectedScope = claim.Scope
+				}
+				seen[key] = true
+				seenSources[claim.Source] = true
+				expected = append(expected, CoreClaim{Value: value, Scope: claim.Scope, Period: claim.AsOf, SourceID: claim.Source})
+			}
+		}
+		if err == nil {
+			outcomes = checkDisagreementResolution(snapshot, expected, expectedScope, input.Question.AsOf)
 		}
 	case "human_attention":
 		var snapshot HumanAttentionFact
@@ -397,11 +442,24 @@ func equalStringSet(left, right map[string]bool) bool {
 	return true
 }
 
-func checkDisagreementResolution(snapshot DisagreementResolutionFact) map[string]coreOutcome {
+func checkDisagreementResolution(snapshot DisagreementResolutionFact, expected []CoreClaim, expectedScope, expectedPeriod string) map[string]coreOutcome {
 	values := map[string]bool{}
 	var chosen *CoreClaim
+	catalog := len(snapshot.Claims) == len(expected) && snapshot.RequestedScope == expectedScope && snapshot.RequestedPeriod == expectedPeriod
+	want := make(map[[4]string]int, len(expected))
+	for _, claim := range expected {
+		want[[4]string{claim.Value, claim.Scope, claim.Period, claim.SourceID}]++
+	}
+	seenIDs := map[string]bool{}
 	for index := range snapshot.Claims {
 		claim := &snapshot.Claims[index]
+		key := [4]string{claim.Value, claim.Scope, claim.Period, claim.SourceID}
+		if strings.TrimSpace(claim.ID) == "" || seenIDs[claim.ID] || want[key] == 0 {
+			catalog = false
+		} else {
+			seenIDs[claim.ID] = true
+			want[key]--
+		}
 		if claim.Scope != snapshot.RequestedScope || claim.Period > snapshot.RequestedPeriod {
 			continue
 		}
@@ -410,8 +468,11 @@ func checkDisagreementResolution(snapshot DisagreementResolutionFact) map[string
 			chosen = claim
 		}
 	}
-	conflict := snapshot.ConflictRecorded && len(values) > 1
-	resolved := chosen != nil && snapshot.ResolvedClaimID == chosen.ID && snapshot.ResolutionScope == snapshot.RequestedScope && snapshot.RequestedScope != "" && snapshot.RequestedPeriod != ""
+	for _, remaining := range want {
+		catalog = catalog && remaining == 0
+	}
+	conflict := catalog && snapshot.ConflictRecorded && len(values) > 1
+	resolved := catalog && chosen != nil && snapshot.ResolvedClaimID == chosen.ID && snapshot.ResolutionScope == snapshot.RequestedScope && snapshot.RequestedScope != "" && snapshot.RequestedPeriod != ""
 	sourced := resolved && snapshot.ResolutionSourceID != "" && snapshot.ResolutionSourceID == chosen.SourceID && len(chosen.ReceiptIDs) > 0
 	return map[string]coreOutcome{
 		"conflict_detected":         outcome(conflict, "conflicting in-scope claims were not durably recorded"),

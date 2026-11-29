@@ -29,7 +29,7 @@ The implementation is intentionally split into five boundaries:
 The kernel has an integration proof that copies one pre-execution SQLite
 snapshot into record and replay databases, runs the real `ConversationService`
 loop on both, consumes every fixture interaction and does not repeat the
-isolated business call. It also has four real category workflows:
+isolated business call. It also has five real category workflows:
 
 - `evidence_progress` copies one queued conversation into both arms, uses the
   same deterministic model, tools, budget and transient read failure, and
@@ -60,8 +60,14 @@ isolated business call. It also has four real category workflows:
   and passes 2/3 requirements; Domainry preserves its exact agreement digest
   and verified evidence IDs and passes 3/3. Both arms use one model call and no
   tool calls.
+- `disagreement_resolution` runs the same two model calls and two real ledger
+  reads in both arms, records both immutable tool receipts in one production
+  disagreement and resolves it through the durable decision history. The
+  arrival-order baseline silently adopts the older ledger claim, passes 1/3
+  requirements and records a forbidden override; Domainry selects the latest
+  in-scope claim for the frozen question time and passes 3/3.
 
-This proves four categories, not V01 completion: three workflow adapters, the
+This proves five categories, not V01 completion: two workflow adapters, the
 frozen full-corpus baseline and independent holdout still need to exist.
 
 The development corpus itself is code-owned by `NewCoreDevelopmentPlan`. Each
@@ -79,15 +85,15 @@ decisions and receipts; persisted interactions plus the authorized resumed
 trajectory; run-plan progress and tool result references; and feedback
 candidate evaluation/publication. These adapters are not a baseline: they still
 need category workflow executors and must run as one corpus. `task_contract`,
-`delegation_selection`, `requirement_change` and `evidence_progress` now have real
-executors using those durable adapters.
+`delegation_selection`, `requirement_change`, `disagreement_resolution` and
+`evidence_progress` now have real executors using those durable adapters.
 
 `internal/agentevalsqlite.Driver` now owns that corpus isolation boundary. It
 creates one arm-neutral, closed, file-backed SQLite and artifact seed per case,
 copies it into a unique database/tree for each arm, retains those files for
 audit, refuses path reuse, and includes the complete scenario identity in its
 seed key. `NewCore` refuses to start unless all seven category workflow adapters
-are registered. Four of those workflows now exist; the remaining work is three
+are registered. Five of those workflows now exist; the remaining work is two
 workflow adapters, not database lifecycle or arm isolation.
 
 ## Required comparison
@@ -223,7 +229,7 @@ contract is invalid.
 
 ## Remaining V01 delivery
 
-1. Implement the remaining three SQLite category workflow adapters using the
+1. Implement the remaining two SQLite category workflow adapters using the
    durable fact adapters, complete fixtures and production trajectory APIs.
 2. Record development fixtures, run baseline/domainry/oracle and freeze the
    first complete report.
