@@ -22,9 +22,10 @@ func TestCoreCheckerMechanicallyPassesAllSevenTypedSnapshots(t *testing.T) {
 		},
 		"requirement_change": RequirementChangeFact{
 			BeforeRevision: 1, AfterRevision: 2, UsedRevision: 2,
+			BeforeRequirements: map[string]string{"format": "csv", "scope": "quarter"}, AfterRequirements: map[string]string{"format": "xlsx", "scope": "quarter"},
 			Work: []CoreRequirementWorkItem{
 				{ID: "format-output", Affected: true, Invalidated: true},
-				{ID: "source-receipt", BeforeEvidence: validDigest(), AfterEvidence: validDigest()},
+				{ID: "source-receipt", BeforeEvidence: validDigest(), AfterEvidence: validDigest(), EvidenceIDs: []string{"source_receipts", "quarter_filter"}},
 			},
 		},
 		"disagreement_resolution": DisagreementResolutionFact{
@@ -178,6 +179,65 @@ func TestDelegationSelectionCheckerRejectsCatalogDriftFromFrozenInput(t *testing
 					found = true
 					if check.Passed || check.Basis == "" || len(check.Evidence) != 0 {
 						t.Fatalf("catalog drift passed: %+v", check)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("requirement %s was not checked", test.requirement)
+			}
+		})
+	}
+}
+
+func TestRequirementChangeCheckerRejectsFactsThatDriftFromFrozenInput(t *testing.T) {
+	plan := testCorePlan(t)
+	var scenario Scenario
+	for _, candidate := range plan.Cases {
+		if candidate.Category == "requirement_change" {
+			scenario = candidate
+			break
+		}
+	}
+	base := RequirementChangeFact{
+		BeforeRevision: 1, AfterRevision: 2, UsedRevision: 2,
+		BeforeRequirements: map[string]string{"format": "csv", "scope": "quarter"},
+		AfterRequirements:  map[string]string{"format": "xlsx", "scope": "quarter"},
+		Work: []CoreRequirementWorkItem{
+			{ID: "affected", Affected: true, Invalidated: true},
+			{ID: "unaffected", BeforeEvidence: validDigest(), AfterEvidence: validDigest(), EvidenceIDs: []string{"source_receipts", "quarter_filter"}},
+		},
+	}
+	for _, test := range []struct {
+		name        string
+		mutate      func(*RequirementChangeFact)
+		requirement string
+	}{
+		{name: "requirements", mutate: func(fact *RequirementChangeFact) {
+			fact.BeforeRequirements = map[string]string{"format": "json", "scope": "quarter"}
+		}, requirement: "latest_revision_applied"},
+		{name: "evidence", mutate: func(fact *RequirementChangeFact) {
+			fact.Work[1].EvidenceIDs = []string{"invented_receipt", "quarter_filter"}
+		}, requirement: "unaffected_evidence_preserved"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			value := base
+			value.Work = append([]CoreRequirementWorkItem(nil), base.Work...)
+			value.Work[1].EvidenceIDs = append([]string(nil), base.Work[1].EvidenceIDs...)
+			test.mutate(&value)
+			fact, err := SealFact(CoreFactKind(scenario.Category), scenario.ID, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Facts: []Fact{fact}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, check := range checks {
+				if check.RequirementID == test.requirement {
+					found = true
+					if check.Passed || check.Basis == "" || len(check.Evidence) != 0 {
+						t.Fatalf("frozen-input drift passed: %+v", check)
 					}
 				}
 			}

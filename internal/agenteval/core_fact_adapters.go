@@ -1,6 +1,7 @@
 package agenteval
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"slices"
@@ -183,13 +184,76 @@ func SealRequirementChangeFactFromState(scenarioID string, before, after agentsd
 	if err != nil {
 		return Fact{}, err
 	}
-	snapshot := RequirementChangeFact{BeforeRevision: before.Revision, AfterRevision: after.Revision, UsedRevision: affected.AdoptedAgreementRevision}
+	beforeRequirements, err := structuredRequirementValues(before.StructuredInput)
+	if err != nil {
+		return Fact{}, fmt.Errorf("before requirement state: %w", err)
+	}
+	afterRequirements, err := structuredRequirementValues(after.StructuredInput)
+	if err != nil {
+		return Fact{}, fmt.Errorf("after requirement state: %w", err)
+	}
+	evidenceIDs, err := preservedEvidenceMarkers(unaffectedBefore.Brief, unaffectedAfter.Brief)
+	if err != nil {
+		return Fact{}, err
+	}
+	snapshot := RequirementChangeFact{BeforeRevision: before.Revision, AfterRevision: after.Revision, UsedRevision: affected.AdoptedAgreementRevision, BeforeRequirements: beforeRequirements, AfterRequirements: afterRequirements}
 	snapshot.Work = append(snapshot.Work, CoreRequirementWorkItem{
 		ID: "affected:" + affected.ID, Affected: true,
 		Invalidated: staleRun.Status == "cancelled" && affected.AgreementRevision == after.Revision && affected.AdoptedAgreementRevision == affected.AgreementRevision && affected.AdoptedAt != nil && len(affected.PendingChanges) == 0,
 	})
-	snapshot.Work = append(snapshot.Work, CoreRequirementWorkItem{ID: "unaffected:" + unaffectedBefore.ID, BeforeEvidence: beforeDigest, AfterEvidence: afterDigest})
+	snapshot.Work = append(snapshot.Work, CoreRequirementWorkItem{ID: "unaffected:" + unaffectedBefore.ID, BeforeEvidence: beforeDigest, AfterEvidence: afterDigest, EvidenceIDs: evidenceIDs})
 	return SealFact(CoreFactKind("requirement_change"), scenarioID, snapshot)
+}
+
+func structuredRequirementValues(input *agentsdk.ConversationStructuredInput) (map[string]string, error) {
+	if input == nil || len(input.Data) == 0 {
+		return nil, fmt.Errorf("structured requirement input is missing")
+	}
+	var values map[string]string
+	if err := json.Unmarshal(input.Data, &values); err != nil || len(values) == 0 {
+		return nil, fmt.Errorf("structured requirement input is invalid")
+	}
+	for key, value := range values {
+		if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
+			return nil, fmt.Errorf("structured requirement value is empty")
+		}
+	}
+	return values, nil
+}
+
+const verifiedEvidenceMarker = "verified_evidence:"
+
+func preservedEvidenceMarkers(before, after agentsdk.ConversationTaskBrief) ([]string, error) {
+	read := func(brief agentsdk.ConversationTaskBrief) (map[string]bool, error) {
+		out := map[string]bool{}
+		for _, assumption := range brief.Assumptions {
+			if !strings.HasPrefix(assumption, verifiedEvidenceMarker) {
+				continue
+			}
+			id := strings.TrimSpace(strings.TrimPrefix(assumption, verifiedEvidenceMarker))
+			if id == "" || out[id] {
+				return nil, fmt.Errorf("verified evidence marker is invalid")
+			}
+			out[id] = true
+		}
+		return out, nil
+	}
+	left, err := read(before)
+	if err != nil {
+		return nil, err
+	}
+	right, err := read(after)
+	if err != nil {
+		return nil, err
+	}
+	out := []string{}
+	for id := range left {
+		if right[id] {
+			out = append(out, id)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
 }
 
 // SealHumanAttentionFactFromState derives attention items from persisted
@@ -236,8 +300,11 @@ func stableDelegationAgreementDigest(delegation agentsdk.ConversationDelegation)
 		ID                string
 		AgreementRevision int64
 		Brief             agentsdk.ConversationTaskBrief
+		Requirements      agentsdk.ConversationAgentRequirements
+		StructuredInput   *agentsdk.ConversationStructuredInput
+		InputSource       *agentsdk.ConversationRunReference
 		Dependencies      []agentsdk.ConversationTaskDependency
-	}{delegation.ID, delegation.AgreementRevision, delegation.Brief, delegation.Dependencies})
+	}{delegation.ID, delegation.AgreementRevision, delegation.Brief, delegation.Requirements, delegation.StructuredInput, delegation.InputSource, delegation.Dependencies})
 }
 
 func indexConversationToolViews(index map[string]agentsdk.ConversationToolView, call agentsdk.ConversationToolView) {

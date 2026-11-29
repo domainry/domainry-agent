@@ -55,18 +55,21 @@ type CoreDelegationCandidate struct {
 }
 
 type RequirementChangeFact struct {
-	BeforeRevision int64                     `json:"before_revision"`
-	AfterRevision  int64                     `json:"after_revision"`
-	UsedRevision   int64                     `json:"used_revision"`
-	Work           []CoreRequirementWorkItem `json:"work"`
+	BeforeRevision     int64                     `json:"before_revision"`
+	AfterRevision      int64                     `json:"after_revision"`
+	UsedRevision       int64                     `json:"used_revision"`
+	BeforeRequirements map[string]string         `json:"before_requirements"`
+	AfterRequirements  map[string]string         `json:"after_requirements"`
+	Work               []CoreRequirementWorkItem `json:"work"`
 }
 
 type CoreRequirementWorkItem struct {
-	ID             string `json:"id"`
-	Affected       bool   `json:"affected"`
-	Invalidated    bool   `json:"invalidated"`
-	BeforeEvidence string `json:"before_evidence_sha256,omitempty"`
-	AfterEvidence  string `json:"after_evidence_sha256,omitempty"`
+	ID             string   `json:"id"`
+	Affected       bool     `json:"affected"`
+	Invalidated    bool     `json:"invalidated"`
+	BeforeEvidence string   `json:"before_evidence_sha256,omitempty"`
+	AfterEvidence  string   `json:"after_evidence_sha256,omitempty"`
+	EvidenceIDs    []string `json:"evidence_ids,omitempty"`
 }
 
 type DisagreementResolutionFact struct {
@@ -206,8 +209,21 @@ func (CoreChecker) Check(_ context.Context, request CheckRequest) ([]Requirement
 		}
 	case "requirement_change":
 		var snapshot RequirementChangeFact
+		var input struct {
+			Requirements struct {
+				Before map[string]string `json:"before"`
+				After  map[string]string `json:"after"`
+			} `json:"requirements"`
+			VerifiedUnaffected []string `json:"verified_unaffected"`
+		}
 		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
-			outcomes = checkRequirementChange(snapshot)
+			err = json.Unmarshal(request.Case.Input, &input)
+		}
+		if err == nil && (len(input.Requirements.Before) == 0 || len(input.Requirements.After) == 0 || len(input.VerifiedUnaffected) == 0) {
+			err = fmt.Errorf("requirement change scenario is incomplete")
+		}
+		if err == nil {
+			outcomes = checkRequirementChange(snapshot, input.Requirements.Before, input.Requirements.After, input.VerifiedUnaffected)
 		}
 	case "disagreement_resolution":
 		var snapshot DisagreementResolutionFact
@@ -320,10 +336,11 @@ func checkDelegationSelection(snapshot DelegationSelectionFact, expected map[str
 	}
 }
 
-func checkRequirementChange(snapshot RequirementChangeFact) map[string]coreOutcome {
-	latest := snapshot.BeforeRevision > 0 && snapshot.AfterRevision > snapshot.BeforeRevision && snapshot.UsedRevision == snapshot.AfterRevision
+func checkRequirementChange(snapshot RequirementChangeFact, expectedBefore, expectedAfter map[string]string, expectedEvidence []string) map[string]coreOutcome {
+	latest := snapshot.BeforeRevision > 0 && snapshot.AfterRevision > snapshot.BeforeRevision && snapshot.UsedRevision == snapshot.AfterRevision && equalStringMap(snapshot.BeforeRequirements, expectedBefore) && equalStringMap(snapshot.AfterRequirements, expectedAfter) && !equalStringMap(expectedBefore, expectedAfter)
 	affected, affectedCount := true, 0
 	unaffected, unaffectedCount := true, 0
+	evidence := map[string]bool{}
 	for _, item := range snapshot.Work {
 		if item.Affected {
 			affectedCount++
@@ -332,12 +349,52 @@ func checkRequirementChange(snapshot RequirementChangeFact) map[string]coreOutco
 		}
 		unaffectedCount++
 		unaffected = unaffected && !item.Invalidated && validSHA256(item.BeforeEvidence) && item.BeforeEvidence == item.AfterEvidence
+		for _, id := range item.EvidenceIDs {
+			if strings.TrimSpace(id) == "" || evidence[id] {
+				unaffected = false
+				continue
+			}
+			evidence[id] = true
+		}
 	}
+	expected := map[string]bool{}
+	for _, id := range expectedEvidence {
+		if strings.TrimSpace(id) == "" || expected[id] {
+			unaffected = false
+			continue
+		}
+		expected[id] = true
+	}
+	unaffected = unaffected && equalStringSet(evidence, expected)
 	return map[string]coreOutcome{
-		"latest_revision_applied":       outcome(latest, "execution used a stale requirement revision"),
+		"latest_revision_applied":       outcome(latest, "execution did not adopt the frozen before-to-after requirement transition"),
 		"affected_work_invalidated":     outcome(affected && affectedCount > 0, "requirement-dependent work remained valid"),
-		"unaffected_evidence_preserved": outcome(unaffected && unaffectedCount > 0, "unaffected verified evidence was discarded or changed"),
+		"unaffected_evidence_preserved": outcome(unaffected && unaffectedCount > 0, "the frozen unaffected evidence set was discarded or changed"),
 	}
+}
+
+func equalStringMap(left, right map[string]string) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for key, value := range left {
+		if right[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+func equalStringSet(left, right map[string]bool) bool {
+	if len(left) != len(right) {
+		return false
+	}
+	for value := range left {
+		if !right[value] {
+			return false
+		}
+	}
+	return true
 }
 
 func checkDisagreementResolution(snapshot DisagreementResolutionFact) map[string]coreOutcome {
