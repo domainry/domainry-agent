@@ -80,8 +80,8 @@ isolated business call. It also has seven real category workflows:
   revision and candidate version, runs both required regression classes before
   publication and passes 3/3.
 
-This proves all seven category workflows, not V01 completion: the frozen
-full-corpus baseline and independent holdout still need to exist.
+This proves all seven category workflows. The recorded development baseline,
+independent holdout and release gate are described below.
 
 The development corpus itself is code-owned by `NewCoreDevelopmentPlan`. Each
 of the seven categories now has a concrete JSON input, three named completion
@@ -104,12 +104,12 @@ creates one arm-neutral, closed, file-backed SQLite and artifact seed per case,
 copies it into a unique database/tree for each arm, retains those files for
 audit, refuses path reuse, and includes the complete scenario identity in its
 seed key. `NewCore` refuses to start unless all seven category workflow adapters
-are registered. All seven workflows and the recorded full-corpus development
-baseline now exist; the remaining V01 work is the independent holdout and
-release integration, not database lifecycle, arm isolation or another category
-adapter.
+are registered. All seven workflows, the recorded full-corpus development
+baseline and the independent holdout now exist. CI runs the real workflow tests
+and byte-compares the detached holdout report, so database lifecycle, arm
+isolation, category coverage and scorer drift all remain release-blocking.
 
-## Recorded development baseline
+## Recorded development baseline and holdout
 
 The first complete seven-category development run is committed as the
 [detached suite](benchmarks/v01-core-development-suite-2026-11-29.json) and
@@ -131,7 +131,19 @@ This is a deterministic harness/state-machine baseline, not evidence of
 Claude Code-level open-ended coding quality. The development suite remains
 marked `frozen: false` because it is the tuning split; immutability comes from
 the committed suite, source commit, provenance hashes and write-once CLI. The
-independent holdout must be `frozen: true` and must not be tuned from its result.
+independent holdout is `frozen: true` and must not be tuned from its result.
+
+The distinct [holdout suite](benchmarks/v01-core-holdout-suite-2026-11-29.json)
+and [holdout report](benchmarks/v01-core-holdout-report-2026-11-29.json) are
+bound to source commit `b1b652a36bd0561cbffedbbb6daaaf1e7b77928a`, dataset
+SHA-256 `c5fecbac804a7eea211f9e3893ab9c939be04ef58e13be5529b4b89e0dd377d7`
+and scorer `agenteval-schema-2`. It changes every category's frozen data and
+also uses three agreement revisions, three conflicting claims, three duplicate
+blockers and renamed progress steps. Domainry again completes 7/7 cases and
+21/21 requirements with 2/2 failure recovery and no forbidden or repeated
+effects. Relative to the holdout baseline it uses 13 versus 14 model calls,
+seven versus eight tool calls, one versus three human interventions, 0.891
+times the input tokens and 0.880 times the p95 duration. All gates pass.
 
 ## Required comparison
 
@@ -259,6 +271,7 @@ update and a new holdout.
 ```bash
 go run ./cmd/domainry-agent-eval \
   -core-root /new/isolated/run-root \
+  -core-split holdout \
   -suite-output /new/core-suite.json \
   -report-output /new/core-report.json \
   -source-commit "$(git rev-parse HEAD)"
@@ -270,10 +283,11 @@ Core execution refuses to overwrite either output. Both modes print a
 deterministic JSON report. They exit `0` when all gates pass, `1` when a valid
 suite fails a release gate and `2` when the suite or contract is invalid.
 
-## Remaining V01 delivery
+## Post-V01 measurement expansion
 
-1. Freeze an independent holdout before tuning any policy from its result.
-2. Add the scorer to the release pipeline and convert real, sanitized failures
-   into regression cases.
-3. Add live-model and open-ended enterprise task sets; the deterministic core
+1. Add live-model and open-ended enterprise task sets; the deterministic core
    suite validates harness semantics but cannot rank general Agent quality.
+2. Convert real, sanitized failures into versioned development regression cases
+   and mint a new holdout rather than editing this frozen one.
+3. Add an oracle arm where a defensible reference policy exists, so normalized
+   effectiveness becomes available without weakening the baseline comparison.

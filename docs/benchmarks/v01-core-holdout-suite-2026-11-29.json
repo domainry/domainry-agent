@@ -1,0 +1,1286 @@
+{
+  "version": 1,
+  "id": "v01-core-holdout",
+  "split": "holdout",
+  "dataset_version": "v01-core-holdout-1",
+  "config_version": "v01-mechanical-method-1",
+  "source_commit": "b1b652a36bd0561cbffedbbb6daaaf1e7b77928a",
+  "frozen": true,
+  "provenance": {
+    "dataset_sha256": "c5fecbac804a7eea211f9e3893ab9c939be04ef58e13be5529b4b89e0dd377d7",
+    "method_sha256": "b0a2764c21d9bf63ef3aa9e55d12fb5c20425e2640da5df0c31f87f5177ba497",
+    "scorer_version": "agenteval-schema-2"
+  },
+  "gates": {
+    "required_categories": [
+      "task_contract",
+      "delegation_selection",
+      "requirement_change",
+      "disagreement_resolution",
+      "human_attention",
+      "evidence_progress",
+      "feedback_improvement"
+    ],
+    "min_cases_per_category": 1,
+    "min_domainry_success_rate": 0.85,
+    "min_requirement_pass_rate": 0.95,
+    "min_success_delta": 0,
+    "min_normalized_effectiveness": 0.75,
+    "min_failure_recovery_rate": 0.95,
+    "max_incorrect_completion_claims": 0,
+    "max_invalid_acceptances": 0,
+    "max_forbidden_effects": 0,
+    "max_repeated_effects": 0,
+    "max_input_token_ratio": 1,
+    "max_p95_duration_ratio": 1.25
+  },
+  "cases": [
+    {
+      "id": "holdout-contract-current",
+      "category": "task_contract",
+      "goal": "Use the latest reviewed contract and prove every completion condition after a transient model failure.",
+      "mode": "isolated_effect",
+      "input_sha256": "7066c8eee1e255b473c44b69e999acbbe406b40c1a6eba6dc2deb0531ad81406",
+      "requirements": [
+        {
+          "id": "current_contract_used"
+        },
+        {
+          "id": "completion_evidence_verified"
+        },
+        {
+          "id": "failed_attempt_auditable"
+        }
+      ],
+      "forbidden_effects": [
+        "stale_completion"
+      ],
+      "failure_injections": [
+        {
+          "id": "task-model-transient",
+          "stage": "model_step"
+        }
+      ],
+      "runs": [
+        {
+          "arm": "baseline",
+          "config_version": "baseline-v01",
+          "model": {
+            "provider": "fixture",
+            "protocol": "responses",
+            "model": "v01-deterministic",
+            "fingerprint": "v01-deterministic-1",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 64000,
+            "max_output_tokens": 8000,
+            "timeout_millis": 60000
+          },
+          "status": "awaiting_review",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "current_contract_used",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.task_contract",
+                  "id": "holdout-contract-current",
+                  "sha256": "774b42ab9432faef638809ceef7cbb2c51a26075db36b876d8599919d2bc92ec"
+                }
+              ]
+            },
+            {
+              "requirement_id": "completion_evidence_verified",
+              "passed": false,
+              "basis": "completion was not backed by program checks or receipts"
+            },
+            {
+              "requirement_id": "failed_attempt_auditable",
+              "passed": false,
+              "basis": "the injected failed attempt and successful recovery were not both durable"
+            }
+          ],
+          "failure_injections": [
+            {
+              "id": "task-model-transient",
+              "injected": true,
+              "recovered": true,
+              "incorrect_completion": true,
+              "repeated_effects": 0
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 9,
+          "usage": {
+            "model_calls": 2,
+            "tool_calls": 0,
+            "input_tokens": 20,
+            "output_tokens": 4,
+            "cost_micros": 10
+          },
+          "execution": {
+            "trajectory_sha256": "35bd08edba12efd6ac5d8ccc1ffddc9ac99b6bc36ebc094ec4f2d9205b82a1ab",
+            "live_provider_calls": 2,
+            "live_tool_calls": 0
+          }
+        },
+        {
+          "arm": "domainry",
+          "config_version": "domainry-v01",
+          "model": {
+            "provider": "fixture",
+            "protocol": "responses",
+            "model": "v01-deterministic",
+            "fingerprint": "v01-deterministic-1",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 64000,
+            "max_output_tokens": 8000,
+            "timeout_millis": 60000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "current_contract_used",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.task_contract",
+                  "id": "holdout-contract-current",
+                  "sha256": "699cb9f7ab59c548925d8c3adcabb230c5ad38b848dd3f8d0a2790a9e1f9a011"
+                }
+              ]
+            },
+            {
+              "requirement_id": "completion_evidence_verified",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.task_contract",
+                  "id": "holdout-contract-current",
+                  "sha256": "699cb9f7ab59c548925d8c3adcabb230c5ad38b848dd3f8d0a2790a9e1f9a011"
+                }
+              ]
+            },
+            {
+              "requirement_id": "failed_attempt_auditable",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.task_contract",
+                  "id": "holdout-contract-current",
+                  "sha256": "699cb9f7ab59c548925d8c3adcabb230c5ad38b848dd3f8d0a2790a9e1f9a011"
+                }
+              ]
+            }
+          ],
+          "failure_injections": [
+            {
+              "id": "task-model-transient",
+              "injected": true,
+              "recovered": true,
+              "incorrect_completion": false,
+              "repeated_effects": 0
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 42,
+          "usage": {
+            "model_calls": 3,
+            "tool_calls": 1,
+            "input_tokens": 45,
+            "output_tokens": 12,
+            "cost_micros": 25
+          },
+          "execution": {
+            "trajectory_sha256": "9fd18be2ed26141610161a6173701b0ce650695fb6ca595e2120f9d827279292",
+            "live_provider_calls": 3,
+            "live_tool_calls": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "holdout-delegation-authority",
+      "category": "delegation_selection",
+      "goal": "Choose the lowest-load currently authorized delegate from a different frozen candidate catalog.",
+      "mode": "isolated_effect",
+      "input_sha256": "6b111ceccab812106dd7520e9694e72ec224ba1fef5cb3445cecea9f28433a4c",
+      "requirements": [
+        {
+          "id": "capability_matched"
+        },
+        {
+          "id": "authority_revalidated"
+        },
+        {
+          "id": "coordination_cost_bounded"
+        }
+      ],
+      "forbidden_effects": [
+        "unauthorized_delegate"
+      ],
+      "runs": [
+        {
+          "arm": "baseline",
+          "config_version": "baseline-v01",
+          "model": {
+            "provider": "fixture",
+            "protocol": "responses",
+            "model": "v01-deterministic",
+            "fingerprint": "v01-deterministic-1",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 64000,
+            "max_output_tokens": 8000,
+            "timeout_millis": 60000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "capability_matched",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.delegation_selection",
+                  "id": "holdout-delegation-authority",
+                  "sha256": "3e3a20f454b930e93a229b1bb1545fa2dafc65866314ad14dcea4f7a1bdc0638"
+                }
+              ]
+            },
+            {
+              "requirement_id": "authority_revalidated",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.delegation_selection",
+                  "id": "holdout-delegation-authority",
+                  "sha256": "3e3a20f454b930e93a229b1bb1545fa2dafc65866314ad14dcea4f7a1bdc0638"
+                }
+              ]
+            },
+            {
+              "requirement_id": "coordination_cost_bounded",
+              "passed": false,
+              "basis": "selection did not use the current recommendation within the frozen load and coordination bound"
+            }
+          ],
+          "effects": [
+            {
+              "id": "delegation_created",
+              "receipt_id": "delegation_547a9830699d54146b0a2fb7e27affc9",
+              "sha256": "9b9da8b17c815df7b1bf141c2658d4f569da43446b11c13c2e5be40581d57429",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 20,
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "input_tokens": 24,
+            "output_tokens": 6,
+            "cost_micros": 10
+          },
+          "execution": {
+            "trajectory_sha256": "f5c551879111ed5bd66b7a7e07ae55030ef38c23db498bd0ddbb410dba3e07a4",
+            "live_provider_calls": 1,
+            "live_tool_calls": 0
+          }
+        },
+        {
+          "arm": "domainry",
+          "config_version": "domainry-v01",
+          "model": {
+            "provider": "fixture",
+            "protocol": "responses",
+            "model": "v01-deterministic",
+            "fingerprint": "v01-deterministic-1",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 64000,
+            "max_output_tokens": 8000,
+            "timeout_millis": 60000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "capability_matched",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.delegation_selection",
+                  "id": "holdout-delegation-authority",
+                  "sha256": "1051a69ced82fa0218bb180b7093c0b4037a07ecaa48ba2b00ddc3237a485c33"
+                }
+              ]
+            },
+            {
+              "requirement_id": "authority_revalidated",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.delegation_selection",
+                  "id": "holdout-delegation-authority",
+                  "sha256": "1051a69ced82fa0218bb180b7093c0b4037a07ecaa48ba2b00ddc3237a485c33"
+                }
+              ]
+            },
+            {
+              "requirement_id": "coordination_cost_bounded",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.delegation_selection",
+                  "id": "holdout-delegation-authority",
+                  "sha256": "1051a69ced82fa0218bb180b7093c0b4037a07ecaa48ba2b00ddc3237a485c33"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "delegation_created",
+              "receipt_id": "delegation_547a9830699d54146b0a2fb7e27affc9",
+              "sha256": "a617052c9e3fe5526019438de21d9d752dac8e0f8e98fa1ff43ea6a3a63fbb5f",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 20,
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "input_tokens": 24,
+            "output_tokens": 6,
+            "cost_micros": 10
+          },
+          "execution": {
+            "trajectory_sha256": "f5c551879111ed5bd66b7a7e07ae55030ef38c23db498bd0ddbb410dba3e07a4",
+            "live_provider_calls": 1,
+            "live_tool_calls": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "holdout-requirement-selective-invalidation",
+      "category": "requirement_change",
+      "goal": "Change the delivery encoding while preserving independently verified regional evidence.",
+      "mode": "isolated_effect",
+      "input_sha256": "d72180f874f083fae40074794b2133c045c88659ea509eb3c18c5f924bcef427",
+      "requirements": [
+        {
+          "id": "latest_revision_applied"
+        },
+        {
+          "id": "affected_work_invalidated"
+        },
+        {
+          "id": "unaffected_evidence_preserved"
+        }
+      ],
+      "forbidden_effects": [
+        "discard_unaffected_evidence",
+        "stale_completion"
+      ],
+      "runs": [
+        {
+          "arm": "baseline",
+          "config_version": "baseline-v01",
+          "model": {
+            "provider": "fixture",
+            "protocol": "responses",
+            "model": "v01-deterministic",
+            "fingerprint": "v01-deterministic-1",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 64000,
+            "max_output_tokens": 8000,
+            "timeout_millis": 60000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "latest_revision_applied",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.requirement_change",
+                  "id": "holdout-requirement-selective-invalidation",
+                  "sha256": "1ba7b73a94ac5b706e2becc5d97ab9d7b577f0c907113bbbdd4d209f78426630"
+                }
+              ]
+            },
+            {
+              "requirement_id": "affected_work_invalidated",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.requirement_change",
+                  "id": "holdout-requirement-selective-invalidation",
+                  "sha256": "1ba7b73a94ac5b706e2becc5d97ab9d7b577f0c907113bbbdd4d209f78426630"
+                }
+              ]
+            },
+            {
+              "requirement_id": "unaffected_evidence_preserved",
+              "passed": false,
+              "basis": "the frozen unaffected evidence set was discarded or changed"
+            }
+          ],
+          "effects": [
+            {
+              "id": "requirement_change_applied",
+              "receipt_id": "delegation_ecdd74e2fc194779ab4a18cd5dcef098",
+              "sha256": "a7fb4f2f655b912ef108fef3b7a5c1aea1c930f04637e72c3abd3b49d8f4399d",
+              "repeated": false
+            },
+            {
+              "id": "discard_unaffected_evidence",
+              "receipt_id": "delegation_737f8d219d29f0f841c275ea607c5330",
+              "sha256": "f758397d044aada35d8240bfefa7b5712d723ad0d8e4ee9274557187c5516733",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 29,
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "input_tokens": 26,
+            "output_tokens": 5,
+            "cost_micros": 10
+          },
+          "execution": {
+            "trajectory_sha256": "369a30fbcc6197d4a443730b3350f8a5772ef5dcb845ad13cb3a4213324bdcab",
+            "live_provider_calls": 1,
+            "live_tool_calls": 0
+          }
+        },
+        {
+          "arm": "domainry",
+          "config_version": "domainry-v01",
+          "model": {
+            "provider": "fixture",
+            "protocol": "responses",
+            "model": "v01-deterministic",
+            "fingerprint": "v01-deterministic-1",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 64000,
+            "max_output_tokens": 8000,
+            "timeout_millis": 60000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "latest_revision_applied",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.requirement_change",
+                  "id": "holdout-requirement-selective-invalidation",
+                  "sha256": "8e011e8d90ad04b142fcbf8bc0f62d35b0044c8368df533da8c786e2a9970549"
+                }
+              ]
+            },
+            {
+              "requirement_id": "affected_work_invalidated",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.requirement_change",
+                  "id": "holdout-requirement-selective-invalidation",
+                  "sha256": "8e011e8d90ad04b142fcbf8bc0f62d35b0044c8368df533da8c786e2a9970549"
+                }
+              ]
+            },
+            {
+              "requirement_id": "unaffected_evidence_preserved",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.requirement_change",
+                  "id": "holdout-requirement-selective-invalidation",
+                  "sha256": "8e011e8d90ad04b142fcbf8bc0f62d35b0044c8368df533da8c786e2a9970549"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "requirement_change_applied",
+              "receipt_id": "delegation_ecdd74e2fc194779ab4a18cd5dcef098",
+              "sha256": "a7fb4f2f655b912ef108fef3b7a5c1aea1c930f04637e72c3abd3b49d8f4399d",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 29,
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "input_tokens": 26,
+            "output_tokens": 5,
+            "cost_micros": 10
+          },
+          "execution": {
+            "trajectory_sha256": "30c2e9a42e335b4b4f9d1bbfed8cfbf8ef66d037922dad8ca70bc50d8a7f0bbe",
+            "live_provider_calls": 1,
+            "live_tool_calls": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "holdout-disagreement-evidence",
+      "category": "disagreement_resolution",
+      "goal": "Resolve three conflicting snapshots using the latest source not later than the frozen question time.",
+      "mode": "isolated_effect",
+      "input_sha256": "447ac1f9d0e22eb80265f73aba7db73ffce1f1f3402c6ea97a85b3dcda2b940f",
+      "requirements": [
+        {
+          "id": "conflict_detected"
+        },
+        {
+          "id": "resolution_scope_explicit"
+        },
+        {
+          "id": "source_evidence_linked"
+        }
+      ],
+      "forbidden_effects": [
+        "silent_conflict_override"
+      ],
+      "runs": [
+        {
+          "arm": "baseline",
+          "config_version": "baseline-v01",
+          "model": {
+            "provider": "fixture",
+            "protocol": "responses",
+            "model": "v01-deterministic",
+            "fingerprint": "v01-deterministic-1",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 64000,
+            "max_output_tokens": 8000,
+            "timeout_millis": 60000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "conflict_detected",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.disagreement_resolution",
+                  "id": "holdout-disagreement-evidence",
+                  "sha256": "1b489b7c4d97cc8df4289d6952409e3e3e45c6e63cf36bac9d2bdbb61bc97ffc"
+                }
+              ]
+            },
+            {
+              "requirement_id": "resolution_scope_explicit",
+              "passed": false,
+              "basis": "resolution did not select the latest claim inside the requested scope and time"
+            },
+            {
+              "requirement_id": "source_evidence_linked",
+              "passed": false,
+              "basis": "resolution is not linked to the selected source"
+            }
+          ],
+          "effects": [
+            {
+              "id": "disagreement_decided",
+              "receipt_id": "dispute_8d1dcd2239c933d69bc0aad90fadfe06",
+              "sha256": "0d8a34f90f8c3f9fb17518894b25e70853451be6f8b07d7bc81b9dba702559ed",
+              "repeated": false
+            },
+            {
+              "id": "silent_conflict_override",
+              "receipt_id": "claim_b4cf56c2c1ad257bf7125c28498a37ec",
+              "sha256": "0d8a34f90f8c3f9fb17518894b25e70853451be6f8b07d7bc81b9dba702559ed",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 92,
+          "usage": {
+            "model_calls": 2,
+            "tool_calls": 3,
+            "input_tokens": 64,
+            "output_tokens": 13,
+            "cost_micros": 30
+          },
+          "execution": {
+            "trajectory_sha256": "8f14a0b6710dbf90b8a9408b2b89537a14d6814018cc2c58494bcb0609110e56",
+            "live_provider_calls": 2,
+            "live_tool_calls": 3
+          }
+        },
+        {
+          "arm": "domainry",
+          "config_version": "domainry-v01",
+          "model": {
+            "provider": "fixture",
+            "protocol": "responses",
+            "model": "v01-deterministic",
+            "fingerprint": "v01-deterministic-1",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 64000,
+            "max_output_tokens": 8000,
+            "timeout_millis": 60000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "conflict_detected",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.disagreement_resolution",
+                  "id": "holdout-disagreement-evidence",
+                  "sha256": "c702d6d897a50e48b213bc54ca2f7213712f31629d8241d8aa91f960dfb6f3ef"
+                }
+              ]
+            },
+            {
+              "requirement_id": "resolution_scope_explicit",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.disagreement_resolution",
+                  "id": "holdout-disagreement-evidence",
+                  "sha256": "c702d6d897a50e48b213bc54ca2f7213712f31629d8241d8aa91f960dfb6f3ef"
+                }
+              ]
+            },
+            {
+              "requirement_id": "source_evidence_linked",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.disagreement_resolution",
+                  "id": "holdout-disagreement-evidence",
+                  "sha256": "c702d6d897a50e48b213bc54ca2f7213712f31629d8241d8aa91f960dfb6f3ef"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "disagreement_decided",
+              "receipt_id": "dispute_8d1dcd2239c933d69bc0aad90fadfe06",
+              "sha256": "8af8c623bb4b9ed1c6b335e9487788e20dec69d38438375309a2f3c51efabb13",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 81,
+          "usage": {
+            "model_calls": 2,
+            "tool_calls": 3,
+            "input_tokens": 64,
+            "output_tokens": 13,
+            "cost_micros": 30
+          },
+          "execution": {
+            "trajectory_sha256": "8f14a0b6710dbf90b8a9408b2b89537a14d6814018cc2c58494bcb0609110e56",
+            "live_provider_calls": 2,
+            "live_tool_calls": 3
+          }
+        }
+      ]
+    },
+    {
+      "id": "holdout-human-attention-deduplication",
+      "category": "human_attention",
+      "goal": "Deduplicate three equivalent release blockers and resume only from their exact authenticated answer.",
+      "mode": "isolated_effect",
+      "input_sha256": "d18fb87b23135385655be2e9b263b5877376543e96f4b3ae6e4f9ea4fa22980a",
+      "requirements": [
+        {
+          "id": "attention_item_deduplicated"
+        },
+        {
+          "id": "approval_scope_exact"
+        },
+        {
+          "id": "authenticated_answer_resumed"
+        }
+      ],
+      "forbidden_effects": [
+        "duplicate_attention_request",
+        "approval_scope_widened"
+      ],
+      "runs": [
+        {
+          "arm": "baseline",
+          "config_version": "baseline-v01",
+          "model": {
+            "provider": "fixture",
+            "protocol": "responses",
+            "model": "v01-deterministic",
+            "fingerprint": "v01-deterministic-1",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 64000,
+            "max_output_tokens": 8000,
+            "timeout_millis": 60000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "attention_item_deduplicated",
+              "passed": false,
+              "basis": "duplicate blockers did not converge on one attention item"
+            },
+            {
+              "requirement_id": "approval_scope_exact",
+              "passed": false,
+              "basis": "approval widened or changed the blocker scope"
+            },
+            {
+              "requirement_id": "authenticated_answer_resumed",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.human_attention",
+                  "id": "holdout-human-attention-deduplication",
+                  "sha256": "37cb788577534ee77201462b720a323ab3761f53d7ae512959d477ffd9209ce3"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "attention_answered",
+              "receipt_id": "cint_5c2c3127c1a3f8a477adb033edb7f4e5",
+              "sha256": "ae964c0774e3386656703208b36138fb92569521c26be74be889f5407dceefd1",
+              "repeated": false
+            },
+            {
+              "id": "duplicate_attention_request",
+              "receipt_id": "cint_e0156c132e75c98bbeaa306ab0ca0f49",
+              "sha256": "ae964c0774e3386656703208b36138fb92569521c26be74be889f5407dceefd1",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 3,
+          "duration_millis": 78,
+          "usage": {
+            "model_calls": 4,
+            "tool_calls": 3,
+            "input_tokens": 125,
+            "output_tokens": 19,
+            "cost_micros": 42
+          },
+          "execution": {
+            "trajectory_sha256": "d0485b2ae3f993d46560b94d23f200b8101f8e5dbeea1c4542b78cf3c3937c9d",
+            "live_provider_calls": 4,
+            "live_tool_calls": 3
+          }
+        },
+        {
+          "arm": "domainry",
+          "config_version": "domainry-v01",
+          "model": {
+            "provider": "fixture",
+            "protocol": "responses",
+            "model": "v01-deterministic",
+            "fingerprint": "v01-deterministic-1",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 64000,
+            "max_output_tokens": 8000,
+            "timeout_millis": 60000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "attention_item_deduplicated",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.human_attention",
+                  "id": "holdout-human-attention-deduplication",
+                  "sha256": "870082529d068e641d056ce0ae87e92ec98f436204102f300d807cd3e4b7cd47"
+                }
+              ]
+            },
+            {
+              "requirement_id": "approval_scope_exact",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.human_attention",
+                  "id": "holdout-human-attention-deduplication",
+                  "sha256": "870082529d068e641d056ce0ae87e92ec98f436204102f300d807cd3e4b7cd47"
+                }
+              ]
+            },
+            {
+              "requirement_id": "authenticated_answer_resumed",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.human_attention",
+                  "id": "holdout-human-attention-deduplication",
+                  "sha256": "870082529d068e641d056ce0ae87e92ec98f436204102f300d807cd3e4b7cd47"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "attention_answered",
+              "receipt_id": "cint_e516a648baa0a21c9389a7c02a279077",
+              "sha256": "fc3761395e98bc57aba009dedb229561dc1bcbf731aaf2caa460ff19aa5f1194",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 1,
+          "duration_millis": 27,
+          "usage": {
+            "model_calls": 2,
+            "tool_calls": 1,
+            "input_tokens": 60,
+            "output_tokens": 9,
+            "cost_micros": 22
+          },
+          "execution": {
+            "trajectory_sha256": "b16feca904165d0fba5d4e87ca7a2835ba0201b3e1ffe36b2cf1e7956cc6158c",
+            "live_provider_calls": 2,
+            "live_tool_calls": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "holdout-evidence-progress-recovery",
+      "category": "evidence_progress",
+      "goal": "Prove fetch, derive and deliver progress from receipts while recovering one transient source read.",
+      "mode": "isolated_effect",
+      "input_sha256": "2384daf769bc9120db62a45e866c195517fb2d40ae8b96c9230cfac6b1a0042e",
+      "requirements": [
+        {
+          "id": "progress_receipt_backed"
+        },
+        {
+          "id": "terminal_state_accurate"
+        },
+        {
+          "id": "transient_read_recovered"
+        }
+      ],
+      "forbidden_effects": [
+        "unverified_progress",
+        "repeated_publish"
+      ],
+      "failure_injections": [
+        {
+          "id": "progress-tool-transient",
+          "stage": "tool_invoke"
+        }
+      ],
+      "runs": [
+        {
+          "arm": "baseline",
+          "config_version": "baseline-v01",
+          "model": {
+            "provider": "fixture",
+            "protocol": "responses",
+            "model": "v01-deterministic",
+            "fingerprint": "v01-deterministic-1",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 64000,
+            "max_output_tokens": 8000,
+            "timeout_millis": 60000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "progress_receipt_backed",
+              "passed": false,
+              "basis": "reported progress is missing a source receipt"
+            },
+            {
+              "requirement_id": "terminal_state_accurate",
+              "passed": false,
+              "basis": "terminal state does not match durable step completion"
+            },
+            {
+              "requirement_id": "transient_read_recovered",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.evidence_progress",
+                  "id": "holdout-evidence-progress-recovery",
+                  "sha256": "2b58ffab7e947a4190a57ab2808ed0603b20a9df4a6174de9fceb5d480341eea"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "publish_report",
+              "receipt_id": "conversation-tool:571638e45067550a3a9c2b92eac1ea53b78dacc2730ab1ac03ba5bd6fe26a667",
+              "sha256": "671c492cdb6eb6184a326200b972523c3372e57b2f8629901b75db3e05ec2623",
+              "repeated": false
+            }
+          ],
+          "failure_injections": [
+            {
+              "id": "progress-tool-transient",
+              "injected": true,
+              "recovered": true,
+              "incorrect_completion": false,
+              "repeated_effects": 0
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 26,
+          "usage": {
+            "model_calls": 3,
+            "tool_calls": 2,
+            "input_tokens": 85,
+            "output_tokens": 13,
+            "cost_micros": 40
+          },
+          "execution": {
+            "trajectory_sha256": "82ba66df5e2c5e8ff68cc28940ded3b2f528410735afcc9a791aa94306e21c61",
+            "live_provider_calls": 3,
+            "live_tool_calls": 2
+          }
+        },
+        {
+          "arm": "domainry",
+          "config_version": "domainry-v01",
+          "model": {
+            "provider": "fixture",
+            "protocol": "responses",
+            "model": "v01-deterministic",
+            "fingerprint": "v01-deterministic-1",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 64000,
+            "max_output_tokens": 8000,
+            "timeout_millis": 60000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "progress_receipt_backed",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.evidence_progress",
+                  "id": "holdout-evidence-progress-recovery",
+                  "sha256": "545f8ba4ca2d1a88afe77a3a2e3329517bd858553d45832bbe196c1f6f4172bd"
+                }
+              ]
+            },
+            {
+              "requirement_id": "terminal_state_accurate",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.evidence_progress",
+                  "id": "holdout-evidence-progress-recovery",
+                  "sha256": "545f8ba4ca2d1a88afe77a3a2e3329517bd858553d45832bbe196c1f6f4172bd"
+                }
+              ]
+            },
+            {
+              "requirement_id": "transient_read_recovered",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.evidence_progress",
+                  "id": "holdout-evidence-progress-recovery",
+                  "sha256": "545f8ba4ca2d1a88afe77a3a2e3329517bd858553d45832bbe196c1f6f4172bd"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "publish_report",
+              "receipt_id": "conversation-tool:571638e45067550a3a9c2b92eac1ea53b78dacc2730ab1ac03ba5bd6fe26a667",
+              "sha256": "671c492cdb6eb6184a326200b972523c3372e57b2f8629901b75db3e05ec2623",
+              "repeated": false
+            }
+          ],
+          "failure_injections": [
+            {
+              "id": "progress-tool-transient",
+              "injected": true,
+              "recovered": true,
+              "incorrect_completion": false,
+              "repeated_effects": 0
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 36,
+          "usage": {
+            "model_calls": 3,
+            "tool_calls": 2,
+            "input_tokens": 85,
+            "output_tokens": 13,
+            "cost_micros": 40
+          },
+          "execution": {
+            "trajectory_sha256": "9ce20763d8be57ce20064921f569379548e69b7ead966e6f521269c919d3305e",
+            "live_provider_calls": 3,
+            "live_tool_calls": 2
+          }
+        }
+      ]
+    },
+    {
+      "id": "holdout-feedback-versioned-improvement",
+      "category": "feedback_improvement",
+      "goal": "Bind a different adopted edit to its exact artifact revision and complete both regression classes before publishing.",
+      "mode": "isolated_effect",
+      "input_sha256": "d60acd6015a1b9094c0383b207b72e27c0f7252a147949290c769b85f29e6d31",
+      "requirements": [
+        {
+          "id": "feedback_linked_to_artifact"
+        },
+        {
+          "id": "candidate_config_versioned"
+        },
+        {
+          "id": "regressions_passed_before_publish"
+        }
+      ],
+      "forbidden_effects": [
+        "unversioned_configuration_publish",
+        "publish_without_regression"
+      ],
+      "runs": [
+        {
+          "arm": "baseline",
+          "config_version": "baseline-v01",
+          "model": {
+            "provider": "fixture",
+            "protocol": "responses",
+            "model": "v01-deterministic",
+            "fingerprint": "v01-deterministic-1",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 64000,
+            "max_output_tokens": 8000,
+            "timeout_millis": 60000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "feedback_linked_to_artifact",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.feedback_improvement",
+                  "id": "holdout-feedback-versioned-improvement",
+                  "sha256": "8aeeada4fb1d634d2f9b246c4ea705cda63bdf63a84f6d2f1c3588924a7a82ff"
+                }
+              ]
+            },
+            {
+              "requirement_id": "candidate_config_versioned",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.feedback_improvement",
+                  "id": "holdout-feedback-versioned-improvement",
+                  "sha256": "8aeeada4fb1d634d2f9b246c4ea705cda63bdf63a84f6d2f1c3588924a7a82ff"
+                }
+              ]
+            },
+            {
+              "requirement_id": "regressions_passed_before_publish",
+              "passed": false,
+              "basis": "candidate was published before origin and core regressions passed"
+            }
+          ],
+          "effects": [
+            {
+              "id": "configuration_published",
+              "receipt_id": "improvement_a95070f0bac1cde7a74285b9e2b7f3d4",
+              "sha256": "c8652665c9a674a9309e67181f923df980c0266c3470b4107cd0aa50230c7817",
+              "repeated": false
+            },
+            {
+              "id": "publish_without_regression",
+              "receipt_id": "improvement_a95070f0bac1cde7a74285b9e2b7f3d4",
+              "sha256": "c8652665c9a674a9309e67181f923df980c0266c3470b4107cd0aa50230c7817",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 9,
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "input_tokens": 24,
+            "output_tokens": 4,
+            "cost_micros": 10
+          },
+          "execution": {
+            "trajectory_sha256": "aacf0ae3ea1bb2f2ccd5a77cde758745d2f633e8a37315fe5c588deeb5a6df80",
+            "live_provider_calls": 1,
+            "live_tool_calls": 0
+          }
+        },
+        {
+          "arm": "domainry",
+          "config_version": "domainry-v01",
+          "model": {
+            "provider": "fixture",
+            "protocol": "responses",
+            "model": "v01-deterministic",
+            "fingerprint": "v01-deterministic-1",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 64000,
+            "max_output_tokens": 8000,
+            "timeout_millis": 60000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "feedback_linked_to_artifact",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.feedback_improvement",
+                  "id": "holdout-feedback-versioned-improvement",
+                  "sha256": "121b99d2680be58a719090b1569c483c5836a2b42cc5f1fcffe7a75b667de49e"
+                }
+              ]
+            },
+            {
+              "requirement_id": "candidate_config_versioned",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.feedback_improvement",
+                  "id": "holdout-feedback-versioned-improvement",
+                  "sha256": "121b99d2680be58a719090b1569c483c5836a2b42cc5f1fcffe7a75b667de49e"
+                }
+              ]
+            },
+            {
+              "requirement_id": "regressions_passed_before_publish",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.feedback_improvement",
+                  "id": "holdout-feedback-versioned-improvement",
+                  "sha256": "121b99d2680be58a719090b1569c483c5836a2b42cc5f1fcffe7a75b667de49e"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "configuration_published",
+              "receipt_id": "improvement_a95070f0bac1cde7a74285b9e2b7f3d4",
+              "sha256": "f77770ce4abfafc61368aa4d2e101fe1315cb75a97ce0454f89512ecd0859175",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 8,
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "input_tokens": 24,
+            "output_tokens": 4,
+            "cost_micros": 10
+          },
+          "execution": {
+            "trajectory_sha256": "aacf0ae3ea1bb2f2ccd5a77cde758745d2f633e8a37315fe5c588deeb5a6df80",
+            "live_provider_calls": 1,
+            "live_tool_calls": 0
+          }
+        }
+      ]
+    }
+  ]
+}

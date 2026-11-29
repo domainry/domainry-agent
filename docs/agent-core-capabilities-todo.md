@@ -214,13 +214,15 @@ C05 的后续来源策略见[报表、分析与账号回执验收](testing-2026-
 
 ## 验收与交付顺序
 
-- [ ] V01 **建立核心能力场景基线**：随各批增量验收平权互相委派、同 Agent 多任务隔离、专业工具与成果查看权限分离、插话修改要求、实时执行详情、交付验收、取消／重启、循环等待及预算耗尽。与当前基础执行做相同任务／模型／预算的对照，记录完成率、遗漏、人工介入、耗时和用量；不能仅按工具存在或接口成功判断能力完成。增加受控录制的模型请求／响应回放夹具及失败注入，用于重现上下文变更、重试和协作问题；真实工具效果使用独立夹具或隔离环境验证。覆盖下表七类补充场景，将典型反馈转为可重复评估案例；记录成果采用、修改原因与配置版本，对照改进前后及其他既有场景，验证收益和退步后再调整能力配置。
+- [x] V01 **建立核心能力场景基线**：随各批增量验收平权互相委派、同 Agent 多任务隔离、专业工具与成果查看权限分离、插话修改要求、实时执行详情、交付验收、取消／重启、循环等待及预算耗尽。与当前基础执行做相同任务／模型／预算的对照，记录完成率、遗漏、人工介入、耗时和用量；不能仅按工具存在或接口成功判断能力完成。增加受控录制的模型请求／响应回放夹具及失败注入，用于重现上下文变更、重试和协作问题；真实工具效果使用独立夹具或隔离环境验证。覆盖下表七类补充场景，将典型反馈转为可重复评估案例；记录成果采用、修改原因与配置版本，对照改进前后及其他既有场景，验证收益和退步后再调整能力配置。
 
   2026-11-29 已完成六段底座和七个真实类别 workflow：新增统一评测内核、同模型／预算执行计划、机械评分与发布门禁；完整录制规划／摘要／记忆／执行模型边界以及工具目录／授权／调用／核账，按精确请求哈希离线回放；七类开发场景已有代码化 JSON 输入、逐项完成要求、禁止副作用及版本化数据／方法哈希；21 项完成要求全部由独立 typed checker 判定，driver 不能自评，篡改的事实哈希会被拒绝；七类 fact adapter 已直接读取现有持久 SDK 投影；统一 SQLite driver 每个 case 只创建一次 arm-neutral seed，再复制成 baseline／domainry 各自唯一数据库与 artifact tree，完整场景身份参与 seed key，拒绝复用路径，`NewCore` 缺任一类别 workflow adapter 都不能启动。确定性失败注入发生在真实模型／工具边界，未实际触发会判评测无效；失败的 provider 尝试也进入真实调用与用量统计，实际工具调用、输入／输出 token、耗时或费用超过冻结预算会直接判评测无效。集成测试从同一预执行 SQLite 快照复制 record／replay 数据库，真实运行 `ConversationService`，恢复一次模型瞬时失败，并证明回放没有重复隔离业务调用。
 
   七类 workflow 均已接到真实生产状态与持久投影：`evidence_progress` 为 baseline 1／3、Domainry 3／3；`task_contract` 为 1／3、3／3；`delegation_selection` 为 2／3、3／3；`requirement_change` 为 2／3、3／3；`disagreement_resolution` 为 1／3、3／3；`human_attention` 为 1／3、3／3。新增的 `feedback_improvement` 从同一条已采用的持久反馈和相同的一次模型调用、零工具调用出发，两臂都运行生产 candidate／evaluation／publication 状态机；只跑 origin case 就发布的 baseline 通过 2／3 并留下禁止副作用，Domainry 把准确成果 revision、反馈原因、候选配置和 `origin_case + core_suite` 两类回归绑定后再发布，通过 3／3。checker 使用候选状态机 revision 证明评估早于发布，避免 SQLite 毫秒级时间戳相同造成假失败。
 
-  契约与后续交付见 [Agent Harness Evaluation](agent-harness-evaluation.md)。七个 SQLite workflow adapter 已齐备，首次完整开发集已一次性执行并固化 [suite](benchmarks/v01-core-development-suite-2026-11-29.json) 与 [report](benchmarks/v01-core-development-report-2026-11-29.json)：Domainry 为 7／7 case、21／21 要求、2／2 故障恢复、0 禁止效果、0 重复效果；baseline 为 0／7、10／21、1／2 和 4 个禁止效果。两臂模型调用同为 13、工具调用同为 6，Domainry 人工介入从 2 降到 1，输入 token 比为 0.985，p95 耗时比为 0.964，默认门禁全部通过。该结果证明确定性 harness／状态机语义，不代表开放编码任务已达到 Claude Code 水平；独立 frozen holdout、发布流水线门禁和 live-model 开放任务集尚未完成，因此 V01 保持未勾选。
+  契约与后续交付见 [Agent Harness Evaluation](agent-harness-evaluation.md)。七个 SQLite workflow adapter 已齐备，首次完整开发集已一次性执行并固化 [suite](benchmarks/v01-core-development-suite-2026-11-29.json) 与 [report](benchmarks/v01-core-development-report-2026-11-29.json)：Domainry 为 7／7 case、21／21 要求、2／2 故障恢复、0 禁止效果、0 重复效果；baseline 为 0／7、10／21、1／2 和 4 个禁止效果。两臂模型调用同为 13、工具调用同为 6，Domainry 人工介入从 2 降到 1，输入 token 比为 0.985，p95 耗时比为 0.964，默认门禁全部通过。
+
+  独立 [frozen holdout suite](benchmarks/v01-core-holdout-suite-2026-11-29.json) 与 [report](benchmarks/v01-core-holdout-report-2026-11-29.json) 更换了七类全部数据目录，并用 scorer v2 把任务要求目录和进度步骤目录也绑定到冻结输入。Domainry 再次达到 7／7、21／21、2／2、0 禁止／重复效果；相对 baseline 使用 13 对 14 次模型调用、7 对 8 次工具调用、1 对 3 次人工介入，输入 token 比 0.891、p95 耗时比 0.880。CI 除真实执行七类 workflow 外，还用 detached scorer 重算 holdout 并逐字节比对固化 report；V01 至此完成。该结果证明确定性 harness／状态机语义，不代表开放编码任务已达到 Claude Code 水平；live-model 开放任务集属于下一阶段真实能力评估。
 
 建议顺序：C01–C07 完成可见协作链路 → E01–E09 强化自主推进与执行底座 → K01–K06 按使用场景扩展。首批优先覆盖要求变更传播、结论冲突处理和统一待处理入口，E01–E03／E06 的必要基础随之交付；E07／E08 的必要基础可随 C02 建设。K07／K08 由实际部署或编码需求触发。V01 随每批建设；实现继续遵守[既有 owner 边界](remaining-capability-boundaries.md)。当前共 25 项，本次七点补充纳入既有条目和验收范围，不另增任务编号；C01–C04、C06、C07、E01–E09 与 K01–K08 已验收，其余条目包含尚未完成的范围。
 

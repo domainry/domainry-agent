@@ -30,9 +30,16 @@ jobs:
           test -z "$unformatted" || { printf 'gofmt required:\n%s\n' "$unformatted"; exit 1; }
       - name: Test
         run: go test ./... -timeout=20m
+      - name: Gate frozen Agent harness holdout
+        run: |
+          report="$(mktemp)"
+          go run ./cmd/domainry-agent-eval -input docs/benchmarks/v01-core-holdout-suite-2026-11-29.json >"$report"
+          cmp docs/benchmarks/v01-core-holdout-report-2026-11-29.json "$report"
       - name: Race-check core boundaries
         run: >-
           go test -race
+          ./internal/agenteval
+          ./internal/agentevalsqlite
           ./internal/integration
           ./module
           ./internal/assembly/module
