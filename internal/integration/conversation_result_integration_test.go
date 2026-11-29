@@ -443,7 +443,7 @@ func (m *resultSummaryModel) GenerateConversation(_ context.Context, in agentsdk
 	m.mu.Lock()
 	m.summaries++
 	m.mu.Unlock()
-	return agentsdk.ConversationModelResult{Content: `{"goal":"整理资料","constraints":["费用仍待核对"],"facts":["work-item-awaiting-review"],"decisions":[],"open_items":["核对费用"]}`, Model: "summary-fixture"}, nil
+	return agentsdk.ConversationModelResult{Content: `{"handoff":"整理资料并核对待审工作费用。","retain_ids":[],"updates":[]}`, Model: "summary-fixture"}, nil
 }
 
 func TestHistoryCompactionReservesToolCatalogAndStepFraming(t *testing.T) {

@@ -47,7 +47,7 @@ func (m *historyResultModel) GenerateConversation(_ context.Context, in agentsdk
 	m.summaries.Add(1)
 	// Deliberately omit all IDs. Original execution evidence must survive
 	// repeated lossy summaries independently of model-written text.
-	return agentsdk.ConversationModelResult{Content: `{"goal":"跟进最早的对账工作","constraints":[],"facts":[],"decisions":[],"open_items":["核对费用"]}`}, nil
+	return agentsdk.ConversationModelResult{Content: `{"handoff":"跟进最早的对账工作并核对费用。","retain_ids":[],"updates":[]}`}, nil
 }
 func executionAnswer(text string) agentsdk.ConversationStepResult {
 	return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: text}, FinishReason: "stop"}

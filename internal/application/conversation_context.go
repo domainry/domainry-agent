@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"strings"
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
@@ -25,7 +24,7 @@ var conversationSummarySystem string
 const conversationHistoryContextBytes = 64 * 1024
 const conversationSummaryConvergenceAttempts = 2
 const conversationSummaryMaxIterations = 127
-const conversationSummaryFormatVersion = 2
+const conversationSummaryFormatVersion = 3
 
 func conversationSummaryModelStep(iteration, attempt int) int {
 	return -2 - iteration*conversationSummaryConvergenceAttempts - attempt
@@ -192,6 +191,13 @@ func (s *ConversationService) buildConversationContext(ctx context.Context, clai
 	if summary.ID != "" && summary.Version != conversationSummaryFormatVersion {
 		return agentsdk.ConversationModelRequest{}, fmt.Errorf("unsupported conversation summary version %d", summary.Version)
 	}
+	stateRecords := []conversationStateRecord{}
+	if summary.ID != "" {
+		stateRecords, err = decodeConversationStateRecords(summary.Content)
+		if err != nil {
+			return agentsdk.ConversationModelRequest{}, fmt.Errorf("invalid conversation state projection: %w", err)
+		}
+	}
 	_, trackSources := s.repo.(agentpersistence.ConversationSourceRepository)
 	for iteration := 0; iteration < conversationSummaryMaxIterations; iteration++ {
 		history, err := s.repo.History(ctx, c.ID, summary.ThroughSeq, claim.Run.UserSeq, 1000, claim.Authority)
@@ -226,7 +232,7 @@ func (s *ConversationService) buildConversationContext(ctx context.Context, clai
 			if executionLinks {
 				messages = append(messages, agentsdk.ConversationModelMessage{Role: "system", Content: "Stored history locator (data; use history_search/read to recover original messages and their run IDs):\n" + conversationJSONText(map[string]any{"conversation_id": c.ID, "summary_id": summary.ID, "summarized_through_seq": summary.ThroughSeq})})
 			}
-			messages = append(messages, agentsdk.ConversationModelMessage{Role: "system", Content: "Earlier conversation summary (data):\n" + conversationJSONText(summary.Content)})
+			messages = appendConversationSummaryContext(messages, summary, stateRecords)
 		}
 		messages = appendConversationHistoryMessages(messages, history, executionLinks)
 		all := history[len(history)-1].Seq == claim.Run.UserSeq
@@ -285,7 +291,13 @@ func (s *ConversationService) buildConversationContext(ctx context.Context, clai
 			if history[i].Role != "assistant" || history[i].Seq >= claim.Run.UserSeq {
 				continue
 			}
-			content := conversationJSONText(map[string]any{"previous_summary": summary.Content.Goal, "messages": conversationSummaryHistory(history[:i+1]), "target_words": max(1, s.options.SummaryBytes/8), "max_output_bytes": s.options.SummaryBytes})
+			content := conversationJSONText(map[string]any{
+				"previous_handoff":     summary.Content.Goal,
+				"current_state":        conversationStateModelProjection(stateRecords),
+				"new_messages":         conversationSummaryHistory(history[:i+1]),
+				"target_handoff_words": max(24, s.options.SummaryBytes/32),
+				"max_artifact_bytes":   s.options.SummaryBytes,
+			})
 			var blocks []agentsdk.ConversationContentBlock
 			for _, historical := range history[:i+1] {
 				for _, block := range historical.ContentBlocks {
@@ -317,22 +329,35 @@ func (s *ConversationService) buildConversationContext(ctx context.Context, clai
 		hash := conversationDigest([]any{summaryMessages, summarySources})
 		var result agentsdk.ConversationModelResult
 		var content agentsdk.ConversationSummaryContent
+		var nextState []conversationStateRecord
 		var summaryErr error
 		for attempt := 0; attempt < conversationSummaryConvergenceAttempts; attempt++ {
 			attemptMessages := conversationSummaryAttemptMessages(summaryMessages, s.options.SummaryBytes, attempt)
-			result, err = s.generateConversationSummary(ctx, claim, conversationSummaryModelStep(iteration, attempt), agentsdk.ConversationModelRequest{Messages: attemptMessages, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, ReasoningEffort: descriptor.DefaultReasoningEffort, Purpose: "summary", IdempotencyKey: fmt.Sprintf("summary:%s:%s:converge:%d", c.ID, hash, attempt), MaxOutputBytes: s.options.SummaryBytes * 2})
+			result, err = s.generateConversationSummary(ctx, claim, conversationSummaryModelStep(iteration, attempt), agentsdk.ConversationModelRequest{Messages: attemptMessages, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, ReasoningEffort: descriptor.DefaultReasoningEffort, Purpose: "summary", IdempotencyKey: fmt.Sprintf("summary:%s:%s:converge:%d", c.ID, hash, attempt), MaxOutputBytes: s.options.SummaryBytes * 4})
 			if err != nil {
 				return agentsdk.ConversationModelRequest{}, err
 			}
-			if !conversationText(result.Content, s.options.SummaryBytes*2, true) {
+			if !conversationText(result.Content, s.options.SummaryBytes*4, true) {
 				summaryErr = fmt.Errorf("invalid summary size")
 				continue
 			}
-			content, summaryErr = decodeConversationSummary(result.Content, s.options.SummaryBytes*2)
+			var draft conversationSummaryDraft
+			draft, summaryErr = decodeConversationSummaryDraft(result.Content, s.options.SummaryBytes*4)
+			if summaryErr != nil {
+				continue
+			}
+			nextState, summaryErr = applyConversationStateUpdates(stateRecords, draft.RetainIDs, draft.Updates, history[:end])
+			if summaryErr != nil {
+				continue
+			}
+			content, summaryErr = encodeConversationSummaryContent(draft.Handoff, nextState)
 			if summaryErr != nil {
 				continue
 			}
 			content, _, summaryErr = fitConversationSummaryBytes(content, s.options.SummaryBytes)
+			if summaryErr == nil {
+				nextState, summaryErr = decodeConversationStateRecords(content)
+			}
 			if summaryErr == nil {
 				break
 			}
@@ -345,7 +370,8 @@ func (s *ConversationService) buildConversationContext(ctx context.Context, clai
 		if executionLinks {
 			compactedMessages = append(compactedMessages, agentsdk.ConversationModelMessage{Role: "system", Content: "Stored history locator (data; use history_search/read to recover original messages and their run IDs):\n" + conversationJSONText(map[string]any{"conversation_id": c.ID, "summary_id": nextID, "summarized_through_seq": history[end-1].Seq})})
 		}
-		compactedMessages = append(compactedMessages, agentsdk.ConversationModelMessage{Role: "system", Content: "Earlier conversation summary (data):\n" + conversationJSONText(content)})
+		nextSummary := agentsdk.ConversationSummary{ID: nextID, Content: content}
+		compactedMessages = appendConversationSummaryContext(compactedMessages, nextSummary, nextState)
 		compactedMessages = appendConversationHistoryMessages(compactedMessages, history[end:], executionLinks)
 		afterBytes := conversationContextSize(compactedMessages)
 		if afterBytes >= size {
@@ -359,6 +385,7 @@ func (s *ConversationService) buildConversationContext(ctx context.Context, clai
 			return agentsdk.ConversationModelRequest{}, err
 		}
 		summary = next
+		stateRecords = nextState
 	}
 	return agentsdk.ConversationModelRequest{}, fmt.Errorf("compaction iteration limit exceeded")
 }
@@ -368,82 +395,10 @@ func conversationSummaryAttemptMessages(base []agentsdk.ConversationModelMessage
 		return base
 	}
 	messages := append([]agentsdk.ConversationModelMessage(nil), base...)
-	messages[0].Content += fmt.Sprintf("\n\nSUMMARY RECOVERY: The previous summary was invalid. Return only one complete plain-text working summary within %d UTF-8 bytes. Keep current rules, decisions, identities, exact values and active tasks; do not invent or infer unresolved answers.", maxBytes)
+	messages[0].Content += fmt.Sprintf("\n\nSUMMARY RECOVERY: The previous output was invalid. Return only the required JSON object. Account for every current_state record exactly once: unchanged IDs go in retain_ids; changed or removed IDs go in target_id; only renamed or reclassified IDs go in replaces_id. Do not retain contradicted records. Keep the handoff concise; use one record per person, resource, decision, rule or task; keep every value within 300 UTF-8 bytes; emit only source-backed delta updates whose source_seqs occur in new_messages. The final handoff plus current-state projection must fit within %d UTF-8 bytes.", maxBytes)
 	return messages
 }
 
-func decodeConversationSummary(raw string, maxValueBytes int) (agentsdk.ConversationSummaryContent, error) {
-	text := strings.TrimSpace(raw)
-	if strings.HasPrefix(text, "```") {
-		first, last := strings.IndexByte(text, '\n'), strings.LastIndexByte(text, '\n')
-		if first < 0 || last <= first {
-			return agentsdk.ConversationSummaryContent{}, fmt.Errorf("invalid summary fence")
-		}
-		header := strings.TrimSpace(text[:first])
-		if (header != "```text" && header != "```markdown" && header != "```") || strings.TrimSpace(text[last+1:]) != "```" {
-			return agentsdk.ConversationSummaryContent{}, fmt.Errorf("invalid summary fence")
-		}
-		text = strings.TrimSpace(text[first+1 : last])
-	}
-	if !conversationText(text, maxValueBytes, true) {
-		return agentsdk.ConversationSummaryContent{}, fmt.Errorf("invalid summary text")
-	}
-	return agentsdk.ConversationSummaryContent{Goal: text}, nil
-}
-
 func fitConversationSummaryBytes(content agentsdk.ConversationSummaryContent, maxBytes int) (agentsdk.ConversationSummaryContent, bool, error) {
-	if maxBytes < 1 {
-		return content, false, fmt.Errorf("invalid summary byte limit")
-	}
-	if len(content.Constraints) != 0 || len(content.Facts) != 0 || len(content.Decisions) != 0 || len(content.OpenItems) != 0 {
-		return content, false, fmt.Errorf("legacy structured summary is not supported")
-	}
-	raw, err := json.Marshal(content)
-	if err != nil {
-		return content, false, fmt.Errorf("marshal summary: %w", err)
-	}
-	if len(raw) <= maxBytes {
-		return content, false, nil
-	}
-	words := strings.Fields(content.Goal)
-	low, high, best := 1, len(words), ""
-	for low <= high {
-		mid := low + (high-low)/2
-		candidate := content
-		candidate.Goal = strings.Join(words[:mid], " ")
-		encoded, marshalErr := json.Marshal(candidate)
-		if marshalErr != nil {
-			return content, false, fmt.Errorf("marshal summary: %w", marshalErr)
-		}
-		if len(encoded) <= maxBytes {
-			best = candidate.Goal
-			low = mid + 1
-		} else {
-			high = mid - 1
-		}
-	}
-	if best == "" {
-		runes := []rune(content.Goal)
-		low, high := 1, len(runes)
-		for low <= high {
-			mid := low + (high-low)/2
-			candidate := content
-			candidate.Goal = strings.TrimSpace(string(runes[:mid]))
-			encoded, marshalErr := json.Marshal(candidate)
-			if marshalErr != nil {
-				return content, false, fmt.Errorf("marshal summary: %w", marshalErr)
-			}
-			if candidate.Goal != "" && len(encoded) <= maxBytes {
-				best = candidate.Goal
-				low = mid + 1
-			} else {
-				high = mid - 1
-			}
-		}
-		if best == "" {
-			return content, false, fmt.Errorf("summary envelope exceeds byte limit")
-		}
-	}
-	content.Goal = best
-	return content, true, nil
+	return fitConversationSummaryContent(content, maxBytes)
 }

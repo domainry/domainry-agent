@@ -30,7 +30,7 @@ func (m *imageInputModel) GenerateConversation(_ context.Context, in agentsdk.Co
 	m.requests = append(m.requests, in)
 	m.mu.Unlock()
 	if in.Purpose == "summary" {
-		return agentsdk.ConversationModelResult{Content: `{"goal":"inspect image","constraints":[],"facts":[],"decisions":[],"open_items":[]}`, Model: "image-fixture"}, nil
+		return agentsdk.ConversationModelResult{Content: `{"handoff":"Inspect the current image work.","retain_ids":[],"updates":[]}`, Model: "image-fixture"}, nil
 	}
 	return agentsdk.ConversationModelResult{Content: "已读取图片。", Model: "image-fixture"}, nil
 }

@@ -88,10 +88,13 @@ class AdapterIntegrityTest(unittest.TestCase):
             and isinstance(node.value.value, int)
         }
         self.assertEqual(4096, assignments.get("_PRODUCTION_MAX_OUTPUT_BYTES"))
-        self.assertIn("len(summary.encode(\"utf-8\")) <= _PRODUCTION_MAX_OUTPUT_BYTES", self.source)
-        self.assertIn("count_tokens(\"SUMMARY:\\n\" + summary) <= budget", self.source)
-        self.assertIn("summary = _fit_visible_summary(response.text, budget)", self.source)
-        self.assertIn("_render_unwrapped(request)", self.source)
+        self.assertIn("_production_bytes(current_handoff, records) <= _PRODUCTION_MAX_OUTPUT_BYTES", self.source)
+        self.assertIn("count_tokens(render_artifact(artifact)) <= budget", self.source)
+        self.assertIn("draft[\"retain_ids\"]", self.source)
+        self.assertIn("records = _apply_updates(", self.source)
+        self.assertIn("previous = _records_from_previous(request)", self.source)
+        self.assertIn("records = _remove_record(records)", self.source)
+        self.assertIn("selectedSourceTurnIds=selected_sources", self.source)
         self.assertNotIn("fit_to_budget", self.source)
 
     def test_production_policy_is_benchmark_agnostic(self) -> None:

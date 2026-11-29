@@ -177,13 +177,37 @@ Frozen v0.29 evidence (sealed trace was hashed and never inspected):
 - results SHA-256: `c382197453595221fbc8779207c20217f299d9fdd9d770b4ac9d1924891eec17`
 - sealed trace SHA-256: `491efb0eb0e21d9b833428368e099d0d69d318031de694fe94f440db1c9e6118`
 
-Production now generates one continuous working summary, stores it in the
-SDK's existing `goal` field and leaves the four legacy arrays empty. The next
-rewrite receives only the unwrapped prose, so JSON quoting does not compound
-across cycles. A UTF-8-safe word/rune prefix fit is a last-resort hard bound.
-The persisted summary format is version 2; version 1 is rejected explicitly,
-with no migration or compatibility path. Bounded recovery, unique model steps,
-source hashes, history locators and exact execution-result recovery remain.
+The continuous prose method above is retained as historical benchmark evidence,
+not the current production architecture. Production now separates a short
+handoff from a source-linked current-state projection. The model emits explicit
+IDs for unchanged records plus a delta; every previous record must be accounted
+for exactly once by retention, a `target_id` update/removal, or a
+rename/reclassification. `target_id` lets ordinary corrections preserve the
+host-owned relation key without asking the model to reproduce identity strings.
+The host rejects omissions and double accounting, validates source sequence numbers, owns stable relation keys,
+derives each record version from its relation key and newest source, and adds a
+`supersedes` edge when a relation changes. The SDK's existing `goal` field holds
+the handoff and its four arrays hold compact atomic records. All record metadata
+is included in the 4,096-byte budget. Fitting trims handoff prose first and then
+removes whole records, never a record suffix. Persisted format version 3 rejects
+older formats explicitly, with no migration or compatibility path. Bounded
+recovery, unique model steps, source hashes, history locators and exact
+execution-result recovery remain.
+
+This matches the current industry direction without claiming Claude Code uses
+Domainry's record schema. Anthropic documents Claude Code compaction as a model
+summary that preserves decisions, unresolved bugs and implementation details,
+then continues with recently accessed files. Anthropic separately recommends
+structured notes and lightweight identifiers with just-in-time retrieval, and
+advises maximizing recall before precision. Domainry applies that layered idea
+to a server-side conversation runtime: handoff for orientation, atomic
+current-state records for active relations, recent turns for local context, and
+authorized history/result locators for recovery. Domainry's source and
+`supersedes` checks are additional host-enforced guarantees, not a reported
+Claude Code implementation detail. Sources:
+[Anthropic context engineering](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents),
+[Claude Code memory](https://code.claude.com/docs/en/memory),
+[Claude Code cloud context management](https://code.claude.com/docs/en/claude-code-on-the-web).
 
 The public leader was useful for identifying the one-call prose design, but
 Domainry is optimizing its own Agent runtime, not preparing a leaderboard
@@ -213,16 +237,38 @@ code, corrected deadline, unresolved task, current decision and current owner.
 
 | Mode | Task score | Summary saved | Cumulative model input | Peak reply input | Duration |
 | --- | ---: | --- | ---: | ---: | ---: |
-| Full context | 5/5 | No | 197,008 bytes | 29,718 bytes | 20.1 s |
-| Production v0.29 | 5/5 | Yes | 174,215 bytes | 21,182 bytes | 28.5 s |
-| Intentionally lossy | 0/5 | Yes | 173,019 bytes | 20,883 bytes | 14.2 s |
+| Full context | 5/5 | No | 197,008 bytes | 29,718 bytes | 13.5 s |
+| Source-linked current state v3 | 5/5 | Yes | 178,913 bytes | 21,439 bytes | 32.6 s |
+| Intentionally lossy | 0/5 | Yes | 175,957 bytes | 20,826 bytes | 12.9 s |
 
 Production preserves full-context task quality while reducing cumulative model
-input by 11.6%, reply-only input by 17.3% and peak reply input by 28.7%. The
+input by 9.2%, reply-only input by 16.8% and peak reply input by 27.9%. The
 lossy control returns `unknown` for all five fields, proving that the production
 reader uses retained summary facts rather than answering from the final prompt
 or guessing. The extra summary call increases elapsed time; latency remains an
 explicit trade-off rather than a hidden win.
+
+### Source-linked state stress snapshot
+
+The final fresh three-case, five-cycle CompactBench development snapshot for
+adapter v0.49 scored 0.384 (95% CI 0.310-0.456), with 0.826 drift resistance,
+0.0% stale answers, 0.0% traps, 0.0% hallucinations, 1,001 mean artifact tokens,
+49.1x compression, no budget violations and no reader errors. This is an
+internal development snapshot, not an official leaderboard result. Its weakest
+family was reference resolution under the 1,024-token envelope; exact history
+and execution locators therefore remain necessary instead of claiming the
+projection is equivalent to full context.
+
+An earlier delta-only snapshot scored 0.371 with 0.588 drift resistance and
+19.4% stale answers. Investigation found that the model often described the
+same relation with a different `subject` or `relation`, so the host created a
+new key while silently carrying the old record. Explicit accounting first made
+that ambiguity fail closed; `target_id` then let ordinary corrections preserve
+the old host key and create the `supersedes` edge without requiring exact string
+reproduction. The two aggregate runs use different fresh seeds, so their score
+difference is descriptive rather than a paired causal estimate; the same-seed
+three-cycle smoke run completed with 0.0% stale answers and no convergence
+failure after `target_id` was added.
 
 Reproduce with:
 

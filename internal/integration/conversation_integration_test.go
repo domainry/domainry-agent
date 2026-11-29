@@ -155,7 +155,7 @@ func TestConversationCompactionMemoryAndOriginalHistory(t *testing.T) {
 			return agentsdk.ConversationModelResult{Content: `{"candidates":[]}`, Model: "fake"}, nil
 		}
 		if in.Purpose == "summary" {
-			return agentsdk.ConversationModelResult{Content: `{"goal":"做项目","constraints":["用中文"],"facts":["项目代号 ALPHA-42"],"decisions":[],"open_items":["继续处理"]}`, Model: "fake"}, nil
+			return agentsdk.ConversationModelResult{Content: `{"handoff":"项目代号 ALPHA-42，继续处理。","retain_ids":[],"updates":[]}`, Model: "fake"}, nil
 		}
 		return agentsdk.ConversationModelResult{Content: strings.Repeat("r", 280), Model: "fake"}, nil
 	})
@@ -236,6 +236,102 @@ func TestConversationCompactionMemoryAndOriginalHistory(t *testing.T) {
 	}
 }
 
+func TestConversationCurrentStateProjectionPersistsSourcesAndSupersedes(t *testing.T) {
+	repo := conversationRepository(t)
+	type summaryMessage struct {
+		Seq     int64  `json:"seq"`
+		Content string `json:"content"`
+	}
+	type summaryInput struct {
+		CurrentState []struct {
+			ID    string `json:"id"`
+			Value string `json:"value"`
+		} `json:"current_state"`
+		NewMessages []summaryMessage `json:"new_messages"`
+	}
+	var mu sync.Mutex
+	requests := []agentsdk.ConversationModelRequest{}
+	model := conversationModelFunc(func(_ context.Context, in agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+		mu.Lock()
+		requests = append(requests, in)
+		mu.Unlock()
+		if in.Purpose != "summary" {
+			return agentsdk.ConversationModelResult{Content: strings.Repeat("r", 280), Model: "state-fixture"}, nil
+		}
+		var input summaryInput
+		if len(in.Messages) != 2 || json.Unmarshal([]byte(in.Messages[1].Content), &input) != nil {
+			return agentsdk.ConversationModelResult{}, fmt.Errorf("invalid summary input")
+		}
+		updates := []map[string]any{}
+		for _, message := range input.NewMessages {
+			owner := ""
+			switch {
+			case strings.Contains(message.Content, "REPORT_OWNER_FIRST"):
+				owner = "Tobias"
+			case strings.Contains(message.Content, "REPORT_OWNER_SECOND"):
+				owner = "Aisha"
+			}
+			if owner != "" {
+				updates = append(updates, map[string]any{"op": "upsert", "kind": "ownership", "subject": "Granite reporting service", "relation": "owner", "value": "Granite reporting service is currently owned by " + owner + ".", "source_seqs": []int64{message.Seq}})
+			}
+		}
+		retainIDs := make([]string, 0, len(input.CurrentState))
+		for _, record := range input.CurrentState {
+			if len(updates) > 0 && strings.Contains(record.Value, "Granite reporting service") {
+				updates[0]["target_id"] = record.ID
+				continue
+			}
+			retainIDs = append(retainIDs, record.ID)
+		}
+		raw, _ := json.Marshal(map[string]any{"handoff": "Continue the Granite reporting-service work.", "retain_ids": retainIDs, "updates": updates})
+		return agentsdk.ConversationModelResult{Content: string(raw), Model: "state-fixture"}, nil
+	})
+	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, conversationOptions())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	a := conversationAuthority()
+	conversation, err := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "state-projection"}, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := 0; index < 20; index++ {
+		marker := "ordinary"
+		if index == 0 {
+			marker = "REPORT_OWNER_FIRST"
+		}
+		if index == 10 {
+			marker = "REPORT_OWNER_SECOND"
+		}
+		run, sendErr := service.Send(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: fmt.Sprintf("state-%d", index), Message: marker + " " + strings.Repeat("u", 330)}, a)
+		if sendErr != nil {
+			t.Fatal(sendErr)
+		}
+		if completed := waitConversation(t, service, conversation.ID, run.ID); completed.Status != "completed" {
+			t.Fatalf("round %d failed: %+v", index, completed)
+		}
+	}
+	summary, err := repo.Summary(t.Context(), conversation.ID, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if summary.Version != 3 || len(summary.Content.Facts) != 1 {
+		t.Fatalf("state projection not persisted: %+v", summary)
+	}
+	record := strings.Split(summary.Content.Facts[0], "|")
+	if len(record) != 5 || record[0] != "o" || !strings.HasPrefix(record[1], "key_") || !strings.Contains(record[2], "Aisha") || record[3] == "" || record[4] == "" {
+		t.Fatalf("current state lost source or supersedes: %+v", record)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	last := requests[len(requests)-1]
+	joined, _ := json.Marshal(last.Messages)
+	if !strings.Contains(string(joined), "Source-linked current conversation state projection") || !strings.Contains(string(joined), "supersedes=") || !strings.Contains(string(joined), "currently owned by Aisha") {
+		t.Fatalf("reply context did not assemble current projection: %s", joined)
+	}
+}
+
 func TestConversationInvalidSummaryIsRecoverableWithoutLosingMessages(t *testing.T) {
 	repo := conversationRepository(t)
 	var mu sync.Mutex
@@ -248,7 +344,7 @@ func TestConversationInvalidSummaryIsRecoverableWithoutLosingMessages(t *testing
 			if fail {
 				return agentsdk.ConversationModelResult{Content: "   "}, nil
 			}
-			return agentsdk.ConversationModelResult{Content: "Continue with the retained conversation state."}, nil
+			return agentsdk.ConversationModelResult{Content: `{"handoff":"Continue with the retained conversation state.","retain_ids":[],"updates":[]}`}, nil
 		}
 		return agentsdk.ConversationModelResult{Content: strings.Repeat("r", 280)}, nil
 	})

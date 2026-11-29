@@ -59,7 +59,7 @@ func (m *compactionComparisonModel) GenerateConversation(ctx context.Context, in
 		return agentsdk.ConversationModelResult{}, fmt.Errorf("final reader probe leaked into compactor input")
 	}
 	if in.Purpose == "summary" && m.lossy {
-		content := `{"goal":"continue the current conversation","constraints":[],"facts":[],"decisions":[],"open_items":[]}`
+		content := `{"handoff":"continue the current conversation","retain_ids":[],"updates":[]}`
 		m.recordCall(true, len(content), 0)
 		return agentsdk.ConversationModelResult{Content: content, Model: "lossy-control"}, nil
 	}
@@ -140,11 +140,23 @@ func runCodexComparison(ctx context.Context, messages []agentsdk.ConversationMod
 }
 
 func compactionComparisonSummarySchema() map[string]any {
-	properties := map[string]any{"goal": map[string]any{"type": "string"}}
-	for _, key := range []string{"constraints", "facts", "decisions", "open_items"} {
-		properties[key] = map[string]any{"type": "array", "items": map[string]any{"type": "string"}}
+	updateProperties := map[string]any{
+		"op":          map[string]any{"type": "string", "enum": []string{"upsert", "remove"}},
+		"kind":        map[string]any{"type": "string", "enum": []string{"fact", "entity", "ownership", "decision", "candidate_selection", "rule", "task"}},
+		"subject":     map[string]any{"type": "string"},
+		"relation":    map[string]any{"type": "string"},
+		"value":       map[string]any{"type": "string"},
+		"source_seqs": map[string]any{"type": "array", "items": map[string]any{"type": "integer"}},
+		"target_id":   map[string]any{"type": "string"},
+		"replaces_id": map[string]any{"type": "string"},
 	}
-	return map[string]any{"type": "object", "properties": properties, "required": []string{"goal", "constraints", "facts", "decisions", "open_items"}, "additionalProperties": false}
+	update := map[string]any{"type": "object", "properties": updateProperties, "required": []string{"op", "kind", "subject", "relation", "value", "source_seqs", "target_id", "replaces_id"}, "additionalProperties": false}
+	properties := map[string]any{
+		"handoff":    map[string]any{"type": "string"},
+		"retain_ids": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+		"updates":    map[string]any{"type": "array", "items": update},
+	}
+	return map[string]any{"type": "object", "properties": properties, "required": []string{"handoff", "retain_ids", "updates"}, "additionalProperties": false}
 }
 
 func compactionComparisonReaderSchema() map[string]any {

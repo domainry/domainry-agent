@@ -142,25 +142,38 @@ K08 与 K04 分开装配。K04 的 `run_code` 是一次性、无文件／Shell�
 
 ## 历史上下文与压缩
 
-上下文组成：固定系统指令 → 开启的显式个人偏好 → 最新摘要 → 摘要覆盖范围以后的原始消息 → 当前用户消息。
+上下文组成：固定系统指令 → 开启的显式个人偏好 → 历史 locator → 简短 handoff → source-linked current-state projection → 最近执行结果 locator → 摘要覆盖范围以后的原始消息 → 当前用户消息。只有宿主实际开放 `history_search` / `history_read` / `execution_read` 时才注入对应 locator；locator 是服务端检索元数据，不是模型生成的事实。
 
 默认按序列化消息数组的 **UTF-8 字节数** 控制输入预算（64 KiB），不把字符数冒充精确 token 数。接近 70% 时尝试压缩旧消息，尽量保留最近四轮及当前问题。短历史在硬预算内可直接回复。
 
-压缩只截止于完整的 assistant 消息，不压缩当前用户问题。每次摘要包含：
+压缩只截止于完整的 assistant 消息，不压缩当前用户问题。摘要分成两层：`handoff` 只说明当前目标、进展和下一步；精确事实、身份、所有权、决定、候选选择、规则和任务保存为原子 current-state record。摘要模型只提出带来源的 delta：
 
 ```json
 {
-  "goal": "当前目标",
-  "constraints": ["用户约束和纠正"],
-  "facts": ["已知事实及具体标识"],
-  "decisions": ["已确定的决定"],
-  "open_items": ["仍待处理的问题"]
+  "handoff": "当前目标、进展和下一步",
+  "retain_ids": ["未变化的当前记录 ID"],
+  "updates": [
+    {
+      "op": "upsert",
+      "kind": "task",
+      "subject": "OPS-10",
+      "relation": "workflow",
+      "value": "OPS-10 is Blocked under Tobias by SEC-2.",
+      "source_seqs": [42],
+      "target_id": "普通更新时指向被修改的当前记录",
+      "replaces_id": "可选；改名或重分类时指向当前记录"
+    }
+  ]
 }
 ```
 
-摘要指令要求沿用仍有效的事实、约束、决定和未完成事项，仅按新的明确证据更新或完成，并采用用户最新的纠正。旧摘要与一段完整历史一起生成新摘要；记录 `previous_id`、`through_seq`、输入哈希和模型。后续组装从 `through_seq` 后继续，避免同时重复注入旧原文。长历史分批处理，每批最多读取 1,000 条、整轮最多 256 次压缩，并受执行超时约束。
+宿主要求上一版每条 current-state record 恰好被处理一次：未变化就把 ID 放进 `retain_ids`；普通变化或删除用 `target_id` 指向旧记录并沿用宿主 relation key；只有明确改名或重分类才用 `replaces_id` 生成新 key。模型不需要复刻旧的 `subject/relation` 字符串来命中同一关系。遗漏、重复保留以及同一条记录既保留又更新都会使草案失效，避免模型漏看修正时静默沿用旧值。宿主同时验证每个 `source_seqs` 都属于本轮被压缩的原始消息；新关系按 `kind + subject + relation` 生成稳定 48-bit relation key，并以 `relation key + 最新来源序号` 派生记录版本 ID。同一关系的新版本自动写入 `supersedes`。模型不能直接写持久化结构，也不能引用窗口外来源。记录正文必须自包含，因而从 4 KiB 摘要中删减时可以整条删除，不会留下半条规则或丢失主体。
 
-摘要必须是结构匹配、非空、长度合格的 JSON；兼容模型将其包在单个完整的 Markdown JSON 代码块中，去掉外层后仍严格校验字段、类型和尾随内容。不会从说明文字或多个代码块中猜取 JSON。无效摘要不会替换当前摘要。摘要失败会把本轮标记为 `context_failed`，原始消息仍在，可修复模型配置后 resume。没有足够空间且无法压缩完整历史时也会明确失败，不静默丢弃用户输入。原文可通过消息接口分页读取；有对应权限时，模型也可使用 `history_search` / `history_read` 核对原始消息。
+持久化继续使用 SDK 现有 `ConversationSummaryContent`：`goal` 保存 handoff，四个数组按类型保存紧凑记录；来源和 `supersedes` 都计入 4 KiB 预算，不藏在未计费 metadata。超限时先缩短 handoff，再按通用语义权重平衡类型并优先删除同类中占用最大的完整记录，来源年龄只用于同长度决胜；绝不截断记录正文。格式版本为 3；旧版本明确拒绝，不提供迁移或兼容分支。
+
+旧 handoff、current-state projection 与一段完整新历史共同生成下一版；记录 `previous_id`、`through_seq`、输入哈希和模型。后续组装从 `through_seq` 后继续，避免同时重复注入旧原文。长历史分批处理，每批最多读取 1,000 条、整轮最多 127 次压缩，并受执行超时约束。原始消息始终是 source of truth；projection 负责常用当前状态，最近对话负责局部语境，历史 locator 与精确 execution/result locator 负责按需恢复证据。
+
+摘要草案必须是结构匹配、非空、长度合格的 JSON；允许一个完整的 Markdown JSON 代码块，去掉外层后仍严格校验字段、类型和尾随内容。最多进行两次有界收敛，不会从说明文字或多个代码块中猜取 JSON。无效草案不会替换当前摘要。摘要失败会把本轮标记为 `context_failed`，原始消息仍在，可修复模型配置后 resume。没有足够空间且无法压缩完整历史时也会明确失败，不静默丢弃用户输入。原文可通过消息接口分页读取；有对应权限时，模型也可使用 `history_search` / `history_read` 核对原始消息。
 
 个人记忆不是聊天模型自动写入的。网页设置或调用方显式调用记忆 API，用户可以审阅和删除；每位用户每个 workspace 最多 32 条，每条标题 128 字节、内容 512 字节。新会话默认 `memory_enabled=false`，开启后注入 enabled 的偏好。关闭开关只影响未来组装，已写入历史的内容不会被追溯移除。
 
