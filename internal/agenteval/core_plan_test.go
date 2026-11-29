@@ -51,3 +51,30 @@ func TestCoreDevelopmentPlanRejectsAnUntraceableConfiguration(t *testing.T) {
 		t.Fatal("expected invalid core plan")
 	}
 }
+
+func TestCoreHoldoutPlanIsFrozenAndIndependentFromDevelopment(t *testing.T) {
+	options := CorePlanOptions{
+		SourceCommit: "commit-1", BaselineConfigVersion: "baseline-1", DomainryConfigVersion: "domainry-1",
+		Model:  Model{Provider: "fixture", Protocol: "responses", Model: "frontier", Fingerprint: "frontier-v1", ReasoningEffort: "high"},
+		Budget: Budget{MaxSteps: 12, MaxToolCalls: 8, MaxInputTokens: 64_000, MaxOutputTokens: 8_000, TimeoutMillis: 60_000},
+	}
+	development, err := NewCoreDevelopmentPlan(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	holdout, err := NewCoreHoldoutPlan(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !holdout.Frozen || holdout.Split != "holdout" || holdout.ID == development.ID || holdout.DatasetVersion != CoreHoldoutDatasetVersion || holdout.Provenance.DatasetSHA256 == development.Provenance.DatasetSHA256 || holdout.Provenance.MethodSHA256 != development.Provenance.MethodSHA256 || len(holdout.Cases) != len(CoreCategories) {
+		t.Fatalf("development=%+v holdout=%+v", development, holdout)
+	}
+	for index, scenario := range holdout.Cases {
+		if scenario.Mode != ModeIsolatedEffect || scenario.ID == development.Cases[index].ID || string(scenario.Input) == string(development.Cases[index].Input) {
+			t.Fatalf("holdout scenario %d is not independent: %+v", index, scenario)
+		}
+	}
+	if err = ValidatePlan(holdout); err != nil {
+		t.Fatal(err)
+	}
+}

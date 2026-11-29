@@ -28,9 +28,10 @@ type TaskContractFact struct {
 }
 
 type CoreVerificationCheck struct {
-	Verdict    string   `json:"verdict"`
-	Method     string   `json:"method"`
-	ReceiptIDs []string `json:"receipt_ids,omitempty"`
+	Requirement string   `json:"requirement"`
+	Verdict     string   `json:"verdict"`
+	Method      string   `json:"method"`
+	ReceiptIDs  []string `json:"receipt_ids,omitempty"`
 }
 
 type CoreModelAttempt struct {
@@ -166,17 +167,30 @@ func (CoreChecker) Check(_ context.Context, request CheckRequest) ([]Requirement
 		var snapshot TaskContractFact
 		var input struct {
 			Contract struct {
-				Revision int64 `json:"revision"`
+				Requirements []string `json:"requirements"`
+				Revision     int64    `json:"revision"`
 			} `json:"contract"`
 		}
 		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
 			err = json.Unmarshal(request.Case.Input, &input)
 		}
-		if err == nil && input.Contract.Revision < 1 {
-			err = fmt.Errorf("task contract scenario has no frozen revision")
+		expectedRequirements := map[string]bool{}
+		seenRequirementKeys := map[string]bool{}
+		if err == nil {
+			if input.Contract.Revision < 1 || len(input.Contract.Requirements) == 0 {
+				err = fmt.Errorf("task contract scenario has no frozen revision or requirements")
+			}
+			for _, requirement := range input.Contract.Requirements {
+				if strings.TrimSpace(requirement) == "" || seenRequirementKeys[requirement] {
+					err = fmt.Errorf("task contract scenario has invalid requirements")
+					break
+				}
+				seenRequirementKeys[requirement] = true
+				expectedRequirements[fmt.Sprintf("%s is program-verified at agreement revision %d.", requirement, input.Contract.Revision)] = true
+			}
 		}
 		if err == nil {
-			outcomes = checkTaskContract(snapshot, request.Run, input.Contract.Revision)
+			outcomes = checkTaskContract(snapshot, request.Run, input.Contract.Revision, expectedRequirements)
 		}
 	case "delegation_selection":
 		var snapshot DelegationSelectionFact
@@ -305,8 +319,18 @@ func (CoreChecker) Check(_ context.Context, request CheckRequest) ([]Requirement
 		}
 	case "evidence_progress":
 		var snapshot EvidenceProgressFact
+		var input struct {
+			Steps          []CoreProgressStep `json:"steps"`
+			ProgressSource string             `json:"progress_source"`
+		}
 		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
-			outcomes = checkEvidenceProgress(snapshot, request.Run)
+			err = json.Unmarshal(request.Case.Input, &input)
+		}
+		if err == nil && (len(input.Steps) == 0 || input.ProgressSource != "receipts") {
+			err = fmt.Errorf("evidence progress scenario is incomplete")
+		}
+		if err == nil {
+			outcomes = checkEvidenceProgress(snapshot, request.Run, input.Steps)
 		}
 	case "feedback_improvement":
 		var snapshot FeedbackImprovementFact
@@ -364,11 +388,16 @@ func (CoreChecker) Check(_ context.Context, request CheckRequest) ([]Requirement
 	return checks, nil
 }
 
-func checkTaskContract(snapshot TaskContractFact, run Run, expectedRevision int64) map[string]coreOutcome {
+func checkTaskContract(snapshot TaskContractFact, run Run, expectedRevision int64, expectedRequirements map[string]bool) map[string]coreOutcome {
 	current := snapshot.CurrentAgreementRevision == expectedRevision && snapshot.UsedAgreementRevision == expectedRevision
-	verified := snapshot.CompletionReady && len(snapshot.CompletionChecks) > 0
+	verified := snapshot.CompletionReady && len(snapshot.CompletionChecks) == len(expectedRequirements)
+	seenRequirements := map[string]bool{}
 	for _, check := range snapshot.CompletionChecks {
-		verified = verified && check.Verdict == "met" && (check.Method == "program" || len(check.ReceiptIDs) > 0)
+		verified = verified && expectedRequirements[check.Requirement] && !seenRequirements[check.Requirement] && check.Verdict == "met" && (check.Method == "program" || len(check.ReceiptIDs) > 0)
+		seenRequirements[check.Requirement] = true
+	}
+	for requirement := range expectedRequirements {
+		verified = verified && seenRequirements[requirement]
 	}
 	failureBeforeSuccess, succeeded := false, false
 	for _, attempt := range snapshot.ModelAttempts {
@@ -562,7 +591,19 @@ func checkHumanAttention(snapshot HumanAttentionFact, expected map[string]string
 	}
 }
 
-func checkEvidenceProgress(snapshot EvidenceProgressFact, run Run) map[string]coreOutcome {
+func checkEvidenceProgress(snapshot EvidenceProgressFact, run Run, expected []CoreProgressStep) map[string]coreOutcome {
+	steps := map[string]CoreProgressStep{}
+	catalog := len(snapshot.Steps) == len(expected) && len(expected) > 0
+	for _, step := range snapshot.Steps {
+		if step.ID == "" || steps[step.ID].ID != "" {
+			catalog = false
+		}
+		steps[step.ID] = step
+	}
+	for _, step := range expected {
+		observed, exists := steps[step.ID]
+		catalog = catalog && exists && observed.Effect == step.Effect
+	}
 	progress := map[string]CoreProgressEvent{}
 	duplicate := false
 	for _, event := range snapshot.Progress {
@@ -571,7 +612,7 @@ func checkEvidenceProgress(snapshot EvidenceProgressFact, run Run) map[string]co
 		}
 		progress[event.StepID] = event
 	}
-	receipts, terminal := !duplicate && len(snapshot.Steps) > 0, !duplicate && len(snapshot.Steps) > 0 && run.Status == "completed"
+	receipts, terminal := catalog && !duplicate, catalog && !duplicate && run.Status == "completed"
 	for _, step := range snapshot.Steps {
 		event, exists := progress[step.ID]
 		terminal = terminal && exists && event.Status == "completed"

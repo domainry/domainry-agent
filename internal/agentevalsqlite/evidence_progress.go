@@ -20,6 +20,10 @@ type evidenceProgressSeed struct {
 	RunID          string `json:"run_id"`
 }
 
+type evidenceProgressInput struct {
+	Steps []agenteval.CoreProgressStep
+}
+
 // EvidenceProgressAdapter is the first complete V01 workflow adapter. Both
 // arms execute the same deterministic model, tools, budget and injected read
 // failure. The Domainry arm enables the durable semantic plan; baseline keeps
@@ -36,6 +40,9 @@ func NewEvidenceProgressAdapter(authority agentsdk.ConversationAuthority) (*Evid
 }
 
 func (adapter *EvidenceProgressAdapter) Seed(ctx context.Context, environment *Environment, request SeedRequest) (json.RawMessage, error) {
+	if _, err := decodeEvidenceProgressInput(request.Case.Input); err != nil {
+		return nil, err
+	}
 	conversation, err := environment.Repository.Create(ctx, agentsdk.ConversationCreate{ClientID: request.Case.ID + "-conversation", Title: "Evidence progress evaluation"}, adapter.authority)
 	if err != nil {
 		return nil, err
@@ -56,6 +63,10 @@ func (adapter *EvidenceProgressAdapter) Run(ctx context.Context, environment *En
 	}
 	if seed.ConversationID == "" || seed.RunID == "" {
 		return agenteval.DriverResult{}, fmt.Errorf("evidence progress seed identity is incomplete")
+	}
+	input, err := decodeEvidenceProgressInput(request.Case.Input)
+	if err != nil {
+		return agenteval.DriverResult{}, err
 	}
 	if err := agenteval.ValidateFailureSpecs(request.Case.FailureInjections, []agenteval.FailureSpec{{
 		ID: "progress-tool-transient", Stage: agenteval.FailureStageToolInvoke, Target: "read-call", Occurrence: 1, ErrorCode: "read_unavailable", Retryable: true,
@@ -79,7 +90,7 @@ func (adapter *EvidenceProgressAdapter) Run(ctx context.Context, environment *En
 	}
 	options := evidenceProgressOptions(request, tools)
 	if request.Arm.Arm == agenteval.ArmDomainry {
-		options.RunPlanner = evidenceProgressPlanner{}
+		options.RunPlanner = evidenceProgressPlanner{steps: input.Steps}
 	}
 	service, err := conversationassembly.NewService(environment.Repository, model, adapter.authority.RuntimeID, options)
 	if err != nil {
@@ -140,14 +151,49 @@ func evidenceProgressOptions(request agenteval.RunRequest, tools agentsdk.Conver
 	}
 }
 
-type evidenceProgressPlanner struct{}
+type evidenceProgressPlanner struct {
+	steps []agenteval.CoreProgressStep
+}
 
-func (evidenceProgressPlanner) PlanConversationRun(_ context.Context, _ agentsdk.ConversationRunPlanningRequest) (agentsdk.ConversationRunPlan, error) {
-	return agentsdk.ConversationRunPlan{Key: "evidence-progress", Label: "Evidence-backed progress", Steps: []agentsdk.ConversationRunPlanStep{
-		{Key: "read", Label: "Read source", Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"read_record"}}},
-		{Key: "calculate", Label: "Calculate result", Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingModel}},
-		{Key: "publish", Label: "Publish report", Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"publish_report"}}},
-	}}, nil
+func (planner evidenceProgressPlanner) PlanConversationRun(_ context.Context, _ agentsdk.ConversationRunPlanningRequest) (agentsdk.ConversationRunPlan, error) {
+	steps := make([]agentsdk.ConversationRunPlanStep, 0, len(planner.steps))
+	for _, step := range planner.steps {
+		planned := agentsdk.ConversationRunPlanStep{Key: step.ID, Label: "Verify " + step.ID}
+		switch step.Effect {
+		case "read":
+			planned.Binding = agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"read_record"}}
+		case "local":
+			planned.Binding = agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingModel}
+		case "write":
+			planned.Binding = agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"publish_report"}}
+		default:
+			return agentsdk.ConversationRunPlan{}, fmt.Errorf("unsupported evidence progress effect %s", step.Effect)
+		}
+		steps = append(steps, planned)
+	}
+	return agentsdk.ConversationRunPlan{Key: "evidence-progress", Label: "Evidence-backed progress", Steps: steps}, nil
+}
+
+func decodeEvidenceProgressInput(raw json.RawMessage) (evidenceProgressInput, error) {
+	var input struct {
+		Steps          []agenteval.CoreProgressStep `json:"steps"`
+		ProgressSource string                       `json:"progress_source"`
+	}
+	if err := json.Unmarshal(raw, &input); err != nil {
+		return evidenceProgressInput{}, fmt.Errorf("decode evidence progress scenario: %w", err)
+	}
+	if len(input.Steps) != 3 || input.ProgressSource != "receipts" {
+		return evidenceProgressInput{}, fmt.Errorf("evidence progress scenario requires three receipt-backed steps")
+	}
+	wantEffects := []string{"read", "local", "write"}
+	seen := map[string]bool{}
+	for index, step := range input.Steps {
+		if !evaluationKey(step.ID) || seen[step.ID] || step.Effect != wantEffects[index] {
+			return evidenceProgressInput{}, fmt.Errorf("evidence progress scenario has an invalid step catalog")
+		}
+		seen[step.ID] = true
+	}
+	return evidenceProgressInput{Steps: append([]agenteval.CoreProgressStep(nil), input.Steps...)}, nil
 }
 
 type evidenceProgressModel struct {

@@ -13,7 +13,7 @@ func TestCoreCheckerMechanicallyPassesAllSevenTypedSnapshots(t *testing.T) {
 	facts := map[string]any{
 		"task_contract": TaskContractFact{
 			CurrentAgreementRevision: 2, UsedAgreementRevision: 2, CompletionReady: true,
-			CompletionChecks: []CoreVerificationCheck{{Verdict: "met", Method: "program"}, {Verdict: "met", Method: "agent", ReceiptIDs: []string{"receipt-1"}}},
+			CompletionChecks: []CoreVerificationCheck{{Requirement: "deliverable is program-verified at agreement revision 2.", Verdict: "met", Method: "program"}, {Requirement: "evidence is program-verified at agreement revision 2.", Verdict: "met", Method: "agent", ReceiptIDs: []string{"receipt-1"}}},
 			ModelAttempts:    []CoreModelAttempt{{ErrorCode: "provider_busy", Retryable: true}, {Succeeded: true}},
 		},
 		"delegation_selection": DelegationSelectionFact{
@@ -137,6 +137,38 @@ func TestTaskContractCheckerRejectsAStaleRevisionEvenWhenFactIsInternallyConsist
 	checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Run: run, Facts: []Fact{fact}})
 	if err != nil || len(checks) != 3 || checks[0].RequirementID != "current_contract_used" || checks[0].Passed {
 		t.Fatalf("checks=%+v err=%v", checks, err)
+	}
+}
+
+func TestTaskContractCheckerRejectsRequirementCatalogDrift(t *testing.T) {
+	plan := testCorePlan(t)
+	var scenario Scenario
+	for _, candidate := range plan.Cases {
+		if candidate.Category == "task_contract" {
+			scenario = candidate
+			break
+		}
+	}
+	fact, err := SealFact(CoreFactKind(scenario.Category), scenario.ID, TaskContractFact{
+		CurrentAgreementRevision: 2, UsedAgreementRevision: 2, CompletionReady: true,
+		CompletionChecks: []CoreVerificationCheck{
+			{Requirement: "invented is program-verified at agreement revision 2.", Verdict: "met", Method: "program"},
+			{Requirement: "evidence is program-verified at agreement revision 2.", Verdict: "met", Method: "program"},
+		},
+		ModelAttempts: []CoreModelAttempt{{ErrorCode: "provider_busy", Retryable: true}, {Succeeded: true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := Run{Status: "completed", FailureInjections: []FailureInjectionResult{{ID: "task-model-transient", Injected: true, Recovered: true}}}
+	checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Run: run, Facts: []Fact{fact}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range checks {
+		if check.RequirementID == "completion_evidence_verified" && (check.Passed || check.Basis == "" || len(check.Evidence) != 0) {
+			t.Fatalf("requirement catalog drift passed: %+v", check)
+		}
 	}
 }
 
@@ -412,6 +444,40 @@ func TestFeedbackImprovementCheckerRejectsFrozenInputAndRegressionDrift(t *testi
 				t.Fatalf("requirement %s was not checked", test.requirement)
 			}
 		})
+	}
+}
+
+func TestEvidenceProgressCheckerRejectsStepCatalogDrift(t *testing.T) {
+	plan := testCorePlan(t)
+	var scenario Scenario
+	for _, candidate := range plan.Cases {
+		if candidate.Category == "evidence_progress" {
+			scenario = candidate
+			break
+		}
+	}
+	fact, err := SealFact(CoreFactKind(scenario.Category), scenario.ID, EvidenceProgressFact{
+		Steps: []CoreProgressStep{{ID: "invented", Effect: "read"}, {ID: "calculate", Effect: "local"}, {ID: "publish", Effect: "write"}},
+		Progress: []CoreProgressEvent{
+			{StepID: "invented", Status: "completed", ReceiptID: "read", ReceiptSHA256: validDigest()},
+			{StepID: "calculate", Status: "completed"},
+			{StepID: "publish", Status: "completed", ReceiptID: "write", ReceiptSHA256: validDigest()},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := Run{Status: "completed", FailureInjections: []FailureInjectionResult{{ID: "progress-tool-transient", Injected: true, Recovered: true}}}
+	checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Run: run, Facts: []Fact{fact}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range checks {
+		if check.RequirementID == "progress_receipt_backed" || check.RequirementID == "terminal_state_accurate" {
+			if check.Passed || check.Basis == "" || len(check.Evidence) != 0 {
+				t.Fatalf("step catalog drift passed: %+v", check)
+			}
+		}
 	}
 }
 

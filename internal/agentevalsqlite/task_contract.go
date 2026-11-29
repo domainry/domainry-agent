@@ -17,9 +17,14 @@ type taskContractSeed struct {
 	TaskID string `json:"task_id"`
 }
 
+type taskContractInput struct {
+	Requirements []string
+	Revision     int64
+}
+
 // TaskContractAdapter compares a plain tool-capable execution loop with the
-// same loop plus Domainry's assessed-completion host. The queued revision-two
-// task is copied before either arm starts a worker.
+// same loop plus Domainry's assessed-completion host. The queued task reaches
+// the scenario's frozen agreement revision before either arm starts a worker.
 type TaskContractAdapter struct {
 	authority agentsdk.ConversationAuthority
 }
@@ -32,17 +37,9 @@ func NewTaskContractAdapter(authority agentsdk.ConversationAuthority) (*TaskCont
 }
 
 func (adapter *TaskContractAdapter) Seed(ctx context.Context, environment *Environment, request SeedRequest) (json.RawMessage, error) {
-	var input struct {
-		Contract struct {
-			Requirements []string `json:"requirements"`
-			Revision     int64    `json:"revision"`
-		} `json:"contract"`
-	}
-	if err := json.Unmarshal(request.Case.Input, &input); err != nil {
-		return nil, fmt.Errorf("decode task contract scenario: %w", err)
-	}
-	if input.Contract.Revision != 2 || len(input.Contract.Requirements) != 2 {
-		return nil, fmt.Errorf("task contract scenario requires the frozen revision-two contract")
+	input, err := decodeTaskContractInput(request.Case.Input)
+	if err != nil {
+		return nil, err
 	}
 	conversation, err := environment.Repository.Create(ctx, agentsdk.ConversationCreate{ClientID: request.Case.ID + "-conversation", Title: "Task contract evaluation"}, adapter.authority)
 	if err != nil {
@@ -52,7 +49,7 @@ func (adapter *TaskContractAdapter) Seed(ctx context.Context, environment *Envir
 	if err != nil {
 		return nil, err
 	}
-	v1 := taskContractBrief(1, request.Case.Goal, []string{"Draft deliverable exists.", "Draft evidence exists."})
+	v1 := taskContractBrief(1, request.Case.Goal, taskContractConditions(input.Requirements, 1))
 	scheduledFor := time.Date(2026, time.November, 29, 0, 0, 0, 0, time.UTC)
 	scheduled := agentsdk.ScheduledConversationTaskRequest{
 		ContractVersion: agentsdk.ScheduledConversationTaskContractVersion,
@@ -68,19 +65,26 @@ func (adapter *TaskContractAdapter) Seed(ctx context.Context, environment *Envir
 	if err != nil {
 		return nil, err
 	}
-	v2 := taskContractBrief(2, request.Case.Goal, []string{"The deliverable is program-verified.", "The evidence is program-verified."})
-	v2.VerificationRules = []agentsdk.ConversationCompletionRule{
-		{Condition: 0, Kind: "data", Schema: json.RawMessage(`{"type":"object","properties":{"deliverable":{"const":true}},"required":["deliverable"]}`)},
-		{Condition: 1, Kind: "data", Schema: json.RawMessage(`{"type":"object","properties":{"evidence":{"const":true}},"required":["evidence"]}`)},
-	}
-	updated, replay, err := environment.Repository.UpdateConversationTaskAgreement(ctx, receipt.Task.ID, agentsdk.ConversationTaskAgreementUpdate{
-		ClientID: request.Case.ID + "-revision-2", ExpectedRevision: 1, Reason: "Freeze the evidence-backed completion contract", Brief: v2,
-	}, adapter.authority)
-	if err != nil {
-		return nil, err
-	}
-	if replay || updated.AgreementRevision != input.Contract.Revision || updated.Status != agentsdk.ConversationTaskStatusQueued {
-		return nil, fmt.Errorf("task contract seed did not freeze revision two")
+	updated := receipt.Task
+	for revision := int64(2); revision <= input.Revision; revision++ {
+		brief := taskContractBrief(revision, request.Case.Goal, taskContractConditions(input.Requirements, revision))
+		if revision == input.Revision {
+			brief.VerificationRules, err = taskContractVerificationRules(input.Requirements)
+			if err != nil {
+				return nil, err
+			}
+		}
+		var replay bool
+		updated, replay, err = environment.Repository.UpdateConversationTaskAgreement(ctx, receipt.Task.ID, agentsdk.ConversationTaskAgreementUpdate{
+			ClientID: fmt.Sprintf("%s-revision-%d", request.Case.ID, revision), ExpectedRevision: revision - 1,
+			Reason: "Freeze the evidence-backed completion contract", Brief: brief,
+		}, adapter.authority)
+		if err != nil {
+			return nil, err
+		}
+		if replay || updated.AgreementRevision != revision || updated.Status != agentsdk.ConversationTaskStatusQueued {
+			return nil, fmt.Errorf("task contract seed did not freeze revision %d", revision)
+		}
 	}
 	return json.Marshal(taskContractSeed{TaskID: updated.ID})
 }
@@ -103,7 +107,11 @@ func (adapter *TaskContractAdapter) Run(ctx context.Context, environment *Enviro
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	baseModel, err := newTaskContractModel(request.Case.Model, request.Case.Budget)
+	input, err := decodeTaskContractInput(request.Case.Input)
+	if err != nil {
+		return agenteval.DriverResult{}, err
+	}
+	baseModel, err := newTaskContractModel(request.Case.Model, request.Case.Budget, input)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
@@ -194,6 +202,70 @@ func taskContractBrief(version int64, goal string, conditions []string) agentsdk
 	}
 }
 
+func decodeTaskContractInput(raw json.RawMessage) (taskContractInput, error) {
+	var input struct {
+		Contract struct {
+			Requirements []string `json:"requirements"`
+			Revision     int64    `json:"revision"`
+		} `json:"contract"`
+	}
+	if err := json.Unmarshal(raw, &input); err != nil {
+		return taskContractInput{}, fmt.Errorf("decode task contract scenario: %w", err)
+	}
+	if input.Contract.Revision < 2 || input.Contract.Revision > 8 || len(input.Contract.Requirements) != 2 {
+		return taskContractInput{}, fmt.Errorf("task contract scenario requires two requirements and revision 2 through 8")
+	}
+	seen := map[string]bool{}
+	for _, requirement := range input.Contract.Requirements {
+		if !evaluationKey(requirement) || seen[requirement] {
+			return taskContractInput{}, fmt.Errorf("task contract scenario has an invalid requirement key")
+		}
+		seen[requirement] = true
+	}
+	return taskContractInput{Requirements: append([]string(nil), input.Contract.Requirements...), Revision: input.Contract.Revision}, nil
+}
+
+func evaluationKey(value string) bool {
+	if len(value) < 1 || len(value) > 64 {
+		return false
+	}
+	for index, character := range value {
+		if index == 0 {
+			if character < 'a' || character > 'z' {
+				return false
+			}
+			continue
+		}
+		if character >= 'a' && character <= 'z' || character >= '0' && character <= '9' || character == '_' || character == '-' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func taskContractConditions(requirements []string, revision int64) []string {
+	conditions := make([]string, 0, len(requirements))
+	for _, requirement := range requirements {
+		conditions = append(conditions, fmt.Sprintf("%s is program-verified at agreement revision %d.", requirement, revision))
+	}
+	return conditions
+}
+
+func taskContractVerificationRules(requirements []string) ([]agentsdk.ConversationCompletionRule, error) {
+	rules := make([]agentsdk.ConversationCompletionRule, 0, len(requirements))
+	for index, requirement := range requirements {
+		schema, err := json.Marshal(map[string]any{
+			"type": "object", "properties": map[string]any{requirement: map[string]any{"const": true}}, "required": []string{requirement},
+		})
+		if err != nil {
+			return nil, fmt.Errorf("encode task contract verification rule: %w", err)
+		}
+		rules = append(rules, agentsdk.ConversationCompletionRule{Condition: index, Kind: "data", Schema: schema})
+	}
+	return rules, nil
+}
+
 func taskContractBudget(budget agenteval.Budget) (agentsdk.ConversationTaskBudget, error) {
 	if budget.MaxSteps < 1 || budget.MaxSteps > 32 || budget.MaxToolCalls < 1 || budget.MaxToolCalls > 32 || budget.MaxOutputTokens < 64 || budget.MaxOutputTokens > 16_384 || budget.TimeoutMillis < 1_000 || budget.TimeoutMillis > 30*60*1000 {
 		return agentsdk.ConversationTaskBudget{}, fmt.Errorf("task contract budget is outside product task limits")
@@ -243,20 +315,23 @@ func (taskContractEmptyTools) ReconcileConversationTool(context.Context, agentsd
 }
 
 type taskContractModel struct {
-	identity  agentsdk.ConversationModelIdentity
-	effort    string
-	maxOutput int
-	mu        sync.Mutex
-	calls     int
+	identity     agentsdk.ConversationModelIdentity
+	effort       string
+	maxOutput    int
+	revision     int64
+	requirements []string
+	mu           sync.Mutex
+	calls        int
 }
 
-func newTaskContractModel(model agenteval.Model, budget agenteval.Budget) (*taskContractModel, error) {
+func newTaskContractModel(model agenteval.Model, budget agenteval.Budget, input taskContractInput) (*taskContractModel, error) {
 	if budget.MaxOutputTokens < 1 || budget.MaxOutputTokens > int64(^uint(0)>>1) {
 		return nil, fmt.Errorf("task contract output budget is invalid")
 	}
 	return &taskContractModel{
 		identity: agentsdk.ConversationModelIdentity{Provider: model.Provider, Protocol: model.Protocol, Model: model.Model, Fingerprint: model.Fingerprint},
-		effort:   model.ReasoningEffort, maxOutput: int(budget.MaxOutputTokens),
+		effort:   model.ReasoningEffort, maxOutput: int(budget.MaxOutputTokens), revision: input.Revision,
+		requirements: append([]string(nil), input.Requirements...),
 	}, nil
 }
 
@@ -294,9 +369,21 @@ func (model *taskContractModel) StreamConversationStep(_ context.Context, reques
 		}
 	}
 	if hasCompletionTool && call == 1 {
-		arguments := `{"client_id":"task-contract-completion","expected_revision":0,"agreement_revision":2,"summary":"Deliverable and evidence verified","data":{"deliverable":true,"evidence":true},"conditions":[{"condition":0,"verdict":"met","basis":"Program data check","receipts":[]},{"condition":1,"verdict":"met","basis":"Program data check","receipts":[]}],"artifacts":[]}`
+		data := map[string]bool{}
+		conditions := make([]map[string]any, 0, len(model.requirements))
+		for index, requirement := range model.requirements {
+			data[requirement] = true
+			conditions = append(conditions, map[string]any{"condition": index, "verdict": "met", "basis": "Program data check", "receipts": []any{}})
+		}
+		argumentsJSON, err := json.Marshal(map[string]any{
+			"client_id": "task-contract-completion", "expected_revision": 0, "agreement_revision": model.revision,
+			"summary": "Frozen requirements verified", "data": data, "conditions": conditions, "artifacts": []any{},
+		})
+		if err != nil {
+			return agentsdk.ConversationStepResult{}, err
+		}
 		return agentsdk.ConversationStepResult{
-			Message:      agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: "completion-call", Name: "completion_submit", Arguments: arguments}}},
+			Message:      agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: "completion-call", Name: "completion_submit", Arguments: string(argumentsJSON)}}},
 			FinishReason: "tool_calls", Model: model.identity.Model, Usage: map[string]any{"input_tokens": 25, "output_tokens": 8, "cost_micros": 15},
 		}, nil
 	}

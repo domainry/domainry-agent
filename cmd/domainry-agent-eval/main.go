@@ -17,6 +17,7 @@ import (
 func main() {
 	input := flag.String("input", "", "path to a Domainry Agent Eval suite JSON file")
 	coreRoot := flag.String("core-root", "", "new directory for an isolated seven-category core evaluation")
+	coreSplit := flag.String("core-split", "development", "core evaluation split: development or holdout")
 	suiteOutput := flag.String("suite-output", "", "new path for the executed core suite JSON")
 	reportOutput := flag.String("report-output", "", "new path for the executed core report JSON")
 	sourceCommit := flag.String("source-commit", "", "source commit evaluated by -core-root")
@@ -27,7 +28,7 @@ func main() {
 		fatal(fmt.Errorf("exactly one of -input or -core-root is required"))
 	}
 	if *coreRoot != "" {
-		runCore(*coreRoot, *suiteOutput, *reportOutput, *sourceCommit, *baselineConfig, *domainryConfig)
+		runCore(*coreRoot, *coreSplit, *suiteOutput, *reportOutput, *sourceCommit, *baselineConfig, *domainryConfig)
 		return
 	}
 	scoreSuite(*input)
@@ -64,7 +65,7 @@ func scoreSuite(input string) {
 	}
 }
 
-func runCore(root, suiteOutput, reportOutput, sourceCommit, baselineConfig, domainryConfig string) {
+func runCore(root, split, suiteOutput, reportOutput, sourceCommit, baselineConfig, domainryConfig string) {
 	if suiteOutput == "" || reportOutput == "" || sourceCommit == "" {
 		fatal(fmt.Errorf("-suite-output, -report-output and -source-commit are required with -core-root"))
 	}
@@ -73,11 +74,20 @@ func runCore(root, suiteOutput, reportOutput, sourceCommit, baselineConfig, doma
 	if err != nil {
 		fatal(err)
 	}
-	plan, err := agenteval.NewCoreDevelopmentPlan(agenteval.CorePlanOptions{
+	options := agenteval.CorePlanOptions{
 		SourceCommit: sourceCommit, BaselineConfigVersion: baselineConfig, DomainryConfigVersion: domainryConfig,
 		Model:  agenteval.Model{Provider: "fixture", Protocol: "responses", Model: "v01-deterministic", Fingerprint: "v01-deterministic-1", ReasoningEffort: "high"},
 		Budget: agenteval.Budget{MaxSteps: 12, MaxToolCalls: 8, MaxInputTokens: 64_000, MaxOutputTokens: 8_000, TimeoutMillis: 60_000},
-	})
+	}
+	var plan agenteval.Plan
+	switch split {
+	case "development":
+		plan, err = agenteval.NewCoreDevelopmentPlan(options)
+	case "holdout":
+		plan, err = agenteval.NewCoreHoldoutPlan(options)
+	default:
+		fatal(fmt.Errorf("-core-split must be development or holdout"))
+	}
 	if err != nil {
 		fatal(err)
 	}

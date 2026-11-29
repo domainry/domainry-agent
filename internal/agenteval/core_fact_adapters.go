@@ -30,7 +30,7 @@ func SealTaskContractFactFromState(scenarioID string, task agentsdk.Conversation
 			snapshot.CompletionReady = snapshot.CompletionReady && completion.Verification.BriefVersion == task.Brief.Version
 		}
 		for _, check := range completion.Verification.Checks {
-			converted := CoreVerificationCheck{Verdict: check.Verdict, Method: check.Method}
+			converted := CoreVerificationCheck{Requirement: check.Requirement, Verdict: check.Verdict, Method: check.Method}
 			for _, receipt := range check.Receipts {
 				if receipt.ConversationID == run.ConversationID && receipt.RunID == run.ID && receipt.CallID != "" && validSHA256(receipt.SHA256) {
 					converted.ReceiptIDs = append(converted.ReceiptIDs, fmt.Sprintf("%s/%s/%d/%s/%s", receipt.ConversationID, receipt.RunID, receipt.Step, receipt.CallID, receipt.SHA256))
