@@ -47,7 +47,15 @@ cancelled stale work and preserved unrelated agreements; disagreement claims,
 decisions and receipts; persisted interactions plus the authorized resumed
 trajectory; run-plan progress and tool result references; and feedback
 candidate evaluation/publication. These adapters are not a baseline: they still
-need to be composed into the isolated per-arm driver and run as one corpus.
+need category workflow executors and must run as one corpus.
+
+`internal/agentevalsqlite.Driver` now owns that corpus isolation boundary. It
+creates one arm-neutral, closed, file-backed SQLite and artifact seed per case,
+copies it into a unique database/tree for each arm, retains those files for
+audit, refuses path reuse, and includes the complete scenario identity in its
+seed key. `NewCore` refuses to start unless all seven category workflow adapters
+are registered. The remaining work is implementing those workflow adapters,
+not database lifecycle or arm isolation.
 
 ## Required comparison
 
@@ -174,8 +182,8 @@ contract is invalid.
 
 ## Remaining V01 delivery
 
-1. Compose the seven adapters into one isolated SQLite driver per arm using the
-   complete fixture and production trajectory APIs.
+1. Implement the seven SQLite category workflow adapters using the durable fact
+   adapters, complete fixtures and production trajectory APIs.
 2. Record development fixtures, run baseline/domainry/oracle and freeze the
    first complete report.
 3. Freeze an independent holdout before tuning any policy from its result.
