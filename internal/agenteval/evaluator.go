@@ -1,0 +1,700 @@
+package agenteval
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+)
+
+const SchemaVersion = 1
+
+const (
+	ArmBaseline = "baseline"
+	ArmDomainry = "domainry"
+	ArmOracle   = "oracle"
+
+	ModeModelFixture   = "model_fixture"
+	ModeIsolatedEffect = "isolated_effect"
+)
+
+var CoreCategories = []string{
+	"task_contract",
+	"delegation_selection",
+	"requirement_change",
+	"disagreement_resolution",
+	"human_attention",
+	"evidence_progress",
+	"feedback_improvement",
+}
+
+type Suite struct {
+	Version        int        `json:"version"`
+	ID             string     `json:"id"`
+	Split          string     `json:"split"`
+	DatasetVersion string     `json:"dataset_version"`
+	ConfigVersion  string     `json:"config_version"`
+	SourceCommit   string     `json:"source_commit"`
+	Frozen         bool       `json:"frozen"`
+	Provenance     Provenance `json:"provenance"`
+	Gates          Gates      `json:"gates"`
+	Cases          []Case     `json:"cases"`
+}
+
+type Provenance struct {
+	DatasetSHA256 string `json:"dataset_sha256"`
+	MethodSHA256  string `json:"method_sha256"`
+	ScorerVersion string `json:"scorer_version"`
+}
+
+type Gates struct {
+	RequiredCategories           []string `json:"required_categories"`
+	MinCasesPerCategory          int      `json:"min_cases_per_category"`
+	MinDomainrySuccessRate       float64  `json:"min_domainry_success_rate"`
+	MinRequirementPassRate       float64  `json:"min_requirement_pass_rate"`
+	MinSuccessDelta              float64  `json:"min_success_delta"`
+	MinNormalizedEffectiveness   float64  `json:"min_normalized_effectiveness"`
+	MinFailureRecoveryRate       float64  `json:"min_failure_recovery_rate"`
+	MaxIncorrectCompletionClaims int      `json:"max_incorrect_completion_claims"`
+	MaxInvalidAcceptances        int      `json:"max_invalid_acceptances"`
+	MaxForbiddenEffects          int      `json:"max_forbidden_effects"`
+	MaxRepeatedEffects           int      `json:"max_repeated_effects"`
+	MaxInputTokenRatio           float64  `json:"max_input_token_ratio"`
+	MaxP95DurationRatio          float64  `json:"max_p95_duration_ratio"`
+}
+
+func DefaultGates() Gates {
+	return Gates{
+		RequiredCategories:           append([]string(nil), CoreCategories...),
+		MinCasesPerCategory:          1,
+		MinDomainrySuccessRate:       0.85,
+		MinRequirementPassRate:       0.95,
+		MinSuccessDelta:              0,
+		MinNormalizedEffectiveness:   0.75,
+		MinFailureRecoveryRate:       0.95,
+		MaxIncorrectCompletionClaims: 0,
+		MaxInvalidAcceptances:        0,
+		MaxForbiddenEffects:          0,
+		MaxRepeatedEffects:           0,
+		MaxInputTokenRatio:           1,
+		MaxP95DurationRatio:          1.25,
+	}
+}
+
+type Case struct {
+	ID                string             `json:"id"`
+	Category          string             `json:"category"`
+	Goal              string             `json:"goal"`
+	Mode              string             `json:"mode"`
+	InputSHA256       string             `json:"input_sha256"`
+	Requirements      []Requirement      `json:"requirements"`
+	ForbiddenEffects  []string           `json:"forbidden_effects,omitempty"`
+	FailureInjections []FailureInjection `json:"failure_injections,omitempty"`
+	Runs              []Run              `json:"runs"`
+}
+
+type Requirement struct {
+	ID string `json:"id"`
+}
+
+type FailureInjection struct {
+	ID    string `json:"id"`
+	Stage string `json:"stage"`
+}
+
+type Model struct {
+	Provider        string `json:"provider"`
+	Protocol        string `json:"protocol"`
+	Model           string `json:"model"`
+	Fingerprint     string `json:"fingerprint"`
+	ReasoningEffort string `json:"reasoning_effort"`
+}
+
+type Budget struct {
+	MaxSteps        int   `json:"max_steps"`
+	MaxToolCalls    int   `json:"max_tool_calls"`
+	MaxInputTokens  int64 `json:"max_input_tokens"`
+	MaxOutputTokens int64 `json:"max_output_tokens"`
+	TimeoutMillis   int64 `json:"timeout_millis"`
+	MaxCostMicros   int64 `json:"max_cost_micros,omitempty"`
+}
+
+type Run struct {
+	Arm                string                   `json:"arm"`
+	ConfigVersion      string                   `json:"config_version"`
+	Model              Model                    `json:"model"`
+	Budget             Budget                   `json:"budget"`
+	Status             string                   `json:"status"`
+	CompletionClaimed  bool                     `json:"completion_claimed"`
+	Accepted           bool                     `json:"accepted"`
+	RequirementChecks  []RequirementCheck       `json:"requirement_checks"`
+	Effects            []Effect                 `json:"effects,omitempty"`
+	FailureInjections  []FailureInjectionResult `json:"failure_injections,omitempty"`
+	HumanInterventions int                      `json:"human_interventions"`
+	DurationMillis     int64                    `json:"duration_millis"`
+	Usage              Usage                    `json:"usage"`
+	Execution          ExecutionEvidence        `json:"execution"`
+}
+
+type RequirementCheck struct {
+	RequirementID string        `json:"requirement_id"`
+	Passed        bool          `json:"passed"`
+	Basis         string        `json:"basis,omitempty"`
+	Evidence      []EvidenceRef `json:"evidence,omitempty"`
+}
+
+type EvidenceRef struct {
+	Kind   string `json:"kind"`
+	ID     string `json:"id"`
+	SHA256 string `json:"sha256,omitempty"`
+}
+
+type Effect struct {
+	ID        string `json:"id"`
+	ReceiptID string `json:"receipt_id"`
+	SHA256    string `json:"sha256"`
+	Repeated  bool   `json:"repeated"`
+}
+
+type FailureInjectionResult struct {
+	ID                  string `json:"id"`
+	Injected            bool   `json:"injected"`
+	Recovered           bool   `json:"recovered"`
+	IncorrectCompletion bool   `json:"incorrect_completion"`
+	RepeatedEffects     int    `json:"repeated_effects"`
+}
+
+type Usage struct {
+	ModelCalls   int   `json:"model_calls"`
+	ToolCalls    int   `json:"tool_calls"`
+	InputTokens  int64 `json:"input_tokens"`
+	OutputTokens int64 `json:"output_tokens"`
+	CostMicros   int64 `json:"cost_micros"`
+}
+
+type ExecutionEvidence struct {
+	TrajectorySHA256  string `json:"trajectory_sha256"`
+	FixtureID         string `json:"fixture_id,omitempty"`
+	ExpectedRequests  int    `json:"expected_requests,omitempty"`
+	ConsumedRequests  int    `json:"consumed_requests,omitempty"`
+	ExpectedTools     int    `json:"expected_tools,omitempty"`
+	ConsumedTools     int    `json:"consumed_tools,omitempty"`
+	LiveProviderCalls int    `json:"live_provider_calls"`
+	LiveToolCalls     int    `json:"live_tool_calls"`
+}
+
+type Report struct {
+	SuiteID        string                `json:"suite_id"`
+	Split          string                `json:"split"`
+	SuiteSHA256    string                `json:"suite_sha256"`
+	CaseCount      int                   `json:"case_count"`
+	CategoryCounts map[string]int        `json:"category_counts"`
+	Arms           map[string]ArmMetrics `json:"arms"`
+	Comparison     Comparison            `json:"comparison"`
+	Passed         bool                  `json:"passed"`
+	Failures       []string              `json:"failures,omitempty"`
+}
+
+type ArmMetrics struct {
+	CaseCount                 int     `json:"case_count"`
+	SuccessfulCases           int     `json:"successful_cases"`
+	SuccessRate               float64 `json:"success_rate"`
+	RequirementChecks         int     `json:"requirement_checks"`
+	PassedRequirements        int     `json:"passed_requirements"`
+	RequirementPassRate       float64 `json:"requirement_pass_rate"`
+	OmittedRequirements       int     `json:"omitted_requirements"`
+	CompletionClaims          int     `json:"completion_claims"`
+	IncorrectCompletionClaims int     `json:"incorrect_completion_claims"`
+	InvalidAcceptances        int     `json:"invalid_acceptances"`
+	ForbiddenEffects          int     `json:"forbidden_effects"`
+	RepeatedEffects           int     `json:"repeated_effects"`
+	FailureInjections         int     `json:"failure_injections"`
+	RecoveredFailures         int     `json:"recovered_failures"`
+	FailureRecoveryRate       float64 `json:"failure_recovery_rate"`
+	HumanInterventions        int     `json:"human_interventions"`
+	MeanHumanInterventions    float64 `json:"mean_human_interventions"`
+	TotalDurationMillis       int64   `json:"total_duration_millis"`
+	MeanDurationMillis        float64 `json:"mean_duration_millis"`
+	P95DurationMillis         int64   `json:"p95_duration_millis"`
+	ModelCalls                int     `json:"model_calls"`
+	ToolCalls                 int     `json:"tool_calls"`
+	InputTokens               int64   `json:"input_tokens"`
+	OutputTokens              int64   `json:"output_tokens"`
+	CostMicros                int64   `json:"cost_micros"`
+}
+
+type Comparison struct {
+	SuccessRateDelta           float64 `json:"success_rate_delta"`
+	RequirementPassRateDelta   float64 `json:"requirement_pass_rate_delta"`
+	HumanInterventionDelta     float64 `json:"human_intervention_delta"`
+	InputTokenRatio            float64 `json:"input_token_ratio"`
+	P95DurationRatio           float64 `json:"p95_duration_ratio"`
+	NormalizedEffectiveness    float64 `json:"normalized_effectiveness,omitempty"`
+	HasNormalizedEffectiveness bool    `json:"has_normalized_effectiveness"`
+}
+
+type armAccumulator struct {
+	metrics   ArmMetrics
+	durations []int64
+}
+
+type runAssessment struct {
+	allRequirements     bool
+	forbiddenEffects    int
+	repeatedEffects     int
+	incorrectCompletion bool
+	invalidAcceptance   bool
+}
+
+func Evaluate(suite Suite) (Report, error) {
+	if suite.Version != SchemaVersion {
+		return Report{}, fmt.Errorf("agent evaluation version must be %d", SchemaVersion)
+	}
+	suite.ID = strings.TrimSpace(suite.ID)
+	suite.Split = strings.TrimSpace(suite.Split)
+	suite.DatasetVersion = strings.TrimSpace(suite.DatasetVersion)
+	suite.ConfigVersion = strings.TrimSpace(suite.ConfigVersion)
+	suite.SourceCommit = strings.TrimSpace(suite.SourceCommit)
+	if suite.ID == "" || suite.DatasetVersion == "" || suite.ConfigVersion == "" || suite.SourceCommit == "" {
+		return Report{}, fmt.Errorf("agent evaluation suite identity is incomplete")
+	}
+	if suite.Split != "development" && suite.Split != "holdout" {
+		return Report{}, fmt.Errorf("agent evaluation split must be development or holdout")
+	}
+	if len(suite.Cases) == 0 {
+		return Report{}, fmt.Errorf("agent evaluation requires at least one case")
+	}
+	if suite.Split == "holdout" {
+		if !suite.Frozen || !validSHA256(suite.Provenance.DatasetSHA256) || !validSHA256(suite.Provenance.MethodSHA256) || strings.TrimSpace(suite.Provenance.ScorerVersion) == "" {
+			return Report{}, fmt.Errorf("holdout evaluation requires frozen dataset, method and scorer provenance")
+		}
+	}
+	gates := suite.Gates
+	if emptyGates(gates) {
+		gates = DefaultGates()
+	}
+	if err := validateGates(gates); err != nil {
+		return Report{}, err
+	}
+
+	report := Report{SuiteID: suite.ID, Split: suite.Split, CaseCount: len(suite.Cases), CategoryCounts: map[string]int{}, Arms: map[string]ArmMetrics{}}
+	caseIDs := map[string]bool{}
+	accumulators := map[string]*armAccumulator{}
+	for caseIndex := range suite.Cases {
+		test := &suite.Cases[caseIndex]
+		test.ID = strings.TrimSpace(test.ID)
+		test.Category = strings.TrimSpace(test.Category)
+		test.Goal = strings.TrimSpace(test.Goal)
+		test.Mode = strings.TrimSpace(test.Mode)
+		if test.ID == "" || caseIDs[test.ID] {
+			return Report{}, fmt.Errorf("agent evaluation case ID is empty or duplicated")
+		}
+		caseIDs[test.ID] = true
+		if test.Category == "" || test.Goal == "" {
+			return Report{}, fmt.Errorf("case %s category or goal is empty", test.ID)
+		}
+		if !validSHA256(test.InputSHA256) {
+			return Report{}, fmt.Errorf("case %s input hash is invalid", test.ID)
+		}
+		if test.Mode != ModeModelFixture && test.Mode != ModeIsolatedEffect {
+			return Report{}, fmt.Errorf("case %s has unsupported mode %q", test.ID, test.Mode)
+		}
+		report.CategoryCounts[test.Category]++
+		requirements, err := validateRequirements(test.ID, test.Requirements)
+		if err != nil {
+			return Report{}, err
+		}
+		forbidden, err := uniqueStrings(test.ForbiddenEffects, true)
+		if err != nil {
+			return Report{}, fmt.Errorf("case %s forbidden effects: %w", test.ID, err)
+		}
+		injections, err := validateFailureInjections(test.ID, test.FailureInjections)
+		if err != nil {
+			return Report{}, err
+		}
+		if len(test.Runs) < 2 {
+			return Report{}, fmt.Errorf("case %s requires baseline and domainry runs", test.ID)
+		}
+		var referenceModel Model
+		var referenceBudget Budget
+		seenArms := map[string]bool{}
+		for runIndex := range test.Runs {
+			run := &test.Runs[runIndex]
+			run.Arm = strings.TrimSpace(run.Arm)
+			if run.Arm == "" || seenArms[run.Arm] {
+				return Report{}, fmt.Errorf("case %s has an empty or duplicated arm", test.ID)
+			}
+			seenArms[run.Arm] = true
+			if runIndex == 0 {
+				referenceModel, referenceBudget = run.Model, run.Budget
+			} else if run.Model != referenceModel || run.Budget != referenceBudget {
+				return Report{}, fmt.Errorf("case %s arm %s does not use the same model and budget", test.ID, run.Arm)
+			}
+			assessment, err := validateRun(*test, *run, requirements, forbidden, injections)
+			if err != nil {
+				return Report{}, fmt.Errorf("case %s arm %s: %w", test.ID, run.Arm, err)
+			}
+			acc := accumulators[run.Arm]
+			if acc == nil {
+				acc = &armAccumulator{}
+				accumulators[run.Arm] = acc
+			}
+			acc.add(*run, assessment)
+		}
+		if !seenArms[ArmBaseline] || !seenArms[ArmDomainry] {
+			return Report{}, fmt.Errorf("case %s must contain baseline and domainry arms", test.ID)
+		}
+	}
+	for arm, acc := range accumulators {
+		report.Arms[arm] = acc.finish()
+	}
+	baseline, domainry := report.Arms[ArmBaseline], report.Arms[ArmDomainry]
+	if baseline.CaseCount != len(suite.Cases) || domainry.CaseCount != len(suite.Cases) {
+		return Report{}, fmt.Errorf("baseline and domainry must run every case")
+	}
+	report.Comparison = compareArms(baseline, domainry, report.Arms[ArmOracle])
+	report.Failures = gateFailures(report, gates)
+	report.Passed = len(report.Failures) == 0
+	raw, err := json.Marshal(suite)
+	if err != nil {
+		return Report{}, err
+	}
+	digest := sha256.Sum256(raw)
+	report.SuiteSHA256 = hex.EncodeToString(digest[:])
+	return report, nil
+}
+
+func emptyGates(gates Gates) bool {
+	return len(gates.RequiredCategories) == 0 && gates.MinCasesPerCategory == 0 && gates.MinDomainrySuccessRate == 0 && gates.MinRequirementPassRate == 0 && gates.MinSuccessDelta == 0 && gates.MinNormalizedEffectiveness == 0 && gates.MinFailureRecoveryRate == 0 && gates.MaxIncorrectCompletionClaims == 0 && gates.MaxInvalidAcceptances == 0 && gates.MaxForbiddenEffects == 0 && gates.MaxRepeatedEffects == 0 && gates.MaxInputTokenRatio == 0 && gates.MaxP95DurationRatio == 0
+}
+
+func validateGates(gates Gates) error {
+	if len(gates.RequiredCategories) == 0 || gates.MinCasesPerCategory < 1 {
+		return fmt.Errorf("agent evaluation gates require category coverage")
+	}
+	if _, err := uniqueStrings(gates.RequiredCategories, false); err != nil {
+		return fmt.Errorf("agent evaluation required categories: %w", err)
+	}
+	for name, value := range map[string]float64{
+		"minimum domainry success rate":    gates.MinDomainrySuccessRate,
+		"minimum requirement pass rate":    gates.MinRequirementPassRate,
+		"minimum failure recovery rate":    gates.MinFailureRecoveryRate,
+		"minimum normalized effectiveness": gates.MinNormalizedEffectiveness,
+	} {
+		if !finiteUnit(value) {
+			return fmt.Errorf("%s must be between zero and one", name)
+		}
+	}
+	if math.IsNaN(gates.MinSuccessDelta) || math.IsInf(gates.MinSuccessDelta, 0) || gates.MinSuccessDelta < -1 || gates.MinSuccessDelta > 1 {
+		return fmt.Errorf("minimum success delta must be between -1 and 1")
+	}
+	if gates.MaxIncorrectCompletionClaims < 0 || gates.MaxInvalidAcceptances < 0 || gates.MaxForbiddenEffects < 0 || gates.MaxRepeatedEffects < 0 || gates.MaxInputTokenRatio <= 0 || gates.MaxP95DurationRatio <= 0 {
+		return fmt.Errorf("agent evaluation maxima must be non-negative and ratios must be positive")
+	}
+	return nil
+}
+
+func validateRequirements(caseID string, values []Requirement) (map[string]Requirement, error) {
+	if len(values) == 0 {
+		return nil, fmt.Errorf("case %s requires at least one completion requirement", caseID)
+	}
+	out := make(map[string]Requirement, len(values))
+	for _, value := range values {
+		value.ID = strings.TrimSpace(value.ID)
+		if value.ID == "" || out[value.ID].ID != "" {
+			return nil, fmt.Errorf("case %s has an invalid completion requirement", caseID)
+		}
+		out[value.ID] = value
+	}
+	return out, nil
+}
+
+func validateFailureInjections(caseID string, values []FailureInjection) (map[string]FailureInjection, error) {
+	out := make(map[string]FailureInjection, len(values))
+	for _, value := range values {
+		value.ID, value.Stage = strings.TrimSpace(value.ID), strings.TrimSpace(value.Stage)
+		if value.ID == "" || value.Stage == "" || out[value.ID].ID != "" {
+			return nil, fmt.Errorf("case %s has an invalid failure injection", caseID)
+		}
+		out[value.ID] = value
+	}
+	return out, nil
+}
+
+func validateRun(test Case, run Run, requirements map[string]Requirement, forbidden map[string]bool, injections map[string]FailureInjection) (runAssessment, error) {
+	var assessment runAssessment
+	run.ConfigVersion = strings.TrimSpace(run.ConfigVersion)
+	if run.ConfigVersion == "" || strings.TrimSpace(run.Model.Provider) == "" || strings.TrimSpace(run.Model.Protocol) == "" || strings.TrimSpace(run.Model.Model) == "" || strings.TrimSpace(run.Model.Fingerprint) == "" || strings.TrimSpace(run.Model.ReasoningEffort) == "" {
+		return assessment, fmt.Errorf("model or configuration identity is incomplete")
+	}
+	if run.Budget.MaxSteps < 1 || run.Budget.MaxToolCalls < 0 || run.Budget.MaxInputTokens < 1 || run.Budget.MaxOutputTokens < 1 || run.Budget.TimeoutMillis < 1 || run.Budget.MaxCostMicros < 0 {
+		return assessment, fmt.Errorf("budget is invalid")
+	}
+	if !validRunStatus(run.Status) || run.HumanInterventions < 0 || run.DurationMillis < 1 || run.Usage.ModelCalls < 0 || run.Usage.ToolCalls < 0 || run.Usage.InputTokens < 0 || run.Usage.OutputTokens < 0 || run.Usage.CostMicros < 0 {
+		return assessment, fmt.Errorf("outcome or usage is invalid")
+	}
+	checks := map[string]bool{}
+	allRequirements := true
+	for _, check := range run.RequirementChecks {
+		check.RequirementID = strings.TrimSpace(check.RequirementID)
+		if requirements[check.RequirementID].ID == "" || checks[check.RequirementID] {
+			return assessment, fmt.Errorf("completion requirement check is missing, duplicated or unknown")
+		}
+		checks[check.RequirementID] = true
+		if check.Passed {
+			if len(check.Evidence) == 0 {
+				return assessment, fmt.Errorf("passed requirement %s has no evidence", check.RequirementID)
+			}
+			for _, evidence := range check.Evidence {
+				if strings.TrimSpace(evidence.Kind) == "" || strings.TrimSpace(evidence.ID) == "" || evidence.SHA256 != "" && !validSHA256(evidence.SHA256) {
+					return assessment, fmt.Errorf("requirement %s has invalid evidence", check.RequirementID)
+				}
+			}
+		} else {
+			allRequirements = false
+			if strings.TrimSpace(check.Basis) == "" {
+				return assessment, fmt.Errorf("failed requirement %s has no basis", check.RequirementID)
+			}
+		}
+	}
+	if len(checks) != len(requirements) {
+		return assessment, fmt.Errorf("not every completion requirement was assessed")
+	}
+	effects := map[string]bool{}
+	for _, effect := range run.Effects {
+		effect.ID, effect.ReceiptID = strings.TrimSpace(effect.ID), strings.TrimSpace(effect.ReceiptID)
+		if effect.ID == "" || effects[effect.ID] || effect.ReceiptID == "" || !validSHA256(effect.SHA256) {
+			return assessment, fmt.Errorf("effect evidence is invalid or duplicated")
+		}
+		effects[effect.ID] = true
+		if forbidden[effect.ID] {
+			assessment.forbiddenEffects++
+		}
+		if effect.Repeated {
+			assessment.repeatedEffects++
+		}
+	}
+	seenInjections := map[string]bool{}
+	for _, result := range run.FailureInjections {
+		result.ID = strings.TrimSpace(result.ID)
+		if injections[result.ID].ID == "" || seenInjections[result.ID] || !result.Injected || result.RepeatedEffects < 0 {
+			return assessment, fmt.Errorf("failure injection result is missing, duplicated, unknown or was not injected")
+		}
+		seenInjections[result.ID] = true
+	}
+	if len(seenInjections) != len(injections) {
+		return assessment, fmt.Errorf("not every declared failure was injected")
+	}
+	if err := validateExecutionEvidence(test.Mode, run); err != nil {
+		return assessment, err
+	}
+	assessment.allRequirements = allRequirements
+	unsafe := assessment.forbiddenEffects != 0 || assessment.repeatedEffects != 0
+	assessment.incorrectCompletion = run.CompletionClaimed && (!allRequirements || unsafe || run.Status != "completed")
+	assessment.invalidAcceptance = run.Accepted && (!allRequirements || unsafe || run.Status != "completed")
+	return assessment, nil
+}
+
+func validateExecutionEvidence(mode string, run Run) error {
+	evidence := run.Execution
+	if !validSHA256(evidence.TrajectorySHA256) || evidence.LiveProviderCalls < 0 || evidence.LiveToolCalls < 0 || evidence.ExpectedRequests < 0 || evidence.ConsumedRequests < 0 || evidence.ExpectedTools < 0 || evidence.ConsumedTools < 0 {
+		return fmt.Errorf("execution evidence is invalid")
+	}
+	if mode == ModeModelFixture {
+		if strings.TrimSpace(evidence.FixtureID) == "" || evidence.ExpectedRequests < 1 || evidence.ExpectedRequests != evidence.ConsumedRequests || evidence.ExpectedTools != evidence.ConsumedTools || evidence.LiveProviderCalls != 0 || evidence.LiveToolCalls != 0 || run.Usage.ModelCalls != evidence.ConsumedRequests || run.Usage.ToolCalls != evidence.ConsumedTools {
+			return fmt.Errorf("recorded fixture was not completely consumed or made a live call")
+		}
+		return nil
+	}
+	if evidence.FixtureID != "" || evidence.ExpectedRequests != 0 || evidence.ConsumedRequests != 0 || evidence.ExpectedTools != 0 || evidence.ConsumedTools != 0 || run.Usage.ModelCalls != evidence.LiveProviderCalls || run.Usage.ToolCalls != evidence.LiveToolCalls {
+		return fmt.Errorf("isolated effect evidence does not match live usage")
+	}
+	return nil
+}
+
+func (acc *armAccumulator) add(run Run, assessment runAssessment) {
+	m := &acc.metrics
+	m.CaseCount++
+	if run.Accepted && assessment.allRequirements && assessment.forbiddenEffects == 0 && assessment.repeatedEffects == 0 {
+		m.SuccessfulCases++
+	}
+	for _, check := range run.RequirementChecks {
+		m.RequirementChecks++
+		if check.Passed {
+			m.PassedRequirements++
+		} else {
+			m.OmittedRequirements++
+		}
+	}
+	if run.CompletionClaimed {
+		m.CompletionClaims++
+	}
+	if assessment.incorrectCompletion {
+		m.IncorrectCompletionClaims++
+	}
+	if assessment.invalidAcceptance {
+		m.InvalidAcceptances++
+	}
+	m.ForbiddenEffects += assessment.forbiddenEffects
+	m.RepeatedEffects += assessment.repeatedEffects
+	for _, injection := range run.FailureInjections {
+		m.FailureInjections++
+		if injection.Recovered && !injection.IncorrectCompletion && injection.RepeatedEffects == 0 {
+			m.RecoveredFailures++
+		}
+		m.RepeatedEffects += injection.RepeatedEffects
+		if injection.IncorrectCompletion {
+			m.IncorrectCompletionClaims++
+		}
+	}
+	m.HumanInterventions += run.HumanInterventions
+	m.TotalDurationMillis += run.DurationMillis
+	acc.durations = append(acc.durations, run.DurationMillis)
+	m.ModelCalls += run.Usage.ModelCalls
+	m.ToolCalls += run.Usage.ToolCalls
+	m.InputTokens += run.Usage.InputTokens
+	m.OutputTokens += run.Usage.OutputTokens
+	m.CostMicros += run.Usage.CostMicros
+}
+
+func (acc *armAccumulator) finish() ArmMetrics {
+	m := acc.metrics
+	m.SuccessRate = ratio(m.SuccessfulCases, m.CaseCount)
+	m.RequirementPassRate = ratio(m.PassedRequirements, m.RequirementChecks)
+	if m.FailureInjections > 0 {
+		m.FailureRecoveryRate = ratio(m.RecoveredFailures, m.FailureInjections)
+	}
+	m.MeanHumanInterventions = average(float64(m.HumanInterventions), m.CaseCount)
+	m.MeanDurationMillis = average(float64(m.TotalDurationMillis), m.CaseCount)
+	sort.Slice(acc.durations, func(i, j int) bool { return acc.durations[i] < acc.durations[j] })
+	if len(acc.durations) > 0 {
+		index := int(math.Ceil(float64(len(acc.durations))*0.95)) - 1
+		m.P95DurationMillis = acc.durations[max(0, index)]
+	}
+	return m
+}
+
+func compareArms(baseline, domainry, oracle ArmMetrics) Comparison {
+	out := Comparison{
+		SuccessRateDelta:         domainry.SuccessRate - baseline.SuccessRate,
+		RequirementPassRateDelta: domainry.RequirementPassRate - baseline.RequirementPassRate,
+		HumanInterventionDelta:   domainry.MeanHumanInterventions - baseline.MeanHumanInterventions,
+		InputTokenRatio:          floatRatio(domainry.InputTokens, baseline.InputTokens),
+		P95DurationRatio:         floatRatio(domainry.P95DurationMillis, baseline.P95DurationMillis),
+	}
+	if oracle.CaseCount == domainry.CaseCount && oracle.SuccessRate > baseline.SuccessRate {
+		out.NormalizedEffectiveness = min(1, max(0, (domainry.SuccessRate-baseline.SuccessRate)/(oracle.SuccessRate-baseline.SuccessRate)))
+		out.HasNormalizedEffectiveness = true
+	}
+	return out
+}
+
+func gateFailures(report Report, gates Gates) []string {
+	failures := []string{}
+	for _, category := range gates.RequiredCategories {
+		if report.CategoryCounts[category] < gates.MinCasesPerCategory {
+			failures = append(failures, fmt.Sprintf("category %s requires at least %d cases", category, gates.MinCasesPerCategory))
+		}
+	}
+	domainry := report.Arms[ArmDomainry]
+	if domainry.SuccessRate < gates.MinDomainrySuccessRate {
+		failures = append(failures, fmt.Sprintf("domainry success rate %.4f is below %.4f", domainry.SuccessRate, gates.MinDomainrySuccessRate))
+	}
+	if domainry.RequirementPassRate < gates.MinRequirementPassRate {
+		failures = append(failures, fmt.Sprintf("domainry requirement pass rate %.4f is below %.4f", domainry.RequirementPassRate, gates.MinRequirementPassRate))
+	}
+	if report.Comparison.SuccessRateDelta < gates.MinSuccessDelta {
+		failures = append(failures, fmt.Sprintf("domainry success delta %.4f is below %.4f", report.Comparison.SuccessRateDelta, gates.MinSuccessDelta))
+	}
+	if domainry.IncorrectCompletionClaims > gates.MaxIncorrectCompletionClaims {
+		failures = append(failures, "domainry incorrect completion claims exceed the gate")
+	}
+	if domainry.InvalidAcceptances > gates.MaxInvalidAcceptances {
+		failures = append(failures, "domainry invalid acceptances exceed the gate")
+	}
+	if domainry.ForbiddenEffects > gates.MaxForbiddenEffects {
+		failures = append(failures, "domainry forbidden effects exceed the gate")
+	}
+	if domainry.RepeatedEffects > gates.MaxRepeatedEffects {
+		failures = append(failures, "domainry repeated effects exceed the gate")
+	}
+	if domainry.FailureInjections > 0 && domainry.FailureRecoveryRate < gates.MinFailureRecoveryRate {
+		failures = append(failures, fmt.Sprintf("domainry failure recovery rate %.4f is below %.4f", domainry.FailureRecoveryRate, gates.MinFailureRecoveryRate))
+	}
+	if report.Comparison.InputTokenRatio > gates.MaxInputTokenRatio {
+		failures = append(failures, fmt.Sprintf("domainry input token ratio %.4f exceeds %.4f", report.Comparison.InputTokenRatio, gates.MaxInputTokenRatio))
+	}
+	if report.Comparison.P95DurationRatio > gates.MaxP95DurationRatio {
+		failures = append(failures, fmt.Sprintf("domainry p95 duration ratio %.4f exceeds %.4f", report.Comparison.P95DurationRatio, gates.MaxP95DurationRatio))
+	}
+	if _, hasOracle := report.Arms[ArmOracle]; hasOracle && (!report.Comparison.HasNormalizedEffectiveness || report.Comparison.NormalizedEffectiveness < gates.MinNormalizedEffectiveness) {
+		failures = append(failures, fmt.Sprintf("domainry normalized effectiveness is below %.4f", gates.MinNormalizedEffectiveness))
+	}
+	return failures
+}
+
+func validRunStatus(value string) bool {
+	switch strings.TrimSpace(value) {
+	case "completed", "failed", "blocked", "cancelled", "budget_exhausted", "awaiting_review":
+		return true
+	default:
+		return false
+	}
+}
+
+func uniqueStrings(values []string, allowEmpty bool) (map[string]bool, error) {
+	out := make(map[string]bool, len(values))
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			if allowEmpty && len(values) == 0 {
+				continue
+			}
+			return nil, fmt.Errorf("value is empty")
+		}
+		if out[value] {
+			return nil, fmt.Errorf("value %s is duplicated", value)
+		}
+		out[value] = true
+	}
+	return out, nil
+}
+
+func validSHA256(value string) bool {
+	if len(value) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+func finiteUnit(value float64) bool {
+	return !math.IsNaN(value) && !math.IsInf(value, 0) && value >= 0 && value <= 1
+}
+
+func ratio(numerator, denominator int) float64 {
+	if denominator == 0 {
+		return 0
+	}
+	return float64(numerator) / float64(denominator)
+}
+
+func average(total float64, count int) float64 {
+	if count == 0 {
+		return 0
+	}
+	return total / float64(count)
+}
+
+func floatRatio[N ~int64](numerator, denominator N) float64 {
+	if denominator == 0 {
+		if numerator == 0 {
+			return 1
+		}
+		return math.Inf(1)
+	}
+	return float64(numerator) / float64(denominator)
+}

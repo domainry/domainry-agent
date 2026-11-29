@@ -1,0 +1,78 @@
+package agenteval
+
+import (
+	"strings"
+	"testing"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+)
+
+func TestModelFixtureObservationRequiresExactReadOnlyReplay(t *testing.T) {
+	trajectory := testTrajectory()
+	replay := agentsdk.ConversationTrajectoryReplay{
+		Mode: agentsdk.ConversationReplayModelFixture, Source: trajectory.Source, TrajectorySHA256: trajectory.SHA256,
+		ConsumedRequests: len(trajectory.Requests), RecordedResponses: append([]agentsdk.ConversationTrajectoryResponse(nil), trajectory.Responses...), RecordedTools: append([]agentsdk.ConversationTrajectoryTool(nil), trajectory.Tools...),
+	}
+	evidence, usage, err := ModelFixtureObservation(trajectory, replay, "fixture-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evidence.ExpectedRequests != 2 || evidence.ConsumedRequests != 2 || evidence.ExpectedTools != 1 || evidence.ConsumedTools != 1 || evidence.LiveProviderCalls != 0 || usage.ModelCalls != 2 || usage.ToolCalls != 1 || usage.InputTokens != 17 || usage.OutputTokens != 6 || usage.CostMicros != 4 {
+		t.Fatalf("evidence=%+v usage=%+v", evidence, usage)
+	}
+
+	replay.RecordedResponses[1].SHA256 = strings.Repeat("b", 64)
+	if _, _, err = ModelFixtureObservation(trajectory, replay, "fixture-v1"); err == nil || !strings.Contains(err.Error(), "response 1") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestModelFixtureObservationRejectsEffectsAndPartialConsumption(t *testing.T) {
+	trajectory := testTrajectory()
+	replay := agentsdk.ConversationTrajectoryReplay{Mode: agentsdk.ConversationReplayModelFixture, Source: trajectory.Source, TrajectorySHA256: trajectory.SHA256, ConsumedRequests: 1, RecordedResponses: trajectory.Responses, RecordedTools: trajectory.Tools}
+	if _, _, err := ModelFixtureObservation(trajectory, replay, "fixture-v1"); err == nil || !strings.Contains(err.Error(), "complete trajectory") {
+		t.Fatalf("err=%v", err)
+	}
+	replay.ConsumedRequests = 2
+	replay.EffectsExecuted = true
+	if _, _, err := ModelFixtureObservation(trajectory, replay, "fixture-v1"); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestIsolatedEffectObservationUsesProductionTrajectoryUsage(t *testing.T) {
+	evidence, usage, err := IsolatedEffectObservation(testTrajectory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evidence.FixtureID != "" || evidence.LiveProviderCalls != 2 || evidence.LiveToolCalls != 1 || usage.InputTokens != 17 || usage.OutputTokens != 6 {
+		t.Fatalf("evidence=%+v usage=%+v", evidence, usage)
+	}
+}
+
+func TestTrajectoryUsageRejectsFractionalOrNegativeProviderUsage(t *testing.T) {
+	trajectory := testTrajectory()
+	trajectory.Responses[0].Usage["input_tokens"] = 1.5
+	if _, _, err := IsolatedEffectObservation(trajectory); err == nil || !strings.Contains(err.Error(), "non-negative integer") {
+		t.Fatalf("err=%v", err)
+	}
+	trajectory = testTrajectory()
+	trajectory.Responses[0].Usage["input_tokens"] = -1
+	if _, _, err := IsolatedEffectObservation(trajectory); err == nil || !strings.Contains(err.Error(), "negative") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func testTrajectory() agentsdk.ConversationTrajectory {
+	digest := validDigest()
+	return agentsdk.ConversationTrajectory{
+		Version: agentsdk.ConversationTrajectoryVersion, Mode: agentsdk.ConversationReplayDisplay,
+		Source: agentsdk.ConversationRunReference{ConversationID: "conversation-1", RunID: "run-1"}, RunStatus: "completed", SHA256: digest,
+		Requests: []agentsdk.ConversationTrajectoryRequest{{Index: 0, SHA256: digest}, {Index: 1, SHA256: digest}},
+		Responses: []agentsdk.ConversationTrajectoryResponse{
+			{RequestIndex: 0, Usage: map[string]any{"input_tokens": float64(10), "output_tokens": float64(4), "cost_micros": float64(3)}, SHA256: digest},
+			{RequestIndex: 1, Usage: map[string]any{"prompt_tokens": 7, "completion_tokens": 2, "cost_micros": 1}, SHA256: digest},
+		},
+		Tools: []agentsdk.ConversationTrajectoryTool{{Call: agentsdk.ConversationToolCall{ID: "call-1"}, Definition: agentsdk.ConversationTrajectoryToolDefinition{SHA256: digest}, SHA256: digest}},
+	}
+}
