@@ -11,6 +11,8 @@ github.com/dlclark/regexp2 v1.11.0 h1:G/nrcoOa7ZXlpoa/91N3X7mM3r8eIlMBBJZvsz/mxK
 github.com/dlclark/regexp2 v1.11.0/go.mod h1:DHkYz0B9wPfa6wondMfaivmHpzrQ3v9q8cnmRbL6yW8=
 github.com/domainry/domainry-agent-sdk v0.1.66-0.20261129204437-06e29aec0694 h1:32z9mRqKFF6QTl31XXhPGjOHmh3lwBzZKQ6h95uHq+Y=
 github.com/domainry/domainry-agent-sdk v0.1.66-0.20261129204437-06e29aec0694/go.mod h1:R+CON4e9ct2W+GjWD0+qI7HdPe87Wz6UTX82BJQiozc=
+github.com/domainry/domainry-agent-sdk v0.1.66-0.20261129222619-19ff1c80ff00 h1:CJ51TMZBxAVoDmNVsL4r1MtOKOpg0iVJsXrDnIrv+aY=
+github.com/domainry/domainry-agent-sdk v0.1.66-0.20261129222619-19ff1c80ff00/go.mod h1:R+CON4e9ct2W+GjWD0+qI7HdPe87Wz6UTX82BJQiozc=
 github.com/domainry/domainry-connector-sdk v0.1.25 h1:rHcy68tLo1QaqqEOE377ReNuQwujJCf36UdvvVLVDp4=
 github.com/domainry/domainry-connector-sdk v0.1.25/go.mod h1:u3QMI5PqDxkZBQunhzODrLD93ap8ZDEbnBNF98GxnNU=
 github.com/domainry/domainry-foundation v0.2.32 h1:ZkaYGy+n5c+CPtMOq1Dc9p49M89GHc2OydP6wewvA34=

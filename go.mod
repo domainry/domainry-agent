@@ -3,7 +3,7 @@ module github.com/domainry/domainry-agent
 go 1.26.0
 
 require (
-	github.com/domainry/domainry-agent-sdk v0.1.66-0.20261129204437-06e29aec0694
+	github.com/domainry/domainry-agent-sdk v0.1.66-0.20261129222619-19ff1c80ff00
 	github.com/domainry/domainry-foundation v0.2.32
 	github.com/domainry/domainry-identity-sdk v0.1.46
 	github.com/domainry/domainry-lifecycle-sdk v0.1.34
