@@ -10,6 +10,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentinfra "github.com/domainry/domainry-agent/internal/infrastructure/persistence"
+	monitoringsdk "github.com/domainry/domainry-monitoring-sdk"
 )
 
 func clearAgentEnvironment(t *testing.T) {
@@ -46,6 +47,36 @@ func TestConversationOptionsFromEnvironment(t *testing.T) {
 		t.Fatal("invalid execution quota accepted")
 	}
 }
+
+func TestAgentHTTPHandlerRoutesOperationsOnTheSingleListener(t *testing.T) {
+	public := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		response.Header().Set("X-Handler", "public")
+		response.WriteHeader(http.StatusNoContent)
+	})
+	operations := http.HandlerFunc(func(response http.ResponseWriter, _ *http.Request) {
+		response.Header().Set("X-Handler", "operations")
+		response.WriteHeader(http.StatusAccepted)
+	})
+	handler := agentHTTPHandler(public, operations, nil)
+
+	for _, test := range []struct {
+		path string
+		want string
+		code int
+	}{
+		{path: "/metrics", want: "operations", code: http.StatusAccepted},
+		{path: monitoringsdk.InternalDescriptorPath, want: "operations", code: http.StatusAccepted},
+		{path: monitoringsdk.InternalSnapshotPath, want: "operations", code: http.StatusAccepted},
+		{path: "/agent/v1/descriptor", want: "public", code: http.StatusNoContent},
+	} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, test.path, nil))
+		if recorder.Code != test.code || recorder.Header().Get("X-Handler") != test.want {
+			t.Fatalf("path %s routed to %q with status %d", test.path, recorder.Header().Get("X-Handler"), recorder.Code)
+		}
+	}
+}
+
 func TestConversationExecutableStartsWithoutLegacyProvider(t *testing.T) {
 	clearAgentEnvironment(t)
 	configureIdentityFixture(t)

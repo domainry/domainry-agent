@@ -22,6 +22,7 @@ import (
 	agentinfra "github.com/domainry/domainry-agent/internal/infrastructure/persistence"
 	agentstore "github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/agent"
 	"github.com/domainry/domainry-agent/internal/infrastructure/provider"
+	agentmonitoring "github.com/domainry/domainry-agent/internal/monitoring"
 	agenthttp "github.com/domainry/domainry-agent/internal/transport/http/module"
 	actioncontract "github.com/domainry/domainry-foundation/action"
 	sharedartifact "github.com/domainry/domainry-foundation/artifact"
@@ -31,6 +32,7 @@ import (
 	sharedsubjectlifecycle "github.com/domainry/domainry-foundation/subjectlifecycle"
 	sharedworkerscope "github.com/domainry/domainry-foundation/workerscope"
 	lifecyclecontract "github.com/domainry/domainry-lifecycle-sdk/contract"
+	monitoringmodulehost "github.com/domainry/domainry-monitoring-sdk/modulehost"
 )
 
 type ConversationOptions = agentapplication.ConversationOptions
@@ -361,6 +363,19 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 	if binding.conversationAdapter != nil {
 		binding.adapters = append(binding.adapters, binding.conversationAdapter)
 	}
+	monitoringProvider, err := agentmonitoring.NewProvider(agentmonitoring.Sources{
+		Persistence: conversationRepository,
+		Conversation: func() agentmonitoring.RuntimeSource {
+			binding.assemblyMu.Lock()
+			defer binding.assemblyMu.Unlock()
+			return binding.conversations
+		},
+		Task: binding.taskExecution,
+	}, "module")
+	if err != nil {
+		return nil, fmt.Errorf("assemble Agent monitoring provider: %w", err)
+	}
+	binding.monitoring = monitoringProvider
 	opened = true
 	return binding, nil
 }
@@ -385,6 +400,7 @@ type binding struct {
 	conversationAdapter     modulehttp.Adapter
 	pendingConversations    *conversationAssembly
 	conversationToolActions []actioncontract.ActionDefinition
+	monitoring              monitoringmodulehost.Provider
 	applicationHostBound    bool
 	closed                  bool
 }
@@ -566,6 +582,12 @@ func (b *binding) Conversations() agentsdk.ConversationService {
 		return nil
 	}
 	return b.conversations
+}
+func (b *binding) MonitoringProvider() monitoringmodulehost.Provider {
+	if b == nil {
+		return nil
+	}
+	return b.monitoring
 }
 func (b *binding) Close(ctx context.Context) error {
 	if b == nil {

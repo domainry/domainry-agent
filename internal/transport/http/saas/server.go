@@ -112,6 +112,20 @@ func (s *Server) Handler() http.Handler {
 	return s.handler
 }
 
+// Conversations exposes only the already assembled service capability so the
+// standalone composition root can attach source-owned monitoring. It does not
+// reveal transport credentials or private persistence.
+func (s *Server) Conversations() agentsdk.ConversationService {
+	if s == nil {
+		return nil
+	}
+	return s.config.Conversations
+}
+
+func (s *Server) LegacyExecutionConfigured() bool {
+	return s != nil && (s.config.Runner != nil || s.config.Interactive != nil)
+}
+
 func (s *Server) authorizeServiceAction(actionKey string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		expected := strings.TrimSpace(s.config.APIKey)

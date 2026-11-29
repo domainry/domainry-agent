@@ -23,6 +23,7 @@ import (
 	sharedoperation "github.com/domainry/domainry-foundation/operation"
 	sharedsubjectlifecycle "github.com/domainry/domainry-foundation/subjectlifecycle"
 	sharedworkerscope "github.com/domainry/domainry-foundation/workerscope"
+	monitoringmodulehost "github.com/domainry/domainry-monitoring-sdk/modulehost"
 	ormdialect "github.com/domainry/domainry-orm/dialect"
 	_ "modernc.org/sqlite"
 	"testing"
@@ -219,6 +220,29 @@ func TestModuleCanPublishDefinitionsBeforeProviderConfiguration(t *testing.T) {
 	t.Cleanup(func() { _ = binding.Close(t.Context()) })
 	if _, err := binding.InteractiveRunner().Run(t.Context(), agentsdk.InteractiveRequest{}); err == nil || !strings.Contains(err.Error(), "provider is not configured") {
 		t.Fatalf("unconfigured provider invocation error=%v", err)
+	}
+}
+
+func TestModuleExposesSourceOwnedMonitoringProvider(t *testing.T) {
+	host := newHost(t, "runtime-monitoring")
+	binding, err := testFactory(Options{}).OpenModule(t.Context(), agentsdk.ApplicationRef{RuntimeID: "runtime-monitoring"}, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = binding.Close(t.Context()) })
+	bridge, ok := binding.(interface {
+		MonitoringProvider() monitoringmodulehost.Provider
+	})
+	if !ok || bridge.MonitoringProvider() == nil {
+		t.Fatalf("Agent module omitted Monitoring Provider bridge: %T", binding)
+	}
+	provider := bridge.MonitoringProvider()
+	if descriptor := provider.Descriptor(); descriptor.Owner != "agent" || descriptor.Topology != "module" || len(descriptor.CapacityKeys) != 4 || len(descriptor.QueueKeys) != 1 {
+		t.Fatalf("monitoring descriptor=%+v", descriptor)
+	}
+	observation, err := provider.Observe(t.Context())
+	if err != nil || observation.Validate() != nil || observation.Descriptor.Owner != "agent" {
+		t.Fatalf("monitoring observation=%+v err=%v validate=%v", observation, err, observation.Validate())
 	}
 }
 

@@ -19,11 +19,17 @@ import (
 	agentpersistence "github.com/domainry/domainry-agent/internal/infrastructure/persistence"
 	agentstore "github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/agent"
 	"github.com/domainry/domainry-agent/internal/infrastructure/provider"
+	agentmonitoring "github.com/domainry/domainry-agent/internal/monitoring"
+	"github.com/domainry/domainry-agent/internal/monitoringmodel"
 	server "github.com/domainry/domainry-agent/internal/transport/http/saas"
 	"github.com/domainry/domainry-foundation/logging"
 	"github.com/domainry/domainry-foundation/processhost"
 	"github.com/domainry/domainry-foundation/telemetry"
 	identityremote "github.com/domainry/domainry-identity-sdk/remote"
+	monitoringsdk "github.com/domainry/domainry-monitoring-sdk"
+	monitoringcontract "github.com/domainry/domainry-monitoring-sdk/contract"
+	monitoringmodulehost "github.com/domainry/domainry-monitoring-sdk/modulehost"
+	monitoringtargethttp "github.com/domainry/domainry-monitoring-sdk/targethttp"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 )
@@ -97,11 +103,51 @@ func run() (runErr error) {
 		return err
 	}
 	defer closeService()
+	var persistenceSource agentmonitoring.PersistenceSource = agentstore.NewConversationStore(store)
+	var conversationSource agentmonitoring.RuntimeSource
+	if conversations, ok := service.Conversations().(*agentapplication.ConversationService); ok {
+		persistenceSource = conversations
+		conversationSource = conversations
+	}
+	staticRuntime := monitoringmodel.RuntimeSnapshot{}
+	if service.LegacyExecutionConfigured() {
+		staticRuntime.ModelConfigured, staticRuntime.ModelReady = true, true
+		staticRuntime.ToolsConfigured, staticRuntime.ToolsReady = true, true
+	}
+	monitoringProvider, err := agentmonitoring.NewProvider(agentmonitoring.Sources{
+		Persistence:  persistenceSource,
+		Conversation: func() agentmonitoring.RuntimeSource { return conversationSource },
+		Static:       staticRuntime,
+	}, "saas")
+	if err != nil {
+		return err
+	}
+	if err = observability.RegisterMetricsProvider(monitoringProvider); err != nil {
+		return err
+	}
+	operationsToken := strings.TrimSpace(os.Getenv("AGENT_SAAS_OPERATIONS_ACCESS_TOKEN"))
+	if operationsToken == "" {
+		return errors.New("AGENT_SAAS_OPERATIONS_ACCESS_TOKEN is required")
+	}
+	monitoringHost := agentMonitoringHost{
+		identity: monitoringcontract.Identity{ServiceName: "domainry-agent", ServiceVersion: strings.TrimSpace(os.Getenv("DOMAINRY_SERVICE_VERSION"))},
+		provider: monitoringProvider,
+	}
+	if monitoringHost.identity.ServiceVersion == "" {
+		monitoringHost.identity.ServiceVersion = "dev"
+	}
+	monitoringTarget, err := monitoringtargethttp.New(monitoringtargethttp.Config{
+		Application: monitoringsdk.ApplicationRef{RuntimeID: installationID}, Host: monitoringHost, Token: operationsToken,
+	})
+	if err != nil {
+		return err
+	}
 	address := strings.TrimSpace(os.Getenv("AGENT_SAAS_ADDRESS"))
 	if address == "" {
 		address = ":8090"
 	}
-	httpServer := &http.Server{Addr: address, Handler: observability.Handler("public", service.Handler()), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 130 * time.Second, WriteTimeout: 130 * time.Second, IdleTimeout: 60 * time.Second}
+	handler := agentHTTPHandler(service.Handler(), monitoringTarget.Routes(), observability)
+	httpServer := &http.Server{Addr: address, Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 130 * time.Second, WriteTimeout: 130 * time.Second, IdleTimeout: 60 * time.Second}
 	startupFailure = logging.Failure{Stage: "listener_bind", Dependency: "public_listener"}
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
@@ -123,6 +169,37 @@ func run() (runErr error) {
 		defer cancel()
 		return httpServer.Shutdown(shutdownCtx)
 	}
+}
+
+type agentMonitoringHost struct {
+	identity monitoringcontract.Identity
+	provider monitoringmodulehost.Provider
+}
+
+func (host agentMonitoringHost) Identity() monitoringcontract.Identity { return host.identity }
+func (host agentMonitoringHost) Providers() []monitoringmodulehost.Provider {
+	return []monitoringmodulehost.Provider{host.provider}
+}
+
+func agentHTTPHandler(public, operations http.Handler, observability *processhost.Host) http.Handler {
+	if public == nil {
+		public = http.NotFoundHandler()
+	}
+	if operations == nil {
+		operations = http.NotFoundHandler()
+	}
+	if observability != nil {
+		public = observability.Handler("public", public)
+		operations = observability.Handler("ops", operations)
+	}
+	return http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/metrics", monitoringsdk.InternalDescriptorPath, monitoringsdk.InternalSnapshotPath:
+			operations.ServeHTTP(response, request)
+		default:
+			public.ServeHTTP(response, request)
+		}
+	})
 }
 
 // openService is shared by the executable and startup acceptance tests. A
