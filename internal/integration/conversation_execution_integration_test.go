@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
 	"strings"
 	"sync"
 	"testing"
@@ -12,7 +11,11 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	application "github.com/domainry/domainry-agent/internal/application"
+	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
 	toolsdk "github.com/domainry/domainry-tools-sdk"
+	"go.opentelemetry.io/otel"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 type executionModel struct {
@@ -67,7 +70,7 @@ func (m *retryingExecutionModel) StreamConversationStep(_ context.Context, in ag
 	case 2:
 		return agentsdk.ConversationStepResult{
 			Message:      agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: "call-one", Name: "create_item", Arguments: `{"title":"retry-safe"}`}}},
-			FinishReason: "tool_calls", Model: "reasoner", Usage: map[string]any{"total_tokens": 10},
+			FinishReason: "tool_calls", Model: "reasoner", Usage: map[string]any{"input_tokens": 8, "output_tokens": 2, "cost_micros": 100},
 		}, nil
 	default:
 		if len(in.Messages) == 0 || in.Messages[len(in.Messages)-1].Role != "tool" || in.Messages[len(in.Messages)-1].ToolCallID != "call-one" {
@@ -76,7 +79,7 @@ func (m *retryingExecutionModel) StreamConversationStep(_ context.Context, in ag
 		if err := emit(agentsdk.ConversationModelEvent{Type: "text.delta", Delta: "retry completed"}); err != nil {
 			return agentsdk.ConversationStepResult{}, err
 		}
-		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "retry completed"}, FinishReason: "stop", Model: "reasoner", Usage: map[string]any{"total_tokens": 5}}, nil
+		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "retry completed"}, FinishReason: "stop", Model: "reasoner", Usage: map[string]any{"input_tokens": 4, "output_tokens": 1, "cost_micros": 50}}, nil
 	}
 }
 
@@ -356,6 +359,14 @@ func TestConversationExecutionRemovesRevokedToolsWithoutLosingCommittedReceipt(t
 }
 
 func TestConversationExecutionRetriesModelWithoutReplayingMessageStreamOrTool(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	traceProvider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	previousTraceProvider := otel.GetTracerProvider()
+	otel.SetTracerProvider(traceProvider)
+	t.Cleanup(func() {
+		_ = traceProvider.Shutdown(t.Context())
+		otel.SetTracerProvider(previousTraceProvider)
+	})
 	repo := conversationRepository(t)
 	host := &executionHost{allowed: true}
 	model := &retryingExecutionModel{}
@@ -433,6 +444,74 @@ func TestConversationExecutionRetriesModelWithoutReplayingMessageStreamOrTool(t 
 	if err != nil || len(messages.Items) != 3 || messages.Items[0].Content != "create once" || messages.Items[1].Content != "failed fragment" || messages.Items[1].Generation == nil || messages.Items[1].Generation.Status != "interrupted" || messages.Items[2].Content != "retry completed" || messages.Items[2].Generation.Status != "completed" || messages.Items[1].ID == messages.Items[2].ID {
 		t.Fatalf("retry lost a public message, duplicated a user message or rewrote a previous generation: %+v err=%v", messages, err)
 	}
+	deadline = time.Now().Add(time.Second)
+	var root sdktrace.ReadOnlySpan
+	var models, tools []sdktrace.ReadOnlySpan
+	for time.Now().Before(deadline) {
+		root, models, tools = conversationTraceSpans(recorder.Ended())
+		if root != nil && len(models) == 3 && len(tools) == 1 {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if root == nil || len(models) != 3 || len(tools) != 1 {
+		t.Fatalf("semantic trace spans root=%v models=%d tools=%d", root != nil, len(models), len(tools))
+	}
+	if value, _ := traceAttribute(root, "domainry.execution_id"); value != run.ID {
+		t.Fatalf("root execution identity=%#v want=%q", value, run.ID)
+	}
+	for index, modelSpan := range models {
+		if modelSpan.Parent().SpanID() != root.SpanContext().SpanID() || modelSpan.SpanContext().TraceID() != root.SpanContext().TraceID() {
+			t.Fatalf("model span %d is outside the Agent run", index)
+		}
+	}
+	if code, _ := traceAttribute(models[0], "domainry.error.code"); code != "provider_network" {
+		t.Fatalf("failed model error code=%#v", code)
+	}
+	if _, known := traceAttribute(models[0], "domainry.gen_ai.first_token_ms"); !known {
+		t.Fatal("failed streamed attempt lost first-token evidence")
+	}
+	if reason, _ := traceAttribute(models[1], "domainry.finish_reason"); reason != "tool_calls" {
+		t.Fatalf("tool decision finish reason=%#v", reason)
+	}
+	if input, _ := traceAttribute(models[1], "gen_ai.usage.input_tokens"); input != int64(8) {
+		t.Fatalf("tool decision input tokens=%#v", input)
+	}
+	if output, _ := traceAttribute(models[1], "gen_ai.usage.output_tokens"); output != int64(2) {
+		t.Fatalf("tool decision output tokens=%#v", output)
+	}
+	if cost, _ := traceAttribute(models[1], "gen_ai.usage.cost_usd"); cost != 0.0001 {
+		t.Fatalf("tool decision cost=%#v", cost)
+	}
+	if reason, _ := traceAttribute(models[2], "domainry.finish_reason"); reason != "stop" {
+		t.Fatalf("terminal finish reason=%#v", reason)
+	}
+	if name, _ := traceAttribute(tools[0], "domainry.tool.name"); name != "create_item" || tools[0].Parent().SpanID() != root.SpanContext().SpanID() {
+		t.Fatalf("tool trace name=%#v parent=%s root=%s", name, tools[0].Parent().SpanID(), root.SpanContext().SpanID())
+	}
+}
+
+func conversationTraceSpans(spans []sdktrace.ReadOnlySpan) (root sdktrace.ReadOnlySpan, models, tools []sdktrace.ReadOnlySpan) {
+	for _, span := range spans {
+		switch span.Name() {
+		case "agent.conversation.run":
+			root = span
+		case "agent.conversation.model":
+			models = append(models, span)
+		case "agent.conversation.tool":
+			tools = append(tools, span)
+		}
+	}
+	return root, models, tools
+}
+
+func traceAttribute(span sdktrace.ReadOnlySpan, key string) (any, bool) {
+	for _, value := range span.Attributes() {
+		if string(value.Key) == key {
+			return value.Value.AsInterface(), true
+		}
+	}
+	return nil, false
 }
 func (h *executionHost) ReconcileConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
 	h.mu.Lock()

@@ -16,6 +16,7 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	persistence "github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/execution"
+	"github.com/domainry/domainry-agent/internal/observability"
 	"github.com/domainry/domainry-foundation/logging"
 	toolsdk "github.com/domainry/domainry-tools-sdk"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -423,8 +424,11 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 						return agentsdk.ConversationModelResult{}, err
 					}
 				}
-				result, modelErr := s.streamConversationExecutionStep(ctx, claim, step)
+				modelCtx, modelTrace := observability.StartModel(ctx, "agent.conversation.model", step.Input.ModelIdentity.Provider, step.Input.ModelIdentity.Model, attempt.Number)
+				result, modelErr := s.streamConversationExecutionStep(modelCtx, claim, step)
 				if modelErr != nil {
+					details := conversationModelFailureDetails(modelErr)
+					modelTrace.Finish(observability.ModelResult{ResponseModel: result.Model, ErrorCode: details.ErrorCode, Usage: details.Usage}, modelErr)
 					retryAt, retry, recordErr := s.failConversationModelAttempt(ctx, claim, attempt, modelErr)
 					releaseConversationWorkStep(ctx, workBudget, claim, number)
 					if recordErr != nil {
@@ -438,6 +442,7 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 					}
 					continue
 				}
+				modelTrace.Finish(observability.ModelResult{ResponseModel: result.Model, FinishReason: result.FinishReason, Usage: result.Usage}, nil)
 				if err = repo.CompleteExecutionStep(ctx, claim, number, result); err != nil {
 					releaseConversationWorkStep(ctx, workBudget, claim, number)
 					return agentsdk.ConversationModelResult{}, err
@@ -760,7 +765,29 @@ func (s *ConversationService) conversationToolSourceAttachments(ctx context.Cont
 	return attachments, nil
 }
 
-func (s *ConversationService) executeConversationToolWithParent(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, call agentsdk.ConversationToolCall, parentCallID string, dispatchIndex int) (agentsdk.ConversationToolResult, error) {
+func (s *ConversationService) executeConversationToolWithParent(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, call agentsdk.ConversationToolCall, parentCallID string, dispatchIndex int) (out agentsdk.ConversationToolResult, returnErr error) {
+	ctx, toolSpan := observability.StartTool(ctx, "agent.conversation.tool", claim.Run.ID, call.Name, claim.Run.Attempt)
+	defer func() {
+		outcome, code, traceErr := out.Status, out.ErrorCode, returnErr
+		switch outcome {
+		case "completed":
+			outcome = "completed"
+		case "pending":
+			outcome = "waiting"
+		case "uncertain":
+			outcome = "uncertain"
+		case "failed":
+			outcome = "failed"
+		default:
+			outcome = ""
+		}
+		if errors.Is(returnErr, errConversationWaiting) {
+			outcome, code, traceErr = "waiting", "", nil
+		} else if code == "" && returnErr != nil {
+			code = conversationToolFailureCode(returnErr)
+		}
+		observability.Finish(toolSpan, outcome, code, traceErr)
+	}()
 	if err := s.authorizeConversationClaim(ctx, claim, "tool"); err != nil {
 		return agentsdk.ConversationToolResult{}, err
 	}

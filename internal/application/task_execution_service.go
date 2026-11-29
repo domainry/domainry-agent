@@ -18,6 +18,7 @@ import (
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
 	"github.com/domainry/domainry-agent/internal/definition"
 	"github.com/domainry/domainry-agent/internal/execution"
+	"github.com/domainry/domainry-agent/internal/observability"
 	"github.com/domainry/domainry-foundation/apperror"
 	"github.com/domainry/domainry-foundation/logging"
 	workerplatform "github.com/domainry/domainry-foundation/worker"
@@ -378,9 +379,21 @@ func (s *TaskExecutionService) processRecovery(ctx context.Context) (workerplatf
 	return result, nil
 }
 
-func (s *TaskExecutionService) executeClaim(parent context.Context, claim agentpersistence.AgentTaskClaim) error {
+func (s *TaskExecutionService) executeClaim(parent context.Context, claim agentpersistence.AgentTaskClaim) (returnErr error) {
 	run := claim.Run
+	parent, runSpan := observability.StartAgent(parent, "agent.task.run", run.ID, run.Attempt)
+	traceOutcome, traceCode := "", ""
+	defer func() {
+		if returnErr != nil {
+			traceOutcome = "failed"
+			if traceCode == "" {
+				traceCode = errorCode(returnErr, "agent.task.execution_failed")
+			}
+		}
+		observability.Finish(runSpan, traceOutcome, traceCode, returnErr)
+	}()
 	if run.CancelRequestedAt != nil {
+		traceOutcome = "cancelled"
 		return s.cancelClaim(parent, run, claim.Lease)
 	}
 	host := s.taskHost()
@@ -486,6 +499,7 @@ func (s *TaskExecutionService) executeClaim(parent context.Context, claim agentp
 		if len(run.Attempts) > 0 {
 			run.Attempts[len(run.Attempts)-1].ExternalRunID = externalRunID
 		}
+		traceOutcome = "waiting"
 		_, err := s.state.WaitForApproval(parent, run, claim.Lease.Owner, claim.Lease.FencingToken, proposalID, run.Evidence)
 		return err
 	}

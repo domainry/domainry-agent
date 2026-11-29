@@ -16,6 +16,7 @@ import (
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/definition"
 	"github.com/domainry/domainry-agent/internal/execution"
+	"github.com/domainry/domainry-agent/internal/observability"
 	"github.com/domainry/domainry-foundation/logging"
 	workerplatform "github.com/domainry/domainry-foundation/worker"
 	toolsdk "github.com/domainry/domainry-tools-sdk"
@@ -875,7 +876,15 @@ func (s *ConversationService) worker(ctx context.Context) {
 	})
 	<-done
 }
-func (s *ConversationService) execute(parent context.Context, claim agentpersistence.ConversationClaim) error {
+func (s *ConversationService) execute(parent context.Context, claim agentpersistence.ConversationClaim) (returnErr error) {
+	parent, runSpan := observability.StartAgent(parent, "agent.conversation.run", claim.Run.ID, claim.Run.Attempt)
+	traceOutcome, traceCode := "", ""
+	defer func() {
+		if traceCode == "" && returnErr != nil {
+			traceCode = conversationModelFailureCode(returnErr, "execution_failed")
+		}
+		observability.Finish(runSpan, traceOutcome, traceCode, returnErr)
+	}()
 	selectionErr := s.selectConversationLifecycle(claim.Run.Lifecycle)
 	if selectionErr == nil {
 		parent, selectionErr = s.selectConversationAgent(parent, claim.Run.Agent, claim.Authority)
@@ -979,6 +988,7 @@ func (s *ConversationService) execute(parent context.Context, claim agentpersist
 			result, err = s.generateConversationReply(ctx, claim, input)
 		}
 		if errors.Is(err, errConversationWaiting) {
+			traceOutcome = "waiting"
 			return nil
 		}
 		if err != nil {
@@ -1013,6 +1023,8 @@ func (s *ConversationService) execute(parent context.Context, claim agentpersist
 		code = finalizedCode
 	}
 	if code != "" {
+		traceOutcome = "failed"
+		traceCode = code
 		result = agentsdk.ConversationModelResult{}
 	}
 	if finishErr := s.repo.Finish(finishCtx, claim, result, code); finishErr != nil {

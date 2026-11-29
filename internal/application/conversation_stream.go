@@ -7,6 +7,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/observability"
 )
 
 func (s *ConversationService) generateConversationReply(ctx context.Context, claim agentpersistence.ConversationClaim, input agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
@@ -22,22 +23,28 @@ func (s *ConversationService) generateConversationReply(ctx context.Context, cla
 		if err != nil {
 			return agentsdk.ConversationModelResult{}, err
 		}
-		if err = s.dispatchConversationModelRequestLifecycle(ctx, claim, attempt, &input, nil); err != nil {
-			_, _, recordErr := s.failConversationModelAttempt(ctx, claim, attempt, err)
+		modelCtx, modelTrace := observability.StartModel(ctx, "agent.conversation.model", input.ModelIdentity.Provider, input.ModelIdentity.Model, attempt.Number)
+		if err = s.dispatchConversationModelRequestLifecycle(modelCtx, claim, attempt, &input, nil); err != nil {
+			details := conversationModelFailureDetails(err)
+			modelTrace.Finish(observability.ModelResult{ErrorCode: details.ErrorCode, Usage: details.Usage}, err)
+			_, _, recordErr := s.failConversationModelAttempt(modelCtx, claim, attempt, err)
 			if recordErr != nil {
 				return agentsdk.ConversationModelResult{}, recordErr
 			}
 			return agentsdk.ConversationModelResult{}, err
 		}
-		result, err := s.generateConversationReplyAttempt(ctx, claim, hydrated)
+		result, err := s.generateConversationReplyAttempt(modelCtx, claim, hydrated)
 		if err == nil {
+			modelTrace.Finish(observability.ModelResult{ResponseModel: result.Model, FinishReason: "stop", Usage: result.Usage}, nil)
 			if completeErr := s.completeConversationModelAttempt(ctx, claim, attempt, result.Usage); completeErr != nil {
 				return agentsdk.ConversationModelResult{}, completeErr
 			}
 			s.dispatchConversationModelCompletedLifecycle(ctx, claim, attempt, result.Model, result.Usage)
 			return result, nil
 		}
-		retryAt, retry, recordErr := s.failConversationModelAttempt(ctx, claim, attempt, err)
+		details := conversationModelFailureDetails(err)
+		modelTrace.Finish(observability.ModelResult{ResponseModel: result.Model, ErrorCode: details.ErrorCode, Usage: details.Usage}, err)
+		retryAt, retry, recordErr := s.failConversationModelAttempt(modelCtx, claim, attempt, err)
 		if recordErr != nil {
 			return agentsdk.ConversationModelResult{}, recordErr
 		}
@@ -71,6 +78,7 @@ func (s *ConversationService) generateConversationReplyAttempt(ctx context.Conte
 		if text == "" {
 			return nil
 		}
+		observability.RecordFirstToken(streamCtx)
 		limit := min(input.MaxOutputBytes, s.options.MaxOutputBytes)
 		if !conversationText(text, limit, false) || len(text) > limit-draft.Len() {
 			deltaErr = fmt.Errorf("invalid or oversized reply delta")

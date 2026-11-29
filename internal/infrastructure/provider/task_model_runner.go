@@ -188,7 +188,7 @@ func (r *ModelTaskRunner) Start(ctx context.Context, request agentsdk.TaskReques
 	}); err != nil {
 		return taskModelFailure("event", "agent.task.event_publication_failed", false), err
 	}
-	result, err := r.model.GenerateConversation(ctx, modelRequest)
+	result, err := r.generateTaskModel(ctx, modelRequest, 1, "stop")
 	if err != nil {
 		return taskModelProviderFailure(err), err
 	}
@@ -211,7 +211,7 @@ func (r *ModelTaskRunner) Start(ctx context.Context, request agentsdk.TaskReques
 		}); eventErr != nil {
 			return taskModelFailure("event", "agent.task.event_publication_failed", false), eventErr
 		}
-		result, err = r.model.GenerateConversation(ctx, modelRequest)
+		result, err = r.generateTaskModel(ctx, modelRequest, 2, "stop")
 		if err != nil {
 			failure := taskModelProviderFailure(err)
 			failure.Model = previousModel
@@ -307,7 +307,7 @@ func (r *ModelTaskRunner) extractTaskMemoryCandidates(ctx context.Context, reque
 	}); err != nil {
 		return nil, nil, err
 	}
-	result, err := r.model.GenerateConversation(memoryCtx, modelRequest)
+	result, err := r.generateTaskModel(memoryCtx, modelRequest, candidateStep+1, "memory_candidates")
 	if err != nil {
 		return nil, result.Usage, err
 	}

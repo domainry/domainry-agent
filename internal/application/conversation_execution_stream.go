@@ -6,6 +6,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	persistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/observability"
 )
 
 func (s *ConversationService) streamConversationExecutionStep(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep) (agentsdk.ConversationStepResult, error) {
@@ -77,6 +78,7 @@ func (s *ConversationService) streamConversationExecutionStep(ctx context.Contex
 		if !valid {
 			callbackErr = fmt.Errorf("invalid execution preview event")
 		} else if event.Type == "tool.started" || event.Delta != "" {
+			observability.RecordFirstToken(streamCtx)
 			data := map[string]any{"step": step.Number, "attempt": claim.Run.Attempt, "index": event.Index, "call_id": event.CallID, "name": event.Name, "offset": event.Offset, "delta": event.Delta}
 			if event.Type == "text.delta" {
 				data["public_answer"] = true

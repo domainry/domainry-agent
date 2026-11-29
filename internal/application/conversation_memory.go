@@ -8,6 +8,7 @@ import (
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/observability"
 )
 
 const (
@@ -303,7 +304,15 @@ func memoryLiteralMatch(memory sdk.ConversationMemory, query string) bool {
 	return strings.Contains(strings.ToLower(strings.Join(parts, "\n")), query)
 }
 
-func (s *ConversationService) conversationMemorySnapshot(ctx context.Context, claim persistence.ConversationClaim, conversation sdk.Conversation) (sdk.MemoryContextSnapshot, error) {
+func (s *ConversationService) conversationMemorySnapshot(ctx context.Context, claim persistence.ConversationClaim, conversation sdk.Conversation) (out sdk.MemoryContextSnapshot, returnErr error) {
+	ctx, retrievalSpan := observability.StartRetrieval(ctx, "agent.conversation.memory.retrieve", claim.Run.ID, claim.Run.Attempt)
+	defer func() {
+		code := ""
+		if returnErr != nil {
+			code = conversationModelFailureCode(returnErr, "memory_retrieval_failed")
+		}
+		observability.Finish(retrievalSpan, "", code, returnErr)
+	}()
 	query := ""
 	if claim.Run.UserSeq > 0 {
 		messages, historyErr := s.repo.History(ctx, claim.Run.ConversationID, claim.Run.UserSeq-1, claim.Run.UserSeq, 1, claim.Authority)

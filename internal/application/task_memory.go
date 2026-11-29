@@ -17,6 +17,7 @@ import (
 	"github.com/domainry/domainry-agent-sdk/modulehost"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
+	"github.com/domainry/domainry-agent/internal/observability"
 	"github.com/domainry/domainry-foundation/logging"
 )
 
@@ -480,7 +481,7 @@ func taskMemoryQuery(task agentsdk.AgentTaskDefinition, input map[string]any) st
 	return query
 }
 
-func (s *TaskExecutionService) resolveTaskMemoryContext(ctx context.Context, run agentmodel.AgentTaskRun, authorization modulehost.TaskAuthorization) (*agentsdk.MemoryContextSnapshot, error) {
+func (s *TaskExecutionService) resolveTaskMemoryContext(ctx context.Context, run agentmodel.AgentTaskRun, authorization modulehost.TaskAuthorization) (out *agentsdk.MemoryContextSnapshot, returnErr error) {
 	policy := authorization.Task.Memory
 	read, _ := effectiveMemoryPreference(policy, run.MemoryPreference)
 	if !read {
@@ -489,6 +490,14 @@ func (s *TaskExecutionService) resolveTaskMemoryContext(ctx context.Context, run
 	if run.MemoryContext != nil {
 		return run.MemoryContext, nil
 	}
+	ctx, retrievalSpan := observability.StartRetrieval(ctx, "agent.task.memory.retrieve", run.ID, run.Attempt)
+	defer func() {
+		code := ""
+		if returnErr != nil {
+			code = errorCode(returnErr, "agent.task.memory_resolution_failed")
+		}
+		observability.Finish(retrievalSpan, "", code, returnErr)
+	}()
 	query := taskMemoryQuery(authorization.Task, run.Input)
 	s.mu.RLock()
 	runtimeID := s.memoryRuntimeID

@@ -18,6 +18,7 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentmodulehost "github.com/domainry/domainry-agent-sdk/modulehost"
 	"github.com/domainry/domainry-agent/internal/execution"
+	"github.com/domainry/domainry-agent/internal/observability"
 	toolsdk "github.com/domainry/domainry-tools-sdk"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 )
@@ -227,11 +228,12 @@ func (r *ModelTaskRunner) startWithAuthorizedReadTools(ctx context.Context, requ
 			return taskModelFailure("event", "agent.task.event_publication_failed", false), eventErr
 		}
 		publicStream := &taskPublicTextStream{runner: r, ctx: ctx, request: request, step: step, stepKey: stepKey}
-		result, modelErr := model.StreamConversationStep(ctx, agentsdk.ConversationStepRequest{
+		stepRequest := agentsdk.ConversationStepRequest{
 			Messages: stepMessages, Tools: stepTools, ModelIdentity: model.ConversationModelIdentity(), ModelCapabilities: base.ModelCapabilities,
 			IdempotencyKey: stepKey,
 			MaxOutputBytes: maxOutput, MaxArgumentBytes: min(maxOutput, 16<<10), MaxToolCalls: remainingCalls,
-		}, publicStream.accept)
+		}
+		result, modelErr := r.streamTaskModel(ctx, model, stepRequest, step+1, publicStream.accept)
 		if modelErr != nil {
 			failure := taskModelProviderFailure(modelErr)
 			usage = aggregateTaskUsage(usage, failure.Usage)
@@ -397,9 +399,10 @@ func (r *ModelTaskRunner) startWithAuthorizedReadTools(ctx context.Context, requ
 				}); eventErr != nil {
 					return taskModelFailure("event", "agent.task.event_publication_failed", false), eventErr
 				}
-				callCtx, cancel := ctx, func() {}
+				toolCtx, toolSpan := observability.StartTool(ctx, "agent.task.tool", request.TaskRunID, call.Name, 0)
+				callCtx, cancel := toolCtx, func() {}
 				if read, ok := hostReads[call.Name]; ok {
-					callCtx, cancel = context.WithTimeout(ctx, time.Duration(read.definition.TimeoutMillis)*time.Millisecond)
+					callCtx, cancel = context.WithTimeout(toolCtx, time.Duration(read.definition.TimeoutMillis)*time.Millisecond)
 				}
 				progressSequence := 0
 				callCtx = toolsdk.WithProgressReporter(callCtx, func(progressCtx context.Context, progress toolsdk.Progress) error {
@@ -417,6 +420,7 @@ func (r *ModelTaskRunner) startWithAuthorizedReadTools(ctx context.Context, requ
 				value, invokeErr := invoke(callCtx, request, call, input)
 				cancel()
 				if invokeErr != nil {
+					observability.Finish(toolSpan, "failed", "agent.task.local_tool_failed", invokeErr)
 					if eventErr := r.publishEvent(context.WithoutCancel(ctx), request, agentmodulehost.TaskRuntimeEvent{
 						Type: agentmodulehost.TaskRuntimeEventToolFailed, Status: "failed", Step: step,
 						IdempotencyKey: stepKey + ":tool:" + call.ID + ":failed", Tool: call.Name, CallID: call.ID, Input: input,
@@ -430,10 +434,12 @@ func (r *ModelTaskRunner) startWithAuthorizedReadTools(ctx context.Context, requ
 					toolResult = explicit
 				}
 				if toolResult.Status != "executed" && toolResult.Status != "proposal_required" {
+					observability.Finish(toolSpan, "failed", "agent.task.local_tool_output_invalid", fmt.Errorf("invalid tool status"))
 					return taskModelFailure("tool", "agent.task.local_tool_output_invalid", false), fmt.Errorf("Agent task tool returned an invalid status")
 				}
 				if toolResult.Status == "proposal_required" {
 					if call.Name != agentsdk.AgentToolInvokeAction || strings.TrimSpace(toolResult.ApprovalProposalID) == "" {
+						observability.Finish(toolSpan, "failed", "agent.task.local_tool_output_invalid", fmt.Errorf("invalid proposal result"))
 						return taskModelFailure("tool", "agent.task.local_tool_output_invalid", false), fmt.Errorf("Agent task proposal result is invalid")
 					}
 					proposalOutput := map[string]any{"proposal_id": strings.TrimSpace(toolResult.ApprovalProposalID), "status": "proposal_required"}
@@ -450,6 +456,7 @@ func (r *ModelTaskRunner) startWithAuthorizedReadTools(ctx context.Context, requ
 					toolCalls++
 					costUsed += execution.TaskToolCostUnits(call.Name)
 					digest := sha256.Sum256([]byte(request.WorkspaceID + "\x00" + request.TaskRunID + "\x00" + request.ProviderAttemptIdempotencyKey))
+					observability.Finish(toolSpan, "waiting", "", nil)
 					return agentsdk.TaskResult{
 						ExternalRunID: "model_task_" + hex.EncodeToString(digest[:16]), Status: agentsdk.ProviderRunWaitingApproval,
 						ApprovalProposalID: strings.TrimSpace(toolResult.ApprovalProposalID), RawEvidence: []byte(result.Message.Content), Model: result.Model, Usage: usage,
@@ -462,14 +469,17 @@ func (r *ModelTaskRunner) startWithAuthorizedReadTools(ctx context.Context, requ
 					maxToolOutput = read.definition.MaxOutputBytes
 				}
 				if encodeErr != nil || len(encoded) > maxToolOutput {
+					observability.Finish(toolSpan, "failed", "agent.task.local_tool_output_invalid", fmt.Errorf("invalid tool output"))
 					return taskModelFailure("tool", "agent.task.local_tool_output_invalid", false), fmt.Errorf("Agent task read result is invalid or too large")
 				}
 				if eventErr := r.publishEvent(ctx, request, agentmodulehost.TaskRuntimeEvent{
 					Type: agentmodulehost.TaskRuntimeEventToolCompleted, Status: "executed", Step: step,
 					IdempotencyKey: stepKey + ":tool:" + call.ID + ":completed", Tool: call.Name, CallID: call.ID, Input: input, Output: value,
 				}); eventErr != nil {
+					observability.Finish(toolSpan, "failed", "agent.task.event_publication_failed", eventErr)
 					return taskModelFailure("event", "agent.task.event_publication_failed", false), eventErr
 				}
+				observability.Finish(toolSpan, "completed", "", nil)
 				messages = append(messages, agentsdk.ConversationStepMessage{Role: "tool", ToolCallID: call.ID, Content: string(encoded)})
 				toolCalls++
 				costUsed += execution.TaskToolCostUnits(call.Name)
