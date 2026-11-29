@@ -28,7 +28,7 @@ func TestSchemaMigrationsExcludeSharedDefinitionsAndOwnRuntimeStateForAllDialect
 			if memories := byVersion[36]; !strings.Contains(memories, conversationMemoryChangeTable) || !strings.Contains(memories, "operation") || strings.Contains(memories, "_schema_migrations") {
 				t.Fatal("invalid scoped memory migration", memories)
 			}
-			if candidates := byVersion[37]; !strings.Contains(candidates, "ADD COLUMN") || !strings.Contains(candidates, "memory_candidate_state") || !strings.Contains(candidates, "idx_agent_run_memory_candidates_v37") {
+			if candidates := byVersion[37]; strings.Contains(candidates, "ADD COLUMN") || !strings.Contains(candidates, "memory_candidate_state") || !strings.Contains(candidates, "idx_agent_run_memory_candidates_v37") {
 				t.Fatal("invalid governed memory candidate migration", candidates)
 			}
 			if forks := byVersion[34]; !strings.Contains(forks, conversationForkTable) || !strings.Contains(forks, "source_event_seq") || strings.Contains(forks, "_schema_migrations") {

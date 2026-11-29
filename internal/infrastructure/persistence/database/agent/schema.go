@@ -159,6 +159,7 @@ func agentRunTableBuilder(renderer modulehost.Dialect) *ormschema.TableBuilder {
 		optional("user_id", ormschema.TextKey(agentRunIndexKeyLength)),
 		optional("role_key", ormschema.TextKey(agentRunIndexKeyLength)),
 		optional("task_run_id", ormschema.TextKey(255)),
+		optional("memory_candidate_state", ormschema.TextKey(16)),
 		required("status", ormschema.TextKey(64)),
 		required("lease_owner", ormschema.TextKey(255)).DefaultValue(""),
 		required("fencing_token", ormschema.BigInt()).DefaultValue(0),
