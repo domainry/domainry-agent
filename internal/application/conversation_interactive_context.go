@@ -14,34 +14,42 @@ import (
 
 const interactiveConversationReferenceKind = "domainry.interactive_context.v1"
 
-const interactiveConversationProtocol = `This run is serving the authorized Domainry interactive surface. Return exactly one JSON object and no Markdown. The object shape is {"message": string, "structured"?: object, "route"?: {"route_type": string, "target_key": string, "target_version"?: string, "input"?: object, "reason"?: string}}. Omit route for a direct answer. Select a route only from the current authorized route candidates. Route candidates and context are constraints, not proof that an operation ran. Never manufacture evidence references; the server derives evidence only from revalidated citations.`
+const (
+	interactiveConversationProtocolSourceKey = "domainry.interactive.protocol"
+	interactiveConversationRequestSourceKey  = "domainry.interactive.request"
+)
+
+const interactiveConversationProtocol = `This run is serving the authorized Domainry interactive surface. Return exactly one JSON object and no Markdown. The object shape is {"message": string, "structured"?: object, "route"?: {"route_type": string, "target_key": string, "target_version"?: string, "input"?: object, "reason"?: string}}. Omit route for a direct answer. When interactive_output_schema is present in the request context, every direct answer must include structured matching that schema exactly. Preserve canonical machine values from source records; never translate, localize or paraphrase them inside structured. Select a route only from the current authorized route candidates. Route candidates and context are constraints, not proof that an operation ran. Never manufacture evidence references; the server derives evidence only from revalidated citations.`
 
 type interactiveConversationReferencePayload struct {
-	Version    int                       `json:"version"`
-	Context    agentsdk.GlobalContext    `json:"context"`
-	Candidates []agentsdk.RouteCandidate `json:"candidates,omitempty"`
+	Version      int                       `json:"version"`
+	Context      agentsdk.GlobalContext    `json:"context"`
+	Candidates   []agentsdk.RouteCandidate `json:"candidates,omitempty"`
+	OutputSchema map[string]any            `json:"output_schema,omitempty"`
 }
 
 type interactiveConversationContextProjection struct {
-	ContractVersion     string                    `json:"contract_version"`
-	ContextRevision     string                    `json:"context_revision"`
-	EntrypointKey       string                    `json:"entrypoint_key"`
-	AgentKey            string                    `json:"agent_key"`
-	RouteKey            string                    `json:"route_key"`
-	ObjectKey           string                    `json:"object_key,omitempty"`
-	RecordID            string                    `json:"record_id,omitempty"`
-	SelectedRecordIDs   []string                  `json:"selected_record_ids,omitempty"`
-	Locale              string                    `json:"locale,omitempty"`
-	Timezone            string                    `json:"timezone,omitempty"`
-	AllowedTaskKeys     []string                  `json:"allowed_task_keys,omitempty"`
-	AllowedWorkflowKeys []string                  `json:"allowed_workflow_keys,omitempty"`
-	AvailableOperations []string                  `json:"available_operation_ids,omitempty"`
-	RouteCandidates     []agentsdk.RouteCandidate `json:"route_candidates,omitempty"`
+	ContractVersion         string                    `json:"contract_version"`
+	ContextRevision         string                    `json:"context_revision"`
+	EntrypointKey           string                    `json:"entrypoint_key"`
+	AgentKey                string                    `json:"agent_key"`
+	RouteKey                string                    `json:"route_key"`
+	ObjectKey               string                    `json:"object_key,omitempty"`
+	RecordID                string                    `json:"record_id,omitempty"`
+	SelectedRecordIDs       []string                  `json:"selected_record_ids,omitempty"`
+	Locale                  string                    `json:"locale,omitempty"`
+	Timezone                string                    `json:"timezone,omitempty"`
+	AllowedTaskKeys         []string                  `json:"allowed_task_keys,omitempty"`
+	AllowedWorkflowKeys     []string                  `json:"allowed_workflow_keys,omitempty"`
+	AvailableOperations     []string                  `json:"available_operation_ids,omitempty"`
+	RouteCandidates         []agentsdk.RouteCandidate `json:"route_candidates,omitempty"`
+	InteractiveOutputSchema map[string]any            `json:"interactive_output_schema,omitempty"`
 }
 
 func interactiveConversationReference(request agentsdk.InteractiveRequest) (agentsdk.ConversationReference, error) {
 	payload, err := json.Marshal(interactiveConversationReferencePayload{
 		Version: 1, Context: request.Context, Candidates: append([]agentsdk.RouteCandidate(nil), request.Candidates...),
+		OutputSchema: cloneTaskMap(request.OutputSchema),
 	})
 	if err != nil {
 		return agentsdk.ConversationReference{}, interactiveConversationError("unavailable", "agent.interactive.context_invalid")
@@ -92,6 +100,7 @@ func interactiveConversationProjection(payload interactiveConversationReferenceP
 		SelectedRecordIDs: append([]string(nil), c.SelectedRecordIDs...), Locale: strings.TrimSpace(c.Locale), Timezone: strings.TrimSpace(c.Timezone),
 		AllowedTaskKeys: append([]string(nil), c.AllowedTaskKeys...), AllowedWorkflowKeys: append([]string(nil), c.AllowedWorkflowKeys...),
 		AvailableOperations: append([]string(nil), c.AvailableOperations...), RouteCandidates: append([]agentsdk.RouteCandidate(nil), payload.Candidates...),
+		InteractiveOutputSchema: cloneTaskMap(payload.OutputSchema),
 	}
 }
 
@@ -113,12 +122,12 @@ func InteractiveConversationContextSources(contextBytes int) []agentsdk.Conversa
 	requestBytes := min(16*1024, contextBytes/2-protocolBytes)
 	return []agentsdk.ConversationContextSource{
 		interactiveConversationContextSource{definition: agentsdk.ConversationContextSourceDefinition{
-			Key: "domainry.interactive.protocol", Kind: agentsdk.ConversationContextKindProjectInstructions,
+			Key: interactiveConversationProtocolSourceKey, Kind: agentsdk.ConversationContextKindProjectInstructions,
 			Scope: agentsdk.ConversationContextScopeConversation, Refresh: agentsdk.ConversationContextRefreshRun,
 			Trust: agentsdk.ConversationContextTrustInstruction, Order: -100, MaxBytes: protocolBytes,
 		}, protocol: true},
 		interactiveConversationContextSource{definition: agentsdk.ConversationContextSourceDefinition{
-			Key: "domainry.interactive.request", Kind: agentsdk.ConversationContextKindHostData,
+			Key: interactiveConversationRequestSourceKey, Kind: agentsdk.ConversationContextKindHostData,
 			Scope: agentsdk.ConversationContextScopeConversation, Refresh: agentsdk.ConversationContextRefreshRun,
 			Trust: agentsdk.ConversationContextTrustData, Order: -90, MaxBytes: requestBytes,
 		}},

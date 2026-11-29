@@ -221,23 +221,35 @@ func (s *ConversationStore) ExecutionStep(ctx context.Context, claim persistence
 		}
 		if number > 0 {
 			var previous persistence.ConversationExecutionStep
-			exists, err := s.executionRead(ctx, tx, conversationRunStepKindStep, executionScope(claim, number-1), &previous)
+			exists, err := s.readFrozenExecutionStep(ctx, tx, executionScope(claim, number-1), &previous)
 			if err != nil {
 				return err
 			}
-			if !exists || previous.Result == nil || previous.Result.FinishReason != "tool_calls" {
+			if !exists || previous.Result == nil {
 				return conversationError("conflict", "previous_step_incomplete")
 			}
-			for _, call := range previous.Result.Message.ToolCalls {
-				var execution persistence.ConversationToolExecution
-				exists, err = s.readExecutionTool(ctx, tx, claim, number-1, call.ID, &execution)
-				if err != nil {
-					return err
+			correction := input.OutputCorrection
+			if correction != nil {
+				if previous.Result.FinishReason != "stop" || previous.Input.OutputCorrection != nil || correction.Kind != agentsdk.ConversationOutputCorrectionInteractiveContract || correction.Attempt != 1 || correction.PreviousStep != number-1 || len(input.Tools) != 0 {
+					return conversationError("conflict", "output_correction_invalid")
 				}
-				if !exists || execution.State != "completed" {
-					return conversationError("conflict", "previous_tools_incomplete")
+			} else {
+				if previous.Result.FinishReason != "tool_calls" {
+					return conversationError("conflict", "previous_step_incomplete")
+				}
+				for _, call := range previous.Result.Message.ToolCalls {
+					var execution persistence.ConversationToolExecution
+					exists, err = s.readExecutionTool(ctx, tx, claim, number-1, call.ID, &execution)
+					if err != nil {
+						return err
+					}
+					if !exists || execution.State != "completed" {
+						return conversationError("conflict", "previous_tools_incomplete")
+					}
 				}
 			}
+		} else if input.OutputCorrection != nil {
+			return conversationError("conflict", "output_correction_invalid")
 		}
 		now := time.Now().UTC()
 		if err = s.consumeConversationPeerInbox(ctx, tx, claim, input.InboxMessageIDs, number); err != nil {

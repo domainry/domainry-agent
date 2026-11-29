@@ -302,9 +302,11 @@ func (s *ConversationService) freezeConversationAgent(ctx context.Context, id st
 	if agent.ID == "default" && s.options.Agent != nil {
 		snapshot.Profile.Version = s.options.Agent.Version
 		snapshot.Profile.ExecutionLimits = s.options.Agent.ExecutionLimits
+		snapshot.Profile.InteractiveOutputSchema = cloneTaskMap(s.options.Agent.InteractiveOutputSchema)
 	}
 	if capabilityDefinition != nil {
 		snapshot.Profile.ExecutionLimits = capabilityDefinition.ExecutionLimits
+		snapshot.Profile.InteractiveOutputSchema = cloneTaskMap(capabilityDefinition.InteractiveOutputSchema)
 	}
 	if agent.External != nil {
 		snapshot.ModelIdentity = agentsdk.ConversationModelIdentity{Provider: "external_agent", Protocol: agent.External.Protocol, Model: agent.ID, Fingerprint: conversationDigest(*agent.External)}

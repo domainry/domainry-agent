@@ -70,6 +70,10 @@ func (r *ConversationInteractiveRunner) Run(ctx context.Context, request agentsd
 		strings.TrimSpace(request.Context.Principal.WorkspaceID) == "" || strings.TrimSpace(request.Context.Principal.UserID) == "" {
 		return agentsdk.InteractiveResult{}, interactiveConversationError("bad_request", "agent.interactive.request_invalid")
 	}
+	outputSchema, _, schemaErr := compileInteractiveConversationOutputSchema(request.OutputSchema)
+	if schemaErr != nil {
+		return agentsdk.InteractiveResult{}, interactiveConversationError("bad_request", "agent.interactive.output_schema_invalid")
+	}
 	authority := agentsdk.ConversationAuthority{
 		Known: true, RuntimeID: runtimeID,
 		WorkspaceID: strings.TrimSpace(request.Context.Principal.WorkspaceID),
@@ -139,6 +143,9 @@ func (r *ConversationInteractiveRunner) Run(ctx context.Context, request agentsd
 		ExternalRunID: run.ID, Status: "completed", Message: message.Content,
 		Model: run.Model, Usage: interactiveConversationUsage(run),
 		EvidenceRefs: interactiveCitationReferences(message.Citations),
+	}
+	if outputSchema != nil && validateInteractiveConversationOutput(message.Content, outputSchema) != nil {
+		return result, interactiveConversationError("unavailable", "agent.interactive.conversation_output_invalid")
 	}
 	if envelope, ok := decodeInteractiveConversationEnvelope(message.Content); ok {
 		result.Message = strings.TrimSpace(envelope.Message)

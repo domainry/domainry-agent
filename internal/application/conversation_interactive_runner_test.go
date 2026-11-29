@@ -121,3 +121,29 @@ func TestConversationInteractiveRunnerPreservesPlainTextAndFailsClosed(t *testin
 		t.Fatalf("failure=%v", err)
 	}
 }
+
+func TestConversationInteractiveRunnerRejectsContractViolationAfterCompletion(t *testing.T) {
+	service := &interactiveConversationServiceStub{
+		polls: []agentsdk.ConversationRun{{ID: "conversation-run-one", Status: "completed", UserSeq: 1}},
+		messages: agentsdk.ConversationMessagePage{Items: []agentsdk.ConversationMessage{{
+			Role: "assistant", RunID: "conversation-run-one",
+			Content: `{"message":"已批准","structured":{"answer_value":"已批准"}}`,
+		}}},
+	}
+	runner := NewConversationInteractiveRunner("runtime-one")
+	runner.poll = time.Millisecond
+	if err := runner.Bind(service); err != nil {
+		t.Fatal(err)
+	}
+	result, err := runner.Run(t.Context(), agentsdk.InteractiveRequest{
+		SessionID: "session", IdempotencyKey: "request", Message: "question", Deadline: time.Now().Add(time.Second),
+		Context:      agentsdk.GlobalContext{EntrypointKey: "assistant.global", AgentKey: "assistant", Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user"}},
+		OutputSchema: map[string]any{"type": "object", "properties": map[string]any{"answer_value": map[string]any{"enum": []any{"approved"}}}, "required": []any{"answer_value"}, "additionalProperties": false},
+	})
+	if err == nil || result.ExternalRunID != "conversation-run-one" {
+		t.Fatalf("contract violation result=%#v err=%v", result, err)
+	}
+	if coded, ok := err.(interface{ ErrorCode() string }); !ok || coded.ErrorCode() != "agent.interactive.conversation_output_invalid" {
+		t.Fatalf("failure=%v", err)
+	}
+}

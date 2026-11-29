@@ -178,6 +178,50 @@ func TestConversationExecutionFreezesEachStepAndNeverReplaysCompletedWrites(t *t
 	}
 }
 
+func TestConversationExecutionPersistsExactlyOneToolFreeOutputCorrection(t *testing.T) {
+	store, _ := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	ctx, authority := t.Context(), conversationTestAuthority()
+	conversation, err := repo.Create(ctx, agentsdk.ConversationCreate{ClientID: "output-correction"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.Enqueue(ctx, conversation.ID, agentsdk.ConversationSend{ClientMessageID: "output-correction", Message: "Read status"}, authority); err != nil {
+		t.Fatal(err)
+	}
+	claim, found, err := repo.Claim(ctx, authority.RuntimeID, "correction-worker", time.Minute)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	first := executionStoreInput()
+	first.Tools = nil
+	if _, _, err = repo.ExecutionStep(ctx, claim, 0, &first); err != nil {
+		t.Fatal(err)
+	}
+	invalid := agentsdk.ConversationStepResult{FinishReason: "stop", Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: `{"structured":{"status":"已批准"}}`}}
+	if err = repo.CompleteExecutionStep(ctx, claim, 0, invalid); err != nil {
+		t.Fatal(err)
+	}
+	correction := executionStoreInput()
+	correction.IdempotencyKey = "step-1-correction"
+	correction.OutputCorrection = &agentsdk.ConversationOutputCorrection{Kind: agentsdk.ConversationOutputCorrectionInteractiveContract, Attempt: 1, PreviousStep: 0}
+	withTools := correction
+	_, _, err = repo.ExecutionStep(ctx, claim, 1, &withTools)
+	requireConversationCode(t, err, "output_correction_invalid")
+	correction.Tools = nil
+	if _, _, err = repo.ExecutionStep(ctx, claim, 1, &correction); err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.CompleteExecutionStep(ctx, claim, 1, invalid); err != nil {
+		t.Fatal(err)
+	}
+	repeated := correction
+	repeated.IdempotencyKey = "step-2-correction"
+	repeated.OutputCorrection = &agentsdk.ConversationOutputCorrection{Kind: agentsdk.ConversationOutputCorrectionInteractiveContract, Attempt: 1, PreviousStep: 1}
+	_, _, err = repo.ExecutionStep(ctx, claim, 2, &repeated)
+	requireConversationCode(t, err, "output_correction_invalid")
+}
+
 func TestConversationExecutionRejectsChangedResultsAndDeletesRecords(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)

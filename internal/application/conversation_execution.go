@@ -312,9 +312,13 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 			return agentsdk.ConversationModelResult{}, err
 		}
 		if !found {
-			definitions, _, err := s.executionCatalogForRun(ctx, claim)
-			if err != nil {
-				return agentsdk.ConversationModelResult{}, err
+			correctionPhase := interactiveConversationOutputCorrectionUsed(messages)
+			var definitions []agentsdk.ConversationToolDefinition
+			if !correctionPhase {
+				definitions, _, err = s.executionCatalogForRun(ctx, claim)
+				if err != nil {
+					return agentsdk.ConversationModelResult{}, err
+				}
 			}
 			maxOutputTokens := maxOutputBytes
 			if limiter, ok := model.(agentsdk.ConversationModelOutputLimiter); ok && limiter.ConversationModelMaxOutputTokens() > 0 {
@@ -325,6 +329,9 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 				contextSources = append(contextSources, base.Sources.Runs...)
 			}
 			in := agentsdk.ConversationStepRequest{ContextSources: contextSources, Context: currentContext, Messages: messages, Tools: definitions, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, ReasoningEffort: descriptor.DefaultReasoningEffort, IdempotencyKey: fmt.Sprintf("conversation:%s:step:%d", claim.Run.ID, number), MaxOutputBytes: maxOutputBytes, MaxOutputTokens: maxOutputTokens, MaxArgumentBytes: s.options.MaxArgumentBytes, MaxToolCalls: maxToolCalls, MaxParallelTools: s.options.MaxParallelTools}
+			if correctionPhase {
+				in.OutputCorrection = &agentsdk.ConversationOutputCorrection{Kind: agentsdk.ConversationOutputCorrectionInteractiveContract, Attempt: 1, PreviousStep: number - 1}
+			}
 			in, err = s.refreshConversationContextSources(ctx, claim, in, number)
 			if err != nil {
 				return agentsdk.ConversationModelResult{}, err
@@ -458,6 +465,18 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 				// durable run. The execution budget bounds repeated non-compliance.
 				messages = append(append([]agentsdk.ConversationStepMessage(nil), step.Input.Messages...), result.Message)
 				messages = conversationMessagesWithRunPlanControl(messages, continuation)
+				continue
+			}
+			outputSchema, outputSchemaJSON, contractActive, contractErr := interactiveConversationOutputContract(step.Input, currentRun)
+			if contractErr != nil {
+				return agentsdk.ConversationModelResult{}, conversationFailure("unavailable", "interactive_output_schema_invalid")
+			}
+			if contractActive && validateInteractiveConversationOutput(result.Message.Content, outputSchema) != nil {
+				if interactiveConversationOutputCorrectionUsed(step.Input.Messages) || number+1 >= maxSteps {
+					return agentsdk.ConversationModelResult{}, conversationFailure("unavailable", "interactive_output_invalid")
+				}
+				usage["interactive_output_recovery_attempts"] = 1
+				messages = append(append([]agentsdk.ConversationStepMessage(nil), step.Input.Messages...), result.Message, interactiveConversationOutputCorrection(outputSchemaJSON))
 				continue
 			}
 			if err = s.finishConversationRunPlanForModelStop(ctx, claim); err != nil {

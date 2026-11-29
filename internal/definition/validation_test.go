@@ -45,12 +45,31 @@ func TestValidateTaskMemoryRetrievalModeCanOnlyBeNarrowed(t *testing.T) {
 }
 
 func TestValidateInteractiveRequest(t *testing.T) {
-	request := agentsdk.InteractiveRequest{RunID: "run", SessionID: "session", IdempotencyKey: "key", Message: "hello", Context: agentsdk.GlobalContext{ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "revision", EntrypointKey: "assistant", AgentKey: "assistant", Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user"}}, Candidates: []agentsdk.RouteCandidate{{RouteType: agentsdk.AgentRouteTask, TargetKey: "review"}}}
+	request := agentsdk.InteractiveRequest{RunID: "run", SessionID: "session", IdempotencyKey: "key", Message: "hello", Context: agentsdk.GlobalContext{ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "revision", EntrypointKey: "assistant", AgentKey: "assistant", Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user"}}, Candidates: []agentsdk.RouteCandidate{{RouteType: agentsdk.AgentRouteTask, TargetKey: "review"}}, OutputSchema: map[string]any{"type": "object", "properties": map[string]any{"status": map[string]any{"enum": []any{"approved"}}}, "required": []any{"status"}, "additionalProperties": false}}
 	if err := ValidateInteractiveRequest(request); err != nil {
 		t.Fatal(err)
 	}
 	request.Candidates[0].RouteType = "root"
 	if err := ValidateInteractiveRequest(request); err == nil {
 		t.Fatal("unsupported route accepted")
+	}
+	request.Candidates[0].RouteType = agentsdk.AgentRouteTask
+	request.OutputSchema = map[string]any{"type": "not-a-json-schema-type"}
+	if err := ValidateInteractiveRequest(request); err == nil {
+		t.Fatal("invalid interactive output schema accepted")
+	}
+}
+
+func TestValidateAgentDefinitionChecksInteractiveOutputSchema(t *testing.T) {
+	agent := agentsdk.AgentSchema{Key: "assistant", Name: "Assistant", InteractiveOutputSchema: map[string]any{
+		"type": "object", "properties": map[string]any{"answer_value": map[string]any{"enum": []any{"approved"}}},
+		"required": []any{"answer_value"}, "additionalProperties": false,
+	}}
+	if err := ValidateAgentDefinition(agent); err != nil {
+		t.Fatal(err)
+	}
+	agent.InteractiveOutputSchema = map[string]any{"type": "string"}
+	if err := ValidateAgentDefinition(agent); err == nil {
+		t.Fatal("non-object interactive output schema accepted")
 	}
 }

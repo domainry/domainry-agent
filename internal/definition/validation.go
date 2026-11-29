@@ -3,11 +3,13 @@
 package definition
 
 import (
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"strings"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent/internal/execution"
 )
 
 var stableDefinitionKey = regexp.MustCompile(`^[a-z][a-z0-9_.-]*$`)
@@ -170,6 +172,18 @@ func ValidateAgentDefinition(agent agentsdk.AgentSchema) error {
 			return fmt.Errorf("unsupported Agent tool %q", key)
 		}
 	}
+	if agent.InteractiveOutputSchema != nil {
+		if err := validateAgentObjectSchema(agent.InteractiveOutputSchema); err != nil {
+			return fmt.Errorf("Agent interactive output schema: %w", err)
+		}
+		raw, err := json.Marshal(agent.InteractiveOutputSchema)
+		if err != nil || len(raw) > 16<<10 {
+			return fmt.Errorf("Agent interactive output schema is invalid or exceeds 16 KiB")
+		}
+		if _, err = execution.CompileSchema(raw); err != nil {
+			return fmt.Errorf("Agent interactive output schema is invalid: %w", err)
+		}
+	}
 	return validateAgentExecutionLimits(agent.ExecutionLimits)
 }
 
@@ -320,6 +334,18 @@ func ValidateInteractiveRequest(request agentsdk.InteractiveRequest) error {
 		}
 		if strings.TrimSpace(candidate.TargetKey) == "" {
 			return fmt.Errorf("Agent route candidate target is required")
+		}
+	}
+	if request.OutputSchema != nil {
+		if err := validateAgentObjectSchema(request.OutputSchema); err != nil {
+			return fmt.Errorf("interactive Agent output schema: %w", err)
+		}
+		raw, err := json.Marshal(request.OutputSchema)
+		if err != nil || len(raw) > 16<<10 {
+			return fmt.Errorf("interactive Agent output schema is invalid or exceeds 16 KiB")
+		}
+		if _, err = execution.CompileSchema(raw); err != nil {
+			return fmt.Errorf("interactive Agent output schema is invalid: %w", err)
 		}
 	}
 	return nil
