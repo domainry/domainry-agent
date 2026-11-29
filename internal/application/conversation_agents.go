@@ -89,6 +89,23 @@ func (s *ConversationService) conversationAgent(ctx context.Context, id string, 
 		return agentsdk.ConversationAgent{}, err
 	}
 	agent, err := repo.ConversationAgent(ctx, id, a)
+	if err != nil {
+		var coded *agentsdk.Error
+		definition := s.agentDefinition(id)
+		if definition == nil || !errors.As(err, &coded) || coded.Class != "not_found" {
+			return agent, err
+		}
+		// Source-owned Agent definitions are executable profiles in their own
+		// right. Interactive entrypoints bind to the exact authorized definition;
+		// they must not require a user-created mutable Agent copy first.
+		agent = agentsdk.ConversationAgent{
+			ID: id, OwnerUserID: a.UserID, Name: definition.Name, Description: definition.Description,
+			Instructions: definition.Instructions, Tools: append([]string(nil), definition.Tools...), SkillKeys: append([]string(nil), definition.SkillKeys...),
+			DefinitionKey: definition.Key, DefinitionVersion: definition.Version, DefinitionDigest: conversationDigest(definition),
+			ModelKey: "default", Enabled: true, MaxConcurrent: max(1, s.options.Workers), Revision: 1,
+		}
+		err = nil
+	}
 	if err == nil && agent.Shared {
 		err = s.validateAgentSharingSubjects(ctx, a, []string{agent.OwnerUserID})
 	}

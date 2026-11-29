@@ -158,6 +158,12 @@ func (b *binding) openConversations(a *conversationAssembly, host modulehost.Con
 		return err
 	}
 	b.conversations, b.conversationAdapter = service, adapter
+	if b.localInteractiveRunner != nil {
+		if err := b.localInteractiveRunner.Bind(service); err != nil {
+			service.Close()
+			return err
+		}
+	}
 	b.conversationToolActions = cloneActionDefinitions(boundToolActions)
 	return nil
 }

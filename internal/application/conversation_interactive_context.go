@@ -1,0 +1,167 @@
+package application
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"time"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+)
+
+const interactiveConversationReferenceKind = "domainry.interactive_context.v1"
+
+const interactiveConversationProtocol = `This run is serving the authorized Domainry interactive surface. Return exactly one JSON object and no Markdown. The object shape is {"message": string, "structured"?: object, "route"?: {"route_type": string, "target_key": string, "target_version"?: string, "input"?: object, "reason"?: string}}. Omit route for a direct answer. Select a route only from the current authorized route candidates. Route candidates and context are constraints, not proof that an operation ran. Never manufacture evidence references; the server derives evidence only from revalidated citations.`
+
+type interactiveConversationReferencePayload struct {
+	Version    int                       `json:"version"`
+	Context    agentsdk.GlobalContext    `json:"context"`
+	Candidates []agentsdk.RouteCandidate `json:"candidates,omitempty"`
+}
+
+type interactiveConversationContextProjection struct {
+	ContractVersion     string                    `json:"contract_version"`
+	ContextRevision     string                    `json:"context_revision"`
+	EntrypointKey       string                    `json:"entrypoint_key"`
+	AgentKey            string                    `json:"agent_key"`
+	RouteKey            string                    `json:"route_key"`
+	ObjectKey           string                    `json:"object_key,omitempty"`
+	RecordID            string                    `json:"record_id,omitempty"`
+	SelectedRecordIDs   []string                  `json:"selected_record_ids,omitempty"`
+	Locale              string                    `json:"locale,omitempty"`
+	Timezone            string                    `json:"timezone,omitempty"`
+	AllowedTaskKeys     []string                  `json:"allowed_task_keys,omitempty"`
+	AllowedWorkflowKeys []string                  `json:"allowed_workflow_keys,omitempty"`
+	AvailableOperations []string                  `json:"available_operation_ids,omitempty"`
+	RouteCandidates     []agentsdk.RouteCandidate `json:"route_candidates,omitempty"`
+}
+
+func interactiveConversationReference(request agentsdk.InteractiveRequest) (agentsdk.ConversationReference, error) {
+	payload, err := json.Marshal(interactiveConversationReferencePayload{
+		Version: 1, Context: request.Context, Candidates: append([]agentsdk.RouteCandidate(nil), request.Candidates...),
+	})
+	if err != nil {
+		return agentsdk.ConversationReference{}, interactiveConversationError("unavailable", "agent.interactive.context_invalid")
+	}
+	return agentsdk.ConversationReference{Kind: interactiveConversationReferenceKind, Payload: payload}, nil
+}
+
+func interactiveConversationReferencePayloadFor(request agentsdk.ConversationContextSourceRequest) (interactiveConversationReferencePayload, error) {
+	var raw json.RawMessage
+	for _, reference := range request.References {
+		if strings.TrimSpace(reference.Kind) != interactiveConversationReferenceKind {
+			continue
+		}
+		if raw != nil {
+			return interactiveConversationReferencePayload{}, interactiveConversationError("bad_request", "agent.interactive.context_invalid")
+		}
+		raw = reference.Payload
+	}
+	if raw == nil {
+		return interactiveConversationReferencePayload{}, interactiveConversationError("bad_request", "agent.interactive.context_missing")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	var payload interactiveConversationReferencePayload
+	if err := decoder.Decode(&payload); err != nil {
+		return interactiveConversationReferencePayload{}, interactiveConversationError("bad_request", "agent.interactive.context_invalid")
+	}
+	var trailing any
+	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
+		return interactiveConversationReferencePayload{}, interactiveConversationError("bad_request", "agent.interactive.context_invalid")
+	}
+	principal := payload.Context.Principal
+	if payload.Version != 1 || strings.TrimSpace(payload.Context.AgentKey) == "" || strings.TrimSpace(payload.Context.EntrypointKey) == "" ||
+		strings.TrimSpace(principal.WorkspaceID) != strings.TrimSpace(request.Authority.WorkspaceID) ||
+		strings.TrimSpace(principal.UserID) != strings.TrimSpace(request.Authority.UserID) ||
+		strings.TrimSpace(principal.RoleKey) != strings.TrimSpace(request.Authority.RoleKey) {
+		return interactiveConversationReferencePayload{}, interactiveConversationError("forbidden", "agent.interactive.context_authority_changed")
+	}
+	return payload, nil
+}
+
+func interactiveConversationProjection(payload interactiveConversationReferencePayload) interactiveConversationContextProjection {
+	c := payload.Context
+	return interactiveConversationContextProjection{
+		ContractVersion: strings.TrimSpace(c.ContractVersion), ContextRevision: strings.TrimSpace(c.ContextRevision),
+		EntrypointKey: strings.TrimSpace(c.EntrypointKey), AgentKey: strings.TrimSpace(c.AgentKey), RouteKey: strings.TrimSpace(c.RouteKey),
+		ObjectKey: strings.TrimSpace(c.ObjectKey), RecordID: strings.TrimSpace(c.RecordID),
+		SelectedRecordIDs: append([]string(nil), c.SelectedRecordIDs...), Locale: strings.TrimSpace(c.Locale), Timezone: strings.TrimSpace(c.Timezone),
+		AllowedTaskKeys: append([]string(nil), c.AllowedTaskKeys...), AllowedWorkflowKeys: append([]string(nil), c.AllowedWorkflowKeys...),
+		AvailableOperations: append([]string(nil), c.AvailableOperations...), RouteCandidates: append([]agentsdk.RouteCandidate(nil), payload.Candidates...),
+	}
+}
+
+type interactiveConversationContextSource struct {
+	definition agentsdk.ConversationContextSourceDefinition
+	protocol   bool
+}
+
+// InteractiveConversationContextSources returns the server-owned protocol and
+// request context used by the local interactive bridge. The dynamic context is
+// deliberately data, never authorization; every route and tool is still
+// reauthorized by the interactive and conversation application services. The
+// declared source budget fits even an explicitly small conversation context.
+func InteractiveConversationContextSources(contextBytes int) []agentsdk.ConversationContextSource {
+	if contextBytes == 0 {
+		contextBytes = 64 * 1024
+	}
+	protocolBytes := min(1024, contextBytes/4)
+	requestBytes := min(16*1024, contextBytes/2-protocolBytes)
+	return []agentsdk.ConversationContextSource{
+		interactiveConversationContextSource{definition: agentsdk.ConversationContextSourceDefinition{
+			Key: "domainry.interactive.protocol", Kind: agentsdk.ConversationContextKindProjectInstructions,
+			Scope: agentsdk.ConversationContextScopeConversation, Refresh: agentsdk.ConversationContextRefreshRun,
+			Trust: agentsdk.ConversationContextTrustInstruction, Order: -100, MaxBytes: protocolBytes,
+		}, protocol: true},
+		interactiveConversationContextSource{definition: agentsdk.ConversationContextSourceDefinition{
+			Key: "domainry.interactive.request", Kind: agentsdk.ConversationContextKindHostData,
+			Scope: agentsdk.ConversationContextScopeConversation, Refresh: agentsdk.ConversationContextRefreshRun,
+			Trust: agentsdk.ConversationContextTrustData, Order: -90, MaxBytes: requestBytes,
+		}},
+	}
+}
+
+func (s interactiveConversationContextSource) ConversationContextSourceDefinition() agentsdk.ConversationContextSourceDefinition {
+	return s.definition
+}
+
+func (s interactiveConversationContextSource) IncludeConversationContext(request agentsdk.ConversationContextSourceRequest) bool {
+	for _, reference := range request.References {
+		if strings.TrimSpace(reference.Kind) == interactiveConversationReferenceKind {
+			return true
+		}
+	}
+	return false
+}
+
+func (s interactiveConversationContextSource) ReadConversationContext(_ context.Context, request agentsdk.ConversationContextSourceRequest) (agentsdk.ConversationContextSourceContent, error) {
+	payload, err := interactiveConversationReferencePayloadFor(request)
+	if err != nil {
+		return agentsdk.ConversationContextSourceContent{}, err
+	}
+	content := interactiveConversationProtocol
+	if !s.protocol {
+		content = conversationJSONText(interactiveConversationProjection(payload))
+	}
+	return agentsdk.ConversationContextSourceContent{
+		Version: conversationDigest([]any{s.definition.Key, content}), Content: content, UpdatedAt: time.Unix(0, 0).UTC(),
+	}, nil
+}
+
+func (s interactiveConversationContextSource) AuthorizeConversationContext(ctx context.Context, request agentsdk.ConversationContextSourceRequest, reference agentsdk.ConversationContextSourceReference) error {
+	current, err := s.ReadConversationContext(ctx, request)
+	if err != nil {
+		return err
+	}
+	if current.Version != reference.Version || conversationDigest(current.Content) != reference.ContentHash {
+		return interactiveConversationError("forbidden", "agent.interactive.context_changed")
+	}
+	return nil
+}
+
+var _ agentsdk.ConversationContextSource = interactiveConversationContextSource{}
+var _ agentsdk.ConversationContextSourceSelector = interactiveConversationContextSource{}

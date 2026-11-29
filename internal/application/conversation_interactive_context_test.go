@@ -1,0 +1,53 @@
+package application
+
+import (
+	"strings"
+	"testing"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+)
+
+func TestInteractiveConversationContextSeparatesProtocolDataAndAuthority(t *testing.T) {
+	request := agentsdk.InteractiveRequest{
+		SessionID: "session", IdempotencyKey: "request", Message: "top up quota",
+		Context: agentsdk.GlobalContext{
+			ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "revision-one",
+			EntrypointKey: "assistant.global", AgentKey: "assistant", RouteKey: "quota.detail",
+			ObjectKey: "quota_account", RecordID: "account-one", AvailableOperations: []string{"action:quota.topup"},
+			Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user", RoleKey: "workspace_admin"},
+		},
+		Candidates: []agentsdk.RouteCandidate{{RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup"}},
+	}
+	reference, err := interactiveConversationReference(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sourceRequest := agentsdk.ConversationContextSourceRequest{
+		Authority:  agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user", RoleKey: "workspace_admin"},
+		References: []agentsdk.ConversationReference{reference},
+	}
+	sources := InteractiveConversationContextSources(8192)
+	if len(sources) != 2 {
+		t.Fatalf("sources=%#v", sources)
+	}
+	protocol, err := sources[0].ReadConversationContext(t.Context(), sourceRequest)
+	if err != nil || !strings.Contains(protocol.Content, "exactly one JSON object") || strings.Contains(protocol.Content, "account-one") {
+		t.Fatalf("protocol=%#v err=%v", protocol, err)
+	}
+	data, err := sources[1].ReadConversationContext(t.Context(), sourceRequest)
+	if err != nil || !strings.Contains(data.Content, `"record_id":"account-one"`) || !strings.Contains(data.Content, `"target_key":"quota.topup"`) || strings.Contains(data.Content, "workspace_admin") {
+		t.Fatalf("data=%#v err=%v", data, err)
+	}
+	definition := sources[1].ConversationContextSourceDefinition()
+	if definition.Trust != agentsdk.ConversationContextTrustData || definition.Kind != agentsdk.ConversationContextKindHostData {
+		t.Fatalf("dynamic context became trusted instructions: %#v", definition)
+	}
+	manifest := agentsdk.ConversationContextSourceReference{Version: data.Version, ContentHash: conversationDigest(data.Content)}
+	if err = sources[1].AuthorizeConversationContext(t.Context(), sourceRequest, manifest); err != nil {
+		t.Fatal(err)
+	}
+	sourceRequest.Authority.RoleKey = "support_reader"
+	if _, err = sources[1].ReadConversationContext(t.Context(), sourceRequest); err == nil {
+		t.Fatal("role change reused stale interactive context")
+	}
+}

@@ -80,3 +80,21 @@ func TestConversationAgentRecheckPreservesIndependentTaskModelSelection(t *testi
 		t.Fatalf("Agent recheck replaced or rejected the task model: %v", err)
 	}
 }
+
+func TestSourceOwnedAgentDefinitionExecutesWithoutMutableAgentCopy(t *testing.T) {
+	service, _, _, authority := discoveryFixture()
+	definition := agentsdk.AgentSchema{
+		Key: "enterprise-assistant", Version: "v1", Name: "Enterprise assistant",
+		Instructions: "Use governed evidence.", Tools: []string{"calculate"},
+		ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 7, MaxToolCalls: 3},
+	}
+	service.options.AgentDefinitions = []agentsdk.AgentSchema{definition}
+
+	snapshot, err := service.freezeConversationAgent(t.Context(), definition.Key, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.ID != definition.Key || snapshot.Profile.Instructions != definition.Instructions || len(snapshot.Profile.Tools) != 1 || snapshot.Profile.Tools[0] != "calculate" || snapshot.Profile.ExecutionLimits != definition.ExecutionLimits {
+		t.Fatalf("snapshot=%#v", snapshot)
+	}
+}

@@ -53,6 +53,7 @@ type Options struct {
 	ConversationReasoningEfforts                           []string
 	ConversationDefaultReasoningEffort                     string
 	ConversationProvider                                   agentsdk.ConversationModel
+	InteractiveProvider                                    agentsdk.InteractiveRunner
 	ConversationOptions                                    ConversationOptions
 	ConversationPlanningModelConfig                        ConversationModelConfig
 	TaskModelBaseURL                                       string
@@ -211,7 +212,7 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 	if err != nil {
 		return nil, err
 	}
-	runner := provider.New(provider.Config{BaseURL: f.options.BaseURL, APIKey: f.options.APIKey, AgentID: f.options.AgentID, Timeout: f.options.Timeout, Client: f.options.Client})
+	externalRunner := provider.New(provider.Config{BaseURL: f.options.BaseURL, APIKey: f.options.APIKey, AgentID: f.options.AgentID, Timeout: f.options.Timeout, Client: f.options.Client})
 	conversationModel := f.options.ConversationProvider
 	conversationModelConfig := provider.ConversationModelConfig{Provider: f.options.ConversationProviderName, Protocol: f.options.ConversationProtocol, BaseURL: f.options.ConversationBaseURL, URL: f.options.ConversationURL, APIKey: f.options.ConversationAPIKey, Model: f.options.ConversationModel, MaxOutputTokens: f.options.ConversationMaxOutputTokens, ContextTokenLimit: f.options.ConversationContextTokenLimit, ImageInput: f.options.ConversationImageInput, StructuredOutput: f.options.ConversationStructuredOutput, DisableProtocolContinuation: f.options.ConversationDisableProtocolContinuation, ReasoningEfforts: append([]string(nil), f.options.ConversationReasoningEfforts...), DefaultReasoningEffort: f.options.ConversationDefaultReasoningEffort, Client: f.options.Client}
 	if conversationModel == nil && conversationModelConfig.Configured() {
@@ -234,14 +235,24 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 	} else if taskModel != nil {
 		taskMemoryRanker = provider.NewModelMemoryContextRanker(taskModel)
 	}
-	taskRunner := agentsdk.TaskRunner(runner)
+	taskRunner := agentsdk.TaskRunner(externalRunner)
 	var localTaskModelRunner *provider.ModelTaskRunner
 	if taskModel != nil {
 		localTaskModelRunner = provider.NewModelTaskRunner(taskModel)
 		taskRunner = localTaskModelRunner
 	}
-	binding := newBinding(runner, taskRunner, store, agentsdk.DeploymentModeModule)
+	interactiveRunner := f.options.InteractiveProvider
+	var localInteractiveRunner *agentapplication.ConversationInteractiveRunner
+	if interactiveRunner == nil && f.ConversationEnabled() && conversationModel != nil {
+		localInteractiveRunner = agentapplication.NewConversationInteractiveRunner(app.RuntimeID)
+		interactiveRunner = localInteractiveRunner
+	}
+	if interactiveRunner == nil {
+		interactiveRunner = externalRunner
+	}
+	binding := newBinding(interactiveRunner, taskRunner, store, agentsdk.DeploymentModeModule)
 	binding.localTaskModelRunner = localTaskModelRunner
+	binding.localInteractiveRunner = localInteractiveRunner
 	opened := false
 	defer func() {
 		if !opened {
@@ -249,6 +260,9 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 		}
 	}()
 	conversationOptions := f.options.ConversationOptions
+	if localInteractiveRunner != nil {
+		conversationOptions.ContextSources = append(conversationOptions.ContextSources, agentapplication.InteractiveConversationContextSources(conversationOptions.ContextBytes)...)
+	}
 	if conversationOptions.RunPlanningModel == nil && f.options.ConversationPlanningModelConfig.Configured() {
 		config := f.options.ConversationPlanningModelConfig
 		if config.Client == nil {
@@ -353,7 +367,8 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 
 type binding struct {
 	assemblyMu              sync.Mutex
-	runner                  *provider.Runner
+	runner                  agentsdk.InteractiveRunner
+	localInteractiveRunner  *agentapplication.ConversationInteractiveRunner
 	localTaskModelRunner    *provider.ModelTaskRunner
 	taskExecution           *agentapplication.TaskExecutionService
 	definitions             agentpersistence.DefinitionRepository
@@ -374,7 +389,7 @@ type binding struct {
 	closed                  bool
 }
 
-func newBinding(r *provider.Runner, taskRunner agentsdk.TaskRunner, store *agentstore.Store, m agentsdk.DeploymentMode) *binding {
+func newBinding(r agentsdk.InteractiveRunner, taskRunner agentsdk.TaskRunner, store *agentstore.Store, m agentsdk.DeploymentMode) *binding {
 	repositories := agentstore.NewRepositories(store)
 	state := repositories.AgentStateRepository()
 	runs := repositories.AgentTaskRunRepository()

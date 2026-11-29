@@ -15,6 +15,7 @@ import (
 	"github.com/domainry/domainry-agent-sdk/contracttest"
 	agentlifecycle "github.com/domainry/domainry-agent-sdk/lifecycle"
 	"github.com/domainry/domainry-agent-sdk/modulehost"
+	agentapplication "github.com/domainry/domainry-agent/internal/application"
 	agentstore "github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/agent"
 	"github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/artifactkernel"
 	sharedartifact "github.com/domainry/domainry-foundation/artifact"
@@ -35,6 +36,12 @@ type host struct {
 	owners         []string
 	appliedByOwner map[string]bool
 	content        *artifactkernel.ContentFiles
+}
+
+type allowConversationExecution struct{}
+
+func (allowConversationExecution) AuthorizeConversationExecution(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
+	return true, nil
 }
 
 func testFactory(options Options) *Factory {
@@ -212,5 +219,23 @@ func TestModuleCanPublishDefinitionsBeforeProviderConfiguration(t *testing.T) {
 	t.Cleanup(func() { _ = binding.Close(t.Context()) })
 	if _, err := binding.InteractiveRunner().Run(t.Context(), agentsdk.InteractiveRequest{}); err == nil || !strings.Contains(err.Error(), "provider is not configured") {
 		t.Fatalf("unconfigured provider invocation error=%v", err)
+	}
+}
+
+func TestConfiguredConversationModelBacksInteractiveRunnerLocally(t *testing.T) {
+	host := newHost(t, "runtime-local-interactive")
+	binding, err := testFactory(Options{
+		ConversationProvider: toolCapableConversationModelStub{},
+		ConversationOptions:  ConversationOptions{ExecutionAuthorizer: allowConversationExecution{}},
+	}).OpenModule(t.Context(), agentsdk.ApplicationRef{RuntimeID: "runtime-local-interactive"}, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = binding.Close(context.Background()) })
+	if _, ok := binding.InteractiveRunner().(*agentapplication.ConversationInteractiveRunner); !ok {
+		t.Fatalf("interactive runner remained external: %T", binding.InteractiveRunner())
+	}
+	if _, err = binding.InteractiveRunner().Run(t.Context(), agentsdk.InteractiveRequest{}); err == nil || !strings.Contains(err.Error(), "agent.interactive.request_invalid") {
+		t.Fatalf("local interactive runner was not bound to conversations: %v", err)
 	}
 }
