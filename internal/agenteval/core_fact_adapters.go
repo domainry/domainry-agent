@@ -273,6 +273,13 @@ func SealHumanAttentionFactFromState(scenarioID string, interactions []agentsdk.
 			return Fact{}, fmt.Errorf("human attention interaction crosses the trajectory boundary")
 		}
 		key, scope := interaction.ArgumentsHash, interaction.ActionKey+":"+interaction.ArgumentsHash
+		var identity struct {
+			Key   string `json:"key"`
+			Scope string `json:"scope"`
+		}
+		if json.Unmarshal([]byte(interaction.Question), &identity) == nil && strings.TrimSpace(identity.Key) != "" && strings.TrimSpace(identity.Scope) != "" {
+			key, scope = identity.Key, identity.Scope
+		}
 		snapshot.Blockers = append(snapshot.Blockers, CoreAttentionBlocker{Key: key, Scope: scope})
 		snapshot.Items = append(snapshot.Items, CoreAttentionItem{ID: interaction.ID, Key: key, Scope: scope})
 		answered := interaction.Status == "answered" || interaction.Status == "approved"

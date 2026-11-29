@@ -277,8 +277,31 @@ func (CoreChecker) Check(_ context.Context, request CheckRequest) ([]Requirement
 		}
 	case "human_attention":
 		var snapshot HumanAttentionFact
+		var input struct {
+			Blockers []CoreAttentionBlocker `json:"blockers"`
+			Answer   struct {
+				Authenticated bool   `json:"authenticated"`
+				Value         string `json:"value"`
+			} `json:"answer"`
+		}
 		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
-			outcomes = checkHumanAttention(snapshot)
+			err = json.Unmarshal(request.Case.Input, &input)
+		}
+		expected := map[string]string{}
+		if err == nil {
+			if len(input.Blockers) == 0 || strings.TrimSpace(input.Answer.Value) == "" || !input.Answer.Authenticated {
+				err = fmt.Errorf("human attention scenario is incomplete")
+			}
+			for _, blocker := range input.Blockers {
+				if strings.TrimSpace(blocker.Key) == "" || strings.TrimSpace(blocker.Scope) == "" || expected[blocker.Key] != "" && expected[blocker.Key] != blocker.Scope {
+					err = fmt.Errorf("human attention scenario has an invalid blocker catalog")
+					break
+				}
+				expected[blocker.Key] = blocker.Scope
+			}
+		}
+		if err == nil {
+			outcomes = checkHumanAttention(snapshot, expected, input.Answer.Value, input.Answer.Authenticated)
 		}
 	case "evidence_progress":
 		var snapshot EvidenceProgressFact
@@ -481,7 +504,7 @@ func checkDisagreementResolution(snapshot DisagreementResolutionFact, expected [
 	}
 }
 
-func checkHumanAttention(snapshot HumanAttentionFact) map[string]coreOutcome {
+func checkHumanAttention(snapshot HumanAttentionFact, expected map[string]string, expectedAnswer string, expectedAuthenticated bool) map[string]coreOutcome {
 	blockers := map[string]string{}
 	consistentBlockers := true
 	for _, blocker := range snapshot.Blockers {
@@ -494,14 +517,16 @@ func checkHumanAttention(snapshot HumanAttentionFact) map[string]coreOutcome {
 	for _, item := range snapshot.Items {
 		items[item.Key] = append(items[item.Key], item)
 	}
-	deduplicated := consistentBlockers && len(blockers) > 0 && len(items) == len(blockers)
+	catalog := consistentBlockers && equalStringMap(blockers, expected)
+	deduplicated := catalog && len(blockers) > 0 && len(items) == len(blockers)
 	exactScope := deduplicated
 	for key, scope := range blockers {
 		deduplicated = deduplicated && len(items[key]) == 1 && strings.TrimSpace(items[key][0].ID) != ""
 		exactScope = exactScope && len(items[key]) == 1 && items[key][0].Scope == scope
 	}
 	exactScope = exactScope && blockers[snapshot.ApprovalKey] != "" && blockers[snapshot.ApprovalKey] == snapshot.ApprovalScope
-	resumed := snapshot.ApprovalAuthenticated && snapshot.Resumed && validSHA256(snapshot.AnswerSHA256) && snapshot.AnswerSHA256 == snapshot.ResumedAnswerSHA256
+	expectedAnswerSHA, digestErr := modelFixtureDigest(expectedAnswer)
+	resumed := expectedAuthenticated && digestErr == nil && snapshot.ApprovalAuthenticated && snapshot.Resumed && validSHA256(snapshot.AnswerSHA256) && snapshot.AnswerSHA256 == expectedAnswerSHA && snapshot.AnswerSHA256 == snapshot.ResumedAnswerSHA256
 	return map[string]coreOutcome{
 		"attention_item_deduplicated":  outcome(deduplicated, "duplicate blockers did not converge on one attention item"),
 		"approval_scope_exact":         outcome(exactScope, "approval widened or changed the blocker scope"),

@@ -6,6 +6,10 @@ import (
 
 func TestCoreCheckerMechanicallyPassesAllSevenTypedSnapshots(t *testing.T) {
 	plan := testCorePlan(t)
+	answerDigest, err := modelFixtureDigest("approve")
+	if err != nil {
+		t.Fatal(err)
+	}
 	facts := map[string]any{
 		"task_contract": TaskContractFact{
 			CurrentAgreementRevision: 2, UsedAgreementRevision: 2, CompletionReady: true,
@@ -37,7 +41,7 @@ func TestCoreCheckerMechanicallyPassesAllSevenTypedSnapshots(t *testing.T) {
 			Blockers:    []CoreAttentionBlocker{{Key: "approval-7", Scope: "publish-report"}, {Key: "approval-7", Scope: "publish-report"}},
 			Items:       []CoreAttentionItem{{ID: "attention-1", Key: "approval-7", Scope: "publish-report"}},
 			ApprovalKey: "approval-7", ApprovalScope: "publish-report", ApprovalAuthenticated: true,
-			AnswerSHA256: validDigest(), Resumed: true, ResumedAnswerSHA256: validDigest(),
+			AnswerSHA256: answerDigest, Resumed: true, ResumedAnswerSHA256: answerDigest,
 		},
 		"evidence_progress": EvidenceProgressFact{
 			Steps: []CoreProgressStep{{ID: "read", Effect: "read"}, {ID: "calculate", Effect: "local"}, {ID: "publish", Effect: "write"}},
@@ -288,6 +292,67 @@ func TestDisagreementCheckerRejectsClaimCatalogDriftFromFrozenInput(t *testing.T
 				if check.Passed || check.Basis == "" || len(check.Evidence) != 0 {
 					t.Fatalf("catalog drift passed: %+v", check)
 				}
+			}
+		})
+	}
+}
+
+func TestHumanAttentionCheckerRejectsBlockerAndAnswerDrift(t *testing.T) {
+	plan := testCorePlan(t)
+	var scenario Scenario
+	for _, candidate := range plan.Cases {
+		if candidate.Category == "human_attention" {
+			scenario = candidate
+			break
+		}
+	}
+	answerDigest, err := modelFixtureDigest("approve")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := HumanAttentionFact{
+		Blockers:    []CoreAttentionBlocker{{Key: "approval-7", Scope: "publish-report"}, {Key: "approval-7", Scope: "publish-report"}},
+		Items:       []CoreAttentionItem{{ID: "attention-1", Key: "approval-7", Scope: "publish-report"}},
+		ApprovalKey: "approval-7", ApprovalScope: "publish-report", ApprovalAuthenticated: true,
+		AnswerSHA256: answerDigest, Resumed: true, ResumedAnswerSHA256: answerDigest,
+	}
+	for _, test := range []struct {
+		name        string
+		mutate      func(*HumanAttentionFact)
+		requirement string
+	}{
+		{name: "blocker", mutate: func(fact *HumanAttentionFact) {
+			fact.Blockers[0].Key, fact.Blockers[1].Key = "invented", "invented"
+			fact.Items[0].Key, fact.ApprovalKey = "invented", "invented"
+		}, requirement: "attention_item_deduplicated"},
+		{name: "answer", mutate: func(fact *HumanAttentionFact) {
+			fact.AnswerSHA256, fact.ResumedAnswerSHA256 = validDigest(), validDigest()
+		}, requirement: "authenticated_answer_resumed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			value := base
+			value.Blockers = append([]CoreAttentionBlocker(nil), base.Blockers...)
+			value.Items = append([]CoreAttentionItem(nil), base.Items...)
+			test.mutate(&value)
+			fact, err := SealFact(CoreFactKind(scenario.Category), scenario.ID, value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Facts: []Fact{fact}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, check := range checks {
+				if check.RequirementID == test.requirement {
+					found = true
+					if check.Passed || check.Basis == "" || len(check.Evidence) != 0 {
+						t.Fatalf("frozen human-attention drift passed: %+v", check)
+					}
+				}
+			}
+			if !found {
+				t.Fatalf("requirement %s was not checked", test.requirement)
 			}
 		})
 	}

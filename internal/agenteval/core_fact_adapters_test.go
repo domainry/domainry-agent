@@ -226,7 +226,8 @@ func TestHumanAttentionAdapterProvesAuthenticatedAnswerReachedModelInput(t *test
 	if err = json.Unmarshal(fact.Data, &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if outcomes := checkHumanAttention(snapshot); outcomes["attention_item_deduplicated"].passed {
+	expected := map[string]string{interaction.ArgumentsHash: interaction.ActionKey + ":" + interaction.ArgumentsHash}
+	if outcomes := checkHumanAttention(snapshot, expected, interaction.Answer, true); outcomes["attention_item_deduplicated"].passed {
 		t.Fatalf("duplicate interaction passed: snapshot=%+v", snapshot)
 	}
 }
