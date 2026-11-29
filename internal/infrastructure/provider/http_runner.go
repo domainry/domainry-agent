@@ -50,12 +50,16 @@ func (r *Runner) Start(ctx context.Context, request agentsdk.TaskRequest) (agent
 	if err := definition.ValidateTaskRequest(request); err != nil {
 		return agentsdk.TaskResult{ErrorClass: "request_contract", ErrorCode: "agent.runner.request_invalid"}, err
 	}
+	providerAttemptKey := strings.TrimSpace(request.ProviderAttemptIdempotencyKey)
+	if providerAttemptKey == "" {
+		return agentsdk.TaskResult{ErrorClass: "request_contract", ErrorCode: "agent.runner.request_invalid"}, fmt.Errorf("Agent provider attempt identity is incomplete")
+	}
 	input, err := json.Marshal(request.Input)
 	if err != nil {
 		return agentsdk.TaskResult{}, err
 	}
-	payload := map[string]any{"agent_id": r.config.AgentID, "message": strings.TrimSpace(request.Task.Instruction) + "\n\nReturn only the declared structured result.\nInput:\n" + string(input), "response_mode": "async", "external_session_id": "agent-task:" + request.WorkspaceID + ":" + request.TaskRunID, "metadata": map[string]any{"source": "domainry-agent-task-worker", "workspace_id": request.WorkspaceID, "process_id": request.ProcessID, "task_run_id": request.TaskRunID, "task_key": request.Task.Key, "task_version": request.Task.Version, "identity": request.Identity, "idempotency_key": request.IdempotencyKey, "execution_credential": request.ExecutionCredential, "tool_endpoint": "/agent/task-tools/invoke"}}
-	return r.call(ctx, http.MethodPost, "/agent/v1/agent-runs", payload, request.IdempotencyKey)
+	payload := map[string]any{"agent_id": r.config.AgentID, "message": strings.TrimSpace(request.Task.Instruction) + "\n\nReturn only the declared structured result.\nInput:\n" + string(input), "response_mode": "async", "external_session_id": "agent-task:" + request.WorkspaceID + ":" + request.TaskRunID, "metadata": map[string]any{"source": "domainry-agent-task-worker", "workspace_id": request.WorkspaceID, "process_id": request.ProcessID, "task_run_id": request.TaskRunID, "task_key": request.Task.Key, "task_version": request.Task.Version, "identity": request.Identity, "idempotency_key": request.IdempotencyKey, "provider_attempt_idempotency_key": providerAttemptKey, "execution_credential": request.ExecutionCredential, "tool_endpoint": "/agent/task-tools/invoke"}}
+	return r.call(ctx, http.MethodPost, "/agent/v1/agent-runs", payload, providerAttemptKey)
 }
 func (r *Runner) Poll(ctx context.Context, id, key string) (agentsdk.TaskResult, error) {
 	return r.call(ctx, http.MethodGet, "/agent/v1/agent-runs/"+url.PathEscape(strings.TrimSpace(id)), nil, key)

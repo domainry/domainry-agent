@@ -541,13 +541,15 @@ func (s *TaskExecutionService) runProvider(ctx context.Context, run agentmodel.A
 	request := agentsdk.TaskRequest{
 		TaskRunID: run.ID, ProcessID: run.ProcessID, NodeInstanceID: run.NodeInstanceID, WorkspaceID: run.WorkspaceID,
 		Task: authorization.Task, Identity: authorization.Identity, Input: cloneTaskMap(run.Input), Attachments: attachments,
-		AllowedObjects:      append([]string(nil), authorization.Evidence.AllowedObjects...),
-		AllowedActions:      append([]string(nil), authorization.Evidence.AllowedActions...),
-		AllowedOutcomes:     append([]string(nil), authorization.Evidence.AllowedOutcomes...),
-		AllowedTools:        append([]string(nil), authorization.AllowedTools...),
-		ReadTools:           append([]agentsdk.ConversationToolDefinition(nil), authorization.ReadTools...),
-		ExecutionCredential: credential, IdempotencyKey: providerAttemptKey,
-		MemoryPreference: run.MemoryPreference, MemoryContext: run.MemoryContext,
+		AllowedObjects:                append([]string(nil), authorization.Evidence.AllowedObjects...),
+		AllowedActions:                append([]string(nil), authorization.Evidence.AllowedActions...),
+		AllowedOutcomes:               append([]string(nil), authorization.Evidence.AllowedOutcomes...),
+		AllowedTools:                  append([]string(nil), authorization.AllowedTools...),
+		ReadTools:                     append([]agentsdk.ConversationToolDefinition(nil), authorization.ReadTools...),
+		ExecutionCredential:           credential,
+		IdempotencyKey:                strings.TrimSpace(run.IdempotencyKey),
+		ProviderAttemptIdempotencyKey: providerAttemptKey,
+		MemoryPreference:              run.MemoryPreference, MemoryContext: run.MemoryContext,
 	}
 	if run.TimeoutSeconds > 0 {
 		request.Deadline = time.Now().UTC().Add(time.Duration(run.TimeoutSeconds) * time.Second)

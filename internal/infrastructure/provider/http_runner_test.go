@@ -22,12 +22,12 @@ func TestTaskRunnerMapsDomainryRequestAndIdempotency(t *testing.T) {
 	}))
 	defer upstream.Close()
 	runner := New(Config{BaseURL: upstream.URL, APIKey: "secret", AgentID: 7, Client: upstream.Client()})
-	result, err := runner.Start(t.Context(), agentsdk.TaskRequest{TaskRunID: "task", ProcessID: "process", WorkspaceID: "workspace", Task: agentsdk.AgentTaskDefinition{ContractVersion: agentsdk.AgentTaskContractVersion, Key: "review", Version: "1", AgentKey: "reviewer", Instruction: "Review", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}, AllowedOutcomes: []string{"success"}, SideEffectMode: agentsdk.AgentTaskSideEffectAnalysisOnly, Enabled: true}, Input: map[string]any{"id": 1}, ExecutionCredential: "credential", IdempotencyKey: "key"})
-	if err != nil || result.ExternalRunID != "provider-1" || key != "key" {
+	result, err := runner.Start(t.Context(), agentsdk.TaskRequest{TaskRunID: "task", ProcessID: "process", WorkspaceID: "workspace", Task: agentsdk.AgentTaskDefinition{ContractVersion: agentsdk.AgentTaskContractVersion, Key: "review", Version: "1", AgentKey: "reviewer", Instruction: "Review", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}, AllowedOutcomes: []string{"success"}, SideEffectMode: agentsdk.AgentTaskSideEffectAnalysisOnly, Enabled: true}, Input: map[string]any{"id": 1}, ExecutionCredential: "credential", IdempotencyKey: "operation-key", ProviderAttemptIdempotencyKey: "attempt-key"})
+	if err != nil || result.ExternalRunID != "provider-1" || key != "attempt-key" {
 		t.Fatalf("result=%+v key=%q err=%v", result, key, err)
 	}
 	metadata := payload["metadata"].(map[string]any)
-	if metadata["task_run_id"] != "task" || metadata["execution_credential"] != "credential" || payload["agent_id"] != float64(7) {
+	if metadata["task_run_id"] != "task" || metadata["execution_credential"] != "credential" || metadata["idempotency_key"] != "operation-key" || metadata["provider_attempt_idempotency_key"] != "attempt-key" || payload["agent_id"] != float64(7) {
 		t.Fatalf("payload=%+v", payload)
 	}
 }

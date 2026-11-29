@@ -2,9 +2,11 @@ package application
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
+	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/modulehost"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
@@ -32,6 +34,25 @@ type TaskToolService struct {
 	ledger    agentpersistence.AgentToolCallLedger
 	host      modulehost.TaskHost
 	proposals *ProposalService
+}
+
+// DeriveTaskToolIdempotencyKey binds a business operation to the durable task
+// intent and normalized tool input, not to a provider attempt or a
+// model-generated call ID. A retry may use a fresh model request identity but
+// must still replay the same business effect as the same operation.
+func DeriveTaskToolIdempotencyKey(request agentsdk.TaskRequest, tool string, input map[string]any) (string, error) {
+	intent := strings.TrimSpace(request.IdempotencyKey)
+	tool = strings.TrimSpace(tool)
+	if strings.TrimSpace(request.WorkspaceID) == "" || strings.TrimSpace(request.TaskRunID) == "" || intent == "" || tool == "" {
+		return "", fmt.Errorf("Agent task tool operation identity is incomplete")
+	}
+	return "agent-task-tool:" + stableHash(map[string]any{
+		"workspace_id": request.WorkspaceID,
+		"task_run_id":  request.TaskRunID,
+		"intent_key":   intent,
+		"tool":         tool,
+		"input":        input,
+	}), nil
 }
 
 func NewTaskToolService(state agentpersistence.AgentTaskStateService, ledger agentpersistence.AgentToolCallLedger, host modulehost.TaskHost, proposals ...*ProposalService) *TaskToolService {

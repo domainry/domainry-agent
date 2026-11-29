@@ -55,7 +55,7 @@ type taskReconciliationProvider struct {
 
 func (p *taskReconciliationProvider) Start(_ context.Context, request agentsdk.TaskRequest) (agentsdk.TaskResult, error) {
 	p.starts++
-	p.startKeys = append(p.startKeys, request.IdempotencyKey)
+	p.startKeys = append(p.startKeys, request.ProviderAttemptIdempotencyKey)
 	return p.startResult, p.startErr
 }
 
@@ -140,7 +140,7 @@ func TestTaskProviderReceivesOnlyCurrentAttemptBudgetUsage(t *testing.T) {
 	provider := &taskBudgetCaptureProvider{}
 	service := NewTaskExecutionService(nil, provider, "worker")
 	run := agentmodel.AgentTaskRun{
-		ID: "task-budget", WorkspaceID: "workspace", Attempt: 2, MaxToolCalls: 4, MaxCostUnits: 5,
+		ID: "task-budget", WorkspaceID: "workspace", IdempotencyKey: "stable-business-intent", Attempt: 2, MaxToolCalls: 4, MaxCostUnits: 5,
 		Evidence: agentmodel.AgentTaskExecutionEvidence{ToolInvocations: []agentmodel.AgentTaskToolInvocationEvidence{
 			{Ref: "attempt-1-a", Attempt: 1, CostUnits: 50},
 			{Ref: "attempt-1-b", Attempt: 1, CostUnits: 50},
@@ -153,12 +153,15 @@ func TestTaskProviderReceivesOnlyCurrentAttemptBudgetUsage(t *testing.T) {
 	if !provider.found || provider.budget.Limit.Calls != 4 || provider.budget.Limit.Cost != 5 || provider.budget.Used.Calls != 1 || provider.budget.Used.Cost != 2 {
 		t.Fatalf("provider budget=%+v found=%v", provider.budget, provider.found)
 	}
-	if provider.request.IdempotencyKey != taskProviderAttemptKey(run) {
-		t.Fatalf("provider attempt key=%q want=%q", provider.request.IdempotencyKey, taskProviderAttemptKey(run))
+	if provider.request.ProviderAttemptIdempotencyKey != taskProviderAttemptKey(run) {
+		t.Fatalf("provider attempt key=%q want=%q", provider.request.ProviderAttemptIdempotencyKey, taskProviderAttemptKey(run))
+	}
+	if provider.request.IdempotencyKey != run.IdempotencyKey {
+		t.Fatalf("provider operation key=%q want=%q", provider.request.IdempotencyKey, run.IdempotencyKey)
 	}
 	previous := run
 	previous.Attempt--
-	if taskProviderAttemptKey(previous) == provider.request.IdempotencyKey {
+	if taskProviderAttemptKey(previous) == provider.request.ProviderAttemptIdempotencyKey {
 		t.Fatal("distinct task attempts reused the same provider idempotency key")
 	}
 }

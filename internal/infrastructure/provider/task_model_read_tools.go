@@ -219,7 +219,7 @@ func (r *ModelTaskRunner) startWithAuthorizedReadTools(ctx context.Context, requ
 		}
 		costJSON, _ := json.Marshal(costs)
 		stepMessages[0].Content += fmt.Sprintf("\n\nHOST EXECUTION BUDGET: tool_calls_used=%d; tool_calls_remaining=%d; model_steps_remaining_including_this=%d; cost_units_used=%d; cost_units_remaining=%d; max_cost_units=%d; tool_cost_units=%s. Calls, model steps and cost units are separate simultaneous limits. A batch of N tool calls consumes N calls and the sum of their costs. Reserve the last model step for final JSON unless a governed proposal pauses the task for approval. Never claim a limit is exhausted when these counts show remaining capacity. This budget grants no additional tool, object, or action authority.", toolCalls, availableCalls, maxSteps-step, costUsed, budget.Limit.Cost-costUsed, budget.Limit.Cost, costJSON)
-		stepKey := fmt.Sprintf("%s:step:%d", request.IdempotencyKey, step)
+		stepKey := fmt.Sprintf("%s:step:%d", request.ProviderAttemptIdempotencyKey, step)
 		if eventErr := r.publishEvent(ctx, request, agentmodulehost.TaskRuntimeEvent{
 			Type: agentmodulehost.TaskRuntimeEventModelStarted, Status: "running", Step: step,
 			IdempotencyKey: stepKey + ":model:started",
@@ -316,7 +316,7 @@ func (r *ModelTaskRunner) startWithAuthorizedReadTools(ctx context.Context, requ
 			} else if len(candidates) != 0 {
 				usage["memory_candidates_extracted"] = len(candidates)
 			}
-			digest := sha256.Sum256([]byte(request.WorkspaceID + "\x00" + request.TaskRunID + "\x00" + request.IdempotencyKey))
+			digest := sha256.Sum256([]byte(request.WorkspaceID + "\x00" + request.TaskRunID + "\x00" + request.ProviderAttemptIdempotencyKey))
 			return agentsdk.TaskResult{ExternalRunID: "model_task_" + hex.EncodeToString(digest[:16]), Status: agentsdk.ProviderRunCompleted, Outcome: "success", Output: output, RawEvidence: []byte(result.Message.Content), Model: result.Model, Usage: usage, MemoryCandidates: candidates}, nil
 		case "tool_calls":
 			if formatRecovery {
@@ -449,7 +449,7 @@ func (r *ModelTaskRunner) startWithAuthorizedReadTools(ctx context.Context, requ
 					}
 					toolCalls++
 					costUsed += execution.TaskToolCostUnits(call.Name)
-					digest := sha256.Sum256([]byte(request.WorkspaceID + "\x00" + request.TaskRunID + "\x00" + request.IdempotencyKey))
+					digest := sha256.Sum256([]byte(request.WorkspaceID + "\x00" + request.TaskRunID + "\x00" + request.ProviderAttemptIdempotencyKey))
 					return agentsdk.TaskResult{
 						ExternalRunID: "model_task_" + hex.EncodeToString(digest[:16]), Status: agentsdk.ProviderRunWaitingApproval,
 						ApprovalProposalID: strings.TrimSpace(toolResult.ApprovalProposalID), RawEvidence: []byte(result.Message.Content), Model: result.Model, Usage: usage,

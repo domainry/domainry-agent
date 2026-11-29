@@ -13,6 +13,34 @@ import (
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
 )
 
+func TestTaskToolIdempotencySeparatesProviderAttemptsFromBusinessOperations(t *testing.T) {
+	first := agentsdk.TaskRequest{
+		WorkspaceID: "workspace-1", TaskRunID: "task-1",
+		IdempotencyKey: "vendor-review-VND-318", ProviderAttemptIdempotencyKey: "provider-attempt-1",
+	}
+	second := first
+	second.ProviderAttemptIdempotencyKey = "provider-attempt-2"
+	input := map[string]any{"object_key": "vendor_onboarding", "record_id": "vendor-318", "data": map[string]any{"status": "waiting_approval"}}
+	firstKey, err := DeriveTaskToolIdempotencyKey(first, agentsdk.AgentToolInvokeAction, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondKey, err := DeriveTaskToolIdempotencyKey(second, agentsdk.AgentToolInvokeAction, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstKey != secondKey {
+		t.Fatalf("provider retry changed business operation identity: first=%q second=%q", firstKey, secondKey)
+	}
+	changedKey, err := DeriveTaskToolIdempotencyKey(second, agentsdk.AgentToolInvokeAction, map[string]any{"object_key": "vendor_onboarding", "record_id": "vendor-319"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if changedKey == firstKey {
+		t.Fatal("different business inputs reused one operation identity")
+	}
+}
+
 type taskToolStateStub struct {
 	agentpersistence.AgentTaskStateService
 	run        agentmodel.AgentTaskRun

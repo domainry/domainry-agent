@@ -100,7 +100,7 @@ func TestModelTaskRunnerUsesAuthorizedReadGatewayBeforeStructuredResult(t *testi
 		return map[string]any{"id": input["record_id"], "body": "已授权的原文"}, nil
 	})
 	request := agentsdk.TaskRequest{
-		TaskRunID: "task-1", WorkspaceID: "workspace-1", IdempotencyKey: "task-idempotency", ExecutionCredential: "current-task-credential",
+		TaskRunID: "task-1", WorkspaceID: "workspace-1", IdempotencyKey: "task-idempotency", ProviderAttemptIdempotencyKey: "task-idempotency", ExecutionCredential: "current-task-credential",
 		Task:  agentsdk.AgentTaskDefinition{Instruction: "Read message and thread before analysis.", OutputSchema: map[string]any{"type": "object"}, ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 3, MaxToolCalls: 2, MaxInputBytes: 1024, MaxOutputBytes: 4096}},
 		Input: map[string]any{"message_id": "message-1"}, AllowedTools: []string{agentsdk.AgentToolGetRecord}, AllowedObjects: []string{"email_message", "email_thread"},
 	}
@@ -173,7 +173,7 @@ func TestModelTaskRunnerStopsAtGovernedApprovalProposal(t *testing.T) {
 		return ModelTaskToolResult{Status: "proposal_required", ApprovalProposalID: "proposal-vendor-318"}, nil
 	})
 	request := agentsdk.TaskRequest{
-		TaskRunID: "task-vendor", WorkspaceID: "workspace-1", IdempotencyKey: "vendor-review", ExecutionCredential: "current-task-credential",
+		TaskRunID: "task-vendor", WorkspaceID: "workspace-1", IdempotencyKey: "vendor-review", ProviderAttemptIdempotencyKey: "vendor-review", ExecutionCredential: "current-task-credential",
 		Task: agentsdk.AgentTaskDefinition{
 			Instruction: "Read the vendor and submit it for approval.", OutputSchema: map[string]any{"type": "object"},
 			ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 4, MaxToolCalls: 3, MaxInputBytes: 4096, MaxOutputBytes: 4096},
@@ -199,7 +199,7 @@ func TestModelTaskRunnerStopsAtGovernedApprovalProposal(t *testing.T) {
 
 func TestModelTaskRunnerRejectsActionBeforeHostSideEffects(t *testing.T) {
 	base := agentsdk.TaskRequest{
-		TaskRunID: "task-action", WorkspaceID: "workspace-1", IdempotencyKey: "task-action", ExecutionCredential: "credential",
+		TaskRunID: "task-action", WorkspaceID: "workspace-1", IdempotencyKey: "task-action", ProviderAttemptIdempotencyKey: "task-action", ExecutionCredential: "credential",
 		Task: agentsdk.AgentTaskDefinition{
 			Instruction: "Review and submit.", OutputSchema: map[string]any{"type": "object"},
 			ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 3, MaxToolCalls: 2, MaxInputBytes: 4096, MaxOutputBytes: 4096},
@@ -252,7 +252,7 @@ func TestModelTaskRunnerKeepsApprovalWaitWhenProposalEventFails(t *testing.T) {
 		return nil
 	})
 	result, err := runner.Start(t.Context(), agentsdk.TaskRequest{
-		TaskRunID: "task-vendor", WorkspaceID: "workspace-1", IdempotencyKey: "vendor-review", ExecutionCredential: "credential",
+		TaskRunID: "task-vendor", WorkspaceID: "workspace-1", IdempotencyKey: "vendor-review", ProviderAttemptIdempotencyKey: "vendor-review", ExecutionCredential: "credential",
 		Task:         agentsdk.AgentTaskDefinition{Instruction: "Read and submit.", OutputSchema: map[string]any{"type": "object"}, ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 4, MaxToolCalls: 3, MaxInputBytes: 4096, MaxOutputBytes: 4096}},
 		AllowedTools: []string{agentsdk.AgentToolGetRecord, agentsdk.AgentToolInvokeAction}, AllowedObjects: []string{"vendor_onboarding"}, AllowedActions: []string{"vendor_onboarding.submit_review"},
 	})
@@ -265,7 +265,7 @@ func TestToolEnabledTaskExtractsMemoryWithoutRiskingBusinessCompletion(t *testin
 	memoryResult := `{"candidates":[{"kind":"user_preference","scope":"workspace","title":"Response style","content":"Use concise Chinese","applies_to":["responses"],"confidence":0.95}]}`
 	optionalRead := hostReadTestDefinition("find_optional_context", "Read optional context when needed.")
 	request := agentsdk.TaskRequest{
-		TaskRunID: "task-memory", WorkspaceID: "workspace-1", IdempotencyKey: "task-memory-key", ExecutionCredential: "credential",
+		TaskRunID: "task-memory", WorkspaceID: "workspace-1", IdempotencyKey: "task-memory-key", ProviderAttemptIdempotencyKey: "task-memory-key", ExecutionCredential: "credential",
 		Task: agentsdk.AgentTaskDefinition{
 			Instruction: "Return a summary.", OutputSchema: map[string]any{"type": "object"},
 			Memory:          agentsdk.AgentMemoryPolicy{ContractVersion: agentsdk.AgentMemoryPolicyVersion, Enabled: true, ReferenceSaved: true, RetrievalMode: agentsdk.AgentMemoryRetrievalHybrid, CandidateMode: agentsdk.AgentMemoryCandidatePersonal},
@@ -306,7 +306,7 @@ func TestToolEnabledTaskExtractsMemoryWithoutRiskingBusinessCompletion(t *testin
 
 func TestModelTaskRunnerFailsClosedWhenReadGatewayOrObjectScopeIsMissing(t *testing.T) {
 	request := agentsdk.TaskRequest{
-		TaskRunID: "task-1", WorkspaceID: "workspace-1", IdempotencyKey: "task-idempotency", ExecutionCredential: "current-task-credential",
+		TaskRunID: "task-1", WorkspaceID: "workspace-1", IdempotencyKey: "task-idempotency", ProviderAttemptIdempotencyKey: "task-idempotency", ExecutionCredential: "current-task-credential",
 		Task:         agentsdk.AgentTaskDefinition{Instruction: "Read a record.", OutputSchema: map[string]any{"type": "object"}, ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 2, MaxToolCalls: 1, MaxOutputBytes: 4096}},
 		AllowedTools: []string{agentsdk.AgentToolGetRecord}, AllowedObjects: []string{"meeting"},
 	}
@@ -327,7 +327,7 @@ func TestModelTaskRunnerFailsClosedWhenReadGatewayOrObjectScopeIsMissing(t *test
 
 func TestModelTaskRunnerClassifiesOnlyTransientLocalToolFailuresAsRetryable(t *testing.T) {
 	request := agentsdk.TaskRequest{
-		TaskRunID: "task-1", WorkspaceID: "workspace-1", IdempotencyKey: "task-idempotency", ExecutionCredential: "current-task-credential",
+		TaskRunID: "task-1", WorkspaceID: "workspace-1", IdempotencyKey: "task-idempotency", ProviderAttemptIdempotencyKey: "task-idempotency", ExecutionCredential: "current-task-credential",
 		Task:         agentsdk.AgentTaskDefinition{Instruction: "Read a record.", OutputSchema: map[string]any{"type": "object"}, ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 2, MaxToolCalls: 1, MaxInputBytes: 1024, MaxOutputBytes: 4096}},
 		AllowedTools: []string{agentsdk.AgentToolGetRecord}, AllowedObjects: []string{"meeting"},
 	}
@@ -376,11 +376,12 @@ func TestModelTaskRunnerSendsImageAndPDFAsNativeModelInputs(t *testing.T) {
 	runner := NewModelTaskRunner(model)
 
 	result, err := runner.Start(t.Context(), agentsdk.TaskRequest{
-		TaskRunID:      "run-1",
-		WorkspaceID:    "workspace-1",
-		Identity:       agentsdk.ExecutionIdentity{Execution: agentsdk.PrincipalReference{UserID: "user-1"}},
-		IdempotencyKey: "request-1",
-		Input:          map[string]any{"document_type": "contract"},
+		TaskRunID:                     "run-1",
+		WorkspaceID:                   "workspace-1",
+		Identity:                      agentsdk.ExecutionIdentity{Execution: agentsdk.PrincipalReference{UserID: "user-1"}},
+		IdempotencyKey:                "request-1",
+		ProviderAttemptIdempotencyKey: "request-1",
+		Input:                         map[string]any{"document_type": "contract"},
 		Task: agentsdk.AgentTaskDefinition{
 			Instruction:  "Extract the fields for the selected scene.",
 			OutputSchema: map[string]any{"type": "object", "required": []any{"title", "kind"}},

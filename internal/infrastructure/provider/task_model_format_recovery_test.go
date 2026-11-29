@@ -66,7 +66,7 @@ func taskFormatRead() agentsdk.ConversationStepResult {
 
 func taskFormatRequest() agentsdk.TaskRequest {
 	return agentsdk.TaskRequest{
-		TaskRunID: "task-format", WorkspaceID: "workspace-format", IdempotencyKey: "format-intent", ExecutionCredential: "current-task-credential",
+		TaskRunID: "task-format", WorkspaceID: "workspace-format", IdempotencyKey: "format-intent", ProviderAttemptIdempotencyKey: "format-intent", ExecutionCredential: "current-task-credential",
 		Task:         agentsdk.AgentTaskDefinition{Instruction: "Read the source and summarize it.", OutputSchema: map[string]any{"type": "object", "required": []string{"summary"}}, ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 4, MaxToolCalls: 4, MaxInputBytes: 1024, MaxOutputBytes: 1024, TimeoutSeconds: 150}},
 		AllowedTools: []string{agentsdk.AgentToolGetRecord}, AllowedObjects: []string{"meeting"},
 	}

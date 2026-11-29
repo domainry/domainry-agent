@@ -36,7 +36,7 @@ func TestLiveGLMTaskReadsSourceBeforeReturningJSON(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 	defer cancel()
 	result, err := runner.Start(ctx, agentsdk.TaskRequest{
-		TaskRunID: "live-synthetic-task", WorkspaceID: "live-synthetic-workspace", IdempotencyKey: "live-synthetic-once", ExecutionCredential: "synthetic-task-credential",
+		TaskRunID: "live-synthetic-task", WorkspaceID: "live-synthetic-workspace", IdempotencyKey: "live-synthetic-once", ProviderAttemptIdempotencyKey: "live-synthetic-once", ExecutionCredential: "synthetic-task-credential",
 		Task:  agentsdk.AgentTaskDefinition{Instruction: "先调用 get_record，参数 object_key=meeting、record_id=input.meeting_id。只依据返回的 transcript_content 输出 JSON，source_hash 原样返回 input.source_hash，summary 简短概括客户要求。", OutputSchema: map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"source_hash": map[string]any{"type": "string"}, "summary": map[string]any{"type": "string"}}, "required": []string{"source_hash", "summary"}}, ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 3, MaxToolCalls: 1, MaxInputBytes: 4096, MaxOutputBytes: 8192}},
 		Input: map[string]any{"meeting_id": "meeting-fixture", "source_hash": "synthetic-hash"}, AllowedTools: []string{agentsdk.AgentToolGetRecord}, AllowedObjects: []string{"meeting"},
 	})

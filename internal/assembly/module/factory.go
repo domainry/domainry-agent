@@ -531,9 +531,13 @@ func (b *binding) BindApplicationHost(host modulehost.ApplicationHost) error {
 		proposals := agentapplication.NewProposalService(b.dialogState, host.ProposalAgent(), host.AuditAgent(), b.taskExecution)
 		tools := agentapplication.NewTaskToolService(b.taskState, ledger, taskHost, proposals)
 		b.localTaskModelRunner.BindToolInvoker(func(ctx context.Context, request agentsdk.TaskRequest, call agentsdk.ConversationToolCall, input map[string]any) (any, error) {
+			operationKey, keyErr := agentapplication.DeriveTaskToolIdempotencyKey(request, call.Name, input)
+			if keyErr != nil {
+				return nil, keyErr
+			}
 			result, invokeErr := tools.InvokeForTaskRunner(ctx, agentapplication.TaskToolInvocation{
 				Credential: request.ExecutionCredential, WorkspaceID: request.WorkspaceID, TaskRunID: request.TaskRunID,
-				Tool: call.Name, IdempotencyKey: request.IdempotencyKey + ":" + call.ID, Input: input,
+				Tool: call.Name, IdempotencyKey: operationKey, Input: input,
 			})
 			if invokeErr != nil {
 				return nil, invokeErr

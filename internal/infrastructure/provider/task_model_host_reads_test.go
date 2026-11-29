@@ -30,7 +30,7 @@ func hostReadTestDefinition(key, description string) agentsdk.ConversationToolDe
 
 func hostReadTestRequest(definitions ...agentsdk.ConversationToolDefinition) agentsdk.TaskRequest {
 	request := agentsdk.TaskRequest{
-		TaskRunID: "task-1", WorkspaceID: "workspace-1", ExecutionCredential: "credential-fixture", IdempotencyKey: "task-1-key",
+		TaskRunID: "task-1", WorkspaceID: "workspace-1", ExecutionCredential: "credential-fixture", IdempotencyKey: "task-1-key", ProviderAttemptIdempotencyKey: "task-1-key",
 		Task: agentsdk.AgentTaskDefinition{
 			Instruction: "Use only data relevant to the case.", OutputSchema: map[string]any{"type": "object"},
 			ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 4, MaxToolCalls: 3, MaxOutputBytes: 4096},
