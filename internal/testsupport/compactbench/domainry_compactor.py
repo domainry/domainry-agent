@@ -434,7 +434,7 @@ class DomainryCompactor(Compactor):
     """Broad prose memory plus a best-effort source-linked correction layer."""
 
     name: ClassVar[str] = "domainry-hybrid-memory"
-    version: ClassVar[str] = "0.51.0"
+    version: ClassVar[str] = "0.52.0"
 
     async def compact(self, request: CompactionRequest) -> CompactionArtifact:
         budget = request.token_budget or 2048

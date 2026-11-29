@@ -177,9 +177,11 @@ Frozen v0.29 evidence (sealed trace was hashed and never inspected):
 - results SHA-256: `c382197453595221fbc8779207c20217f299d9fdd9d770b4ac9d1924891eec17`
 - sealed trace SHA-256: `491efb0eb0e21d9b833428368e099d0d69d318031de694fe94f440db1c9e6118`
 
-The current v0.51 production architecture is a focused hybrid. A first model
-call rewrites broad continuous prose from the previous memory, previous
-auxiliary state and the new turns. A second best-effort call proposes a
+The current v0.52 production architecture is a focused hybrid. A first model
+call rewrites a dense semantic ledger from the previous memory, previous
+auxiliary state and the new turns. It uses compact category lines and atomic
+relations instead of narrative prose so the same envelope carries more exact
+entity, candidate, decision and task mappings. A second best-effort call proposes a
 source-linked delta; after host validation, only `rule` and `task` records are
 kept. Exact facts, identities, ownership, decisions, candidate mappings and
 reference context remain in prose instead of paying for a second lossy copy.
@@ -191,7 +193,7 @@ without asking the model to reproduce identity strings. The host rejects
 omissions and double accounting, validates source sequence numbers, owns stable
 relation keys, derives each record version from its relation key and newest
 source, and adds a `supersedes` edge when a relation changes. The SDK's existing
-`goal` field holds prose memory and its arrays hold the auxiliary records. All
+`goal` field holds the semantic ledger and its arrays hold the auxiliary records. All
 record metadata is included in the 4,096-byte budget. Fitting removes whole
 auxiliary records before shortening prose. Persisted format version 4 rejects
 older formats explicitly, with no migration or compatibility path. Bounded
@@ -204,7 +206,7 @@ summary that preserves decisions, unresolved bugs and implementation details,
 then continues with recently accessed files. Anthropic separately recommends
 structured notes and lightweight identifiers with just-in-time retrieval, and
 advises maximizing recall before precision. Domainry applies that layered idea
-to a server-side conversation runtime: broad prose for recall, focused
+to a server-side conversation runtime: a dense semantic ledger for recall, focused
 rule/task records for volatile state, recent turns for local context, and
 authorized history/result locators for recovery. Domainry's source and
 `supersedes` checks are additional host-enforced guarantees, not a reported
@@ -242,16 +244,16 @@ code, corrected deadline, unresolved task, current decision and current owner.
 
 | Mode | Task score | Summary saved | Cumulative model input | Peak reply input | Duration |
 | --- | ---: | --- | ---: | ---: | ---: |
-| Full context | 5/5 | No | 197,008 bytes | 29,718 bytes | 15.9 s |
-| Focused hybrid memory v4 | 5/5 | Yes | 189,353 bytes | 21,161 bytes | 46.3 s |
-| Intentionally lossy | 0/5 | Yes | 187,549 bytes | 20,826 bytes | 14.8 s |
+| Full context | 5/5 | No | 197,008 bytes | 29,718 bytes | 13.3 s |
+| Dense semantic ledger v4 | 5/5 | Yes | 190,291 bytes | 21,216 bytes | 48.9 s |
+| Intentionally lossy | 0/5 | Yes | 188,267 bytes | 20,826 bytes | 13.9 s |
 
 Production preserves full-context task quality while reducing cumulative model
-input by 3.9%, reply-only input by 17.4% and peak reply input by 28.8%. The
+input by 3.4%, reply-only input by 17.3% and peak reply input by 28.6%. The
 lossy control returns `unknown` for all five fields, proving that the production
 reader uses retained summary facts rather than answering from the final prompt
 or guessing. Production now makes two summary calls per compaction, which raises
-this fixture's elapsed time from 15.9 seconds to 46.3 seconds. Recall improved,
+this fixture's elapsed time from 13.3 seconds to 48.9 seconds. Recall improved,
 but latency is an explicit cost rather than a hidden win.
 
 ### Focused hybrid recall study
@@ -299,6 +301,37 @@ Frozen v0.51 evidence:
 - adapter SHA-256: `b67911597842dc9c8e2d8617728768734e7b78201e74aec4f6911d4cc9493385`
 - results SHA-256: `38f3941b811bb5b982673638668ad7bd38841a52158f67f4f45e321df6c543c4`
 - trace SHA-256: `74716f52a3e28f1eaf0c89278b67f8a1ee79f8394e1fdfa214f086feb5f3ce7f`
+
+### Dense semantic ledger v0.52
+
+Failure analysis of the frozen v0.51 trace found that 70 of 102 missed answers
+were absent from the artifact; only 32 were present but misread. The root cause
+was not the reader or the source-linked state machinery: narrative sentences
+spent too much of the fixed envelope on connective prose and explanations.
+v0.52 keeps the same host invariants and 4,096-byte limit but asks the primary
+model for compact category lines and semicolon-separated atomic relations.
+
+On the exact v0.51 final seed, v0.52 scored 0.786 (95% CI 0.644-0.868), up from
+0.652. Entity confusion rose from 0.429 to 1.000, reference resolution from
+0.320 to 0.520, and drift resistance from 0.706 to 0.831; stale answers and
+hallucinations remained at 0.0%. Task continuity fell from 0.679 to 0.571, so
+task history remains a known weak family rather than a claimed universal win.
+
+After freezing the prompt and adapter, the independent seed group
+`v52-dense-final-20261129` scored 0.723 (95% CI 0.557-0.783), with 0.875 drift
+resistance, 1.1% stale answers, 0.0% traps, 0.0% hallucinations, 1,021 mean
+artifact tokens, 47.9x compression, no budget violation and no reader error.
+Its family scores were 0.765 buried constraint, 0.769 conditional scope, 0.667
+decision override, 0.778 entity confusion, 0.967 numeric precision, 1.000
+provenance authority, 0.440 reference resolution and 0.400 task continuity.
+No prompt or implementation change was made after inspecting this result.
+
+Frozen v0.52 evidence:
+
+- memory prompt SHA-256: `0831a9d825f0f4705360858987d421068f49f79ad3872210c747f158638cdb63`
+- adapter SHA-256: `502b631ab470e753ae929003c1238f76d773650d6d44b77d1d9628a673a642e8`
+- results SHA-256: `b7f2ab6f900f8898df44982f7a54ee42fa9c85e21b450c515869a2824cc59000`
+- trace SHA-256: `b3ee41872b76cf47623bb2648d1ce43181e9246459e3807d4184d0ca2f8be613`
 
 Reproduce with:
 

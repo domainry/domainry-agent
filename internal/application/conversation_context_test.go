@@ -10,8 +10,10 @@ import (
 func TestConversationSummaryPolicyUsesBroadMemoryAndFocusedAuxiliaryState(t *testing.T) {
 	for _, required := range []string{
 		"broad historical recall",
-		"named entities and their exact attributes",
-		"candidate-to-attribute mappings",
+		"dense semantic ledger",
+		"semicolon-separated atomic relations",
+		"every named entity with exact spelling",
+		"every candidate-to-attribute mapping",
 		"Apply explicit corrections and reversions and remove superseded state",
 		"Use the available target_words efficiently",
 	} {
