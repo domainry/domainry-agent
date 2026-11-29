@@ -424,7 +424,7 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 						return agentsdk.ConversationModelResult{}, err
 					}
 				}
-				modelCtx, modelTrace := observability.StartModel(ctx, "agent.conversation.model", step.Input.ModelIdentity.Provider, step.Input.ModelIdentity.Model, attempt.Number)
+				modelCtx, modelTrace := observability.StartModel(ctx, "agent.conversation.model", claim.Run.ID, observability.ContentReference("model", claim.Run.ID, number, attempt.Number), step.Input.ModelIdentity.Provider, step.Input.ModelIdentity.Model, number, attempt.Number)
 				result, modelErr := s.streamConversationExecutionStep(modelCtx, claim, step)
 				if modelErr != nil {
 					details := conversationModelFailureDetails(modelErr)
@@ -766,7 +766,7 @@ func (s *ConversationService) conversationToolSourceAttachments(ctx context.Cont
 }
 
 func (s *ConversationService) executeConversationToolWithParent(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, call agentsdk.ConversationToolCall, parentCallID string, dispatchIndex int) (out agentsdk.ConversationToolResult, returnErr error) {
-	ctx, toolSpan := observability.StartTool(ctx, "agent.conversation.tool", claim.Run.ID, call.Name, claim.Run.Attempt)
+	ctx, toolSpan := observability.StartTool(ctx, "agent.conversation.tool", claim.Run.ID, observability.ContentReference("tool", claim.Run.ID, step.Number, call.ID), call.Name, step.Number, claim.Run.Attempt)
 	defer func() {
 		outcome, code, traceErr := out.Status, out.ErrorCode, returnErr
 		switch outcome {

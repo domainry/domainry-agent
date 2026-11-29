@@ -233,7 +233,7 @@ func (r *ModelTaskRunner) startWithAuthorizedReadTools(ctx context.Context, requ
 			IdempotencyKey: stepKey,
 			MaxOutputBytes: maxOutput, MaxArgumentBytes: min(maxOutput, 16<<10), MaxToolCalls: remainingCalls,
 		}
-		result, modelErr := r.streamTaskModel(ctx, model, stepRequest, step+1, publicStream.accept)
+		result, modelErr := r.streamTaskModel(ctx, request.TaskRunID, step, model, stepRequest, step+1, publicStream.accept)
 		if modelErr != nil {
 			failure := taskModelProviderFailure(modelErr)
 			usage = aggregateTaskUsage(usage, failure.Usage)
@@ -399,7 +399,7 @@ func (r *ModelTaskRunner) startWithAuthorizedReadTools(ctx context.Context, requ
 				}); eventErr != nil {
 					return taskModelFailure("event", "agent.task.event_publication_failed", false), eventErr
 				}
-				toolCtx, toolSpan := observability.StartTool(ctx, "agent.task.tool", request.TaskRunID, call.Name, 0)
+				toolCtx, toolSpan := observability.StartTool(ctx, "agent.task.tool", request.TaskRunID, observability.ContentReference("tool", request.TaskRunID, call.Name), call.Name, step, 0)
 				callCtx, cancel := toolCtx, func() {}
 				if read, ok := hostReads[call.Name]; ok {
 					callCtx, cancel = context.WithTimeout(toolCtx, time.Duration(read.definition.TimeoutMillis)*time.Millisecond)

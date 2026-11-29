@@ -3,6 +3,8 @@ package monitoring
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +16,18 @@ import (
 type persistenceStub struct {
 	snapshot monitoringmodel.PersistenceSnapshot
 	err      error
+}
+
+type traceDetailPersistenceStub struct {
+	persistenceStub
+	detail    monitoringcontract.TraceDetail
+	request   monitoringcontract.TraceDetailRequest
+	principal monitoringcontract.TraceDetailPrincipal
+}
+
+func (stub *traceDetailPersistenceStub) AgentTraceDetail(_ context.Context, request monitoringcontract.TraceDetailRequest, principal monitoringcontract.TraceDetailPrincipal) (monitoringcontract.TraceDetail, error) {
+	stub.request, stub.principal = request, principal
+	return stub.detail, nil
 }
 
 func (stub persistenceStub) AgentMonitoringSnapshot(context.Context, time.Time) (monitoringmodel.PersistenceSnapshot, error) {
@@ -122,5 +136,28 @@ func TestAgentProviderKeepsUnavailableBudgetUnknown(t *testing.T) {
 func TestAgentProviderRejectsMissingPersistence(t *testing.T) {
 	if _, err := NewProvider(Sources{}, "module"); err == nil {
 		t.Fatal("missing persistence source accepted")
+	}
+}
+
+func TestAgentProviderRoutesAuthorizedTraceDetailToOwnerSource(t *testing.T) {
+	request := monitoringcontract.TraceDetailRequest{
+		ContractVersion: monitoringcontract.TraceDetailContractVersion, Owner: "agent", OwnerExecutionID: "run-1",
+		SpanKind: "agent", OperationKey: "agent.task.run",
+	}
+	content := []byte(`{"status":"succeeded"}`)
+	digest := sha256.Sum256(content)
+	source := &traceDetailPersistenceStub{detail: monitoringcontract.TraceDetail{
+		ContractVersion: monitoringcontract.TraceDetailContractVersion, Owner: request.Owner, OwnerExecutionID: request.OwnerExecutionID,
+		SpanKind: request.SpanKind, Title: "Agent task", Redacted: true, RetrievedAt: time.Now().UTC(),
+		Sections: []monitoringcontract.TraceDetailSection{{Key: "run", Label: "Run", MediaType: monitoringcontract.TraceDetailMediaTypeJSON, Content: content, PayloadSHA256: hex.EncodeToString(digest[:]), OriginalBytes: int64(len(content))}},
+	}}
+	provider, err := NewProvider(Sources{Persistence: source}, "module")
+	if err != nil {
+		t.Fatal(err)
+	}
+	principal := monitoringcontract.TraceDetailPrincipal{WorkspaceID: "workspace", SubjectID: "operator", RequestID: strings.Repeat("a", 32)}
+	detail, err := provider.ResolveTraceDetail(t.Context(), request, principal)
+	if err != nil || detail.Title != "Agent task" || source.request != request || source.principal != principal {
+		t.Fatalf("detail=%+v source=%+v err=%v", detail, source, err)
 	}
 }

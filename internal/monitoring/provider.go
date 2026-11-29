@@ -37,6 +37,10 @@ type RuntimeSource interface {
 	AgentRuntimeMonitoringSnapshot() monitoringmodel.RuntimeSnapshot
 }
 
+type TraceDetailSource interface {
+	AgentTraceDetail(context.Context, monitoringcontract.TraceDetailRequest, monitoringcontract.TraceDetailPrincipal) (monitoringcontract.TraceDetail, error)
+}
+
 type Sources struct {
 	Persistence  PersistenceSource
 	Conversation func() RuntimeSource
@@ -96,6 +100,30 @@ func (provider *Provider) Descriptor() monitoringcontract.OwnerDescriptor {
 func (provider *Provider) Observe(ctx context.Context) (monitoringcontract.OwnerObservation, error) {
 	observation, _, err := provider.observe(ctx)
 	return observation, err
+}
+
+func (provider *Provider) ResolveTraceDetail(ctx context.Context, request monitoringcontract.TraceDetailRequest, principal monitoringcontract.TraceDetailPrincipal) (monitoringcontract.TraceDetail, error) {
+	if provider == nil || provider.sources.Persistence == nil {
+		return monitoringcontract.TraceDetail{}, monitoringcontract.NewTraceDetailError(monitoringcontract.TraceDetailErrorUnavailable, nil)
+	}
+	if err := request.Validate(); err != nil || request.Owner != ownerAgent || !strings.HasPrefix(request.OperationKey, "agent.") {
+		return monitoringcontract.TraceDetail{}, monitoringcontract.NewTraceDetailError(monitoringcontract.TraceDetailErrorInvalid, err)
+	}
+	if err := principal.Validate(); err != nil {
+		return monitoringcontract.TraceDetail{}, monitoringcontract.NewTraceDetailError(monitoringcontract.TraceDetailErrorDenied, err)
+	}
+	source, ok := provider.sources.Persistence.(TraceDetailSource)
+	if !ok || source == nil {
+		return monitoringcontract.TraceDetail{}, monitoringcontract.NewTraceDetailError(monitoringcontract.TraceDetailErrorUnavailable, nil)
+	}
+	detail, err := source.AgentTraceDetail(ctx, request, principal)
+	if err != nil {
+		return monitoringcontract.TraceDetail{}, err
+	}
+	if err := detail.ValidateFor(request); err != nil {
+		return monitoringcontract.TraceDetail{}, monitoringcontract.NewTraceDetailError(monitoringcontract.TraceDetailErrorUnavailable, err)
+	}
+	return detail, nil
 }
 
 func (provider *Provider) observe(ctx context.Context) (monitoringcontract.OwnerObservation, monitoringmodel.PersistenceSnapshot, error) {
@@ -340,3 +368,4 @@ func (provider *Provider) WritePrometheus(ctx context.Context, writer io.Writer)
 }
 
 var _ monitoringmodulehost.Provider = (*Provider)(nil)
+var _ monitoringmodulehost.TraceDetailResolver = (*Provider)(nil)

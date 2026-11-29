@@ -23,7 +23,7 @@ func (s *ConversationService) generateConversationReply(ctx context.Context, cla
 		if err != nil {
 			return agentsdk.ConversationModelResult{}, err
 		}
-		modelCtx, modelTrace := observability.StartModel(ctx, "agent.conversation.model", input.ModelIdentity.Provider, input.ModelIdentity.Model, attempt.Number)
+		modelCtx, modelTrace := observability.StartModel(ctx, "agent.conversation.model", claim.Run.ID, observability.ContentReference("model", claim.Run.ID, attempt.Step, attempt.Number), input.ModelIdentity.Provider, input.ModelIdentity.Model, attempt.Step, attempt.Number)
 		if err = s.dispatchConversationModelRequestLifecycle(modelCtx, claim, attempt, &input, nil); err != nil {
 			details := conversationModelFailureDetails(err)
 			modelTrace.Finish(observability.ModelResult{ErrorCode: details.ErrorCode, Usage: details.Usage}, err)

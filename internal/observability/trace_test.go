@@ -21,7 +21,7 @@ func TestAgentModelTracePublishesSafeOperationalFacts(t *testing.T) {
 	})
 
 	ctx, root := StartAgent(t.Context(), "agent.conversation.run", "run-1", 2)
-	modelCtx, model := StartModel(ctx, "agent.conversation.model", "openai", "gpt-domainry", 3)
+	modelCtx, model := StartModel(ctx, "agent.conversation.model", "run-1", ContentReference("model", "run-1", 0, 3), "openai", "gpt-domainry", 0, 3)
 	RecordFirstToken(modelCtx)
 	model.Finish(ModelResult{
 		ResponseModel: "gpt-domainry-2026",
@@ -49,6 +49,9 @@ func TestAgentModelTracePublishesSafeOperationalFacts(t *testing.T) {
 		"domainry.owner":             "agent",
 		"domainry.module":            "agent",
 		"domainry.span.kind":         "model",
+		"domainry.execution_id":      "run-1",
+		"domainry.content.reference": ContentReference("model", "run-1", 0, 3),
+		"domainry.step":              int64(0),
 		"domainry.attempt":           int64(3),
 		"domainry.finish_reason":     "tool_calls",
 		"gen_ai.system":              "openai",
@@ -83,7 +86,7 @@ func TestUnknownModelFactsStayUnknown(t *testing.T) {
 		otel.SetTracerProvider(previous)
 	})
 
-	_, model := StartModel(t.Context(), "agent.task.model", "", "", 1)
+	_, model := StartModel(t.Context(), "agent.task.model", "run-1", ContentReference("model", "run-1", 0, 1), "", "", 0, 1)
 	model.Finish(ModelResult{Usage: map[string]any{"input_tokens": -1, "output_tokens": 1.5, "cost_micros": "unknown"}, ErrorCode: "provider_busy"}, errors.New("provider failed"))
 
 	attributes := spanAttributes(recorder.Ended()[0].Attributes())

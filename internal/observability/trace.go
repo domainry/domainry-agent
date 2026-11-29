@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/domainry/domainry-agent/internal/monitoringmodel"
 	"github.com/domainry/domainry-foundation/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -42,18 +43,18 @@ type ModelTrace struct {
 }
 
 func StartAgent(ctx context.Context, operation, executionID string, attempt int) (context.Context, trace.Span) {
-	return start(ctx, operation, "control", "agent", executionID, "", attempt)
+	return start(ctx, operation, "control", "agent", executionID, ContentReference("run", executionID), "", nil, attempt)
 }
 
 func StartRetrieval(ctx context.Context, operation, executionID string, attempt int) (context.Context, trace.Span) {
-	return start(ctx, operation, "read", "retrieval", executionID, "", attempt)
+	return start(ctx, operation, "read", "retrieval", executionID, ContentReference("retrieval", executionID), "", nil, attempt)
 }
 
-func StartTool(ctx context.Context, operation, executionID, tool string, attempt int) (context.Context, trace.Span) {
-	return start(ctx, operation, "execute", "tool", executionID, tool, attempt)
+func StartTool(ctx context.Context, operation, executionID, contentReference, tool string, step, attempt int) (context.Context, trace.Span) {
+	return start(ctx, operation, "execute", "tool", executionID, contentReference, tool, &step, attempt)
 }
 
-func start(ctx context.Context, operation, operationKind, spanKind, executionID, tool string, attempt int) (context.Context, trace.Span) {
+func start(ctx context.Context, operation, operationKind, spanKind, executionID, contentReference, tool string, step *int, attempt int) (context.Context, trace.Span) {
 	operation = bounded(operation, 128)
 	attributes := []attribute.KeyValue{
 		attribute.String("domainry.owner", ownerAgent),
@@ -65,8 +66,14 @@ func start(ctx context.Context, operation, operationKind, spanKind, executionID,
 	if executionID = bounded(executionID, 128); executionID != "" {
 		attributes = append(attributes, attribute.String("domainry.execution_id", executionID))
 	}
+	if contentReference = bounded(contentReference, 128); contentReference != "" {
+		attributes = append(attributes, attribute.String("domainry.content.reference", contentReference))
+	}
 	if tool = bounded(tool, 128); tool != "" {
 		attributes = append(attributes, attribute.String("domainry.tool.name", tool))
+	}
+	if step != nil {
+		attributes = append(attributes, attribute.Int("domainry.step", *step))
 	}
 	if attempt > 0 {
 		attributes = append(attributes, attribute.Int("domainry.attempt", attempt))
@@ -74,7 +81,7 @@ func start(ctx context.Context, operation, operationKind, spanKind, executionID,
 	return telemetry.StartUseCase(ctx, operation, attributes...)
 }
 
-func StartModel(ctx context.Context, operation, provider, requestModel string, attempt int) (context.Context, *ModelTrace) {
+func StartModel(ctx context.Context, operation, executionID, contentReference, provider, requestModel string, step, attempt int) (context.Context, *ModelTrace) {
 	operation = bounded(operation, 128)
 	attributes := []attribute.KeyValue{
 		attribute.String("domainry.owner", ownerAgent),
@@ -84,6 +91,13 @@ func StartModel(ctx context.Context, operation, provider, requestModel string, a
 		attribute.String("domainry.span.kind", "model"),
 		attribute.String("gen_ai.operation.name", "generate"),
 	}
+	if executionID = bounded(executionID, 128); executionID != "" {
+		attributes = append(attributes, attribute.String("domainry.execution_id", executionID))
+	}
+	if contentReference = bounded(contentReference, 128); contentReference != "" {
+		attributes = append(attributes, attribute.String("domainry.content.reference", contentReference))
+	}
+	attributes = append(attributes, attribute.Int("domainry.step", step))
 	if provider = bounded(provider, 128); provider != "" {
 		attributes = append(attributes, attribute.String("gen_ai.system", provider))
 	}
@@ -96,6 +110,13 @@ func StartModel(ctx context.Context, operation, provider, requestModel string, a
 	modelCtx, span := telemetry.StartUseCase(ctx, operation, attributes...)
 	modelTrace := &ModelTrace{span: span, startedAt: time.Now()}
 	return context.WithValue(modelCtx, modelTraceContextKey{}, modelTrace), modelTrace
+}
+
+// ContentReference is an opaque, non-reversible selector. Tempo may retain it
+// because it discloses no prompt, tool argument, record key, or provider
+// credential; the Agent Owner resolves it against workspace-scoped state.
+func ContentReference(kind string, parts ...any) string {
+	return monitoringmodel.ContentReference(kind, parts...)
 }
 
 // RecordFirstToken records the first meaningful streamed model event. Unknown
