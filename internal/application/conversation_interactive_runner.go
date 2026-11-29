@@ -22,7 +22,7 @@ import (
 type InteractiveConversationService interface {
 	Create(context.Context, agentsdk.ConversationCreate, agentsdk.ConversationAuthority) (agentsdk.Conversation, error)
 	Send(context.Context, string, agentsdk.ConversationSend, agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error)
-	Run(context.Context, string, string, agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error)
+	AwaitTerminalRun(context.Context, string, string, agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error)
 	Messages(context.Context, string, agentsdk.ConversationMessageQuery, agentsdk.ConversationAuthority) (agentsdk.ConversationMessagePage, error)
 }
 
@@ -33,11 +33,10 @@ type ConversationInteractiveRunner struct {
 	mu        sync.RWMutex
 	service   InteractiveConversationService
 	runtimeID string
-	poll      time.Duration
 }
 
 func NewConversationInteractiveRunner(runtimeID string) *ConversationInteractiveRunner {
-	return &ConversationInteractiveRunner{runtimeID: strings.TrimSpace(runtimeID), poll: 25 * time.Millisecond}
+	return &ConversationInteractiveRunner{runtimeID: strings.TrimSpace(runtimeID)}
 }
 
 // Bind is startup-only assembly. The binding is completed before Agent HTTP
@@ -60,7 +59,7 @@ func (r *ConversationInteractiveRunner) Run(ctx context.Context, request agentsd
 		return agentsdk.InteractiveResult{}, interactiveConversationError("unavailable", "agent.interactive.conversation_unavailable")
 	}
 	r.mu.RLock()
-	service, runtimeID, poll := r.service, r.runtimeID, r.poll
+	service, runtimeID := r.service, r.runtimeID
 	r.mu.RUnlock()
 	if service == nil || runtimeID == "" {
 		return agentsdk.InteractiveResult{}, interactiveConversationError("unavailable", "agent.interactive.conversation_unavailable")
@@ -108,19 +107,15 @@ func (r *ConversationInteractiveRunner) Run(ctx context.Context, request agentsd
 	if deadline.IsZero() {
 		deadline = time.Now().Add(60 * time.Second)
 	}
-	for !run.Terminal() {
-		if !time.Now().Before(deadline) {
-			return agentsdk.InteractiveResult{}, interactiveConversationError("unavailable", "agent.interactive.timeout")
-		}
-		timer := time.NewTimer(poll)
-		select {
-		case <-ctx.Done():
-			timer.Stop()
-			return agentsdk.InteractiveResult{}, ctx.Err()
-		case <-timer.C:
-		}
-		run, err = service.Run(ctx, conversation.ID, run.ID, authority)
+	if !run.Terminal() {
+		waitCtx, cancel := context.WithDeadline(ctx, deadline)
+		run, err = service.AwaitTerminalRun(waitCtx, conversation.ID, run.ID, authority)
+		waitErr := waitCtx.Err()
+		cancel()
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(waitErr, context.DeadlineExceeded) {
+				return agentsdk.InteractiveResult{}, interactiveConversationError("unavailable", "agent.interactive.timeout")
+			}
 			return agentsdk.InteractiveResult{}, err
 		}
 	}

@@ -95,6 +95,12 @@ type conversationActive struct {
 	fence   int64
 	attempt int
 }
+
+type conversationRunWaiters struct {
+	next    uint64
+	byRunID map[string]map[uint64]chan struct{}
+}
+
 type ConversationService struct {
 	profile             *definition.Profile
 	repo                agentpersistence.ConversationRepository
@@ -110,6 +116,8 @@ type ConversationService struct {
 	wg                  sync.WaitGroup
 	mu                  sync.Mutex
 	active              map[string]conversationActive
+	runWaitersMu        sync.Mutex
+	runWaiters          conversationRunWaiters
 	lifecycleExtensions []conversationLifecycleBinding
 	lifecycleManifest   *agentsdk.ConversationLifecycleManifest
 	catalogCacheMu      sync.Mutex
@@ -345,7 +353,7 @@ func NewConversationService(repo agentpersistence.ConversationRepository, model 
 			return nil, err
 		}
 	}
-	s := &ConversationService{repo: repo, model: model, runtimeID: runtimeID, owner: hex.EncodeToString(b[:]), options: options, wake: make(chan struct{}, options.Workers), taskWake: make(chan struct{}, 1), followUpWake: make(chan struct{}, 1), active: map[string]conversationActive{}, lifecycleExtensions: lifecycleExtensions, lifecycleManifest: lifecycleManifest}
+	s := &ConversationService{repo: repo, model: model, runtimeID: runtimeID, owner: hex.EncodeToString(b[:]), options: options, wake: make(chan struct{}, options.Workers), taskWake: make(chan struct{}, 1), followUpWake: make(chan struct{}, 1), active: map[string]conversationActive{}, runWaiters: conversationRunWaiters{byRunID: map[string]map[uint64]chan struct{}{}}, lifecycleExtensions: lifecycleExtensions, lifecycleManifest: lifecycleManifest}
 	if options.RunPlanningModel != nil {
 		if _, err := describeConversationModel("planning", options.RunPlanningModel); err != nil {
 			return nil, fmt.Errorf("invalid conversation planning model: %w", err)
@@ -481,6 +489,48 @@ func (s *ConversationService) signal() {
 	case s.wake <- struct{}{}:
 	default:
 	}
+}
+
+func (s *ConversationService) subscribeConversationRun(runID string) (<-chan struct{}, func()) {
+	changed := make(chan struct{})
+	s.runWaitersMu.Lock()
+	if s.runWaiters.byRunID == nil {
+		s.runWaiters.byRunID = map[string]map[uint64]chan struct{}{}
+	}
+	s.runWaiters.next++
+	registration := s.runWaiters.next
+	waiters := s.runWaiters.byRunID[runID]
+	if waiters == nil {
+		waiters = map[uint64]chan struct{}{}
+		s.runWaiters.byRunID[runID] = waiters
+	}
+	waiters[registration] = changed
+	s.runWaitersMu.Unlock()
+
+	var once sync.Once
+	return changed, func() {
+		once.Do(func() {
+			s.runWaitersMu.Lock()
+			waiters := s.runWaiters.byRunID[runID]
+			if waiters[registration] == changed {
+				delete(waiters, registration)
+				if len(waiters) == 0 {
+					delete(s.runWaiters.byRunID, runID)
+				}
+			}
+			s.runWaitersMu.Unlock()
+		})
+	}
+}
+
+func (s *ConversationService) signalConversationRun(runID string) {
+	s.runWaitersMu.Lock()
+	waiters := s.runWaiters.byRunID[runID]
+	delete(s.runWaiters.byRunID, runID)
+	for _, changed := range waiters {
+		close(changed)
+	}
+	s.runWaitersMu.Unlock()
 }
 
 func (s *ConversationService) externalCallContext(ctx context.Context, requested time.Duration) (context.Context, context.CancelFunc) {
@@ -760,6 +810,31 @@ func (s *ConversationService) Run(ctx context.Context, id, run string, a agentsd
 	out, err := s.repo.Run(ctx, id, run, a)
 	return out, err
 }
+
+// AwaitTerminalRun blocks on in-process state transitions instead of polling
+// the durable repository. The subscription is registered before the state read
+// so a completion racing that read cannot be lost. Durable state remains the
+// source of truth after every wakeup.
+func (s *ConversationService) AwaitTerminalRun(ctx context.Context, id, run string, a agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error) {
+	for {
+		changed, unsubscribe := s.subscribeConversationRun(run)
+		out, err := s.Run(ctx, id, run, a)
+		if err != nil || out.Terminal() {
+			unsubscribe()
+			return out, err
+		}
+		select {
+		case <-ctx.Done():
+			unsubscribe()
+			return agentsdk.ConversationRun{}, ctx.Err()
+		case <-s.lifetime.Done():
+			unsubscribe()
+			return agentsdk.ConversationRun{}, conversationFailure("unavailable", "worker_stopped")
+		case <-changed:
+			unsubscribe()
+		}
+	}
+}
 func (s *ConversationService) Events(ctx context.Context, id, run string, after int64, limit int, a agentsdk.ConversationAuthority) (agentsdk.ConversationEventPage, error) {
 	if err := s.authorizeCollaborationConversation(ctx, id, "execution_read", a); err != nil {
 		return agentsdk.ConversationEventPage{}, err
@@ -798,6 +873,7 @@ func (s *ConversationService) Cancel(ctx context.Context, id, run string, a agen
 		s.mu.Unlock()
 	}
 	if err == nil {
+		s.signalConversationRun(run)
 		if out.Status == "cancelled" {
 			s.closeConversationCodingScope(ctx, a, id, run)
 			s.dispatchConversationTerminalLifecycle(ctx, out, a)
@@ -877,6 +953,7 @@ func (s *ConversationService) worker(ctx context.Context) {
 	<-done
 }
 func (s *ConversationService) execute(parent context.Context, claim agentpersistence.ConversationClaim) (returnErr error) {
+	defer s.signalConversationRun(claim.Run.ID)
 	parent, runSpan := observability.StartAgent(parent, "agent.conversation.run", claim.Run.ID, claim.Run.Attempt)
 	traceOutcome, traceCode := "", ""
 	defer func() {

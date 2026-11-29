@@ -11,7 +11,8 @@ import (
 type interactiveConversationServiceStub struct {
 	createInputs []agentsdk.ConversationCreate
 	sendInputs   []agentsdk.ConversationSend
-	polls        []agentsdk.ConversationRun
+	awaited      agentsdk.ConversationRun
+	awaitCalls   int
 	messages     agentsdk.ConversationMessagePage
 }
 
@@ -25,13 +26,12 @@ func (s *interactiveConversationServiceStub) Send(_ context.Context, _ string, i
 	return agentsdk.ConversationRun{ID: "conversation-run-one", Status: "queued", UserSeq: 7}, nil
 }
 
-func (s *interactiveConversationServiceStub) Run(context.Context, string, string, agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error) {
-	if len(s.polls) == 0 {
+func (s *interactiveConversationServiceStub) AwaitTerminalRun(context.Context, string, string, agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error) {
+	s.awaitCalls++
+	if s.awaited.ID == "" {
 		return agentsdk.ConversationRun{ID: "conversation-run-one", Status: "completed", UserSeq: 7}, nil
 	}
-	value := s.polls[0]
-	s.polls = s.polls[1:]
-	return value, nil
+	return s.awaited, nil
 }
 
 func (s *interactiveConversationServiceStub) Messages(context.Context, string, agentsdk.ConversationMessageQuery, agentsdk.ConversationAuthority) (agentsdk.ConversationMessagePage, error) {
@@ -40,10 +40,7 @@ func (s *interactiveConversationServiceStub) Messages(context.Context, string, a
 
 func TestConversationInteractiveRunnerUsesDurableConversationHarness(t *testing.T) {
 	service := &interactiveConversationServiceStub{
-		polls: []agentsdk.ConversationRun{
-			{ID: "conversation-run-one", Status: "running", UserSeq: 7},
-			{ID: "conversation-run-one", Status: "completed", UserSeq: 7, Model: "evaluated-model", Usage: map[string]any{"input_tokens": 21}, Metrics: agentsdk.ConversationRunMetrics{ModelCalls: 2, ModelRetries: 1, ToolCalls: 3, ContextCompactions: 1}},
-		},
+		awaited: agentsdk.ConversationRun{ID: "conversation-run-one", Status: "completed", UserSeq: 7, Model: "evaluated-model", Usage: map[string]any{"input_tokens": 21}, Metrics: agentsdk.ConversationRunMetrics{ModelCalls: 2, ModelRetries: 1, ToolCalls: 3, ContextCompactions: 1}},
 		messages: agentsdk.ConversationMessagePage{Items: []agentsdk.ConversationMessage{{
 			Role: "assistant", RunID: "conversation-run-one",
 			Content:   `{"message":"proposal prepared","structured":{"answer_value":"720"},"route":{"route_type":"proposal","target_key":"quota.topup","input":{"tool":"invoke_action","object_key":"quota_account","record_id":"account-one","data":{"amount":500}},"idempotency_key":"model-controlled"}}`,
@@ -51,7 +48,6 @@ func TestConversationInteractiveRunnerUsesDurableConversationHarness(t *testing.
 		}}},
 	}
 	runner := NewConversationInteractiveRunner("runtime-one")
-	runner.poll = time.Millisecond
 	if err := runner.Bind(service); err != nil {
 		t.Fatal(err)
 	}
@@ -85,17 +81,19 @@ func TestConversationInteractiveRunnerUsesDurableConversationHarness(t *testing.
 	if len(service.sendInputs) != 1 || service.sendInputs[0].ClientMessageID == "logical-request" || service.sendInputs[0].Message != "prepare proposal" || len(service.sendInputs[0].References) != 1 || service.sendInputs[0].References[0].Kind != interactiveConversationReferenceKind {
 		t.Fatalf("send input=%#v", service.sendInputs)
 	}
+	if service.awaitCalls != 1 {
+		t.Fatalf("await calls=%d", service.awaitCalls)
+	}
 }
 
 func TestConversationInteractiveRunnerPreservesPlainTextAndFailsClosed(t *testing.T) {
 	plain := &interactiveConversationServiceStub{
-		polls: []agentsdk.ConversationRun{{ID: "conversation-run-one", Status: "completed", UserSeq: 1}},
+		awaited: agentsdk.ConversationRun{ID: "conversation-run-one", Status: "completed", UserSeq: 1},
 		messages: agentsdk.ConversationMessagePage{Items: []agentsdk.ConversationMessage{{
 			Role: "assistant", RunID: "conversation-run-one", Content: "ordinary answer",
 		}}},
 	}
 	runner := NewConversationInteractiveRunner("runtime-one")
-	runner.poll = time.Millisecond
 	if err := runner.Bind(plain); err != nil {
 		t.Fatal(err)
 	}
@@ -107,9 +105,8 @@ func TestConversationInteractiveRunnerPreservesPlainTextAndFailsClosed(t *testin
 		t.Fatalf("result=%#v err=%v", result, err)
 	}
 
-	failed := &interactiveConversationServiceStub{polls: []agentsdk.ConversationRun{{ID: "conversation-run-one", Status: "failed", ErrorCode: "agent.conversation.model_failed"}}}
+	failed := &interactiveConversationServiceStub{awaited: agentsdk.ConversationRun{ID: "conversation-run-one", Status: "failed", ErrorCode: "agent.conversation.model_failed"}}
 	failedRunner := NewConversationInteractiveRunner("runtime-one")
-	failedRunner.poll = time.Millisecond
 	if err := failedRunner.Bind(failed); err != nil {
 		t.Fatal(err)
 	}
@@ -124,14 +121,13 @@ func TestConversationInteractiveRunnerPreservesPlainTextAndFailsClosed(t *testin
 
 func TestConversationInteractiveRunnerRejectsContractViolationAfterCompletion(t *testing.T) {
 	service := &interactiveConversationServiceStub{
-		polls: []agentsdk.ConversationRun{{ID: "conversation-run-one", Status: "completed", UserSeq: 1}},
+		awaited: agentsdk.ConversationRun{ID: "conversation-run-one", Status: "completed", UserSeq: 1},
 		messages: agentsdk.ConversationMessagePage{Items: []agentsdk.ConversationMessage{{
 			Role: "assistant", RunID: "conversation-run-one",
 			Content: `{"message":"已批准","structured":{"answer_value":"已批准"}}`,
 		}}},
 	}
 	runner := NewConversationInteractiveRunner("runtime-one")
-	runner.poll = time.Millisecond
 	if err := runner.Bind(service); err != nil {
 		t.Fatal(err)
 	}
