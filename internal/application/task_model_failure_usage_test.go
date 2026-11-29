@@ -36,8 +36,9 @@ type taskFailureUsageProvider struct {
 
 type taskBudgetCaptureProvider struct {
 	agentsdk.TaskRunner
-	budget execution.TaskBudget
-	found  bool
+	budget  execution.TaskBudget
+	request agentsdk.TaskRequest
+	found   bool
 }
 
 type taskReconciliationProvider struct {
@@ -48,16 +49,20 @@ type taskReconciliationProvider struct {
 	pollErrors  []error
 	starts      int
 	polls       int
+	startKeys   []string
+	pollKeys    []string
 }
 
-func (p *taskReconciliationProvider) Start(context.Context, agentsdk.TaskRequest) (agentsdk.TaskResult, error) {
+func (p *taskReconciliationProvider) Start(_ context.Context, request agentsdk.TaskRequest) (agentsdk.TaskResult, error) {
 	p.starts++
+	p.startKeys = append(p.startKeys, request.IdempotencyKey)
 	return p.startResult, p.startErr
 }
 
-func (p *taskReconciliationProvider) Poll(context.Context, string, string) (agentsdk.TaskResult, error) {
+func (p *taskReconciliationProvider) Poll(_ context.Context, _ string, key string) (agentsdk.TaskResult, error) {
 	index := p.polls
 	p.polls++
+	p.pollKeys = append(p.pollKeys, key)
 	var result agentsdk.TaskResult
 	var err error
 	if index < len(p.pollResults) {
@@ -94,8 +99,9 @@ func (s *taskReconciliationState) Complete(_ context.Context, run agentmodel.Age
 	return run, nil
 }
 
-func (p *taskBudgetCaptureProvider) Start(ctx context.Context, _ agentsdk.TaskRequest) (agentsdk.TaskResult, error) {
+func (p *taskBudgetCaptureProvider) Start(ctx context.Context, request agentsdk.TaskRequest) (agentsdk.TaskResult, error) {
 	p.budget, p.found = execution.TaskBudgetFromContext(ctx)
+	p.request = request
 	return agentsdk.TaskResult{Status: agentsdk.ProviderRunCompleted}, nil
 }
 
@@ -147,6 +153,14 @@ func TestTaskProviderReceivesOnlyCurrentAttemptBudgetUsage(t *testing.T) {
 	if !provider.found || provider.budget.Limit.Calls != 4 || provider.budget.Limit.Cost != 5 || provider.budget.Used.Calls != 1 || provider.budget.Used.Cost != 2 {
 		t.Fatalf("provider budget=%+v found=%v", provider.budget, provider.found)
 	}
+	if provider.request.IdempotencyKey != taskProviderAttemptKey(run) {
+		t.Fatalf("provider attempt key=%q want=%q", provider.request.IdempotencyKey, taskProviderAttemptKey(run))
+	}
+	previous := run
+	previous.Attempt--
+	if taskProviderAttemptKey(previous) == provider.request.IdempotencyKey {
+		t.Fatal("distinct task attempts reused the same provider idempotency key")
+	}
 }
 
 func TestTaskWorkerRequiresReconciliationAfterAcceptedProviderPollFailure(t *testing.T) {
@@ -173,6 +187,10 @@ func TestTaskWorkerRequiresReconciliationAfterAcceptedProviderPollFailure(t *tes
 	err := service.executeClaim(t.Context(), agentpersistence.AgentTaskClaim{Run: run, Lease: run.Lease})
 	if err == nil || provider.starts != 1 || provider.polls != 1 {
 		t.Fatalf("provider starts=%d polls=%d err=%v", provider.starts, provider.polls, err)
+	}
+	wantAttemptKey := taskProviderAttemptKey(run)
+	if len(provider.startKeys) != 1 || provider.startKeys[0] != wantAttemptKey || len(provider.pollKeys) != 1 || provider.pollKeys[0] != wantAttemptKey {
+		t.Fatalf("provider attempt identity start=%v poll=%v want=%q", provider.startKeys, provider.pollKeys, wantAttemptKey)
 	}
 	if state.failed.Status != agentmodel.AgentTaskRunDeadLetter || state.failed.LastErrorCode != "agent.task.provider_outcome_uncertain" || !state.failed.Reconciliation.Required || state.failed.Reconciliation.ExternalRunID != "provider-run-1" || state.failed.Reconciliation.State != "provider_outcome_uncertain" {
 		t.Fatalf("uncertain provider state was not preserved for reconciliation: %+v", state.failed)
@@ -213,6 +231,9 @@ func TestTaskWorkerReconcilesByPollingWithoutRestartingProvider(t *testing.T) {
 	}
 	if provider.starts != 0 || provider.polls != 1 {
 		t.Fatalf("reconciliation starts=%d polls=%d", provider.starts, provider.polls)
+	}
+	if len(provider.pollKeys) != 1 || provider.pollKeys[0] != taskProviderAttemptKey(run) {
+		t.Fatalf("reconciliation key=%v want=%q", provider.pollKeys, taskProviderAttemptKey(run))
 	}
 	if state.completion.Status != agentmodel.AgentTaskRunSucceeded || state.completion.Output["summary"] != "reconciled" || state.completion.Reconciliation.Required || state.completion.Reconciliation.State != "provider_reconciled" || state.completion.Reconciliation.ExternalRunID != "provider-run-1" {
 		t.Fatalf("reconciled completion=%+v", state.completion)

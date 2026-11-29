@@ -537,6 +537,7 @@ func (s *TaskExecutionService) runProvider(ctx context.Context, run agentmodel.A
 	if err != nil {
 		return taskFailure("attachment", errorCode(err, "agent.task.attachment_unavailable"), false), "", false, err
 	}
+	providerAttemptKey := taskProviderAttemptKey(run)
 	request := agentsdk.TaskRequest{
 		TaskRunID: run.ID, ProcessID: run.ProcessID, NodeInstanceID: run.NodeInstanceID, WorkspaceID: run.WorkspaceID,
 		Task: authorization.Task, Identity: authorization.Identity, Input: cloneTaskMap(run.Input), Attachments: attachments,
@@ -545,7 +546,7 @@ func (s *TaskExecutionService) runProvider(ctx context.Context, run agentmodel.A
 		AllowedOutcomes:     append([]string(nil), authorization.Evidence.AllowedOutcomes...),
 		AllowedTools:        append([]string(nil), authorization.AllowedTools...),
 		ReadTools:           append([]agentsdk.ConversationToolDefinition(nil), authorization.ReadTools...),
-		ExecutionCredential: credential, IdempotencyKey: run.IdempotencyKey,
+		ExecutionCredential: credential, IdempotencyKey: providerAttemptKey,
 		MemoryPreference: run.MemoryPreference, MemoryContext: run.MemoryContext,
 	}
 	if run.TimeoutSeconds > 0 {
@@ -569,19 +570,25 @@ func (s *TaskExecutionService) runProvider(ctx context.Context, run agentmodel.A
 	if err != nil {
 		return result, externalRunID, providerResultUncertain(result, externalRunID), err
 	}
-	return s.awaitProvider(ctx, result, externalRunID, run.IdempotencyKey)
+	return s.awaitProvider(ctx, result, externalRunID, providerAttemptKey)
 }
 
 func (s *TaskExecutionService) reconcileProvider(ctx context.Context, run agentmodel.AgentTaskRun) (agentsdk.TaskResult, string, bool, error) {
 	externalRunID := strings.TrimSpace(run.Reconciliation.ExternalRunID)
-	result, err := s.provider.Poll(ctx, externalRunID, run.IdempotencyKey)
+	providerAttemptKey := taskProviderAttemptKey(run)
+	result, err := s.provider.Poll(ctx, externalRunID, providerAttemptKey)
 	if err != nil {
 		return result, externalRunID, true, err
 	}
 	if returned := strings.TrimSpace(result.ExternalRunID); returned != "" && returned != externalRunID {
 		return result, externalRunID, true, fmt.Errorf("Agent provider changed external run identity during reconciliation")
 	}
-	return s.awaitProvider(ctx, result, externalRunID, run.IdempotencyKey)
+	return s.awaitProvider(ctx, result, externalRunID, providerAttemptKey)
+}
+
+func taskProviderAttemptKey(run agentmodel.AgentTaskRun) string {
+	digest := sha256.Sum256([]byte(fmt.Sprintf("agent-task-provider-attempt\x00%s\x00%s\x00%d", strings.TrimSpace(run.ID), strings.TrimSpace(run.IdempotencyKey), run.Attempt)))
+	return "agent-task-attempt:" + hex.EncodeToString(digest[:])
 }
 
 func (s *TaskExecutionService) awaitProvider(ctx context.Context, result agentsdk.TaskResult, externalRunID, idempotencyKey string) (agentsdk.TaskResult, string, bool, error) {
