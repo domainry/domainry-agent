@@ -7,7 +7,18 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 )
 
-func TestConversationSummaryPolicyIsCurrentStateFocusedAndBenchmarkAgnostic(t *testing.T) {
+func TestConversationSummaryPolicyUsesBroadMemoryAndFocusedAuxiliaryState(t *testing.T) {
+	for _, required := range []string{
+		"broad historical recall",
+		"named entities and their exact attributes",
+		"candidate-to-attribute mappings",
+		"Apply explicit corrections and reversions and remove superseded state",
+		"Use the available target_words efficiently",
+	} {
+		if !strings.Contains(conversationMemorySystem, required) {
+			t.Fatalf("memory policy is missing %q", required)
+		}
+	}
 	for _, required := range []string{
 		"two layers of conversation context",
 		"source of truth and may leave the active window",
@@ -37,19 +48,35 @@ func TestConversationSummaryPolicyIsCurrentStateFocusedAndBenchmarkAgnostic(t *t
 		}
 	}
 	for _, forbidden := range []string{"CompactBench", "probe", "answer option", "buried_constraint", "task_continuity", "Larkspur", "analytics vendor", "debug logging", "canary-only", "priority-0"} {
-		if strings.Contains(conversationSummarySystem, forbidden) {
-			t.Fatalf("summary policy leaked benchmark-specific guidance %q", forbidden)
+		if strings.Contains(conversationSummarySystem, forbidden) || strings.Contains(conversationMemorySystem, forbidden) {
+			t.Fatalf("compaction policy leaked benchmark-specific guidance %q", forbidden)
 		}
+	}
+}
+
+func TestConversationAuxiliaryStateKeepsOnlyRulesAndTasks(t *testing.T) {
+	records := []conversationStateRecord{
+		{Kind: conversationStateFact, Value: "Granite release is 2.0."},
+		{Kind: conversationStateEntity, Value: "Granite is the payments service."},
+		{Kind: conversationStateOwnership, Value: "Tobias owns Granite."},
+		{Kind: conversationStateDecision, Value: "Use the blue deployment."},
+		{Kind: conversationStateCandidate, Value: "Candidate B maps to eu-west-1."},
+		{Kind: conversationStateRule, Value: "Production requires two reviewers."},
+		{Kind: conversationStateTask, Value: "OPS-10 is blocked by SEC-2."},
+	}
+	got := conversationAuxiliaryStateRecords(records)
+	if len(got) != 2 || got[0].Kind != conversationStateRule || got[1].Kind != conversationStateTask {
+		t.Fatalf("unexpected auxiliary records: %+v", got)
 	}
 }
 
 func TestConversationSummaryModelStepsStayInReservedRange(t *testing.T) {
 	seen := map[int]bool{}
 	for iteration := 0; iteration < conversationSummaryMaxIterations; iteration++ {
-		for attempt := 0; attempt < conversationSummaryConvergenceAttempts; attempt++ {
-			step := conversationSummaryModelStep(iteration, attempt)
+		for phase := 0; phase < conversationCompactionModelPhases; phase++ {
+			step := conversationSummaryModelStep(iteration, phase)
 			if step < -255 || step > -2 || step == conversationMemoryCandidateModelStep || step == conversationPlanningModelStep || seen[step] {
-				t.Fatalf("invalid or colliding summary model step iteration=%d attempt=%d step=%d", iteration, attempt, step)
+				t.Fatalf("invalid or colliding summary model step iteration=%d phase=%d step=%d", iteration, phase, step)
 			}
 			seen[step] = true
 		}
@@ -60,22 +87,22 @@ func TestConversationSummaryModelStepsStayInReservedRange(t *testing.T) {
 }
 
 func TestConversationSummaryFormatRejectsLegacyStructuredState(t *testing.T) {
-	if conversationSummaryFormatVersion != 3 {
+	if conversationSummaryFormatVersion != 4 {
 		t.Fatalf("unexpected summary format version %d", conversationSummaryFormatVersion)
 	}
 }
 
-func TestConversationSummarySizeRecoveryIsBoundedAndKeepsAtomicRelations(t *testing.T) {
-	base := []agentsdk.ConversationModelMessage{{Role: "system", Content: conversationSummarySystem}, {Role: "user", Content: `{}`}}
-	if got := conversationSummaryAttemptMessages(base, 4096, 0); &got[0] != &base[0] {
-		t.Fatal("first attempt should reuse the canonical request")
+func TestConversationMemoryDecoderAcceptsOnlyBoundedProse(t *testing.T) {
+	plain := "Keep the current release details and exact historical identifiers."
+	for _, raw := range []string{plain, "```text\n" + plain + "\n```", "```markdown\n" + plain + "\n```"} {
+		if got, err := decodeConversationMemory(raw, 4096); err != nil || got != plain {
+			t.Fatalf("memory=%q err=%v", got, err)
+		}
 	}
-	retry := conversationSummaryAttemptMessages(base, 4096, 1)
-	if !strings.Contains(retry[0].Content, "previous output was invalid") || !strings.Contains(retry[0].Content, "required JSON object") || !strings.Contains(retry[0].Content, "every current_state record exactly once") || !strings.Contains(retry[0].Content, "changed or removed IDs go in target_id") || !strings.Contains(retry[0].Content, "source_seqs occur in new_messages") || !strings.Contains(retry[0].Content, "within 4096 UTF-8 bytes") {
-		t.Fatalf("missing bounded recovery policy: %q", retry[0].Content)
-	}
-	if retry[0].Content == base[0].Content || retry[1].Content != base[1].Content {
-		t.Fatal("recovery must change only the system size instruction")
+	for _, raw := range []string{"", "   ", strings.Repeat("x", 4097), "```json\n{}\n```", "```text\nunterminated"} {
+		if _, err := decodeConversationMemory(raw, 4096); err == nil {
+			t.Fatalf("invalid memory accepted: %q", raw)
+		}
 	}
 }
 
@@ -174,7 +201,7 @@ func TestConversationStateProjectionCompactEncodingRoundTripsEscapedText(t *test
 	}
 }
 
-func TestFitConversationSummaryBytesKeepsRecordsAtomic(t *testing.T) {
+func TestFitConversationSummaryBytesPrioritizesBroadMemoryOverAuxiliaryRecords(t *testing.T) {
 	factKey := conversationStateKey(conversationStateFact, "Granite", "release")
 	ruleKey := conversationStateKey(conversationStateRule, "Granite production", "review")
 	taskKey := conversationStateKey(conversationStateTask, "OPS-10", "workflow")
@@ -187,17 +214,17 @@ func TestFitConversationSummaryBytesKeepsRecordsAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	withoutLongHandoff, err := encodeConversationSummaryContent("Ship current release.", records)
+	memoryOnly, err := encodeConversationSummaryContent(content.Goal, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	limitBytes := len(conversationJSONText(withoutLongHandoff))
+	limitBytes := len(conversationJSONText(memoryOnly))
 	fitted, changed, err := fitConversationSummaryBytes(content, limitBytes)
 	if err != nil {
 		t.Fatalf("fit summary: %v", err)
 	}
 	decoded, decodeErr := decodeConversationStateRecords(fitted)
-	if !changed || decodeErr != nil || len(decoded) != 3 || decoded[2].SupersedesID != conversationStateVersionID(taskKey, []int64{5}) {
+	if !changed || decodeErr != nil || len(decoded) != 0 || fitted.Goal != content.Goal {
 		t.Fatalf("wrong fitted summary: %#v", fitted)
 	}
 	if len(conversationJSONText(fitted)) > limitBytes {

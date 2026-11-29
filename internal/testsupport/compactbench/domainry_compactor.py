@@ -1,8 +1,8 @@
-"""CompactBench adapter for Domainry's source-linked current-state projection.
+"""CompactBench adapter for Domainry's hybrid conversation memory.
 
-The adapter receives only ``CompactionRequest``. All retained record metadata is
-rendered inside the metered artifact; it never reads probes, answers, scenario
-tags, traces, or a hidden copy of earlier turns.
+The adapter receives only ``CompactionRequest``. Broad prose and all auxiliary
+record metadata are rendered inside the metered artifact; it never reads
+probes, answers, scenario tags, traces, or a hidden copy of earlier turns.
 """
 
 from __future__ import annotations
@@ -17,13 +17,16 @@ from typing import ClassVar
 from compactbench.compactors import Compactor
 from compactbench.contracts import CompactionArtifact, CompactionRequest, StructuredState
 from compactbench.providers import CompletionRequest
-from compactbench.rendering import render_artifact
+from compactbench.rendering import render_artifact, render_request
 from compactbench.tokens import count_tokens
 
 
 _ROOT = Path(__file__).resolve().parents[3]
 _SUMMARY_POLICY = (
     _ROOT / "internal/application/prompts/conversation_summary.txt"
+).read_text(encoding="utf-8").strip()
+_MEMORY_POLICY = (
+    _ROOT / "internal/application/prompts/conversation_memory.txt"
 ).read_text(encoding="utf-8").strip()
 _PRODUCTION_MAX_OUTPUT_BYTES = 4096
 _KINDS = (
@@ -192,6 +195,13 @@ def _new_messages(request: CompactionRequest) -> list[dict[str, object]]:
         }
         for turn in request.turns
     ]
+
+
+def _render_memory_request(request: CompactionRequest, target_words: int) -> str:
+    return (
+        f"target_words={target_words}; max_output_bytes={_PRODUCTION_MAX_OUTPUT_BYTES}\n\n"
+        + render_request(request)
+    )
 
 
 def _parse_draft(text: str) -> dict[str, object]:
@@ -397,38 +407,52 @@ def _remove_record(records: list[_Record]) -> list[_Record]:
     return records[:remove_at] + records[remove_at + 1 :]
 
 
-def _fit_artifact(handoff: str, records: list[_Record], budget: int, selected_sources: list[int], version: str) -> CompactionArtifact:
-    words = handoff.strip().split()
+def _fit_artifact(memory: str, records: list[_Record], budget: int, selected_sources: list[int], version: str) -> CompactionArtifact:
+    words = memory.strip().split()
     while True:
-        current_handoff = " ".join(words).strip() or "Use the current-state projection and recent turns."
+        current_memory = " ".join(words).strip()
+        if not current_memory:
+            raise ValueError("empty conversation memory")
         artifact = CompactionArtifact(
-            summaryText=current_handoff,
+            summaryText=current_memory,
             structured_state=_structured_state(records),
             selectedSourceTurnIds=selected_sources,
-            methodMetadata={"method": "domainry-current-state", "version": version},
+            methodMetadata={"method": "domainry-hybrid-memory", "version": version},
         )
-        if _production_bytes(current_handoff, records) <= _PRODUCTION_MAX_OUTPUT_BYTES and count_tokens(render_artifact(artifact)) <= budget:
+        if _production_bytes(current_memory, records) <= _PRODUCTION_MAX_OUTPUT_BYTES and count_tokens(render_artifact(artifact)) <= budget:
             return artifact
-        if len(words) > 1:
-            words.pop()
-            continue
         if records:
             records = _remove_record(records)
+            continue
+        if len(words) > 1:
+            words.pop()
             continue
         raise ValueError("summary envelope exceeds production budget")
 
 
 class DomainryCompactor(Compactor):
-    """Delta-updated source-linked state plus a short handoff summary."""
+    """Broad prose memory plus a best-effort source-linked correction layer."""
 
-    name: ClassVar[str] = "domainry-current-state"
-    version: ClassVar[str] = "0.49.0"
+    name: ClassVar[str] = "domainry-hybrid-memory"
+    version: ClassVar[str] = "0.51.0"
 
     async def compact(self, request: CompactionRequest) -> CompactionArtifact:
         budget = request.token_budget or 2048
         previous = _records_from_previous(request)
         previous_handoff = request.previous_artifact.summary_text if request.previous_artifact else ""
         messages = _new_messages(request)
+        memory_response = await self.provider.complete(
+            CompletionRequest(
+                model=self.model,
+                system=_MEMORY_POLICY,
+                prompt=_render_memory_request(request, max(24, int(budget * 0.5))),
+                max_tokens=8_000,
+                reasoning_effort="low",
+            )
+        )
+        memory = memory_response.text.strip()
+        if not memory:
+            raise ValueError("empty conversation memory")
         prompt = json.dumps(
             {
                 "previous_handoff": previous_handoff,
@@ -440,43 +464,31 @@ class DomainryCompactor(Compactor):
             ensure_ascii=False,
             separators=(",", ":"),
         )
-        last_error: ValueError | None = None
-        for attempt in range(2):
-            recovery = ""
-            if attempt:
-                recovery = (
-                    "\n\nSUMMARY RECOVERY: The previous output was invalid. Return only the required "
-                    "JSON object. Account for every current_state record exactly once: unchanged "
-                    "IDs go in retain_ids; changed or removed IDs go in target_id; only renamed "
-                    "or reclassified IDs go in replaces_id. Do not retain contradicted records. "
-                    "Use one record per person, resource, decision, rule or task; "
-                    "keep every value within 300 UTF-8 bytes; cite only source_seqs present in "
-                    "new_messages; keep the handoff concise."
-                )
-            response = await self.provider.complete(
-                CompletionRequest(
-                    model=self.model,
-                    system=_SUMMARY_POLICY + recovery,
-                    prompt=prompt,
-                    max_tokens=8_000,
-                    reasoning_effort="low",
-                )
+        response = await self.provider.complete(
+            CompletionRequest(
+                model=self.model,
+                system=_SUMMARY_POLICY,
+                prompt=prompt,
+                max_tokens=8_000,
+                reasoning_effort="low",
             )
-            try:
-                draft = _parse_draft(response.text)
-                records = _apply_updates(
-                    previous,
-                    draft["retain_ids"],
-                    draft["updates"],
-                    {turn.id for turn in request.turns},
-                )
-                return _fit_artifact(
-                    str(draft["handoff"]),
-                    records,
-                    budget,
-                    [turn.id for turn in request.turns],
-                    self.version,
-                )
-            except ValueError as error:
-                last_error = error
-        raise ValueError("summary did not converge") from last_error
+        )
+        records: list[_Record] = []
+        try:
+            draft = _parse_draft(response.text)
+            records = _apply_updates(
+                previous,
+                draft["retain_ids"],
+                draft["updates"],
+                {turn.id for turn in request.turns},
+            )
+            records = [record for record in records if record.kind in ("rule", "task")]
+        except ValueError:
+            pass
+        return _fit_artifact(
+            memory,
+            records,
+            budget,
+            [turn.id for turn in request.turns],
+            self.version,
+        )

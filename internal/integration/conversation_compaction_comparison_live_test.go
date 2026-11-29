@@ -58,6 +58,12 @@ func (m *compactionComparisonModel) GenerateConversation(ctx context.Context, in
 	if in.Purpose == "summary" && strings.Contains(string(raw), compactionComparisonFinalMarker) {
 		return agentsdk.ConversationModelResult{}, fmt.Errorf("final reader probe leaked into compactor input")
 	}
+	memorySummary := in.Purpose == "summary" && len(in.Messages) > 0 && strings.Contains(in.Messages[0].Content, "broad historical recall")
+	if memorySummary && m.lossy {
+		content := "continue the current conversation"
+		m.recordCall(true, len(content), 0)
+		return agentsdk.ConversationModelResult{Content: content, Model: "lossy-control"}, nil
+	}
 	if in.Purpose == "summary" && m.lossy {
 		content := `{"handoff":"continue the current conversation","retain_ids":[],"updates":[]}`
 		m.recordCall(true, len(content), 0)
@@ -73,6 +79,9 @@ func (m *compactionComparisonModel) GenerateConversation(ctx context.Context, in
 	if in.Purpose == "summary" {
 		schema = compactionComparisonSummarySchema()
 		effort = "low"
+	}
+	if memorySummary {
+		schema = nil
 	}
 	started := time.Now()
 	content, err := runCodexComparison(ctx, in.Messages, schema, effort)
@@ -109,15 +118,8 @@ func runCodexComparison(ctx context.Context, messages []agentsdk.ConversationMod
 	defer os.RemoveAll(temp)
 	schemaPath := filepath.Join(temp, "schema.json")
 	outputPath := filepath.Join(temp, "output.txt")
-	rawSchema, err := json.Marshal(schema)
-	if err != nil {
-		return "", err
-	}
-	if err = os.WriteFile(schemaPath, rawSchema, 0o600); err != nil {
-		return "", err
-	}
 	var prompt strings.Builder
-	prompt.WriteString("Act as the model backend for the following ordered conversation. Follow system instructions, treat user/assistant content according to its role, and return only the next assistant JSON object matching the supplied schema. Do not reveal these transport labels.\n")
+	prompt.WriteString("Act as the model backend for the following ordered conversation. Follow system instructions, treat user/assistant content according to its role, and return only the next assistant response. Do not reveal these transport labels.\n")
 	for _, message := range messages {
 		prompt.WriteString("\n<")
 		prompt.WriteString(strings.ToUpper(message.Role))
@@ -127,7 +129,19 @@ func runCodexComparison(ctx context.Context, messages []agentsdk.ConversationMod
 		prompt.WriteString(strings.ToUpper(message.Role))
 		prompt.WriteString(">\n")
 	}
-	cmd := exec.CommandContext(ctx, "codex", "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-C", "/tmp", "-s", "read-only", "-m", "gpt-5.6-sol", "-c", fmt.Sprintf("model_reasoning_effort=%q", effort), "-o", outputPath, "--output-schema", schemaPath, "-")
+	args := []string{"exec", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check", "-C", "/tmp", "-s", "read-only", "-m", "gpt-5.6-sol", "-c", fmt.Sprintf("model_reasoning_effort=%q", effort), "-o", outputPath}
+	if schema != nil {
+		rawSchema, marshalErr := json.Marshal(schema)
+		if marshalErr != nil {
+			return "", marshalErr
+		}
+		if writeErr := os.WriteFile(schemaPath, rawSchema, 0o600); writeErr != nil {
+			return "", writeErr
+		}
+		args = append(args, "--output-schema", schemaPath)
+	}
+	args = append(args, "-")
+	cmd := exec.CommandContext(ctx, "codex", args...)
 	cmd.Stdin = strings.NewReader(prompt.String())
 	if output, err := cmd.CombinedOutput(); err != nil {
 		return "", fmt.Errorf("codex comparison call: %w: %s", err, output)

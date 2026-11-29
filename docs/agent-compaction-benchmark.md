@@ -154,7 +154,7 @@ Two separate frozen 12-case runs determined the production budget target:
 | Frozen method | Score (95% CI) | Drift | Stale | Trap | Hallucination | Task | Mean tokens | Compression | Decision |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
 | v0.28, 57% word target | 0.745 (0.692-0.787) | 0.836 | 0.6% | 1.0% | 15.0% | 0.661 | 839 | 58.0x | Rejected: unsafe abstention regression |
-| **v0.29, 50% word target** | **0.682 (0.649-0.713)** | **0.841** | **1.9%** | **2.3%** | **4.0%** | **0.331** | **777** | **62.9x** | **Selected production** |
+| **v0.29, 50% word target** | **0.682 (0.649-0.713)** | **0.841** | **1.9%** | **2.3%** | **4.0%** | **0.331** | **777** | **62.9x** | **Historical selection** |
 
 v0.29's family scores are: buried constraint 0.899, conditional scope 0.720,
 decision override 0.697, entity confusion 0.472, numeric precision 0.929,
@@ -177,21 +177,25 @@ Frozen v0.29 evidence (sealed trace was hashed and never inspected):
 - results SHA-256: `c382197453595221fbc8779207c20217f299d9fdd9d770b4ac9d1924891eec17`
 - sealed trace SHA-256: `491efb0eb0e21d9b833428368e099d0d69d318031de694fe94f440db1c9e6118`
 
-The continuous prose method above is retained as historical benchmark evidence,
-not the current production architecture. Production now separates a short
-handoff from a source-linked current-state projection. The model emits explicit
-IDs for unchanged records plus a delta; every previous record must be accounted
-for exactly once by retention, a `target_id` update/removal, or a
-rename/reclassification. `target_id` lets ordinary corrections preserve the
-host-owned relation key without asking the model to reproduce identity strings.
-The host rejects omissions and double accounting, validates source sequence numbers, owns stable relation keys,
-derives each record version from its relation key and newest source, and adds a
-`supersedes` edge when a relation changes. The SDK's existing `goal` field holds
-the handoff and its four arrays hold compact atomic records. All record metadata
-is included in the 4,096-byte budget. Fitting trims handoff prose first and then
-removes whole records, never a record suffix. Persisted format version 3 rejects
+The current v0.51 production architecture is a focused hybrid. A first model
+call rewrites broad continuous prose from the previous memory, previous
+auxiliary state and the new turns. A second best-effort call proposes a
+source-linked delta; after host validation, only `rule` and `task` records are
+kept. Exact facts, identities, ownership, decisions, candidate mappings and
+reference context remain in prose instead of paying for a second lossy copy.
+
+Every previous auxiliary record must be accounted for exactly once by
+retention, a `target_id` update/removal, or a rename/reclassification.
+`target_id` lets ordinary corrections preserve the host-owned relation key
+without asking the model to reproduce identity strings. The host rejects
+omissions and double accounting, validates source sequence numbers, owns stable
+relation keys, derives each record version from its relation key and newest
+source, and adds a `supersedes` edge when a relation changes. The SDK's existing
+`goal` field holds prose memory and its arrays hold the auxiliary records. All
+record metadata is included in the 4,096-byte budget. Fitting removes whole
+auxiliary records before shortening prose. Persisted format version 4 rejects
 older formats explicitly, with no migration or compatibility path. Bounded
-recovery, unique model steps, source hashes, history locators and exact
+iterations, unique model steps, source hashes, history locators and exact
 execution-result recovery remain.
 
 This matches the current industry direction without claiming Claude Code uses
@@ -200,8 +204,8 @@ summary that preserves decisions, unresolved bugs and implementation details,
 then continues with recently accessed files. Anthropic separately recommends
 structured notes and lightweight identifiers with just-in-time retrieval, and
 advises maximizing recall before precision. Domainry applies that layered idea
-to a server-side conversation runtime: handoff for orientation, atomic
-current-state records for active relations, recent turns for local context, and
+to a server-side conversation runtime: broad prose for recall, focused
+rule/task records for volatile state, recent turns for local context, and
 authorized history/result locators for recovery. Domainry's source and
 `supersedes` checks are additional host-enforced guarantees, not a reported
 Claude Code implementation detail. Sources:
@@ -222,11 +226,12 @@ development seed. No variant met the total-score, drift, stale-answer and
 target-family gates together. The best-recall variant scored 0.730 but had
 0.807 drift and 4.9% stale answers; the safe RULE-capsule variant scored 0.697
 with 0.842 drift and 1.0% stale answers; a 128-byte expansion regressed to
-0.669, 0.826 and 3.9%. Production v0.29 remains unchanged and no sealed run was
-started.
+0.669, 0.826 and 3.9%. That study rejected the relation-capsule variants; the
+later v0.51 paired study below changed the primary architecture instead of
+merely adding more capsules.
 
 The full code audit, industry comparison, paired table, hashes, hard-limit
-argument and recommended layered current-state design are recorded in
+argument and then-recommended layered current-state design are recorded in
 [`testing-2026-11-29-conversation-relation-compaction.md`](testing-2026-11-29-conversation-relation-compaction.md).
 
 ## Long-horizon Agent comparison
@@ -237,38 +242,63 @@ code, corrected deadline, unresolved task, current decision and current owner.
 
 | Mode | Task score | Summary saved | Cumulative model input | Peak reply input | Duration |
 | --- | ---: | --- | ---: | ---: | ---: |
-| Full context | 5/5 | No | 197,008 bytes | 29,718 bytes | 13.5 s |
-| Source-linked current state v3 | 5/5 | Yes | 178,913 bytes | 21,439 bytes | 32.6 s |
-| Intentionally lossy | 0/5 | Yes | 175,957 bytes | 20,826 bytes | 12.9 s |
+| Full context | 5/5 | No | 197,008 bytes | 29,718 bytes | 15.9 s |
+| Focused hybrid memory v4 | 5/5 | Yes | 189,353 bytes | 21,161 bytes | 46.3 s |
+| Intentionally lossy | 0/5 | Yes | 187,549 bytes | 20,826 bytes | 14.8 s |
 
 Production preserves full-context task quality while reducing cumulative model
-input by 9.2%, reply-only input by 16.8% and peak reply input by 27.9%. The
+input by 3.9%, reply-only input by 17.4% and peak reply input by 28.8%. The
 lossy control returns `unknown` for all five fields, proving that the production
 reader uses retained summary facts rather than answering from the final prompt
-or guessing. The extra summary call increases elapsed time; latency remains an
-explicit trade-off rather than a hidden win.
+or guessing. Production now makes two summary calls per compaction, which raises
+this fixture's elapsed time from 15.9 seconds to 46.3 seconds. Recall improved,
+but latency is an explicit cost rather than a hidden win.
 
-### Source-linked state stress snapshot
+### Focused hybrid recall study
 
-The final fresh three-case, five-cycle CompactBench development snapshot for
-adapter v0.49 scored 0.384 (95% CI 0.310-0.456), with 0.826 drift resistance,
-0.0% stale answers, 0.0% traps, 0.0% hallucinations, 1,001 mean artifact tokens,
-49.1x compression, no budget violations and no reader errors. This is an
-internal development snapshot, not an official leaderboard result. Its weakest
-family was reference resolution under the 1,024-token envelope; exact history
-and execution locators therefore remain necessary instead of claiming the
-projection is equivalent to full context.
+The v0.49 source-linked current-state design was rejected even though it had no
+stale answers: it scored only 0.384 because atomizing the whole conversation
+discarded too much descriptive and reference context. The replacement variants
+were then run on the same three-case, five-cycle seed at a 1,024-token artifact
+budget:
 
-An earlier delta-only snapshot scored 0.371 with 0.588 drift resistance and
-19.4% stale answers. Investigation found that the model often described the
-same relation with a different `subject` or `relation`, so the host created a
-new key while silently carrying the old record. Explicit accounting first made
-that ambiguity fail closed; `target_id` then let ordinary corrections preserve
-the old host key and create the `supersedes` edge without requiring exact string
-reproduction. The two aggregate runs use different fresh seeds, so their score
-difference is descriptive rather than a paired causal estimate; the same-seed
-three-cycle smoke run completed with 0.0% stale answers and no convergence
-failure after `target_id` was added.
+| Variant | Score (95% CI) | Drift | Stale | Trap | Reference | Task | Mean tokens | Compression |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Current-state only v0.49 | 0.384 (0.310-0.456) | 0.826 | 0.0% | 0.0% | 0.000 | 0.233 | 1,001 | 49.1x |
+| Prose only control | 0.641 (0.597-0.699) | 0.726 | 2.2% | 2.2% | 0.280 | 0.233 | 712 | 70.3x |
+| Prose plus all state types | 0.646 (0.577-0.717) | 0.794 | 3.2% | 3.7% | 0.160 | 0.433 | 1,007 | 49.0x |
+| **Prose plus rule/task state v0.51** | **0.695 (0.638-0.744)** | **0.738** | **3.2%** | **3.0%** | **0.520** | **0.400** | **1,002** | **49.1x** |
+
+This paired result isolates the architectural effect: continuous prose restores
+broad history recall, while limiting the auxiliary projection to volatile rules
+and tasks avoids spending almost the entire envelope on a duplicate lossy
+representation. The selected v0.51 variant improved total score by 81% over
+v0.49 and raised reference resolution from 0.000 to 0.520. It had no
+hallucinations, budget violations or reader errors, but its 3.2% stale-answer
+rate and 3.0% trap rate are real regressions relative to the safer v0.49 state
+projection. Exact history and execution locators therefore remain necessary;
+the compact memory is not claimed to be equivalent to full context.
+
+After the implementation, prompts and adapter were frozen, a separate fresh
+seed group (`v51-focused-final-20261129`) produced the final v0.51 snapshot:
+0.652 (95% CI 0.507-0.748), 0.706 drift resistance, 0.0% stale answers, 1.6%
+traps, 0.0% hallucinations, 989 mean artifact tokens and 48.8x compression,
+with no budget violation or reader error. Its family scores were 0.892 buried
+constraint, 0.562 conditional scope, 0.535 decision override, 0.429 entity
+confusion, 1.000 numeric precision, 0.800 provenance authority, 0.320 reference
+resolution and 0.679 task continuity. No prompt or implementation change was
+made after inspecting this result. Because it uses a different seed, its gap
+from the paired development table is descriptive rather than a causal estimate.
+
+Frozen v0.51 evidence:
+
+- memory prompt SHA-256: `27b3d35c55a7853686976f86f1f6d8f673eae2e369d82699cd2ef4b521120772`
+- auxiliary prompt SHA-256: `a6f7d324696233953df13fc9f30da3dc0da4f91c6eecac1cd2453306644236a2`
+- context implementation SHA-256: `9859ac392b506436ec358a9084585ff2d2d69e5b2f155c6a05c3c9b7c0944a73`
+- state implementation SHA-256: `3bc0b7c1a901b2bff75137afbd64c83a54aff0e3958239863c331931e3b3b430`
+- adapter SHA-256: `b67911597842dc9c8e2d8617728768734e7b78201e74aec4f6911d4cc9493385`
+- results SHA-256: `38f3941b811bb5b982673638668ad7bd38841a52158f67f4f45e321df6c543c4`
+- trace SHA-256: `74716f52a3e28f1eaf0c89278b67f8a1ee79f8394e1fdfa214f086feb5f3ce7f`
 
 Reproduce with:
 

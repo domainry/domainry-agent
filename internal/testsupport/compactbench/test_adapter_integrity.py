@@ -15,6 +15,7 @@ from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 _ADAPTER = _HERE / "domainry_compactor.py"
 _POLICY = _HERE.parents[2] / "internal/application/prompts/conversation_summary.txt"
+_MEMORY_POLICY = _HERE.parents[2] / "internal/application/prompts/conversation_memory.txt"
 
 _FORBIDDEN_IMPORT_PREFIXES = (
     "compactbench.scenarios",
@@ -88,7 +89,7 @@ class AdapterIntegrityTest(unittest.TestCase):
             and isinstance(node.value.value, int)
         }
         self.assertEqual(4096, assignments.get("_PRODUCTION_MAX_OUTPUT_BYTES"))
-        self.assertIn("_production_bytes(current_handoff, records) <= _PRODUCTION_MAX_OUTPUT_BYTES", self.source)
+        self.assertIn("_production_bytes(current_memory, records) <= _PRODUCTION_MAX_OUTPUT_BYTES", self.source)
         self.assertIn("count_tokens(render_artifact(artifact)) <= budget", self.source)
         self.assertIn("draft[\"retain_ids\"]", self.source)
         self.assertIn("records = _apply_updates(", self.source)
@@ -98,7 +99,10 @@ class AdapterIntegrityTest(unittest.TestCase):
         self.assertNotIn("fit_to_budget", self.source)
 
     def test_production_policy_is_benchmark_agnostic(self) -> None:
-        policy = _POLICY.read_text(encoding="utf-8").lower()
+        policy = (
+            _POLICY.read_text(encoding="utf-8")
+            + _MEMORY_POLICY.read_text(encoding="utf-8")
+        ).lower()
         for forbidden in (
             "compactbench",
             "probe",

@@ -236,7 +236,7 @@ func TestConversationCompactionMemoryAndOriginalHistory(t *testing.T) {
 	}
 }
 
-func TestConversationCurrentStateProjectionPersistsSourcesAndSupersedes(t *testing.T) {
+func TestConversationAuxiliaryTaskProjectionPersistsSourcesAndSupersedes(t *testing.T) {
 	repo := conversationRepository(t)
 	type summaryMessage struct {
 		Seq     int64  `json:"seq"`
@@ -264,20 +264,20 @@ func TestConversationCurrentStateProjectionPersistsSourcesAndSupersedes(t *testi
 		}
 		updates := []map[string]any{}
 		for _, message := range input.NewMessages {
-			owner := ""
+			status := ""
 			switch {
-			case strings.Contains(message.Content, "REPORT_OWNER_FIRST"):
-				owner = "Tobias"
-			case strings.Contains(message.Content, "REPORT_OWNER_SECOND"):
-				owner = "Aisha"
+			case strings.Contains(message.Content, "REPORT_TASK_FIRST"):
+				status = "In progress"
+			case strings.Contains(message.Content, "REPORT_TASK_SECOND"):
+				status = "Blocked by SEC-2"
 			}
-			if owner != "" {
-				updates = append(updates, map[string]any{"op": "upsert", "kind": "ownership", "subject": "Granite reporting service", "relation": "owner", "value": "Granite reporting service is currently owned by " + owner + ".", "source_seqs": []int64{message.Seq}})
+			if status != "" {
+				updates = append(updates, map[string]any{"op": "upsert", "kind": "task", "subject": "OPS-10", "relation": "workflow", "value": "OPS-10 is " + status + " under Tobias.", "source_seqs": []int64{message.Seq}})
 			}
 		}
 		retainIDs := make([]string, 0, len(input.CurrentState))
 		for _, record := range input.CurrentState {
-			if len(updates) > 0 && strings.Contains(record.Value, "Granite reporting service") {
+			if len(updates) > 0 && strings.Contains(record.Value, "OPS-10") {
 				updates[0]["target_id"] = record.ID
 				continue
 			}
@@ -299,10 +299,10 @@ func TestConversationCurrentStateProjectionPersistsSourcesAndSupersedes(t *testi
 	for index := 0; index < 20; index++ {
 		marker := "ordinary"
 		if index == 0 {
-			marker = "REPORT_OWNER_FIRST"
+			marker = "REPORT_TASK_FIRST"
 		}
 		if index == 10 {
-			marker = "REPORT_OWNER_SECOND"
+			marker = "REPORT_TASK_SECOND"
 		}
 		run, sendErr := service.Send(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: fmt.Sprintf("state-%d", index), Message: marker + " " + strings.Repeat("u", 330)}, a)
 		if sendErr != nil {
@@ -316,18 +316,18 @@ func TestConversationCurrentStateProjectionPersistsSourcesAndSupersedes(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if summary.Version != 3 || len(summary.Content.Facts) != 1 {
+	if summary.Version != 4 || len(summary.Content.OpenItems) != 1 {
 		t.Fatalf("state projection not persisted: %+v", summary)
 	}
-	record := strings.Split(summary.Content.Facts[0], "|")
-	if len(record) != 5 || record[0] != "o" || !strings.HasPrefix(record[1], "key_") || !strings.Contains(record[2], "Aisha") || record[3] == "" || record[4] == "" {
+	record := strings.Split(summary.Content.OpenItems[0], "|")
+	if len(record) != 5 || record[0] != "t" || !strings.HasPrefix(record[1], "key_") || !strings.Contains(record[2], "Blocked by SEC-2") || record[3] == "" || record[4] == "" {
 		t.Fatalf("current state lost source or supersedes: %+v", record)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	last := requests[len(requests)-1]
 	joined, _ := json.Marshal(last.Messages)
-	if !strings.Contains(string(joined), "Source-linked current conversation state projection") || !strings.Contains(string(joined), "supersedes=") || !strings.Contains(string(joined), "currently owned by Aisha") {
+	if !strings.Contains(string(joined), "Source-linked current conversation state projection") || !strings.Contains(string(joined), "supersedes=") || !strings.Contains(string(joined), "Blocked by SEC-2") {
 		t.Fatalf("reply context did not assemble current projection: %s", joined)
 	}
 }

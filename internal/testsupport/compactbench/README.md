@@ -5,22 +5,28 @@ stand in for Domainry's recoverable tool-result and execution-interval
 compaction, which require the native Agent benchmark described in
 `docs/agent-compaction-benchmark.md`.
 
-The adapter reads the same prompt embedded by the production Go package:
+The v0.51 adapter reads both prompts embedded by the production Go package:
+`internal/application/prompts/conversation_memory.txt` and
 `internal/application/prompts/conversation_summary.txt`. It enforces both the
 benchmark's 1,024-token artifact budget and production's 4,096-byte summary
-limit. The model emits a short handoff, explicit IDs for unchanged records, and
-a source-backed current-state delta. Every previous record must be accounted
-for exactly once by retention, update or removal; omissions and double
-accounting are rejected instead of silently carrying stale state forward.
-Ordinary corrections use `target_id`, so the host preserves the old relation
-key and creates the `supersedes` edge even when the model phrases the readable
-subject or relation differently. `replaces_id` is reserved for true renames or
-reclassification.
-The host owns stable relation keys, derives version IDs from relation identity
-and the newest source sequence, validates every cited source, and links changed
-records through `supersedes`. The rendered artifact contains all retained
-metadata; there is no hidden copy of earlier turns. Fitting shortens handoff
-prose first and then removes whole records without slicing a relation.
+limit. The first model call rewrites a broad prose memory for historical
+recall. A second best-effort call emits a source-backed delta, after which the
+host retains only `rule` and `task` records as an auxiliary stale-state guard.
+
+Every previous auxiliary record must be accounted for exactly once by
+retention, update or removal; omissions and double accounting invalidate the
+auxiliary result instead of silently carrying stale state forward. Ordinary
+corrections use `target_id`, so the host preserves the old relation key and
+creates the `supersedes` edge even when the model phrases the readable subject
+or relation differently. `replaces_id` is reserved for true renames or
+reclassification. The host owns stable relation keys, derives version IDs from
+relation identity and the newest source sequence, validates every cited source,
+and links changed records through `supersedes`.
+
+The rendered artifact contains the prose, every auxiliary record and all of its
+metadata; there is no hidden copy of earlier turns. Prose is the primary recall
+layer, so fitting removes complete auxiliary records first and shortens prose
+at word boundaries only if the artifact still exceeds either limit.
 
 Run a development sample with a pinned CompactBench release:
 
@@ -39,3 +45,8 @@ python -m venv /tmp/domainry-compactbench-venv
 Development traces may be used to diagnose failures. A final internal result
 must use a fresh isolated seed group and must not be tuned after its answers
 are inspected.
+
+The frozen v0.51 fresh-seed snapshot used three elite cases, four drift cycles,
+a 1,024-token budget and `v51-focused-final-20261129`. It scored 0.652 (95% CI
+0.507-0.748), with 0.0% stale answers, 1.6% traps, 0.0% hallucinations, 989 mean
+artifact tokens, 48.8x compression, no budget violations and no reader errors.
