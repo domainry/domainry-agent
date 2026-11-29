@@ -46,7 +46,7 @@ func TestEvaluateRejectsUnfairComparisonAndIncompleteFixture(t *testing.T) {
 		},
 		{
 			name: "unconsumed response",
-			edit: func(suite *Suite) { suite.Cases[0].Runs[1].Execution.ConsumedRequests = 0 },
+			edit: func(suite *Suite) { suite.Cases[0].Runs[1].Execution.ConsumedModelCalls = 0 },
 			want: "not completely consumed",
 		},
 		{
@@ -146,7 +146,7 @@ func fixtureRun(arm string, passed bool, inputTokens, duration int64, injections
 		Budget: Budget{MaxSteps: 8, MaxToolCalls: 8, MaxInputTokens: 32000, MaxOutputTokens: 4000, TimeoutMillis: 30000, MaxCostMicros: 100000},
 		Status: "completed", CompletionClaimed: passed, Accepted: passed, RequirementChecks: []RequirementCheck{check}, FailureInjections: results,
 		DurationMillis: duration, Usage: Usage{ModelCalls: 1, InputTokens: inputTokens, OutputTokens: 100, CostMicros: inputTokens},
-		Execution: ExecutionEvidence{TrajectorySHA256: validDigest(), FixtureID: "fixture-" + arm, ExpectedRequests: 1, ConsumedRequests: 1},
+		Execution: ExecutionEvidence{TrajectorySHA256: validDigest(), FixtureKind: "trajectory", FixtureID: "fixture-" + arm, ExpectedModelCalls: 1, ConsumedModelCalls: 1},
 	}
 }
 

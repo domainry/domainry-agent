@@ -7,20 +7,27 @@ presence of a tool, API or state transition as proof of task quality. Every
 comparison uses the same scenario, exact model fingerprint and budget. Failed
 runs remain in the denominator.
 
-The implementation is intentionally split into three boundaries:
+The implementation is intentionally split into four boundaries:
 
 1. `internal/agenteval.Execute` runs a source-owned `Plan` through an isolated
    driver and rejects model, configuration or budget drift.
-2. Production conversation trajectories and model-fixture replays are converted
-   into execution evidence by `ModelFixtureObservation`; isolated live effects
-   use `IsolatedEffectObservation` and explicit business receipts.
-3. `internal/agenteval.Evaluate` performs mechanical scoring and release gates;
+2. `RecordingModel` and `RecordingToolHost` capture the complete execution
+   boundary: planning/summary/memory/execution calls, streamed events, provider
+   failures, exact provider input sizes, catalog/authorization/invocation and
+   reconciliation. Hash-sealed replay rejects any request drift.
+3. Production conversation trajectories and both trajectory-only and complete
+   model/tool fixture replays are converted into execution evidence;
+   isolated live effects use explicit business receipts.
+4. `internal/agenteval.Evaluate` performs mechanical scoring and release gates;
    `cmd/domainry-agent-eval` evaluates a detached JSON suite without connecting
    to a model, tool or database.
 
-This first increment is the evaluation kernel. V01 is not complete until the
-production driver, frozen scenario corpus, independent holdout and baseline
-report described below exist.
+The kernel now has an integration proof that copies one pre-execution SQLite
+snapshot into record and replay databases, runs the real `ConversationService`
+loop on both, consumes every fixture interaction and does not repeat the
+isolated business call. This proves the replay substrate, not V01 completion:
+the code-owned scenario driver, frozen corpus, independent holdout and baseline
+report described below still need to exist.
 
 ## Required comparison
 
@@ -59,13 +66,31 @@ A passed completion requirement must cite at least one stable evidence
 reference. A failed requirement must state its basis. Every declared failure
 must actually be injected in every comparison arm.
 
-Recorded model fixtures are valid only when:
+Trajectory-only fixtures are valid only when:
 
 - every trajectory request has exactly one recorded response;
 - every recorded tool result matches the trajectory hash and order;
 - all expected requests and tools are consumed;
 - no live provider or tool call occurs;
 - the replay reports no executed effects.
+
+Complete fixtures add stricter requirements:
+
+- every model boundary is recorded, including failed attempts and non-public
+  planning, summary and memory calls;
+- model requests and provider sizing decisions match their canonical hashes;
+- tool catalog, authorization, invocation and reconciliation requests match
+  their canonical hashes, while volatile worker lease-owner values are omitted;
+- every successful execution step and unique tool call matches the resulting
+  production trajectory;
+- both fixture hashes match the actual replay adapters and every recorded
+  interaction is consumed;
+- replay adapters have no live provider or business-tool dependency.
+
+The record and replay databases start from the same pre-execution snapshot.
+This is necessary because run IDs and frozen inputs are part of the exact
+request contract; creating a second unrelated conversation would test a
+different request rather than deterministic replay.
 
 Live-effect cases use an isolated environment. They record the production
 trajectory plus explicit business receipt IDs and hashes; the generic evaluator
@@ -117,8 +142,9 @@ contract is invalid.
 
 ## Remaining V01 delivery
 
-1. Implement the production SQLite driver with one isolated service and
-   database per arm, using the existing trajectory and replay APIs.
+1. Implement the code-owned scenario driver with one isolated SQLite service
+   and pre-execution snapshot per arm, using the complete fixture adapters and
+   production trajectory APIs.
 2. Register code-owned mechanical checkers and failure injectors for the seven
    core scenario categories.
 3. Record development fixtures, run baseline/domainry/oracle and freeze the

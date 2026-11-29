@@ -38,12 +38,15 @@ func ModelFixtureObservation(trajectory agentsdk.ConversationTrajectory, replay 
 		return ExecutionEvidence{}, Usage{}, err
 	}
 	return ExecutionEvidence{
-		TrajectorySHA256: trajectory.SHA256,
-		FixtureID:        fixtureID,
-		ExpectedRequests: len(trajectory.Requests),
-		ConsumedRequests: replay.ConsumedRequests,
-		ExpectedTools:    len(trajectory.Tools),
-		ConsumedTools:    len(replay.RecordedTools),
+		TrajectorySHA256:         trajectory.SHA256,
+		FixtureKind:              "trajectory",
+		FixtureID:                fixtureID,
+		ExpectedModelCalls:       len(trajectory.Requests),
+		ConsumedModelCalls:       replay.ConsumedRequests,
+		ExpectedToolCalls:        len(trajectory.Tools),
+		ConsumedToolCalls:        len(replay.RecordedTools),
+		ExpectedToolInteractions: len(trajectory.Tools),
+		ConsumedToolInteractions: len(replay.RecordedTools),
 	}, usage, nil
 }
 

@@ -17,7 +17,7 @@ func TestModelFixtureObservationRequiresExactReadOnlyReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if evidence.ExpectedRequests != 2 || evidence.ConsumedRequests != 2 || evidence.ExpectedTools != 1 || evidence.ConsumedTools != 1 || evidence.LiveProviderCalls != 0 || usage.ModelCalls != 2 || usage.ToolCalls != 1 || usage.InputTokens != 17 || usage.OutputTokens != 6 || usage.CostMicros != 4 {
+	if evidence.FixtureKind != "trajectory" || evidence.ExpectedModelCalls != 2 || evidence.ConsumedModelCalls != 2 || evidence.ExpectedToolCalls != 1 || evidence.ConsumedToolCalls != 1 || evidence.ExpectedToolInteractions != 1 || evidence.ConsumedToolInteractions != 1 || evidence.LiveProviderCalls != 0 || usage.ModelCalls != 2 || usage.ToolCalls != 1 || usage.InputTokens != 17 || usage.OutputTokens != 6 || usage.CostMicros != 4 {
 		t.Fatalf("evidence=%+v usage=%+v", evidence, usage)
 	}
 

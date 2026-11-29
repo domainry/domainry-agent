@@ -1,0 +1,441 @@
+package agenteval
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+)
+
+const ModelFixtureVersion = 1
+
+const (
+	fixtureCallGenerate = "generate"
+	fixtureCallStep     = "step"
+)
+
+// ModelFixture records every paid model boundary used by the conversation
+// runtime, including planning, summary, memory and execution calls. Requests
+// are represented by canonical hashes; only provider outputs needed to replay
+// the loop are retained.
+type ModelFixture struct {
+	Version                int                                    `json:"version"`
+	ID                     string                                 `json:"id"`
+	Identity               agentsdk.ConversationModelIdentity     `json:"identity"`
+	Capabilities           agentsdk.ConversationModelCapabilities `json:"capabilities"`
+	DefaultReasoningEffort string                                 `json:"default_reasoning_effort"`
+	MaxOutputTokens        int                                    `json:"max_output_tokens"`
+	Sizes                  []ModelFixtureSize                     `json:"sizes"`
+	Calls                  []ModelFixtureCall                     `json:"calls"`
+	SHA256                 string                                 `json:"sha256"`
+}
+
+type ModelFixtureSize struct {
+	RequestSHA256 string `json:"request_sha256"`
+	Bytes         int    `json:"bytes"`
+}
+
+type ModelFixtureCall struct {
+	Kind           string                            `json:"kind"`
+	Purpose        string                            `json:"purpose"`
+	RequestSHA256  string                            `json:"request_sha256"`
+	Events         []agentsdk.ConversationModelEvent `json:"events,omitempty"`
+	GenerateResult *agentsdk.ConversationModelResult `json:"generate_result,omitempty"`
+	StepResult     *agentsdk.ConversationStepResult  `json:"step_result,omitempty"`
+	Failure        *ModelFixtureFailure              `json:"failure,omitempty"`
+}
+
+type ModelFixtureFailure struct {
+	ErrorCode              string         `json:"error_code"`
+	Retryable              bool           `json:"retryable"`
+	RetryAfterMilliseconds int64          `json:"retry_after_ms,omitempty"`
+	Usage                  map[string]any `json:"usage,omitempty"`
+}
+
+// RecordingModel requires the exact provider sizing and output-limit ports.
+// Allowing a fallback here would make replay change compaction decisions and
+// would invalidate comparisons even when the visible model output was equal.
+type RecordingModel struct {
+	base         agentsdk.ConversationModel
+	agent        agentsdk.ConversationAgentModel
+	capabilities agentsdk.ConversationModelCapabilitiesProvider
+	sizer        agentsdk.ConversationStepInputSizer
+	limiter      agentsdk.ConversationModelOutputLimiter
+
+	mu        sync.Mutex
+	active    bool
+	calls     []ModelFixtureCall
+	sizeOrder []string
+	sizes     map[string]int
+}
+
+func NewRecordingModel(base agentsdk.ConversationModel) (*RecordingModel, error) {
+	if base == nil {
+		return nil, fmt.Errorf("recording model requires a base model")
+	}
+	agent, ok := base.(agentsdk.ConversationAgentModel)
+	if !ok {
+		return nil, fmt.Errorf("recording model requires conversation execution support")
+	}
+	capabilities, ok := base.(agentsdk.ConversationModelCapabilitiesProvider)
+	if !ok {
+		return nil, fmt.Errorf("recording model requires declared capabilities")
+	}
+	sizer, ok := base.(agentsdk.ConversationStepInputSizer)
+	if !ok {
+		return nil, fmt.Errorf("recording model requires exact input sizing")
+	}
+	limiter, ok := base.(agentsdk.ConversationModelOutputLimiter)
+	if !ok || limiter.ConversationModelMaxOutputTokens() < 1 {
+		return nil, fmt.Errorf("recording model requires an output token limit")
+	}
+	identity := agent.ConversationModelIdentity()
+	if identity.Provider == "" || identity.Protocol == "" || identity.Model == "" || identity.Fingerprint == "" {
+		return nil, fmt.Errorf("recording model identity is incomplete")
+	}
+	return &RecordingModel{base: base, agent: agent, capabilities: capabilities, sizer: sizer, limiter: limiter, sizes: map[string]int{}}, nil
+}
+
+func (model *RecordingModel) ConversationModelIdentity() agentsdk.ConversationModelIdentity {
+	return model.agent.ConversationModelIdentity()
+}
+
+func (model *RecordingModel) ConversationModelCapabilities() agentsdk.ConversationModelCapabilities {
+	return model.capabilities.ConversationModelCapabilities()
+}
+
+func (model *RecordingModel) ConversationModelDefaultReasoningEffort() string {
+	return model.capabilities.ConversationModelDefaultReasoningEffort()
+}
+
+func (model *RecordingModel) ConversationModelMaxOutputTokens() int {
+	return model.limiter.ConversationModelMaxOutputTokens()
+}
+
+func (model *RecordingModel) ConversationStepInputBytes(request agentsdk.ConversationStepRequest) (int, error) {
+	digest, err := modelFixtureDigest(request)
+	if err != nil {
+		return 0, err
+	}
+	size, err := model.sizer.ConversationStepInputBytes(request)
+	if err != nil {
+		return 0, err
+	}
+	if size < 1 {
+		return 0, fmt.Errorf("recorded model input size is invalid")
+	}
+	model.mu.Lock()
+	defer model.mu.Unlock()
+	if previous, exists := model.sizes[digest]; exists && previous != size {
+		return 0, fmt.Errorf("provider returned inconsistent input size")
+	} else if !exists {
+		model.sizes[digest] = size
+		model.sizeOrder = append(model.sizeOrder, digest)
+	}
+	return size, nil
+}
+
+func (model *RecordingModel) GenerateConversation(ctx context.Context, request agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+	digest, err := modelFixtureDigest(request)
+	if err != nil {
+		return agentsdk.ConversationModelResult{}, err
+	}
+	if err = model.begin(); err != nil {
+		return agentsdk.ConversationModelResult{}, err
+	}
+	result, callErr := model.base.GenerateConversation(ctx, request)
+	call := ModelFixtureCall{Kind: fixtureCallGenerate, Purpose: request.Purpose, RequestSHA256: digest}
+	if callErr == nil {
+		copy := result
+		call.GenerateResult = &copy
+	} else {
+		call.Failure = recordedModelFailure(callErr)
+	}
+	model.finish(call)
+	return result, callErr
+}
+
+func (model *RecordingModel) StreamConversationStep(ctx context.Context, request agentsdk.ConversationStepRequest, emit func(agentsdk.ConversationModelEvent) error) (agentsdk.ConversationStepResult, error) {
+	digest, err := modelFixtureDigest(request)
+	if err != nil {
+		return agentsdk.ConversationStepResult{}, err
+	}
+	if err = model.begin(); err != nil {
+		return agentsdk.ConversationStepResult{}, err
+	}
+	events := []agentsdk.ConversationModelEvent{}
+	result, callErr := model.agent.StreamConversationStep(ctx, request, func(event agentsdk.ConversationModelEvent) error {
+		events = append(events, event)
+		return emit(event)
+	})
+	call := ModelFixtureCall{Kind: fixtureCallStep, Purpose: "execution", RequestSHA256: digest, Events: events}
+	if callErr == nil {
+		copy := result
+		call.StepResult = &copy
+	} else {
+		call.Failure = recordedModelFailure(callErr)
+	}
+	model.finish(call)
+	return result, callErr
+}
+
+func (model *RecordingModel) begin() error {
+	model.mu.Lock()
+	defer model.mu.Unlock()
+	if model.active {
+		return fmt.Errorf("recording model does not permit concurrent calls")
+	}
+	model.active = true
+	return nil
+}
+
+func (model *RecordingModel) finish(call ModelFixtureCall) {
+	model.mu.Lock()
+	defer model.mu.Unlock()
+	model.calls = append(model.calls, call)
+	model.active = false
+}
+
+func (model *RecordingModel) Fixture(id string) (ModelFixture, error) {
+	model.mu.Lock()
+	defer model.mu.Unlock()
+	if model.active {
+		return ModelFixture{}, fmt.Errorf("cannot freeze an active model fixture")
+	}
+	if len(model.calls) == 0 {
+		return ModelFixture{}, fmt.Errorf("cannot freeze an empty model fixture")
+	}
+	fixture := ModelFixture{
+		Version: ModelFixtureVersion, ID: id, Identity: model.agent.ConversationModelIdentity(), Capabilities: model.capabilities.ConversationModelCapabilities(),
+		DefaultReasoningEffort: model.capabilities.ConversationModelDefaultReasoningEffort(), MaxOutputTokens: model.limiter.ConversationModelMaxOutputTokens(),
+		Calls: append([]ModelFixtureCall(nil), model.calls...), Sizes: make([]ModelFixtureSize, 0, len(model.sizeOrder)),
+	}
+	for _, digest := range model.sizeOrder {
+		fixture.Sizes = append(fixture.Sizes, ModelFixtureSize{RequestSHA256: digest, Bytes: model.sizes[digest]})
+	}
+	return sealModelFixture(fixture)
+}
+
+type ReplayModel struct {
+	fixture ModelFixture
+	sizes   map[string]int
+	mu      sync.Mutex
+	cursor  int
+}
+
+func NewReplayModel(fixture ModelFixture) (*ReplayModel, error) {
+	if err := validateModelFixture(fixture); err != nil {
+		return nil, err
+	}
+	fixture, err := cloneModelFixture(fixture)
+	if err != nil {
+		return nil, err
+	}
+	sizes := make(map[string]int, len(fixture.Sizes))
+	for _, size := range fixture.Sizes {
+		sizes[size.RequestSHA256] = size.Bytes
+	}
+	return &ReplayModel{fixture: fixture, sizes: sizes}, nil
+}
+
+func (model *ReplayModel) ConversationModelIdentity() agentsdk.ConversationModelIdentity {
+	return model.fixture.Identity
+}
+
+func (model *ReplayModel) ConversationModelCapabilities() agentsdk.ConversationModelCapabilities {
+	return model.fixture.Capabilities
+}
+
+func (model *ReplayModel) ConversationModelDefaultReasoningEffort() string {
+	return model.fixture.DefaultReasoningEffort
+}
+
+func (model *ReplayModel) ConversationModelMaxOutputTokens() int {
+	return model.fixture.MaxOutputTokens
+}
+
+func (model *ReplayModel) ConversationStepInputBytes(request agentsdk.ConversationStepRequest) (int, error) {
+	digest, err := modelFixtureDigest(request)
+	if err != nil {
+		return 0, err
+	}
+	size, exists := model.sizes[digest]
+	if !exists {
+		return 0, fmt.Errorf("model fixture has no recorded input size for request %s", digest)
+	}
+	return size, nil
+}
+
+func (model *ReplayModel) GenerateConversation(_ context.Context, request agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+	digest, err := modelFixtureDigest(request)
+	if err != nil {
+		return agentsdk.ConversationModelResult{}, err
+	}
+	call, err := model.next(fixtureCallGenerate, request.Purpose, digest)
+	if err != nil {
+		return agentsdk.ConversationModelResult{}, err
+	}
+	if call.Failure != nil {
+		return agentsdk.ConversationModelResult{}, &replayModelFailure{failure: *call.Failure}
+	}
+	return *call.GenerateResult, nil
+}
+
+func (model *ReplayModel) StreamConversationStep(_ context.Context, request agentsdk.ConversationStepRequest, emit func(agentsdk.ConversationModelEvent) error) (agentsdk.ConversationStepResult, error) {
+	digest, err := modelFixtureDigest(request)
+	if err != nil {
+		return agentsdk.ConversationStepResult{}, err
+	}
+	call, err := model.next(fixtureCallStep, "execution", digest)
+	if err != nil {
+		return agentsdk.ConversationStepResult{}, err
+	}
+	for _, event := range call.Events {
+		if err = emit(event); err != nil {
+			return agentsdk.ConversationStepResult{}, err
+		}
+	}
+	if call.Failure != nil {
+		return agentsdk.ConversationStepResult{}, &replayModelFailure{failure: *call.Failure}
+	}
+	return *call.StepResult, nil
+}
+
+func (model *ReplayModel) next(kind, purpose, digest string) (ModelFixtureCall, error) {
+	model.mu.Lock()
+	defer model.mu.Unlock()
+	if model.cursor >= len(model.fixture.Calls) {
+		return ModelFixtureCall{}, fmt.Errorf("model fixture received an unrecorded %s call", kind)
+	}
+	call := model.fixture.Calls[model.cursor]
+	if call.Kind != kind || call.Purpose != purpose || call.RequestSHA256 != digest {
+		return ModelFixtureCall{}, fmt.Errorf("model fixture call %d does not match: got %s/%s/%s, want %s/%s/%s", model.cursor, kind, purpose, digest, call.Kind, call.Purpose, call.RequestSHA256)
+	}
+	model.cursor++
+	return call, nil
+}
+
+func (model *ReplayModel) AssertConsumed() error {
+	model.mu.Lock()
+	defer model.mu.Unlock()
+	if model.cursor != len(model.fixture.Calls) {
+		return fmt.Errorf("model fixture consumed %d of %d calls", model.cursor, len(model.fixture.Calls))
+	}
+	return nil
+}
+
+type replayModelFailure struct{ failure ModelFixtureFailure }
+
+func (failure *replayModelFailure) Error() string {
+	return "recorded model failure: " + failure.failure.ErrorCode
+}
+
+func (failure *replayModelFailure) ConversationModelFailureDetails() agentsdk.ConversationModelFailureDetails {
+	return agentsdk.ConversationModelFailureDetails{
+		Retryable: failure.failure.Retryable, RetryAfter: time.Duration(failure.failure.RetryAfterMilliseconds) * time.Millisecond,
+		Usage: cloneFixtureMap(failure.failure.Usage), ErrorCode: failure.failure.ErrorCode,
+	}
+}
+
+func recordedModelFailure(err error) *ModelFixtureFailure {
+	details := agentsdk.ConversationModelFailureDetails{ErrorCode: "model_error"}
+	var provider agentsdk.ConversationModelFailureProvider
+	if errors.As(err, &provider) {
+		details = provider.ConversationModelFailureDetails()
+	}
+	if details.ErrorCode == "" {
+		details.ErrorCode = "model_error"
+	}
+	return &ModelFixtureFailure{ErrorCode: details.ErrorCode, Retryable: details.Retryable, RetryAfterMilliseconds: details.RetryAfter.Milliseconds(), Usage: cloneFixtureMap(details.Usage)}
+}
+
+func cloneModelFixture(fixture ModelFixture) (ModelFixture, error) {
+	raw, err := json.Marshal(fixture)
+	if err != nil {
+		return ModelFixture{}, fmt.Errorf("clone model fixture: %w", err)
+	}
+	var clone ModelFixture
+	if err = json.Unmarshal(raw, &clone); err != nil {
+		return ModelFixture{}, fmt.Errorf("clone model fixture: %w", err)
+	}
+	return clone, nil
+}
+
+func sealModelFixture(fixture ModelFixture) (ModelFixture, error) {
+	fixture.ID = strings.TrimSpace(fixture.ID)
+	fixture.SHA256 = ""
+	if fixture.ID == "" {
+		return ModelFixture{}, fmt.Errorf("model fixture ID is required")
+	}
+	var err error
+	fixture, err = cloneModelFixture(fixture)
+	if err != nil {
+		return ModelFixture{}, err
+	}
+	digest, err := modelFixtureDigest(fixture)
+	if err != nil {
+		return ModelFixture{}, err
+	}
+	fixture.SHA256 = digest
+	if err = validateModelFixture(fixture); err != nil {
+		return ModelFixture{}, err
+	}
+	return fixture, nil
+}
+
+func validateModelFixture(fixture ModelFixture) error {
+	if fixture.Version != ModelFixtureVersion || strings.TrimSpace(fixture.ID) == "" || fixture.Identity.Provider == "" || fixture.Identity.Protocol == "" || fixture.Identity.Model == "" || fixture.Identity.Fingerprint == "" || fixture.MaxOutputTokens < 1 || len(fixture.Calls) == 0 || !validSHA256(fixture.SHA256) {
+		return fmt.Errorf("model fixture identity is invalid")
+	}
+	want := fixture.SHA256
+	fixture.SHA256 = ""
+	digest, err := modelFixtureDigest(fixture)
+	if err != nil || digest != want {
+		return fmt.Errorf("model fixture hash is invalid")
+	}
+	seenSizes := map[string]bool{}
+	for _, size := range fixture.Sizes {
+		if !validSHA256(size.RequestSHA256) || size.Bytes < 1 || seenSizes[size.RequestSHA256] {
+			return fmt.Errorf("model fixture input size is invalid")
+		}
+		seenSizes[size.RequestSHA256] = true
+	}
+	for index, call := range fixture.Calls {
+		generate := call.Kind == fixtureCallGenerate && call.GenerateResult != nil && call.StepResult == nil && call.Failure == nil
+		step := call.Kind == fixtureCallStep && call.StepResult != nil && call.GenerateResult == nil && call.Failure == nil
+		failed := call.Failure != nil && call.GenerateResult == nil && call.StepResult == nil && call.Failure.ErrorCode != "" && call.Failure.RetryAfterMilliseconds >= 0
+		if !validSHA256(call.RequestSHA256) || call.Purpose == "" || !(generate || step || failed) {
+			return fmt.Errorf("model fixture call %d is invalid", index)
+		}
+		if call.Kind == fixtureCallGenerate && len(call.Events) != 0 || call.Kind == fixtureCallStep && call.Purpose != "execution" {
+			return fmt.Errorf("model fixture call %d has invalid stream data", index)
+		}
+	}
+	return nil
+}
+
+func modelFixtureDigest(value any) (string, error) {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return "", fmt.Errorf("model fixture value is not serializable: %w", err)
+	}
+	digest := sha256.Sum256(raw)
+	return hex.EncodeToString(digest[:]), nil
+}
+
+func cloneFixtureMap(value map[string]any) map[string]any {
+	if value == nil {
+		return nil
+	}
+	raw, _ := json.Marshal(value)
+	var out map[string]any
+	_ = json.Unmarshal(raw, &out)
+	return out
+}
