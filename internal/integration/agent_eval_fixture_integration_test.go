@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent/internal/agenteval"
@@ -139,7 +140,17 @@ func TestAgentEvalFullFixtureReplaysRealConversationWithoutLiveEffects(t *testin
 	copyAgentEvalDatabase(t, seedPath, replayPath)
 
 	baseModel := &agentEvalFixtureModel{}
-	recordingModel, err := agenteval.NewRecordingModel(baseModel)
+	injector, err := agenteval.NewFailureInjector([]agenteval.FailureSpec{{
+		ID: "transient-model-step", Stage: agenteval.FailureStageModelStep, Occurrence: 1, ErrorCode: "provider_busy", Retryable: true, RetryAfterMilliseconds: 1,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	injectedModel, err := agenteval.NewFailureInjectingModel(baseModel, injector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recordingModel, err := agenteval.NewRecordingModel(injectedModel)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,8 +162,11 @@ func TestAgentEvalFullFixtureReplaysRealConversationWithoutLiveEffects(t *testin
 	recordRepository, _, closeRecordRepository := openAgentEvalRepository(t, recordPath, false)
 	recordService := newAgentEvalConversationService(t, recordRepository, recordingModel, recordingTools)
 	recordedRun := waitConversation(t, recordService, conversation.ID, run.ID)
-	if recordedRun.Status != "completed" || recordedRun.Metrics.ModelCalls != 2 || recordedRun.Metrics.ToolCalls != 1 {
+	if recordedRun.Status != "completed" || recordedRun.Metrics.ModelCalls != 3 || recordedRun.Metrics.ModelRetries != 1 || recordedRun.Metrics.ToolCalls != 1 {
 		t.Fatalf("recorded run=%+v", recordedRun)
+	}
+	if err = injector.AssertInjected(); err != nil {
+		t.Fatal(err)
 	}
 	recordedTrajectory, err := recordService.ConversationTrajectory(t.Context(), conversation.ID, run.ID, authority)
 	if err != nil {
@@ -183,7 +197,7 @@ func TestAgentEvalFullFixtureReplaysRealConversationWithoutLiveEffects(t *testin
 	replayRepository, _, closeReplayRepository := openAgentEvalRepository(t, replayPath, false)
 	replayService := newAgentEvalConversationService(t, replayRepository, replayModel, replayTools)
 	replayedRun := waitConversation(t, replayService, conversation.ID, run.ID)
-	if replayedRun.Status != "completed" || replayedRun.Metrics.ModelCalls != 2 || replayedRun.Metrics.ToolCalls != 1 {
+	if replayedRun.Status != "completed" || replayedRun.Metrics.ModelCalls != 3 || replayedRun.Metrics.ModelRetries != 1 || replayedRun.Metrics.ToolCalls != 1 {
 		t.Fatalf("replayed run=%+v", replayedRun)
 	}
 	replayedTrajectory, err := replayService.ConversationTrajectory(t.Context(), conversation.ID, run.ID, authority)
@@ -197,10 +211,10 @@ func TestAgentEvalFullFixtureReplaysRealConversationWithoutLiveEffects(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recordedTrajectory.Requests) != 2 || len(replayedTrajectory.Requests) != 2 || evidence.ExpectedModelCalls != 2 || evidence.ConsumedModelCalls != 2 || evidence.ExpectedToolCalls != 1 || evidence.ConsumedToolCalls != 1 || evidence.ExpectedToolInteractions != len(toolFixture.Calls) || evidence.LiveProviderCalls != 0 || evidence.LiveToolCalls != 0 {
+	if len(recordedTrajectory.Requests) != 2 || len(replayedTrajectory.Requests) != 2 || evidence.ExpectedModelCalls != 3 || evidence.ConsumedModelCalls != 3 || evidence.ExpectedToolCalls != 1 || evidence.ConsumedToolCalls != 1 || evidence.ExpectedToolInteractions != len(toolFixture.Calls) || evidence.LiveProviderCalls != 0 || evidence.LiveToolCalls != 0 {
 		t.Fatalf("evidence=%+v recorded=%+v replayed=%+v", evidence, recordedTrajectory, replayedTrajectory)
 	}
-	if usage.ModelCalls != 2 || usage.ToolCalls != 1 || usage.InputTokens != 50 || usage.OutputTokens != 9 || usage.CostMicros != 300 {
+	if usage.ModelCalls != 3 || usage.ToolCalls != 1 || usage.InputTokens != 50 || usage.OutputTokens != 9 || usage.CostMicros != 300 {
 		t.Fatalf("usage=%+v", usage)
 	}
 	if baseTools.invokeCount() != 1 {
@@ -214,6 +228,8 @@ func newAgentEvalConversationService(t *testing.T, repository *agentstore.Conver
 	options.ToolHost = tools
 	options.ToolDefinitions = []agentsdk.ConversationToolDefinition{agentEvalToolDefinition()}
 	options.RunPlanningEnabled = false
+	options.ModelRetryBaseDelay = time.Millisecond
+	options.ModelRetryMaxDelay = 5 * time.Millisecond
 	service, err := conversationassembly.NewService(repository, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)

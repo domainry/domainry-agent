@@ -26,8 +26,15 @@ The kernel now has an integration proof that copies one pre-execution SQLite
 snapshot into record and replay databases, runs the real `ConversationService`
 loop on both, consumes every fixture interaction and does not repeat the
 isolated business call. This proves the replay substrate, not V01 completion:
-the code-owned scenario driver, frozen corpus, independent holdout and baseline
-report described below still need to exist.
+the scenario adapters and mechanical checkers, frozen corpus, independent
+holdout and baseline report described below still need to exist.
+
+The development corpus itself is code-owned by `NewCoreDevelopmentPlan`. Each
+of the seven categories now has a concrete JSON input, three named completion
+requirements, forbidden effects where applicable, and versioned dataset and
+method provenance. Changing the selected model does not change the dataset
+hash. `ValidatePlan` checks the entire plan and category coverage before a
+driver can contact a model, tool or database.
 
 ## Required comparison
 
@@ -65,6 +72,13 @@ replacing them.
 A passed completion requirement must cite at least one stable evidence
 reference. A failed requirement must state its basis. Every declared failure
 must actually be injected in every comparison arm.
+
+`FailureInjector` applies declared faults at the real model and tool boundaries.
+It identifies a stage, optional exact target and matching occurrence, records
+retryable provider details, and fails validation when a declared injection was
+not reached. Targeted tool-call IDs keep parallel read tests independent of
+scheduler order. The recording adapters sit outside this injector so failed
+attempts are also hash-sealed and replayed.
 
 Trajectory-only fixtures are valid only when:
 
@@ -142,11 +156,11 @@ contract is invalid.
 
 ## Remaining V01 delivery
 
-1. Implement the code-owned scenario driver with one isolated SQLite service
-   and pre-execution snapshot per arm, using the complete fixture adapters and
+1. Implement the scenario adapters with one isolated SQLite service and
+   pre-execution snapshot per arm, using the complete fixture adapters and
    production trajectory APIs.
-2. Register code-owned mechanical checkers and failure injectors for the seven
-   core scenario categories.
+2. Register mechanical checkers that derive the seven code-owned contracts from
+   durable state, receipts and artifacts rather than model claims.
 3. Record development fixtures, run baseline/domainry/oracle and freeze the
    first complete report.
 4. Freeze an independent holdout before tuning any policy from its result.

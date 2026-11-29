@@ -71,6 +71,16 @@ func TestExecuteKeepsFailedDriverCaseInTheDenominator(t *testing.T) {
 	}
 }
 
+func TestExecutePreflightsTheWholePlanBeforeCallingADriver(t *testing.T) {
+	plan := passingPlan()
+	plan.Cases[len(plan.Cases)-1].Requirements = nil
+	driver := &fixtureDriver{}
+	_, err := Execute(t.Context(), plan, driver)
+	if err == nil || len(driver.requests) != 0 {
+		t.Fatalf("requests=%d err=%v", len(driver.requests), err)
+	}
+}
+
 type DriverFunc func(context.Context, RunRequest) (Run, error)
 
 func (fn DriverFunc) Run(ctx context.Context, request RunRequest) (Run, error) {

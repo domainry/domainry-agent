@@ -63,8 +63,8 @@ func Execute(ctx context.Context, plan Plan, driver Driver) (Suite, error) {
 	if driver == nil {
 		return Suite{}, fmt.Errorf("agent evaluation driver is required")
 	}
-	if plan.Version != SchemaVersion || strings.TrimSpace(plan.ID) == "" || len(plan.Cases) == 0 {
-		return Suite{}, fmt.Errorf("agent evaluation plan identity or cases are invalid")
+	if err := ValidatePlan(plan); err != nil {
+		return Suite{}, err
 	}
 	arms := map[string]bool{}
 	for _, arm := range plan.Arms {
