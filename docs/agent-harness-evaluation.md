@@ -7,7 +7,7 @@ presence of a tool, API or state transition as proof of task quality. Every
 comparison uses the same scenario, exact model fingerprint and budget. Failed
 runs remain in the denominator.
 
-The implementation is intentionally split into four boundaries:
+The implementation is intentionally split into five boundaries:
 
 1. `internal/agenteval.Execute` runs a source-owned `Plan` through an isolated
    driver and rejects model, configuration or budget drift.
@@ -18,7 +18,11 @@ The implementation is intentionally split into four boundaries:
 3. Production conversation trajectories and both trajectory-only and complete
    model/tool fixture replays are converted into execution evidence;
    isolated live effects use explicit business receipts.
-4. `internal/agenteval.Evaluate` performs mechanical scoring and release gates;
+4. Drivers return only run metadata and hash-sealed `Fact` values. `CoreChecker`
+   independently derives every requirement decision; `Execute` rejects driver
+   self-grading, altered facts and invalid checker output before starting the
+   next arm.
+5. `internal/agenteval.Evaluate` performs mechanical scoring and release gates;
    `cmd/domainry-agent-eval` evaluates a detached JSON suite without connecting
    to a model, tool or database.
 
@@ -26,7 +30,7 @@ The kernel now has an integration proof that copies one pre-execution SQLite
 snapshot into record and replay databases, runs the real `ConversationService`
 loop on both, consumes every fixture interaction and does not repeat the
 isolated business call. This proves the replay substrate, not V01 completion:
-the scenario adapters and mechanical checkers, frozen corpus, independent
+the remaining scenario adapters and SQLite driver, frozen corpus, independent
 holdout and baseline report described below still need to exist.
 
 The development corpus itself is code-owned by `NewCoreDevelopmentPlan`. Each
@@ -35,6 +39,13 @@ requirements, forbidden effects where applicable, and versioned dataset and
 method provenance. Changing the selected model does not change the dataset
 hash. `ValidatePlan` checks the entire plan and category coverage before a
 driver can contact a model, tool or database.
+
+`CoreChecker` owns all 21 requirement predicates. Current adapters derive five
+category snapshots from existing durable SDK projections: task completion and
+model attempts, Agent matching and delegation, disagreement claims/decision
+receipts, run-plan progress and tool result references, and feedback candidate
+evaluation/publication. Requirement-change and human-attention extraction still
+need their production adapters; no baseline is frozen until all seven run.
 
 ## Required comparison
 
@@ -72,6 +83,11 @@ replacing them.
 A passed completion requirement must cite at least one stable evidence
 reference. A failed requirement must state its basis. Every declared failure
 must actually be injected in every comparison arm.
+
+The driver cannot supply a `RequirementCheck`. It returns transient facts whose
+hash covers kind, ID and canonical JSON data. Facts are checked before use and
+their private data is discarded after checking; the detached suite retains only
+the fact reference and SHA-256. Model prose is not a fact source.
 
 `FailureInjector` applies declared faults at the real model and tool boundaries.
 It identifies a stage, optional exact target and matching occurrence, records
@@ -156,13 +172,11 @@ contract is invalid.
 
 ## Remaining V01 delivery
 
-1. Implement the scenario adapters with one isolated SQLite service and
-   pre-execution snapshot per arm, using the complete fixture adapters and
-   production trajectory APIs.
-2. Register mechanical checkers that derive the seven code-owned contracts from
-   durable state, receipts and artifacts rather than model claims.
-3. Record development fixtures, run baseline/domainry/oracle and freeze the
+1. Complete requirement-change and human-attention adapters, then compose the
+   seven adapters into one isolated SQLite driver per arm using the complete
+   fixture and production trajectory APIs.
+2. Record development fixtures, run baseline/domainry/oracle and freeze the
    first complete report.
-4. Freeze an independent holdout before tuning any policy from its result.
-5. Add the scorer to the release pipeline and convert real, sanitized failures
+3. Freeze an independent holdout before tuning any policy from its result.
+4. Add the scorer to the release pipeline and convert real, sanitized failures
    into regression cases.

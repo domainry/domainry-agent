@@ -13,22 +13,45 @@ type fixtureDriver struct {
 	drift    bool
 }
 
-func (driver *fixtureDriver) Run(_ context.Context, request RunRequest) (Run, error) {
+func (driver *fixtureDriver) Run(_ context.Context, request RunRequest) (DriverResult, error) {
 	driver.requests = append(driver.requests, request)
 	passed := request.Arm.Arm != ArmBaseline
 	run := fixtureRun(request.Arm.Arm, passed, map[string]int64{ArmBaseline: 1000, ArmDomainry: 800, ArmOracle: 1200}[request.Arm.Arm], map[string]int64{ArmBaseline: 100, ArmDomainry: 110, ArmOracle: 90}[request.Arm.Arm], request.Case.FailureInjections)
+	run.RequirementChecks = nil
 	run.ConfigVersion = request.Arm.ConfigVersion
 	run.Model, run.Budget = request.Case.Model, request.Case.Budget
 	if driver.drift {
 		run.Model.Fingerprint = "drifted"
 	}
-	return run, nil
+	fact, err := SealFact("fixture", request.Case.ID+"-"+request.Arm.Arm, map[string]any{"passed": passed})
+	return DriverResult{Run: run, Facts: []Fact{fact}}, err
+}
+
+type fixtureChecker struct{}
+
+func (fixtureChecker) Check(_ context.Context, request CheckRequest) ([]RequirementCheck, error) {
+	fact, err := findFact(request.Facts, "fixture", request.Case.ID+"-"+request.Arm.Arm)
+	if err != nil {
+		return nil, err
+	}
+	passed := request.Arm.Arm != ArmBaseline
+	checks := make([]RequirementCheck, 0, len(request.Case.Requirements))
+	for _, requirement := range request.Case.Requirements {
+		check := RequirementCheck{RequirementID: requirement.ID, Passed: passed}
+		if passed {
+			check.Evidence = []EvidenceRef{{Kind: fact.Kind, ID: fact.ID, SHA256: fact.SHA256}}
+		} else {
+			check.Basis = "baseline did not finish the requirement"
+		}
+		checks = append(checks, check)
+	}
+	return checks, nil
 }
 
 func TestExecuteRunsEveryFrozenArmAndProducesScorableSuite(t *testing.T) {
 	plan := passingPlan()
 	driver := &fixtureDriver{}
-	suite, err := Execute(t.Context(), plan, driver)
+	suite, err := Execute(t.Context(), plan, driver, fixtureChecker{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,20 +75,20 @@ func TestExecuteRunsEveryFrozenArmAndProducesScorableSuite(t *testing.T) {
 }
 
 func TestExecuteRejectsDriverIdentityDrift(t *testing.T) {
-	_, err := Execute(t.Context(), passingPlan(), &fixtureDriver{drift: true})
+	_, err := Execute(t.Context(), passingPlan(), &fixtureDriver{drift: true}, fixtureChecker{})
 	if err == nil || !strings.Contains(err.Error(), "drifted from its frozen identity") {
 		t.Fatalf("err=%v", err)
 	}
 }
 
 func TestExecuteKeepsFailedDriverCaseInTheDenominator(t *testing.T) {
-	driver := DriverFunc(func(_ context.Context, request RunRequest) (Run, error) {
+	driver := DriverFunc(func(_ context.Context, request RunRequest) (DriverResult, error) {
 		if request.Case.ID == "case-requirement_change" && request.Arm.Arm == ArmDomainry {
-			return Run{}, fmt.Errorf("injected fixture failure")
+			return DriverResult{}, fmt.Errorf("injected fixture failure")
 		}
 		return (&fixtureDriver{}).Run(context.Background(), request)
 	})
-	_, err := Execute(t.Context(), passingPlan(), driver)
+	_, err := Execute(t.Context(), passingPlan(), driver, fixtureChecker{})
 	if err == nil || !strings.Contains(err.Error(), "case-requirement_change arm domainry") {
 		t.Fatalf("err=%v", err)
 	}
@@ -75,15 +98,34 @@ func TestExecutePreflightsTheWholePlanBeforeCallingADriver(t *testing.T) {
 	plan := passingPlan()
 	plan.Cases[len(plan.Cases)-1].Requirements = nil
 	driver := &fixtureDriver{}
-	_, err := Execute(t.Context(), plan, driver)
+	_, err := Execute(t.Context(), plan, driver, fixtureChecker{})
 	if err == nil || len(driver.requests) != 0 {
 		t.Fatalf("requests=%d err=%v", len(driver.requests), err)
 	}
 }
 
-type DriverFunc func(context.Context, RunRequest) (Run, error)
+func TestExecuteRejectsDriverSelfGradingAndTamperedFacts(t *testing.T) {
+	selfGrading := DriverFunc(func(_ context.Context, request RunRequest) (DriverResult, error) {
+		result, err := (&fixtureDriver{}).Run(context.Background(), request)
+		result.Run.RequirementChecks = []RequirementCheck{{RequirementID: "done", Passed: true}}
+		return result, err
+	})
+	if _, err := Execute(t.Context(), passingPlan(), selfGrading, fixtureChecker{}); err == nil || !strings.Contains(err.Error(), "grade its own run") {
+		t.Fatalf("err=%v", err)
+	}
+	tampered := DriverFunc(func(_ context.Context, request RunRequest) (DriverResult, error) {
+		result, err := (&fixtureDriver{}).Run(context.Background(), request)
+		result.Facts[0].Data = json.RawMessage(`{"passed":false}`)
+		return result, err
+	})
+	if _, err := Execute(t.Context(), passingPlan(), tampered, fixtureChecker{}); err == nil || !strings.Contains(err.Error(), "hash is invalid") {
+		t.Fatalf("err=%v", err)
+	}
+}
 
-func (fn DriverFunc) Run(ctx context.Context, request RunRequest) (Run, error) {
+type DriverFunc func(context.Context, RunRequest) (DriverResult, error)
+
+func (fn DriverFunc) Run(ctx context.Context, request RunRequest) (DriverResult, error) {
 	return fn(ctx, request)
 }
 

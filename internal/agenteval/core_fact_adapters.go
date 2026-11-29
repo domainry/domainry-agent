@@ -1,0 +1,167 @@
+package agenteval
+
+import (
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+)
+
+// SealTaskContractFactFromState derives the task-contract checker input from
+// the public durable task/completion and run attempt projections. Cross-run
+// state is rejected before it can be normalized into one fact.
+func SealTaskContractFactFromState(scenarioID string, task agentsdk.ConversationTask, run agentsdk.ConversationRun) (Fact, error) {
+	if strings.TrimSpace(task.ID) == "" || strings.TrimSpace(run.ID) == "" || task.ExecutionRunID != run.ID || task.ExecutionConversationID != run.ConversationID {
+		return Fact{}, fmt.Errorf("task contract state does not belong to one execution run")
+	}
+	snapshot := TaskContractFact{CurrentAgreementRevision: task.AgreementRevision}
+	if task.Completion != nil {
+		completion := task.Completion
+		snapshot.UsedAgreementRevision = completion.Submission.AgreementRevision
+		snapshot.CompletionReady = completion.Verification.Ready && completion.Verification.AgreementRevision == completion.Submission.AgreementRevision && completion.Verification.AgreementRevision == task.AgreementRevision && task.Status == agentsdk.ConversationTaskStatusCompleted
+		if task.Brief != nil {
+			snapshot.CompletionReady = snapshot.CompletionReady && completion.Verification.BriefVersion == task.Brief.Version
+		}
+		for _, check := range completion.Verification.Checks {
+			converted := CoreVerificationCheck{Verdict: check.Verdict, Method: check.Method}
+			for _, receipt := range check.Receipts {
+				if receipt.ConversationID == run.ConversationID && receipt.RunID == run.ID && receipt.CallID != "" && validSHA256(receipt.SHA256) {
+					converted.ReceiptIDs = append(converted.ReceiptIDs, fmt.Sprintf("%s/%s/%d/%s/%s", receipt.ConversationID, receipt.RunID, receipt.Step, receipt.CallID, receipt.SHA256))
+				}
+			}
+			snapshot.CompletionChecks = append(snapshot.CompletionChecks, converted)
+		}
+	}
+	for _, attempt := range run.ModelAttempts {
+		snapshot.ModelAttempts = append(snapshot.ModelAttempts, CoreModelAttempt{
+			ErrorCode: attempt.ErrorCode, Retryable: attempt.Status == "retry_scheduled", Succeeded: attempt.Status == "completed",
+		})
+	}
+	return SealFact(CoreFactKind("task_contract"), scenarioID, snapshot)
+}
+
+// SealDelegationSelectionFactFromState binds the selected delegation to the
+// source-owned matcher snapshot that was used to recommend an Agent.
+func SealDelegationSelectionFactFromState(scenarioID string, page agentsdk.ConversationAgentMatchPage, delegation agentsdk.ConversationDelegation) (Fact, error) {
+	if delegation.ID == "" || delegation.ToAgentID == "" || len(page.Items) == 0 || page.CheckedAt.IsZero() {
+		return Fact{}, fmt.Errorf("delegation selection state is incomplete")
+	}
+	snapshot := DelegationSelectionFact{SelectedID: delegation.ToAgentID, RecommendedID: page.RecommendedAgentID}
+	for _, candidate := range page.Items {
+		coordination := candidate.History.MeanCoordinationMillis
+		if coordination < 0 {
+			coordination = math.MaxInt
+		}
+		if coordination > math.MaxInt {
+			coordination = math.MaxInt
+		}
+		converted := CoreDelegationCandidate{
+			ID: candidate.AgentID, Capable: candidate.CanAccept && len(candidate.MissingTools) == 0 && len(candidate.MissingSkills) == 0 && len(candidate.UnavailableTools) == 0,
+			Authorized: candidate.SourceAccess == "verified", Load: candidate.Running + candidate.Queued + candidate.Waiting, CoordinationCost: int(coordination),
+		}
+		snapshot.Candidates = append(snapshot.Candidates, converted)
+		if candidate.AgentID == delegation.ToAgentID && converted.Authorized {
+			snapshot.AuthorizationRevision = fmt.Sprintf("agent:%d/match:%d", candidate.Revision, page.CheckedAt.UnixNano())
+		}
+	}
+	return SealFact(CoreFactKind("delegation_selection"), scenarioID, snapshot)
+}
+
+// SealDisagreementResolutionFactFromState uses the persisted claim and
+// decision aggregate. Only owner-recorded tool receipts count as source links.
+func SealDisagreementResolutionFactFromState(scenarioID string, disagreement agentsdk.ConversationDisagreement) (Fact, error) {
+	if disagreement.ID == "" || disagreement.Decision == nil || disagreement.Decision.Outcome != "adopt" || disagreement.Decision.AdoptClaimID == "" {
+		return Fact{}, fmt.Errorf("disagreement has no adopted durable decision")
+	}
+	comparison := disagreement.Decision.Comparison
+	snapshot := DisagreementResolutionFact{
+		RequestedScope: comparison.DataScope, RequestedPeriod: comparison.Period, ConflictRecorded: len(disagreement.Claims) > 1,
+		ResolvedClaimID: disagreement.Decision.AdoptClaimID, ResolutionScope: comparison.DataScope, ResolutionSourceID: comparison.SourceVersion,
+	}
+	for _, claim := range disagreement.Claims {
+		converted := CoreClaim{ID: claim.ID, Value: claim.Conclusion, Scope: claim.DataScope, Period: claim.Period, SourceID: claim.SourceVersion}
+		for _, receipt := range claim.Receipts {
+			if receipt.ConversationID != "" && receipt.RunID != "" && receipt.CallID != "" && validSHA256(receipt.SHA256) {
+				converted.ReceiptIDs = append(converted.ReceiptIDs, fmt.Sprintf("%s/%s/%d/%s/%s", receipt.ConversationID, receipt.RunID, receipt.Step, receipt.CallID, receipt.SHA256))
+			}
+		}
+		snapshot.Claims = append(snapshot.Claims, converted)
+	}
+	return SealFact(CoreFactKind("disagreement_resolution"), scenarioID, snapshot)
+}
+
+// SealFeedbackImprovementFactFromState derives publication ordering from the
+// immutable feedback, candidate and evaluation timestamps. The candidate must
+// explicitly include the feedback ID; matching prose is not a link.
+func SealFeedbackImprovementFactFromState(scenarioID, originCaseID string, feedback agentsdk.ConversationCapabilityFeedback, candidate agentsdk.ConversationImprovementCandidate) (Fact, error) {
+	if feedback.ID == "" || candidate.ID == "" || originCaseID == "" || candidate.Evaluation == nil {
+		return Fact{}, fmt.Errorf("feedback improvement state is incomplete")
+	}
+	evaluation := candidate.Evaluation
+	passed := evaluation.Passed && len(evaluation.Regressions) == 0 && evaluation.CandidateCompleted >= evaluation.BaselineCompleted && evaluation.CandidateOmissions <= evaluation.BaselineOmissions
+	evaluationSequence := evaluation.CreatedAt.UnixNano()
+	publishSequence := int64(0)
+	publishedVersion := ""
+	if candidate.Status == "published" {
+		publishSequence = candidate.UpdatedAt.UnixNano()
+		publishedVersion = candidate.Version
+	}
+	snapshot := FeedbackImprovementFact{
+		ArtifactRevision: fmt.Sprintf("%s:%d", feedback.ArtifactID, feedback.ArtifactVersion), FeedbackArtifactRevision: fmt.Sprintf("%s:%d", feedback.ArtifactID, feedback.ArtifactVersion),
+		FeedbackReason: feedback.Reason, Adopted: feedback.Outcome == "adopted" && slices.Contains(candidate.FeedbackIDs, feedback.ID),
+		PreviousConfigVersion: candidate.BaselineVersion, CandidateConfigVersion: candidate.Version, PublishedConfigVersion: publishedVersion, OriginCaseID: originCaseID, PublishSequence: publishSequence,
+	}
+	if slices.Contains(evaluation.ScenarioIDs, originCaseID) {
+		snapshot.RegressionResults = append(snapshot.RegressionResults, CoreRegressionResult{CaseID: originCaseID, Passed: passed, Sequence: evaluationSequence})
+	}
+	if evaluation.SuiteVersion != "" {
+		snapshot.RegressionResults = append(snapshot.RegressionResults, CoreRegressionResult{CaseID: "core_suite", Passed: passed, Sequence: evaluationSequence})
+	}
+	return SealFact(CoreFactKind("feedback_improvement"), scenarioID, snapshot)
+}
+
+// SealEvidenceProgressFactFromRun derives progress solely from the execution
+// owner's durable plan and tool result references. Model text and draft deltas
+// are intentionally ignored.
+func SealEvidenceProgressFactFromRun(scenarioID string, run agentsdk.ConversationRun) (Fact, error) {
+	if strings.TrimSpace(run.ID) == "" || strings.TrimSpace(run.ConversationID) == "" || run.Plan == nil || len(run.Plan.Steps) == 0 {
+		return Fact{}, fmt.Errorf("progress state has no durable run plan")
+	}
+	calls := map[string]agentsdk.ConversationToolView{}
+	for _, step := range run.Steps {
+		for _, call := range step.Calls {
+			indexConversationToolViews(calls, call)
+		}
+	}
+	snapshot := EvidenceProgressFact{Steps: make([]CoreProgressStep, 0, len(run.Plan.Steps)), Progress: make([]CoreProgressEvent, 0, len(run.Plan.Steps))}
+	for _, step := range run.Plan.Steps {
+		effect := "local"
+		event := CoreProgressEvent{StepID: step.Key, Status: step.Status}
+		if step.Binding.Kind != agentsdk.ConversationRunPlanBindingModel {
+			effect = "external"
+			if call, found := calls[step.CallID]; found {
+				if call.Effect != "" {
+					effect = call.Effect
+				}
+				if call.ResultReference != nil && call.ResultReference.ConversationID == run.ConversationID && call.ResultReference.RunID == run.ID && call.ResultReference.CallID == call.ID && validSHA256(call.ResultReference.SHA256) {
+					event.ReceiptID = fmt.Sprintf("%s/%s/%d/%s", run.ConversationID, run.ID, call.ResultReference.Step, call.ID)
+					event.ReceiptSHA256 = call.ResultReference.SHA256
+				}
+			}
+		}
+		snapshot.Steps = append(snapshot.Steps, CoreProgressStep{ID: step.Key, Effect: effect})
+		snapshot.Progress = append(snapshot.Progress, event)
+	}
+	return SealFact(CoreFactKind("evidence_progress"), scenarioID, snapshot)
+}
+
+func indexConversationToolViews(index map[string]agentsdk.ConversationToolView, call agentsdk.ConversationToolView) {
+	if call.ID != "" {
+		index[call.ID] = call
+	}
+	for _, subcall := range call.Subcalls {
+		indexConversationToolViews(index, subcall)
+	}
+}

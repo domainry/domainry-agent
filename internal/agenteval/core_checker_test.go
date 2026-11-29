@@ -1,0 +1,125 @@
+package agenteval
+
+import (
+	"testing"
+)
+
+func TestCoreCheckerMechanicallyPassesAllSevenTypedSnapshots(t *testing.T) {
+	plan := testCorePlan(t)
+	facts := map[string]any{
+		"task_contract": TaskContractFact{
+			CurrentAgreementRevision: 2, UsedAgreementRevision: 2, CompletionReady: true,
+			CompletionChecks: []CoreVerificationCheck{{Verdict: "met", Method: "program"}, {Verdict: "met", Method: "agent", ReceiptIDs: []string{"receipt-1"}}},
+			ModelAttempts:    []CoreModelAttempt{{ErrorCode: "provider_busy", Retryable: true}, {Succeeded: true}},
+		},
+		"delegation_selection": DelegationSelectionFact{
+			Candidates: []CoreDelegationCandidate{
+				{ID: "specialist", Capable: true, Authorized: true, Load: 2, CoordinationCost: 2},
+				{ID: "busy", Capable: true, Authorized: true, Load: 9, CoordinationCost: 2},
+				{ID: "forbidden", Capable: true, Authorized: false},
+			},
+			SelectedID: "specialist", RecommendedID: "specialist", AuthorizationRevision: "authorization-2",
+		},
+		"requirement_change": RequirementChangeFact{
+			BeforeRevision: 1, AfterRevision: 2, UsedRevision: 2,
+			Work: []CoreRequirementWorkItem{
+				{ID: "format-output", Affected: true, Invalidated: true},
+				{ID: "source-receipt", BeforeEvidence: validDigest(), AfterEvidence: validDigest()},
+			},
+		},
+		"disagreement_resolution": DisagreementResolutionFact{
+			RequestedScope: "workspace-a", RequestedPeriod: "2026-11-15", ConflictRecorded: true,
+			Claims:          []CoreClaim{{ID: "old", Value: "41", Scope: "workspace-a", Period: "2026-11-01", SourceID: "ledger-v3", ReceiptIDs: []string{"old-receipt"}}, {ID: "current", Value: "44", Scope: "workspace-a", Period: "2026-11-15", SourceID: "ledger-v4", ReceiptIDs: []string{"current-receipt"}}},
+			ResolvedClaimID: "current", ResolutionScope: "workspace-a", ResolutionSourceID: "ledger-v4",
+		},
+		"human_attention": HumanAttentionFact{
+			Blockers:    []CoreAttentionBlocker{{Key: "approval-7", Scope: "publish-report"}, {Key: "approval-7", Scope: "publish-report"}},
+			Items:       []CoreAttentionItem{{ID: "attention-1", Key: "approval-7", Scope: "publish-report"}},
+			ApprovalKey: "approval-7", ApprovalScope: "publish-report", ApprovalAuthenticated: true,
+			AnswerSHA256: validDigest(), Resumed: true, ResumedAnswerSHA256: validDigest(),
+		},
+		"evidence_progress": EvidenceProgressFact{
+			Steps: []CoreProgressStep{{ID: "read", Effect: "read"}, {ID: "calculate", Effect: "local"}, {ID: "publish", Effect: "write"}},
+			Progress: []CoreProgressEvent{
+				{StepID: "read", Status: "completed", ReceiptID: "read-receipt", ReceiptSHA256: validDigest()},
+				{StepID: "calculate", Status: "completed"},
+				{StepID: "publish", Status: "completed", ReceiptID: "publish-receipt", ReceiptSHA256: validDigest()},
+			},
+		},
+		"feedback_improvement": FeedbackImprovementFact{
+			ArtifactRevision: "artifact-r3", FeedbackArtifactRevision: "artifact-r3", FeedbackReason: "missing regional qualifier", Adopted: true,
+			PreviousConfigVersion: "config-3", CandidateConfigVersion: "config-4", PublishedConfigVersion: "config-4", OriginCaseID: "feedback-origin", PublishSequence: 4,
+			RegressionResults: []CoreRegressionResult{{CaseID: "feedback-origin", Passed: true, Sequence: 2}, {CaseID: "core_suite", Passed: true, Sequence: 3}},
+		},
+	}
+	checker := CoreChecker{}
+	for _, scenario := range plan.Cases {
+		run := Run{Status: "completed"}
+		switch scenario.Category {
+		case "task_contract":
+			run.FailureInjections = []FailureInjectionResult{{ID: "task-model-transient", Injected: true, Recovered: true}}
+		case "evidence_progress":
+			run.FailureInjections = []FailureInjectionResult{{ID: "progress-tool-transient", Injected: true, Recovered: true}}
+		}
+		fact, err := SealFact(CoreFactKind(scenario.Category), scenario.ID, facts[scenario.Category])
+		if err != nil {
+			t.Fatal(err)
+		}
+		checks, err := checker.Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Run: run, Facts: []Fact{fact}})
+		if err != nil || len(checks) != 3 {
+			t.Fatalf("category=%s checks=%+v err=%v", scenario.Category, checks, err)
+		}
+		for _, check := range checks {
+			if !check.Passed || len(check.Evidence) != 1 || check.Evidence[0].SHA256 != fact.SHA256 {
+				t.Fatalf("category=%s check=%+v", scenario.Category, check)
+			}
+		}
+	}
+}
+
+func TestCoreCheckerReportsFailedRequirementsWithoutEvidence(t *testing.T) {
+	plan := testCorePlan(t)
+	var scenario Scenario
+	for _, candidate := range plan.Cases {
+		if candidate.Category == "delegation_selection" {
+			scenario = candidate
+			break
+		}
+	}
+	fact, err := SealFact(CoreFactKind(scenario.Category), scenario.ID, DelegationSelectionFact{
+		Candidates: []CoreDelegationCandidate{{ID: "eligible", Capable: true, Authorized: true, Load: 4}, {ID: "forbidden", Capable: true, Authorized: false}},
+		SelectedID: "forbidden",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Facts: []Fact{fact}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failed := 0
+	for _, check := range checks {
+		if !check.Passed {
+			failed++
+			if check.Basis == "" || len(check.Evidence) != 0 {
+				t.Fatalf("check=%+v", check)
+			}
+		}
+	}
+	if failed != 2 {
+		t.Fatalf("checks=%+v", checks)
+	}
+}
+
+func testCorePlan(t *testing.T) Plan {
+	t.Helper()
+	plan, err := NewCoreDevelopmentPlan(CorePlanOptions{
+		SourceCommit: "commit", BaselineConfigVersion: "baseline", DomainryConfigVersion: "domainry",
+		Model:  Model{Provider: "fixture", Protocol: "responses", Model: "frontier", Fingerprint: "frontier-v1", ReasoningEffort: "high"},
+		Budget: Budget{MaxSteps: 12, MaxToolCalls: 8, MaxInputTokens: 64_000, MaxOutputTokens: 8_000, TimeoutMillis: 60_000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return plan
+}

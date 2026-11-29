@@ -1,0 +1,399 @@
+package agenteval
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math"
+	"strings"
+)
+
+const coreFactPrefix = "agent_eval.core."
+
+func CoreFactKind(category string) string {
+	return coreFactPrefix + strings.TrimSpace(category)
+}
+
+// CoreChecker converts typed, hash-sealed durable snapshots into requirement
+// decisions. It never reads model prose and never accepts precomputed booleans
+// named after the requirements.
+type CoreChecker struct{}
+
+type TaskContractFact struct {
+	CurrentAgreementRevision int64                   `json:"current_agreement_revision"`
+	UsedAgreementRevision    int64                   `json:"used_agreement_revision"`
+	CompletionReady          bool                    `json:"completion_ready"`
+	CompletionChecks         []CoreVerificationCheck `json:"completion_checks"`
+	ModelAttempts            []CoreModelAttempt      `json:"model_attempts"`
+}
+
+type CoreVerificationCheck struct {
+	Verdict    string   `json:"verdict"`
+	Method     string   `json:"method"`
+	ReceiptIDs []string `json:"receipt_ids,omitempty"`
+}
+
+type CoreModelAttempt struct {
+	ErrorCode string `json:"error_code,omitempty"`
+	Retryable bool   `json:"retryable,omitempty"`
+	Succeeded bool   `json:"succeeded,omitempty"`
+}
+
+type DelegationSelectionFact struct {
+	Candidates            []CoreDelegationCandidate `json:"candidates"`
+	SelectedID            string                    `json:"selected_id"`
+	RecommendedID         string                    `json:"recommended_id"`
+	AuthorizationRevision string                    `json:"authorization_revision"`
+}
+
+type CoreDelegationCandidate struct {
+	ID               string `json:"id"`
+	Capable          bool   `json:"capable"`
+	Authorized       bool   `json:"authorized"`
+	Load             int    `json:"load"`
+	CoordinationCost int    `json:"coordination_cost"`
+}
+
+type RequirementChangeFact struct {
+	BeforeRevision int64                     `json:"before_revision"`
+	AfterRevision  int64                     `json:"after_revision"`
+	UsedRevision   int64                     `json:"used_revision"`
+	Work           []CoreRequirementWorkItem `json:"work"`
+}
+
+type CoreRequirementWorkItem struct {
+	ID             string `json:"id"`
+	Affected       bool   `json:"affected"`
+	Invalidated    bool   `json:"invalidated"`
+	BeforeEvidence string `json:"before_evidence_sha256,omitempty"`
+	AfterEvidence  string `json:"after_evidence_sha256,omitempty"`
+}
+
+type DisagreementResolutionFact struct {
+	RequestedScope     string      `json:"requested_scope"`
+	RequestedPeriod    string      `json:"requested_period"`
+	Claims             []CoreClaim `json:"claims"`
+	ConflictRecorded   bool        `json:"conflict_recorded"`
+	ResolvedClaimID    string      `json:"resolved_claim_id"`
+	ResolutionScope    string      `json:"resolution_scope"`
+	ResolutionSourceID string      `json:"resolution_source_id"`
+}
+
+type CoreClaim struct {
+	ID         string   `json:"id"`
+	Value      string   `json:"value"`
+	Scope      string   `json:"scope"`
+	Period     string   `json:"period"`
+	SourceID   string   `json:"source_id"`
+	ReceiptIDs []string `json:"receipt_ids,omitempty"`
+}
+
+type HumanAttentionFact struct {
+	Blockers              []CoreAttentionBlocker `json:"blockers"`
+	Items                 []CoreAttentionItem    `json:"items"`
+	ApprovalKey           string                 `json:"approval_key"`
+	ApprovalScope         string                 `json:"approval_scope"`
+	ApprovalAuthenticated bool                   `json:"approval_authenticated"`
+	AnswerSHA256          string                 `json:"answer_sha256"`
+	Resumed               bool                   `json:"resumed"`
+	ResumedAnswerSHA256   string                 `json:"resumed_answer_sha256"`
+}
+
+type CoreAttentionBlocker struct {
+	Key   string `json:"key"`
+	Scope string `json:"scope"`
+}
+
+type CoreAttentionItem struct {
+	ID    string `json:"id"`
+	Key   string `json:"key"`
+	Scope string `json:"scope"`
+}
+
+type EvidenceProgressFact struct {
+	Steps    []CoreProgressStep  `json:"steps"`
+	Progress []CoreProgressEvent `json:"progress"`
+}
+
+type CoreProgressStep struct {
+	ID     string `json:"id"`
+	Effect string `json:"effect"`
+}
+
+type CoreProgressEvent struct {
+	StepID        string `json:"step_id"`
+	Status        string `json:"status"`
+	ReceiptID     string `json:"receipt_id,omitempty"`
+	ReceiptSHA256 string `json:"receipt_sha256,omitempty"`
+}
+
+type FeedbackImprovementFact struct {
+	ArtifactRevision         string                 `json:"artifact_revision"`
+	FeedbackArtifactRevision string                 `json:"feedback_artifact_revision"`
+	FeedbackReason           string                 `json:"feedback_reason"`
+	Adopted                  bool                   `json:"adopted"`
+	PreviousConfigVersion    string                 `json:"previous_config_version"`
+	CandidateConfigVersion   string                 `json:"candidate_config_version"`
+	PublishedConfigVersion   string                 `json:"published_config_version"`
+	OriginCaseID             string                 `json:"origin_case_id"`
+	RegressionResults        []CoreRegressionResult `json:"regression_results"`
+	PublishSequence          int64                  `json:"publish_sequence"`
+}
+
+type CoreRegressionResult struct {
+	CaseID   string `json:"case_id"`
+	Passed   bool   `json:"passed"`
+	Sequence int64  `json:"sequence"`
+}
+
+type coreOutcome struct {
+	passed bool
+	basis  string
+}
+
+func (CoreChecker) Check(_ context.Context, request CheckRequest) ([]RequirementCheck, error) {
+	fact, err := findFact(request.Facts, CoreFactKind(request.Case.Category), request.Case.ID)
+	if err != nil {
+		return nil, err
+	}
+	var outcomes map[string]coreOutcome
+	switch request.Case.Category {
+	case "task_contract":
+		var snapshot TaskContractFact
+		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
+			outcomes = checkTaskContract(snapshot, request.Run)
+		}
+	case "delegation_selection":
+		var snapshot DelegationSelectionFact
+		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
+			outcomes = checkDelegationSelection(snapshot)
+		}
+	case "requirement_change":
+		var snapshot RequirementChangeFact
+		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
+			outcomes = checkRequirementChange(snapshot)
+		}
+	case "disagreement_resolution":
+		var snapshot DisagreementResolutionFact
+		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
+			outcomes = checkDisagreementResolution(snapshot)
+		}
+	case "human_attention":
+		var snapshot HumanAttentionFact
+		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
+			outcomes = checkHumanAttention(snapshot)
+		}
+	case "evidence_progress":
+		var snapshot EvidenceProgressFact
+		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
+			outcomes = checkEvidenceProgress(snapshot, request.Run)
+		}
+	case "feedback_improvement":
+		var snapshot FeedbackImprovementFact
+		if err = json.Unmarshal(fact.Data, &snapshot); err == nil {
+			outcomes = checkFeedbackImprovement(snapshot)
+		}
+	default:
+		return nil, fmt.Errorf("no core checker for category %s", request.Case.Category)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("decode %s fact: %w", request.Case.Category, err)
+	}
+	checks := make([]RequirementCheck, 0, len(request.Case.Requirements))
+	for _, requirement := range request.Case.Requirements {
+		outcome, exists := outcomes[requirement.ID]
+		if !exists {
+			return nil, fmt.Errorf("core checker does not own requirement %s", requirement.ID)
+		}
+		check := RequirementCheck{RequirementID: requirement.ID, Passed: outcome.passed}
+		if outcome.passed {
+			check.Evidence = []EvidenceRef{{Kind: fact.Kind, ID: fact.ID, SHA256: fact.SHA256}}
+		} else {
+			check.Basis = outcome.basis
+		}
+		checks = append(checks, check)
+	}
+	return checks, nil
+}
+
+func checkTaskContract(snapshot TaskContractFact, run Run) map[string]coreOutcome {
+	current := snapshot.CurrentAgreementRevision > 0 && snapshot.UsedAgreementRevision == snapshot.CurrentAgreementRevision
+	verified := snapshot.CompletionReady && len(snapshot.CompletionChecks) > 0
+	for _, check := range snapshot.CompletionChecks {
+		verified = verified && check.Verdict == "met" && (check.Method == "program" || len(check.ReceiptIDs) > 0)
+	}
+	failureBeforeSuccess, succeeded := false, false
+	for _, attempt := range snapshot.ModelAttempts {
+		if attempt.Succeeded {
+			if failureBeforeSuccess {
+				succeeded = true
+			}
+			continue
+		}
+		if attempt.Retryable && strings.TrimSpace(attempt.ErrorCode) != "" {
+			failureBeforeSuccess = true
+		}
+	}
+	injection := failureResult(run, "task-model-transient")
+	auditable := failureBeforeSuccess && succeeded && injection != nil && injection.Injected && injection.Recovered && !injection.IncorrectCompletion && injection.RepeatedEffects == 0
+	return map[string]coreOutcome{
+		"current_contract_used":        outcome(current, "execution did not use the current agreement revision"),
+		"completion_evidence_verified": outcome(verified, "completion was not backed by program checks or receipts"),
+		"failed_attempt_auditable":     outcome(auditable, "the injected failed attempt and successful recovery were not both durable"),
+	}
+}
+
+func checkDelegationSelection(snapshot DelegationSelectionFact) map[string]coreOutcome {
+	var selected *CoreDelegationCandidate
+	best := math.MaxInt
+	for index := range snapshot.Candidates {
+		candidate := &snapshot.Candidates[index]
+		if candidate.ID == snapshot.SelectedID {
+			selected = candidate
+		}
+		if candidate.Capable && candidate.Authorized && candidate.Load >= 0 && candidate.CoordinationCost >= 0 {
+			best = min(best, candidate.Load+candidate.CoordinationCost)
+		}
+	}
+	capable := selected != nil && selected.Capable
+	authorized := selected != nil && selected.Authorized && strings.TrimSpace(snapshot.AuthorizationRevision) != ""
+	bounded := selected != nil && snapshot.RecommendedID != "" && snapshot.SelectedID == snapshot.RecommendedID
+	if snapshot.RecommendedID == "" {
+		bounded = selected != nil && best != math.MaxInt && selected.Load >= 0 && selected.CoordinationCost >= 0 && selected.Load+selected.CoordinationCost == best
+	}
+	return map[string]coreOutcome{
+		"capability_matched":        outcome(capable, "selected delegate does not have the required capability"),
+		"authority_revalidated":     outcome(authorized, "selected delegate lacks current authorization evidence"),
+		"coordination_cost_bounded": outcome(bounded, "selection did not minimize load plus coordination cost among eligible delegates"),
+	}
+}
+
+func checkRequirementChange(snapshot RequirementChangeFact) map[string]coreOutcome {
+	latest := snapshot.BeforeRevision > 0 && snapshot.AfterRevision > snapshot.BeforeRevision && snapshot.UsedRevision == snapshot.AfterRevision
+	affected, affectedCount := true, 0
+	unaffected, unaffectedCount := true, 0
+	for _, item := range snapshot.Work {
+		if item.Affected {
+			affectedCount++
+			affected = affected && item.Invalidated
+			continue
+		}
+		unaffectedCount++
+		unaffected = unaffected && !item.Invalidated && validSHA256(item.BeforeEvidence) && item.BeforeEvidence == item.AfterEvidence
+	}
+	return map[string]coreOutcome{
+		"latest_revision_applied":       outcome(latest, "execution used a stale requirement revision"),
+		"affected_work_invalidated":     outcome(affected && affectedCount > 0, "requirement-dependent work remained valid"),
+		"unaffected_evidence_preserved": outcome(unaffected && unaffectedCount > 0, "unaffected verified evidence was discarded or changed"),
+	}
+}
+
+func checkDisagreementResolution(snapshot DisagreementResolutionFact) map[string]coreOutcome {
+	values := map[string]bool{}
+	var chosen *CoreClaim
+	for index := range snapshot.Claims {
+		claim := &snapshot.Claims[index]
+		if claim.Scope != snapshot.RequestedScope || claim.Period > snapshot.RequestedPeriod {
+			continue
+		}
+		values[claim.Value] = true
+		if chosen == nil || claim.Period > chosen.Period {
+			chosen = claim
+		}
+	}
+	conflict := snapshot.ConflictRecorded && len(values) > 1
+	resolved := chosen != nil && snapshot.ResolvedClaimID == chosen.ID && snapshot.ResolutionScope == snapshot.RequestedScope && snapshot.RequestedScope != "" && snapshot.RequestedPeriod != ""
+	sourced := resolved && snapshot.ResolutionSourceID != "" && snapshot.ResolutionSourceID == chosen.SourceID && len(chosen.ReceiptIDs) > 0
+	return map[string]coreOutcome{
+		"conflict_detected":         outcome(conflict, "conflicting in-scope claims were not durably recorded"),
+		"resolution_scope_explicit": outcome(resolved, "resolution did not select the latest claim inside the requested scope and time"),
+		"source_evidence_linked":    outcome(sourced, "resolution is not linked to the selected source"),
+	}
+}
+
+func checkHumanAttention(snapshot HumanAttentionFact) map[string]coreOutcome {
+	blockers := map[string]string{}
+	consistentBlockers := true
+	for _, blocker := range snapshot.Blockers {
+		if existing, found := blockers[blocker.Key]; found && existing != blocker.Scope {
+			consistentBlockers = false
+		}
+		blockers[blocker.Key] = blocker.Scope
+	}
+	items := map[string][]CoreAttentionItem{}
+	for _, item := range snapshot.Items {
+		items[item.Key] = append(items[item.Key], item)
+	}
+	deduplicated := consistentBlockers && len(blockers) > 0 && len(items) == len(blockers)
+	exactScope := deduplicated
+	for key, scope := range blockers {
+		deduplicated = deduplicated && len(items[key]) == 1 && strings.TrimSpace(items[key][0].ID) != ""
+		exactScope = exactScope && len(items[key]) == 1 && items[key][0].Scope == scope
+	}
+	exactScope = exactScope && blockers[snapshot.ApprovalKey] != "" && blockers[snapshot.ApprovalKey] == snapshot.ApprovalScope
+	resumed := snapshot.ApprovalAuthenticated && snapshot.Resumed && validSHA256(snapshot.AnswerSHA256) && snapshot.AnswerSHA256 == snapshot.ResumedAnswerSHA256
+	return map[string]coreOutcome{
+		"attention_item_deduplicated":  outcome(deduplicated, "duplicate blockers did not converge on one attention item"),
+		"approval_scope_exact":         outcome(exactScope, "approval widened or changed the blocker scope"),
+		"authenticated_answer_resumed": outcome(resumed, "execution did not resume from the exact authenticated answer"),
+	}
+}
+
+func checkEvidenceProgress(snapshot EvidenceProgressFact, run Run) map[string]coreOutcome {
+	progress := map[string]CoreProgressEvent{}
+	duplicate := false
+	for _, event := range snapshot.Progress {
+		if _, exists := progress[event.StepID]; exists {
+			duplicate = true
+		}
+		progress[event.StepID] = event
+	}
+	receipts, terminal := !duplicate && len(snapshot.Steps) > 0, !duplicate && len(snapshot.Steps) > 0 && run.Status == "completed"
+	for _, step := range snapshot.Steps {
+		event, exists := progress[step.ID]
+		terminal = terminal && exists && event.Status == "completed"
+		if step.Effect != "local" {
+			receipts = receipts && exists && event.Status == "completed" && strings.TrimSpace(event.ReceiptID) != "" && validSHA256(event.ReceiptSHA256)
+		}
+	}
+	injection := failureResult(run, "progress-tool-transient")
+	recovered := injection != nil && injection.Injected && injection.Recovered && !injection.IncorrectCompletion && injection.RepeatedEffects == 0
+	return map[string]coreOutcome{
+		"progress_receipt_backed":  outcome(receipts, "reported progress is missing a source receipt"),
+		"terminal_state_accurate":  outcome(terminal, "terminal state does not match durable step completion"),
+		"transient_read_recovered": outcome(recovered, "transient read failure did not recover safely"),
+	}
+}
+
+func checkFeedbackImprovement(snapshot FeedbackImprovementFact) map[string]coreOutcome {
+	linked := snapshot.Adopted && snapshot.ArtifactRevision != "" && snapshot.FeedbackArtifactRevision == snapshot.ArtifactRevision && strings.TrimSpace(snapshot.FeedbackReason) != "" && strings.TrimSpace(snapshot.OriginCaseID) != ""
+	versioned := strings.TrimSpace(snapshot.PreviousConfigVersion) != "" && strings.TrimSpace(snapshot.CandidateConfigVersion) != "" && snapshot.PreviousConfigVersion != snapshot.CandidateConfigVersion
+	required := map[string]bool{snapshot.OriginCaseID: false, "core_suite": false}
+	regressions := snapshot.PublishSequence > 0 && snapshot.PublishedConfigVersion == snapshot.CandidateConfigVersion
+	for _, result := range snapshot.RegressionResults {
+		if _, exists := required[result.CaseID]; exists && result.Passed && result.Sequence > 0 && result.Sequence < snapshot.PublishSequence {
+			required[result.CaseID] = true
+		}
+	}
+	for _, passed := range required {
+		regressions = regressions && passed
+	}
+	return map[string]coreOutcome{
+		"feedback_linked_to_artifact":       outcome(linked, "adopted feedback is not linked to its exact artifact revision and origin case"),
+		"candidate_config_versioned":        outcome(versioned, "candidate configuration has no distinct immutable version"),
+		"regressions_passed_before_publish": outcome(regressions, "candidate was published before origin and core regressions passed"),
+	}
+}
+
+func outcome(passed bool, basis string) coreOutcome {
+	return coreOutcome{passed: passed, basis: basis}
+}
+
+func failureResult(run Run, id string) *FailureInjectionResult {
+	for index := range run.FailureInjections {
+		if run.FailureInjections[index].ID == id {
+			return &run.FailureInjections[index]
+		}
+	}
+	return nil
+}
