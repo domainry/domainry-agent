@@ -126,8 +126,11 @@ func SealFeedbackImprovementFactFromState(scenarioID, originCaseID string, feedb
 // owner's durable plan and tool result references. Model text and draft deltas
 // are intentionally ignored.
 func SealEvidenceProgressFactFromRun(scenarioID string, run agentsdk.ConversationRun) (Fact, error) {
-	if strings.TrimSpace(run.ID) == "" || strings.TrimSpace(run.ConversationID) == "" || run.Plan == nil || len(run.Plan.Steps) == 0 {
-		return Fact{}, fmt.Errorf("progress state has no durable run plan")
+	if strings.TrimSpace(run.ID) == "" || strings.TrimSpace(run.ConversationID) == "" {
+		return Fact{}, fmt.Errorf("progress state has no durable run identity")
+	}
+	if run.Plan == nil || len(run.Plan.Steps) == 0 {
+		return SealFact(CoreFactKind("evidence_progress"), scenarioID, EvidenceProgressFact{})
 	}
 	calls := map[string]agentsdk.ConversationToolView{}
 	for _, step := range run.Steps {

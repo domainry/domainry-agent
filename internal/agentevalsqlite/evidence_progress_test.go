@@ -1,0 +1,68 @@
+package agentevalsqlite
+
+import (
+	"testing"
+
+	"github.com/domainry/domainry-agent/internal/agenteval"
+)
+
+func TestEvidenceProgressWorkflowComparesTheSameRunWithAndWithoutDurablePlanning(t *testing.T) {
+	adapter, err := NewEvidenceProgressAdapter(driverAuthority())
+	if err != nil {
+		t.Fatal(err)
+	}
+	driver, err := New(t.TempDir(), map[string]Adapter{"evidence_progress": adapter})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := agenteval.NewCoreDevelopmentPlan(agenteval.CorePlanOptions{
+		SourceCommit: "commit", BaselineConfigVersion: "baseline-no-plan", DomainryConfigVersion: "domainry-durable-plan",
+		Model:  agenteval.Model{Provider: "fixture", Protocol: "responses", Model: "frontier", Fingerprint: "frontier-v1", ReasoningEffort: "high"},
+		Budget: agenteval.Budget{MaxSteps: 8, MaxToolCalls: 4, MaxInputTokens: 64_000, MaxOutputTokens: 4_096, TimeoutMillis: 5_000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scenario agenteval.Scenario
+	for _, candidate := range plan.Cases {
+		if candidate.Category == "evidence_progress" {
+			scenario = candidate
+			break
+		}
+	}
+	scenario.Mode = agenteval.ModeIsolatedEffect
+	plan.Cases = []agenteval.Scenario{scenario}
+	plan.Gates.RequiredCategories = []string{"evidence_progress"}
+	plan.Gates.MinDomainrySuccessRate = 1
+	plan.Gates.MinRequirementPassRate = 1
+	plan.Gates.MaxP95DurationRatio = 2
+	suite, err := agenteval.Execute(t.Context(), plan, driver, agenteval.CoreChecker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(suite.Cases) != 1 || len(suite.Cases[0].Runs) != 2 {
+		t.Fatalf("suite=%+v", suite)
+	}
+	baseline, domainry := suite.Cases[0].Runs[0], suite.Cases[0].Runs[1]
+	if baseline.Status != "completed" || domainry.Status != "completed" || baseline.Usage.ModelCalls != domainry.Usage.ModelCalls || baseline.Usage.ToolCalls != domainry.Usage.ToolCalls {
+		t.Fatalf("baseline=%+v domainry=%+v", baseline, domainry)
+	}
+	baselinePassed, domainryPassed := 0, 0
+	for _, check := range baseline.RequirementChecks {
+		if check.Passed {
+			baselinePassed++
+		}
+	}
+	for _, check := range domainry.RequirementChecks {
+		if check.Passed {
+			domainryPassed++
+		}
+	}
+	if baselinePassed != 1 || domainryPassed != 3 || len(domainry.FailureInjections) != 1 || !domainry.FailureInjections[0].Recovered || len(domainry.Effects) != 1 || domainry.Effects[0].Repeated {
+		t.Fatalf("baseline checks=%+v domainry=%+v", baseline.RequirementChecks, domainry)
+	}
+	report, err := agenteval.Evaluate(suite)
+	if err != nil || !report.Passed || report.Comparison.SuccessRateDelta != 1 {
+		t.Fatalf("report=%+v err=%v", report, err)
+	}
+}

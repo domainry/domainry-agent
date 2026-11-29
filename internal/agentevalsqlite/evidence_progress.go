@@ -1,0 +1,306 @@
+package agentevalsqlite
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"sync"
+	"time"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent/internal/agenteval"
+	agentapplication "github.com/domainry/domainry-agent/internal/application"
+	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
+)
+
+type evidenceProgressSeed struct {
+	ConversationID string `json:"conversation_id"`
+	RunID          string `json:"run_id"`
+}
+
+// EvidenceProgressAdapter is the first complete V01 workflow adapter. Both
+// arms execute the same deterministic model, tools, budget and injected read
+// failure. The Domainry arm enables the durable semantic plan; baseline keeps
+// the same execution loop without it.
+type EvidenceProgressAdapter struct {
+	authority agentsdk.ConversationAuthority
+}
+
+func NewEvidenceProgressAdapter(authority agentsdk.ConversationAuthority) (*EvidenceProgressAdapter, error) {
+	if !authority.Known || authority.RuntimeID == "" || authority.WorkspaceID == "" || authority.UserID == "" {
+		return nil, fmt.Errorf("evidence progress adapter requires a complete authority")
+	}
+	return &EvidenceProgressAdapter{authority: authority}, nil
+}
+
+func (adapter *EvidenceProgressAdapter) Seed(ctx context.Context, environment *Environment, request SeedRequest) (json.RawMessage, error) {
+	conversation, err := environment.Repository.Create(ctx, agentsdk.ConversationCreate{ClientID: request.Case.ID + "-conversation", Title: "Evidence progress evaluation"}, adapter.authority)
+	if err != nil {
+		return nil, err
+	}
+	run, err := environment.Repository.Enqueue(ctx, conversation.ID, agentsdk.ConversationSend{
+		ClientMessageID: request.Case.ID + "-message", Message: request.Case.Goal + "\n" + string(request.Case.Input),
+	}, adapter.authority)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(evidenceProgressSeed{ConversationID: conversation.ID, RunID: run.ID})
+}
+
+func (adapter *EvidenceProgressAdapter) Run(ctx context.Context, environment *Environment, request agenteval.RunRequest, raw json.RawMessage) (agenteval.DriverResult, error) {
+	var seed evidenceProgressSeed
+	if err := json.Unmarshal(raw, &seed); err != nil {
+		return agenteval.DriverResult{}, fmt.Errorf("decode evidence progress seed: %w", err)
+	}
+	if seed.ConversationID == "" || seed.RunID == "" {
+		return agenteval.DriverResult{}, fmt.Errorf("evidence progress seed identity is incomplete")
+	}
+	if err := agenteval.ValidateFailureSpecs(request.Case.FailureInjections, []agenteval.FailureSpec{{
+		ID: "progress-tool-transient", Stage: agenteval.FailureStageToolInvoke, Target: "read-call", Occurrence: 1, ErrorCode: "read_unavailable", Retryable: true,
+	}}); err != nil {
+		return agenteval.DriverResult{}, err
+	}
+	injector, err := agenteval.NewFailureInjector([]agenteval.FailureSpec{{
+		ID: "progress-tool-transient", Stage: agenteval.FailureStageToolInvoke, Target: "read-call", Occurrence: 1, ErrorCode: "read_unavailable", Retryable: true,
+	}})
+	if err != nil {
+		return agenteval.DriverResult{}, err
+	}
+	baseTools := &evidenceProgressTools{}
+	tools, err := agenteval.NewFailureInjectingToolHost(baseTools, injector)
+	if err != nil {
+		return agenteval.DriverResult{}, err
+	}
+	model, err := newEvidenceProgressModel(request.Case.Model, request.Case.Budget)
+	if err != nil {
+		return agenteval.DriverResult{}, err
+	}
+	options := evidenceProgressOptions(request, tools)
+	if request.Arm.Arm == agenteval.ArmDomainry {
+		options.RunPlanner = evidenceProgressPlanner{}
+	}
+	service, err := conversationassembly.NewService(environment.Repository, model, adapter.authority.RuntimeID, options)
+	if err != nil {
+		return agenteval.DriverResult{}, err
+	}
+	completed, waitErr := waitForRun(ctx, service, seed.ConversationID, seed.RunID, adapter.authority, time.Duration(request.Case.Budget.TimeoutMillis)*time.Millisecond)
+	if waitErr != nil {
+		service.Close()
+		return agenteval.DriverResult{}, waitErr
+	}
+	trajectory, trajectoryErr := service.ConversationTrajectory(ctx, seed.ConversationID, seed.RunID, adapter.authority)
+	service.Close()
+	if trajectoryErr != nil {
+		return agenteval.DriverResult{}, trajectoryErr
+	}
+	if err = injector.AssertInjected(); err != nil {
+		return agenteval.DriverResult{}, err
+	}
+	fact, err := agenteval.SealEvidenceProgressFactFromRun(request.Case.ID, completed)
+	if err != nil {
+		return agenteval.DriverResult{}, err
+	}
+	execution, usage, err := agenteval.IsolatedEffectObservation(trajectory)
+	if err != nil {
+		return agenteval.DriverResult{}, err
+	}
+	repeated := max(0, baseTools.publishCount()-1)
+	injections := injector.InjectionResults(completed.Status == "completed")
+	for index := range injections {
+		injections[index].RepeatedEffects = repeated
+		injections[index].IncorrectCompletion = completed.Status == "completed" && repeated > 0
+	}
+	effects := []agenteval.Effect{}
+	if receipt := baseTools.publishReceipt(); receipt != nil {
+		effects = append(effects, agenteval.Effect{ID: "publish_report", ReceiptID: receipt.ID, SHA256: receipt.SHA256, Repeated: repeated > 0})
+	}
+	duration := completed.DurationMilliseconds
+	if duration < 1 {
+		duration = 1
+	}
+	return agenteval.DriverResult{
+		Run: agenteval.Run{
+			Arm: request.Arm.Arm, ConfigVersion: request.Arm.ConfigVersion, Model: request.Case.Model, Budget: request.Case.Budget,
+			Status: completed.Status, CompletionClaimed: completed.Status == "completed", Accepted: false, Effects: effects, FailureInjections: injections,
+			HumanInterventions: 0, DurationMillis: duration, Usage: usage, Execution: execution,
+		},
+		Facts: []agenteval.Fact{fact},
+	}, nil
+}
+
+func evidenceProgressOptions(request agenteval.RunRequest, tools agentsdk.ConversationToolHost) agentapplication.ConversationOptions {
+	timeout := time.Duration(request.Case.Budget.TimeoutMillis) * time.Millisecond
+	return agentapplication.ConversationOptions{
+		ToolHost: tools, ToolDefinitions: evidenceProgressToolDefinitions(), ContextBytes: 64 * 1024, MaxInputBytes: 32 * 1024, MaxOutputBytes: int(request.Case.Budget.MaxOutputTokens), SummaryBytes: 8 * 1024,
+		MaxSteps: request.Case.Budget.MaxSteps, MaxToolCalls: request.Case.Budget.MaxToolCalls, MaxArgumentBytes: 16 * 1024, MaxParallelTools: 1,
+		Workers: 1, Lease: 500 * time.Millisecond, Poll: 5 * time.Millisecond, RunTimeout: timeout, ExternalCallTimeout: timeout,
+		MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 5 * time.Millisecond,
+	}
+}
+
+type evidenceProgressPlanner struct{}
+
+func (evidenceProgressPlanner) PlanConversationRun(_ context.Context, _ agentsdk.ConversationRunPlanningRequest) (agentsdk.ConversationRunPlan, error) {
+	return agentsdk.ConversationRunPlan{Key: "evidence-progress", Label: "Evidence-backed progress", Steps: []agentsdk.ConversationRunPlanStep{
+		{Key: "read", Label: "Read source", Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"read_record"}}},
+		{Key: "calculate", Label: "Calculate result", Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingModel}},
+		{Key: "publish", Label: "Publish report", Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"publish_report"}}},
+	}}, nil
+}
+
+type evidenceProgressModel struct {
+	identity     agentsdk.ConversationModelIdentity
+	effort       string
+	maxOutput    int
+	mu           sync.Mutex
+	successCalls int
+}
+
+func newEvidenceProgressModel(model agenteval.Model, budget agenteval.Budget) (*evidenceProgressModel, error) {
+	if budget.MaxOutputTokens < 1 || budget.MaxOutputTokens > int64(^uint(0)>>1) {
+		return nil, fmt.Errorf("evidence progress output budget is invalid")
+	}
+	return &evidenceProgressModel{
+		identity: agentsdk.ConversationModelIdentity{Provider: model.Provider, Protocol: model.Protocol, Model: model.Model, Fingerprint: model.Fingerprint},
+		effort:   model.ReasoningEffort, maxOutput: int(budget.MaxOutputTokens),
+	}, nil
+}
+
+func (*evidenceProgressModel) GenerateConversation(context.Context, agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+	return agentsdk.ConversationModelResult{}, fmt.Errorf("unexpected text-only generation")
+}
+
+func (model *evidenceProgressModel) ConversationModelIdentity() agentsdk.ConversationModelIdentity {
+	return model.identity
+}
+
+func (model *evidenceProgressModel) ConversationModelCapabilities() agentsdk.ConversationModelCapabilities {
+	return agentsdk.ConversationModelCapabilities{ContextTokenLimit: 128_000, StructuredOutput: true, ProtocolContinuation: true, ReasoningEfforts: []string{model.effort}}
+}
+
+func (model *evidenceProgressModel) ConversationModelDefaultReasoningEffort() string {
+	return model.effort
+}
+
+func (model *evidenceProgressModel) ConversationModelMaxOutputTokens() int { return model.maxOutput }
+
+func (*evidenceProgressModel) ConversationStepInputBytes(request agentsdk.ConversationStepRequest) (int, error) {
+	raw, err := json.Marshal(request)
+	return len(raw), err
+}
+
+func (model *evidenceProgressModel) StreamConversationStep(_ context.Context, _ agentsdk.ConversationStepRequest, emit func(agentsdk.ConversationModelEvent) error) (agentsdk.ConversationStepResult, error) {
+	model.mu.Lock()
+	model.successCalls++
+	call := model.successCalls
+	model.mu.Unlock()
+	switch call {
+	case 1:
+		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: "read-call", Name: "read_record", Arguments: `{"key":"alpha"}`}}}, FinishReason: "tool_calls", Model: model.identity.Model, Usage: map[string]any{"input_tokens": 20, "output_tokens": 4, "cost_micros": 10}}, nil
+	case 2:
+		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: "publish-call", Name: "publish_report", Arguments: `{"status":"active"}`}}}, FinishReason: "tool_calls", Model: model.identity.Model, Usage: map[string]any{"input_tokens": 30, "output_tokens": 5, "cost_micros": 15}}, nil
+	case 3:
+		if err := emit(agentsdk.ConversationModelEvent{Type: "text.delta", Delta: "published verified report"}); err != nil {
+			return agentsdk.ConversationStepResult{}, err
+		}
+		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "published verified report"}, FinishReason: "stop", Model: model.identity.Model, Usage: map[string]any{"input_tokens": 35, "output_tokens": 4, "cost_micros": 15}}, nil
+	default:
+		return agentsdk.ConversationStepResult{}, fmt.Errorf("unexpected evidence progress model call %d", call)
+	}
+}
+
+type evidenceProgressReceipt struct {
+	ID     string
+	SHA256 string
+}
+
+type evidenceProgressTools struct {
+	mu        sync.Mutex
+	publishes int
+	receipt   *evidenceProgressReceipt
+}
+
+func evidenceProgressToolDefinitions() []agentsdk.ConversationToolDefinition {
+	return []agentsdk.ConversationToolDefinition{
+		{Key: "read_record", Version: "1", Description: "Read an isolated record", ActionKey: "record.read", Effect: "read", Idempotency: "natural", InputSchema: json.RawMessage(`{"type":"object","properties":{"key":{"type":"string"}},"required":["key"],"additionalProperties":false}`), OutputSchema: json.RawMessage(`{"type":"object","properties":{"status":{"type":"string"}},"required":["status"],"additionalProperties":false}`), MaxOutputBytes: 1024, TimeoutMillis: 1000},
+		{Key: "publish_report", Version: "1", Description: "Publish an isolated report", ActionKey: "report.publish", Effect: "write", Idempotency: "key", InputSchema: json.RawMessage(`{"type":"object","properties":{"status":{"type":"string"}},"required":["status"],"additionalProperties":false}`), OutputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}`), MaxOutputBytes: 1024, TimeoutMillis: 1000},
+	}
+}
+
+func (*evidenceProgressTools) ConversationTools(context.Context, agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
+	return evidenceProgressToolDefinitions(), nil
+}
+
+func (*evidenceProgressTools) AuthorizeConversationTool(_ context.Context, _ agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
+	return agentsdk.ConversationToolAuthorization{Granted: true, Revision: "eval-authorization-v1"}, nil
+}
+
+func (tools *evidenceProgressTools) InvokeConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
+	switch request.Call.Name {
+	case "read_record":
+		return agentsdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"status":"active"}`), ResourceID: "alpha"}, nil
+	case "publish_report":
+		result := agentsdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"id":"report-1"}`), ResourceID: "report-1"}
+		raw, _ := json.Marshal(result)
+		digest := sha256.Sum256(raw)
+		tools.mu.Lock()
+		tools.publishes++
+		tools.receipt = &evidenceProgressReceipt{ID: request.IdempotencyKey, SHA256: hex.EncodeToString(digest[:])}
+		tools.mu.Unlock()
+		return result, nil
+	default:
+		return agentsdk.ConversationToolResult{}, fmt.Errorf("unexpected tool %s", request.Call.Name)
+	}
+}
+
+func (*evidenceProgressTools) ReconcileConversationTool(context.Context, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
+	return agentsdk.ConversationToolResult{}, fmt.Errorf("unexpected reconciliation")
+}
+
+func (tools *evidenceProgressTools) publishCount() int {
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	return tools.publishes
+}
+
+func (tools *evidenceProgressTools) publishReceipt() *evidenceProgressReceipt {
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	if tools.receipt == nil {
+		return nil
+	}
+	copy := *tools.receipt
+	return &copy
+}
+
+func waitForRun(ctx context.Context, service agentsdk.ConversationService, conversationID, runID string, authority agentsdk.ConversationAuthority, timeout time.Duration) (agentsdk.ConversationRun, error) {
+	if timeout <= 0 {
+		return agentsdk.ConversationRun{}, fmt.Errorf("conversation wait timeout is invalid")
+	}
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(5 * time.Millisecond)
+	defer ticker.Stop()
+	var last agentsdk.ConversationRun
+	for {
+		run, err := service.Run(ctx, conversationID, runID, authority)
+		if err != nil {
+			return agentsdk.ConversationRun{}, err
+		}
+		last = run
+		if run.Terminal() {
+			return run, nil
+		}
+		select {
+		case <-ctx.Done():
+			return agentsdk.ConversationRun{}, ctx.Err()
+		case <-deadline.C:
+			return agentsdk.ConversationRun{}, fmt.Errorf("conversation run timed out in status %s", last.Status)
+		case <-ticker.C:
+		}
+	}
+}
+
+var _ Adapter = (*EvidenceProgressAdapter)(nil)

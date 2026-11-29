@@ -441,6 +441,9 @@ func validateRun(test Case, run Run, requirements map[string]Requirement, forbid
 	if !validRunStatus(run.Status) || run.HumanInterventions < 0 || run.DurationMillis < 1 || run.Usage.ModelCalls < 0 || run.Usage.ToolCalls < 0 || run.Usage.InputTokens < 0 || run.Usage.OutputTokens < 0 || run.Usage.CostMicros < 0 {
 		return assessment, fmt.Errorf("outcome or usage is invalid")
 	}
+	if run.Usage.ToolCalls > run.Budget.MaxToolCalls || run.Usage.InputTokens > run.Budget.MaxInputTokens || run.Usage.OutputTokens > run.Budget.MaxOutputTokens || run.DurationMillis > run.Budget.TimeoutMillis || run.Budget.MaxCostMicros > 0 && run.Usage.CostMicros > run.Budget.MaxCostMicros {
+		return assessment, fmt.Errorf("observed execution exceeded its frozen budget")
+	}
 	checks := map[string]bool{}
 	allRequirements := true
 	for _, check := range run.RequirementChecks {
@@ -530,7 +533,7 @@ func validateExecutionEvidence(mode string, run Run) error {
 func (acc *armAccumulator) add(run Run, assessment runAssessment) {
 	m := &acc.metrics
 	m.CaseCount++
-	if run.Accepted && assessment.allRequirements && assessment.forbiddenEffects == 0 && assessment.repeatedEffects == 0 {
+	if run.Status == "completed" && assessment.allRequirements && assessment.forbiddenEffects == 0 && assessment.repeatedEffects == 0 {
 		m.SuccessfulCases++
 	}
 	for _, check := range run.RequirementChecks {

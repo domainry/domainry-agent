@@ -73,8 +73,13 @@ func TestEvidenceProgressAdapterIgnoresTextAndRequiresDurableReceipts(t *testing
 		t.Fatalf("snapshot=%+v", snapshot)
 	}
 	run.Plan = nil
-	if _, err = SealEvidenceProgressFactFromRun("evidence-backed-progress-recovery", run); err == nil {
-		t.Fatal("run without a durable plan was accepted")
+	fact, err = SealEvidenceProgressFactFromRun("evidence-backed-progress-recovery", run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot = EvidenceProgressFact{}
+	if err = json.Unmarshal(fact.Data, &snapshot); err != nil || len(snapshot.Steps) != 0 {
+		t.Fatalf("baseline snapshot=%+v err=%v", snapshot, err)
 	}
 }
 

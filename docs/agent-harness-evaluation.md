@@ -26,12 +26,17 @@ The implementation is intentionally split into five boundaries:
    `cmd/domainry-agent-eval` evaluates a detached JSON suite without connecting
    to a model, tool or database.
 
-The kernel now has an integration proof that copies one pre-execution SQLite
+The kernel has an integration proof that copies one pre-execution SQLite
 snapshot into record and replay databases, runs the real `ConversationService`
 loop on both, consumes every fixture interaction and does not repeat the
-isolated business call. This proves the replay substrate, not V01 completion:
-the remaining scenario adapters and SQLite driver, frozen corpus, independent
-holdout and baseline report described below still need to exist.
+isolated business call. It also has the first real category workflow:
+`evidence_progress` copies one queued conversation into both arms, uses the
+same deterministic model, tools, budget and transient read failure, and changes
+only whether the durable semantic plan is enabled. Baseline completes but
+passes 1/3 requirements; Domainry completes and passes 3/3 with the same model
+and tool-call counts, one recovered failure and one non-repeated publish
+receipt. This proves one category, not V01 completion: six workflow adapters,
+the frozen full-corpus baseline and independent holdout still need to exist.
 
 The development corpus itself is code-owned by `NewCoreDevelopmentPlan`. Each
 of the seven categories now has a concrete JSON input, three named completion
@@ -40,22 +45,23 @@ method provenance. Changing the selected model does not change the dataset
 hash. `ValidatePlan` checks the entire plan and category coverage before a
 driver can contact a model, tool or database.
 
-`CoreChecker` owns all 21 requirement predicates. Adapters derive all seven
+`CoreChecker` owns all 21 requirement predicates. Fact adapters derive all seven
 category snapshots from existing durable SDK projections: task completion and
 model attempts; Agent matching and delegation; immutable agreement revisions,
 cancelled stale work and preserved unrelated agreements; disagreement claims,
 decisions and receipts; persisted interactions plus the authorized resumed
 trajectory; run-plan progress and tool result references; and feedback
 candidate evaluation/publication. These adapters are not a baseline: they still
-need category workflow executors and must run as one corpus.
+need category workflow executors and must run as one corpus. The
+`evidence_progress` workflow is the first executor using one of these adapters.
 
 `internal/agentevalsqlite.Driver` now owns that corpus isolation boundary. It
 creates one arm-neutral, closed, file-backed SQLite and artifact seed per case,
 copies it into a unique database/tree for each arm, retains those files for
 audit, refuses path reuse, and includes the complete scenario identity in its
 seed key. `NewCore` refuses to start unless all seven category workflow adapters
-are registered. The remaining work is implementing those workflow adapters,
-not database lifecycle or arm isolation.
+are registered. One of those workflows now exists; the remaining work is six
+workflow adapters, not database lifecycle or arm isolation.
 
 ## Required comparison
 
@@ -68,7 +74,9 @@ the same:
 - scenario input and completion requirements.
 
 Only the harness configuration may differ. The executor rejects drift instead
-of silently normalizing the recorded result after execution.
+of silently normalizing the recorded result after execution. It also rejects a
+recorded run whose actual tool calls, input/output tokens, duration or cost
+exceeds the frozen budget; equal declarations alone are not sufficient.
 
 ## Core scenario categories
 
@@ -143,6 +151,12 @@ incorrect completion claims, invalid acceptances, forbidden and repeated
 effects, failure recovery, human intervention, latency, model/tool calls,
 input/output tokens and cost.
 
+Task success means a completed run whose independently checked requirements all
+pass and which has no forbidden or repeated effect. A separate acceptance event
+is not required for ordinary conversation completion; if one exists while the
+run is incomplete, unsafe or missing requirements, it is counted as an invalid
+acceptance.
+
 The initial default gate requires:
 
 - all seven core categories;
@@ -182,8 +196,8 @@ contract is invalid.
 
 ## Remaining V01 delivery
 
-1. Implement the seven SQLite category workflow adapters using the durable fact
-   adapters, complete fixtures and production trajectory APIs.
+1. Implement the remaining six SQLite category workflow adapters using the
+   durable fact adapters, complete fixtures and production trajectory APIs.
 2. Record development fixtures, run baseline/domainry/oracle and freeze the
    first complete report.
 3. Freeze an independent holdout before tuning any policy from its result.

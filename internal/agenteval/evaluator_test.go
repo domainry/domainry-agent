@@ -109,6 +109,39 @@ func TestEvaluateHoldoutRequiresFrozenProvenance(t *testing.T) {
 	}
 }
 
+func TestEvaluateCountsACompletedVerifiedRunWithoutRequiringAnAcceptanceEvent(t *testing.T) {
+	suite := passingSuite()
+	for caseIndex := range suite.Cases {
+		for runIndex := range suite.Cases[caseIndex].Runs {
+			if suite.Cases[caseIndex].Runs[runIndex].Arm == ArmDomainry {
+				suite.Cases[caseIndex].Runs[runIndex].Accepted = false
+			}
+		}
+	}
+	report, err := Evaluate(suite)
+	if err != nil || report.Arms[ArmDomainry].SuccessRate != 1 || report.Arms[ArmDomainry].InvalidAcceptances != 0 {
+		t.Fatalf("report=%+v err=%v", report, err)
+	}
+}
+
+func TestEvaluateRejectsObservedUsageBeyondTheFrozenBudget(t *testing.T) {
+	for name, mutate := range map[string]func(*Run){
+		"tools":    func(run *Run) { run.Usage.ToolCalls = run.Budget.MaxToolCalls + 1 },
+		"input":    func(run *Run) { run.Usage.InputTokens = run.Budget.MaxInputTokens + 1 },
+		"output":   func(run *Run) { run.Usage.OutputTokens = run.Budget.MaxOutputTokens + 1 },
+		"duration": func(run *Run) { run.DurationMillis = run.Budget.TimeoutMillis + 1 },
+		"cost":     func(run *Run) { run.Usage.CostMicros = run.Budget.MaxCostMicros + 1 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			suite := passingSuite()
+			mutate(&suite.Cases[0].Runs[1])
+			if _, err := Evaluate(suite); err == nil || !strings.Contains(err.Error(), "exceeded its frozen budget") {
+				t.Fatalf("err=%v", err)
+			}
+		})
+	}
+}
+
 func passingSuite() Suite {
 	cases := make([]Case, 0, len(CoreCategories))
 	for index, category := range CoreCategories {
