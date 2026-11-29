@@ -2,12 +2,12 @@ package agent
 
 import (
 	"errors"
-	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
 )
@@ -55,5 +55,62 @@ func TestTaskBudgetReservationsAreAtomicAndFenced(t *testing.T) {
 	repo = NewAgentTaskRunStore(store)
 	if _, count, err := repo.BeginAgentToolCall(t.Context(), start); err == nil || count != 2 {
 		t.Fatalf("restart lost durable usage: count=%d err=%v", count, err)
+	}
+	firstAttempt, found, err := repo.Get(t.Context(), run.WorkspaceID, run.ID)
+	if err != nil || !found {
+		t.Fatalf("load first attempt: found=%v err=%v", found, err)
+	}
+	terminalAt := now.Add(time.Second)
+	firstAttempt.Status = agentmodel.AgentTaskRunCancelled
+	firstAttempt.Outcome = "cancelled"
+	firstAttempt.CompletedAt = &terminalAt
+	firstAttempt.UpdatedAt = terminalAt
+	firstAttempt.Revision++
+	if err := repo.SaveRunning(t.Context(), firstAttempt, claim.Lease.Owner, claim.Lease.FencingToken); err != nil {
+		t.Fatalf("finish first attempt: %v", err)
+	}
+	terminal, found, err := repo.Get(t.Context(), run.WorkspaceID, run.ID)
+	if err != nil || !found {
+		t.Fatalf("load terminal task: found=%v err=%v", found, err)
+	}
+	expectedRevision := terminal.Revision
+	terminal.Status = agentmodel.AgentTaskRunPending
+	terminal.Outcome = ""
+	terminal.CompletedAt = nil
+	terminal.UpdatedAt = terminalAt.Add(time.Second)
+	terminal.Revision++
+	if err := repo.SaveOperationalTransition(t.Context(), terminal, agentmodel.AgentTaskRunCancelled, expectedRevision); err != nil {
+		t.Fatalf("schedule manual retry: %v", err)
+	}
+	secondClaim, found, err := repo.ClaimAgentTaskRun(t.Context(), run.WorkspaceID, run.ID, "worker-2", terminalAt.Add(2*time.Second), time.Minute)
+	if err != nil || !found || secondClaim.Run.Attempt != 2 {
+		t.Fatalf("claim second attempt: claim=%+v found=%v err=%v", secondClaim, found, err)
+	}
+	secondStart := start
+	secondStart.Owner = secondClaim.Lease.Owner
+	secondStart.FencingToken = secondClaim.Lease.FencingToken
+	for wantCount := 3; wantCount <= 4; wantCount++ {
+		if _, count, err := repo.BeginAgentToolCall(t.Context(), secondStart); err != nil || count != wantCount {
+			t.Fatalf("second attempt reservation count=%d want=%d err=%v", count, wantCount, err)
+		}
+	}
+	if _, count, err := repo.BeginAgentToolCall(t.Context(), secondStart); err == nil || count != 4 {
+		t.Fatalf("second attempt exceeded fresh budget: count=%d err=%v", count, err)
+	}
+	stored, found, err := repo.Get(t.Context(), run.WorkspaceID, run.ID)
+	if err != nil || !found {
+		t.Fatalf("load aggregate ledger: found=%v err=%v", found, err)
+	}
+	if stored.ToolCallCount != 4 || len(stored.Evidence.ToolInvocations) != 4 {
+		t.Fatalf("aggregate ledger lost calls: count=%d evidence=%+v", stored.ToolCallCount, stored.Evidence.ToolInvocations)
+	}
+	for index, invocation := range stored.Evidence.ToolInvocations {
+		wantAttempt := 1
+		if index >= 2 {
+			wantAttempt = 2
+		}
+		if invocation.Attempt != wantAttempt {
+			t.Fatalf("invocation %d attempt=%d want=%d evidence=%+v", index, invocation.Attempt, wantAttempt, stored.Evidence.ToolInvocations)
+		}
 	}
 }

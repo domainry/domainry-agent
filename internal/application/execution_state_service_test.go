@@ -91,9 +91,10 @@ func TestTaskStateServiceOwnsCreateFenceApprovalAndOperatorTransitions(t *testin
 		t.Fatalf("resolved=%#v replayed=%v err=%v", resolved, replayed, err)
 	}
 	audit := &taskAuditStub{}
+	resolved.MaxAttempts = resolved.Attempt
 	repository.current = resolved
 	retried, replayed, err := service.Operate(t.Context(), resolved.WorkspaceID, resolved.ID, "retry", "retry-1", "provider repaired", agentpersistence.AgentTaskActor{Known: true, WorkspaceID: resolved.WorkspaceID, UserID: "operator"}, audit)
-	if err != nil || replayed || retried.Status != agentmodel.AgentTaskRunPending || audit.request.Event != "agent_task_retry" || len(retried.Operations) != 1 {
+	if err != nil || replayed || retried.Status != agentmodel.AgentTaskRunPending || retried.MaxAttempts != retried.Attempt+1 || retried.Output != nil || retried.Approval != nil || retried.LastErrorCode != "" || audit.request.Event != "agent_task_retry" || len(retried.Operations) != 1 {
 		t.Fatalf("retried=%#v replayed=%v audit=%#v err=%v", retried, replayed, audit.request, err)
 	}
 }

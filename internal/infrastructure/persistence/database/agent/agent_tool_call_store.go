@@ -38,8 +38,15 @@ func (s *AgentTaskRunStore) beginAgentToolCallOnce(ctx context.Context, start ag
 	if err != nil {
 		return "", 0, err
 	}
-	usedCost := 0
+	if run.Attempt <= 0 {
+		return "", run.ToolCallCount, agentError("conflict", "agent.task.tool_fence_rejected")
+	}
+	attemptCalls, usedCost := 0, 0
 	for _, invocation := range run.Evidence.ToolInvocations {
+		if invocation.Attempt != run.Attempt {
+			continue
+		}
+		attemptCalls++
 		usedCost, err = execution.AddCost(usedCost, invocation.CostUnits)
 		if err != nil {
 			return "", run.ToolCallCount, agentToolBudgetError("agent.task.cost_budget_exceeded")
@@ -48,20 +55,20 @@ func (s *AgentTaskRunStore) beginAgentToolCallOnce(ctx context.Context, start ag
 	if start.CostUnits <= 0 || start.MaxCostUnits <= 0 {
 		return "", run.ToolCallCount, agentToolBudgetError("agent.task.cost_budget_exceeded")
 	}
-	next, err := (execution.Budget{Calls: start.MaxToolCalls, Cost: start.MaxCostUnits}).Reserve(execution.Usage{Calls: run.ToolCallCount, Cost: usedCost}, execution.Usage{Calls: 1, Cost: start.CostUnits})
+	_, err = (execution.Budget{Calls: start.MaxToolCalls, Cost: start.MaxCostUnits}).Reserve(execution.Usage{Calls: attemptCalls, Cost: usedCost}, execution.Usage{Calls: 1, Cost: start.CostUnits})
 	if err == execution.ErrCallLimit {
 		return "", run.ToolCallCount, agentToolBudgetError("agent.task.tool_call_limit")
 	}
 	if err != nil {
 		return "", run.ToolCallCount, agentToolBudgetError("agent.task.cost_budget_exceeded")
 	}
-	run.ToolCallCount = next.Calls
+	run.ToolCallCount++
 	run.Revision++
 	run.UpdatedAt = time.Now().UTC()
 	ref := fmt.Sprintf("agent_tool_%s_%d", run.ID, run.ToolCallCount)
 	run.Evidence.Authorization = append(run.Evidence.Authorization, start.Authorization)
 	run.Evidence.ToolInvocationRefs = append(run.Evidence.ToolInvocationRefs, ref)
-	run.Evidence.ToolInvocations = append(run.Evidence.ToolInvocations, agentmodel.AgentTaskToolInvocationEvidence{Ref: ref, Tool: start.Tool, InputHash: start.InputHash, Status: "running", Authorization: start.Authorization, StartedAt: run.UpdatedAt, CostUnits: start.CostUnits})
+	run.Evidence.ToolInvocations = append(run.Evidence.ToolInvocations, agentmodel.AgentTaskToolInvocationEvidence{Ref: ref, Attempt: run.Attempt, Tool: start.Tool, InputHash: start.InputHash, Status: "running", Authorization: start.Authorization, StartedAt: run.UpdatedAt, CostUnits: start.CostUnits})
 	updated, _ := marshalDurableJSON(run)
 	update, updateArgs, buildErr := query.NewWorkspaceUpdateBuilder(s.store.Renderer(), agentRunTable, start.WorkspaceID).
 		Set("payload_json", updated).Set("updated_at", run.UpdatedAt.UnixMilli()).Where(agentTaskLeasePredicate(start.TaskRunID, start.Owner, start.FencingToken)).Build()
@@ -216,7 +223,9 @@ func retryAgentTaskStoreTransient(ctx context.Context, isTransient func(error) b
 	return fmt.Errorf("agent task store transient retry exhausted: %w", lastErr)
 }
 
-// A per-run execution budget does not replenish by retrying the same call.
+// A single execution attempt cannot replenish its budget by retrying the same
+// call. A later claimed task attempt receives its own budget while the durable
+// ledger retains aggregate evidence across all attempts.
 func agentToolBudgetError(code string) error {
 	return &agentsdk.Error{Class: "rate_limited", Code: code, Message: code, Retryable: false}
 }

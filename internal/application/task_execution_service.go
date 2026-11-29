@@ -518,15 +518,19 @@ func (s *TaskExecutionService) runProvider(ctx context.Context, run agentmodel.A
 	if run.TimeoutSeconds > 0 {
 		request.Deadline = time.Now().UTC().Add(time.Duration(run.TimeoutSeconds) * time.Second)
 	}
-	usedCost := 0
+	attemptToolCalls, usedCost := 0, 0
 	for _, call := range run.Evidence.ToolInvocations {
+		if call.Attempt != run.Attempt {
+			continue
+		}
+		attemptToolCalls++
 		var costErr error
 		usedCost, costErr = execution.AddCost(usedCost, call.CostUnits)
 		if costErr != nil {
 			return agentsdk.TaskResult{}, "", costErr
 		}
 	}
-	ctx = execution.WithTaskBudget(ctx, execution.TaskBudget{Limit: execution.Budget{Calls: agentTaskMaxToolCalls(run.MaxToolCalls), Cost: agentTaskMaxCostUnits(run.MaxCostUnits)}, Used: execution.Usage{Calls: run.ToolCallCount, Cost: usedCost}})
+	ctx = execution.WithTaskBudget(ctx, execution.TaskBudget{Limit: execution.Budget{Calls: agentTaskMaxToolCalls(run.MaxToolCalls), Cost: agentTaskMaxCostUnits(run.MaxCostUnits)}, Used: execution.Usage{Calls: attemptToolCalls, Cost: usedCost}})
 	result, err := s.provider.Start(ctx, request)
 	externalRunID := strings.TrimSpace(result.ExternalRunID)
 	if err != nil {

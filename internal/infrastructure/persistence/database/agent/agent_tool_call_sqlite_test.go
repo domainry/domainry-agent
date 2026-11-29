@@ -74,7 +74,7 @@ func TestSQLiteToolLedgerWaitsForWriterAndChargesOnce(t *testing.T) {
 		t.Fatalf("stored task found=%v error=%v", found, err)
 	}
 	invocations := stored.Evidence.ToolInvocations
-	if stored.ToolCallCount != 1 || len(invocations) != 1 || invocations[0].Ref != callRef || invocations[0].Status != "executed" || invocations[0].CostUnits != 2 {
+	if stored.ToolCallCount != 1 || len(invocations) != 1 || invocations[0].Ref != callRef || invocations[0].Attempt != 1 || invocations[0].Status != "executed" || invocations[0].CostUnits != 2 {
 		t.Fatalf("tool ledger count=%d invocations=%+v", stored.ToolCallCount, invocations)
 	}
 }

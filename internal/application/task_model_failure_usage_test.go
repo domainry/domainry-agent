@@ -10,6 +10,7 @@ import (
 	"github.com/domainry/domainry-agent-sdk/modulehost"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
+	"github.com/domainry/domainry-agent/internal/execution"
 )
 
 type taskFailureUsageState struct {
@@ -31,6 +32,17 @@ type taskFailureUsageProvider struct {
 	agentsdk.TaskRunner
 	result agentsdk.TaskResult
 	err    error
+}
+
+type taskBudgetCaptureProvider struct {
+	agentsdk.TaskRunner
+	budget execution.TaskBudget
+	found  bool
+}
+
+func (p *taskBudgetCaptureProvider) Start(ctx context.Context, _ agentsdk.TaskRequest) (agentsdk.TaskResult, error) {
+	p.budget, p.found = execution.TaskBudgetFromContext(ctx)
+	return agentsdk.TaskResult{Status: agentsdk.ProviderRunCompleted}, nil
 }
 
 type taskWaitingApprovalState struct {
@@ -62,6 +74,25 @@ func (s *taskWaitingApprovalState) FailAttempt(context.Context, agentmodel.Agent
 
 func (p taskFailureUsageProvider) Start(context.Context, agentsdk.TaskRequest) (agentsdk.TaskResult, error) {
 	return p.result, p.err
+}
+
+func TestTaskProviderReceivesOnlyCurrentAttemptBudgetUsage(t *testing.T) {
+	provider := &taskBudgetCaptureProvider{}
+	service := NewTaskExecutionService(nil, provider, "worker")
+	run := agentmodel.AgentTaskRun{
+		ID: "task-budget", WorkspaceID: "workspace", Attempt: 2, MaxToolCalls: 4, MaxCostUnits: 5,
+		Evidence: agentmodel.AgentTaskExecutionEvidence{ToolInvocations: []agentmodel.AgentTaskToolInvocationEvidence{
+			{Ref: "attempt-1-a", Attempt: 1, CostUnits: 50},
+			{Ref: "attempt-1-b", Attempt: 1, CostUnits: 50},
+			{Ref: "attempt-2-a", Attempt: 2, CostUnits: 2},
+		}},
+	}
+	if _, _, err := service.runProvider(t.Context(), run, modulehost.TaskAuthorization{}, "credential"); err != nil {
+		t.Fatal(err)
+	}
+	if !provider.found || provider.budget.Limit.Calls != 4 || provider.budget.Limit.Cost != 5 || provider.budget.Used.Calls != 1 || provider.budget.Used.Cost != 2 {
+		t.Fatalf("provider budget=%+v found=%v", provider.budget, provider.found)
+	}
 }
 
 func TestTaskWorkerKeepsModelUsageWhenGenerationOrOutputValidationFails(t *testing.T) {

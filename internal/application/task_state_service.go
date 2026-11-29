@@ -418,6 +418,8 @@ func (s *TaskStateService) Operate(ctx context.Context, workspaceID, runID, kind
 			return run, false, conflict("agent.task.retry_state_invalid")
 		}
 		run.Status, run.Outcome, run.CompletedAt, run.NextAttemptAt, run.CancelRequestedAt, run.CancellationReason = agentmodel.AgentTaskRunPending, "", nil, nil, nil, ""
+		run.Output, run.RawEvidenceRef, run.LastErrorCode, run.Approval = nil, "", "", nil
+		run.MaxAttempts = max(run.MaxAttempts, run.Attempt+1)
 		run.Reconciliation = agentmodel.AgentTaskReconciliation{State: "force_restart"}
 	case "reconcile":
 		if !run.Reconciliation.Required || strings.TrimSpace(run.Reconciliation.ExternalRunID) == "" {
