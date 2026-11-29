@@ -43,6 +43,17 @@ func NewTaskToolService(state agentpersistence.AgentTaskStateService, ledger age
 }
 
 func (s *TaskToolService) Invoke(ctx context.Context, request TaskToolInvocation) (TaskToolResult, error) {
+	return s.invoke(ctx, request, false)
+}
+
+// InvokeForTaskRunner creates and receipts a governed draft but leaves the
+// waiting-approval transition to TaskExecutionService. That owner can then
+// persist model, usage and authorization evidence under the same task lease.
+func (s *TaskToolService) InvokeForTaskRunner(ctx context.Context, request TaskToolInvocation) (TaskToolResult, error) {
+	return s.invoke(ctx, request, true)
+}
+
+func (s *TaskToolService) invoke(ctx context.Context, request TaskToolInvocation, deferApprovalTransition bool) (TaskToolResult, error) {
 	if s == nil || s.state == nil || s.ledger == nil || s.host == nil {
 		return TaskToolResult{}, unavailable("agent.tool.gateway_unavailable")
 	}
@@ -119,6 +130,9 @@ func (s *TaskToolService) Invoke(ctx context.Context, request TaskToolInvocation
 	result.Proposal = proposal
 	if err = s.finishToolCall(ctx, run, result, callRef, nil); err != nil {
 		return TaskToolResult{}, err
+	}
+	if deferApprovalTransition {
+		return result, nil
 	}
 	if _, err = s.state.WaitForApproval(ctx, run, run.Lease.Owner, run.Lease.FencingToken, proposal.ProposalID, run.Evidence); err != nil {
 		return TaskToolResult{}, err

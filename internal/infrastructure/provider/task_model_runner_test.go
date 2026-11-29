@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -149,6 +150,114 @@ func TestModelTaskRunnerUsesAuthorizedReadGatewayBeforeStructuredResult(t *testi
 	}
 	if events[7].Output.(map[string]any)["body"] != "已授权的原文" || events[15].FinishReason != "stop" {
 		t.Fatalf("tool result or final decision missing: %+v", events)
+	}
+}
+
+func TestModelTaskRunnerStopsAtGovernedApprovalProposal(t *testing.T) {
+	model := &taskReadModel{calls: []agentsdk.ConversationToolCall{
+		{ID: "call-vendor", Name: agentsdk.AgentToolQueryRecords, Arguments: `{"object_key":"vendor_onboarding","query":{"filters":{"reference":"VND-318"}}}`},
+		{ID: "call-proposal", Name: agentsdk.AgentToolInvokeAction, Arguments: `{"object_key":"vendor_onboarding","action_key":"vendor_onboarding.submit_review","record_id":"vendor-318","data":{"status":"waiting_approval"}}`},
+	}}
+	runner := NewModelTaskRunner(model)
+	invoked := []string{}
+	events := []agentmodulehost.TaskRuntimeEvent{}
+	runner.BindEventPublisher(func(_ context.Context, event agentmodulehost.TaskRuntimeEvent) error {
+		events = append(events, event)
+		return nil
+	})
+	runner.BindToolInvoker(func(_ context.Context, _ agentsdk.TaskRequest, call agentsdk.ConversationToolCall, input map[string]any) (any, error) {
+		invoked = append(invoked, call.Name)
+		if call.Name == agentsdk.AgentToolQueryRecords {
+			return map[string]any{"items": []any{map[string]any{"id": "vendor-318", "reference": "VND-318"}}}, nil
+		}
+		return ModelTaskToolResult{Status: "proposal_required", ApprovalProposalID: "proposal-vendor-318"}, nil
+	})
+	request := agentsdk.TaskRequest{
+		TaskRunID: "task-vendor", WorkspaceID: "workspace-1", IdempotencyKey: "vendor-review", ExecutionCredential: "current-task-credential",
+		Task: agentsdk.AgentTaskDefinition{
+			Instruction: "Read the vendor and submit it for approval.", OutputSchema: map[string]any{"type": "object"},
+			ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 4, MaxToolCalls: 3, MaxInputBytes: 4096, MaxOutputBytes: 4096},
+		},
+		AllowedTools:   []string{agentsdk.AgentToolQueryRecords, agentsdk.AgentToolInvokeAction},
+		AllowedObjects: []string{"vendor_onboarding"}, AllowedActions: []string{"vendor_onboarding.submit_review"},
+	}
+	result, err := runner.Start(t.Context(), request)
+	if err != nil || result.Status != agentsdk.ProviderRunWaitingApproval || result.ApprovalProposalID != "proposal-vendor-318" {
+		t.Fatalf("approval task result=%+v err=%v", result, err)
+	}
+	if len(model.steps) != 2 || !slices.Equal(invoked, []string{agentsdk.AgentToolQueryRecords, agentsdk.AgentToolInvokeAction}) {
+		t.Fatalf("approval task continued after proposal: steps=%d calls=%v", len(model.steps), invoked)
+	}
+	if result.Outcome != "" || result.Output != nil || result.Usage["prompt_tokens"] != float64(20) || result.Usage["completion_tokens"] != float64(4) {
+		t.Fatalf("approval task fabricated completion or lost usage: %+v", result)
+	}
+	last := events[len(events)-1]
+	if last.Type != agentmodulehost.TaskRuntimeEventToolCompleted || last.Tool != agentsdk.AgentToolInvokeAction || last.Status != "proposal_required" {
+		t.Fatalf("approval proposal event=%+v", last)
+	}
+}
+
+func TestModelTaskRunnerRejectsActionBeforeHostSideEffects(t *testing.T) {
+	base := agentsdk.TaskRequest{
+		TaskRunID: "task-action", WorkspaceID: "workspace-1", IdempotencyKey: "task-action", ExecutionCredential: "credential",
+		Task: agentsdk.AgentTaskDefinition{
+			Instruction: "Review and submit.", OutputSchema: map[string]any{"type": "object"},
+			ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 3, MaxToolCalls: 2, MaxInputBytes: 4096, MaxOutputBytes: 4096},
+		},
+		AllowedTools: []string{agentsdk.AgentToolInvokeAction}, AllowedObjects: []string{"vendor_onboarding"}, AllowedActions: []string{"vendor_onboarding.submit_review"},
+	}
+	for _, test := range []struct {
+		name      string
+		actionKey string
+		wantCode  string
+	}{
+		{name: "action outside current grant", actionKey: "vendor_onboarding.approve", wantCode: "agent.task.local_tool_action_denied"},
+		{name: "action before current source read", actionKey: "vendor_onboarding.submit_review", wantCode: "agent.task.source_not_read"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			model := &taskReadModel{calls: []agentsdk.ConversationToolCall{{
+				ID: "call-action", Name: agentsdk.AgentToolInvokeAction,
+				Arguments: fmt.Sprintf(`{"object_key":"vendor_onboarding","action_key":%q,"data":{"status":"waiting_approval"}}`, test.actionKey),
+			}}}
+			runner := NewModelTaskRunner(model)
+			called := false
+			runner.BindToolInvoker(func(context.Context, agentsdk.TaskRequest, agentsdk.ConversationToolCall, map[string]any) (any, error) {
+				called = true
+				return ModelTaskToolResult{Status: "proposal_required", ApprovalProposalID: "orphan"}, nil
+			})
+			result, err := runner.Start(t.Context(), base)
+			if err == nil || result.ErrorCode != test.wantCode || called {
+				t.Fatalf("result=%+v called=%t err=%v", result, called, err)
+			}
+		})
+	}
+}
+
+func TestModelTaskRunnerKeepsApprovalWaitWhenProposalEventFails(t *testing.T) {
+	model := &taskReadModel{calls: []agentsdk.ConversationToolCall{
+		{ID: "call-source", Name: agentsdk.AgentToolGetRecord, Arguments: `{"object_key":"vendor_onboarding","record_id":"vendor-318"}`},
+		{ID: "call-proposal", Name: agentsdk.AgentToolInvokeAction, Arguments: `{"object_key":"vendor_onboarding","action_key":"vendor_onboarding.submit_review","record_id":"vendor-318","data":{"status":"waiting_approval"}}`},
+	}}
+	runner := NewModelTaskRunner(model)
+	runner.BindToolInvoker(func(_ context.Context, _ agentsdk.TaskRequest, call agentsdk.ConversationToolCall, _ map[string]any) (any, error) {
+		if call.Name == agentsdk.AgentToolInvokeAction {
+			return ModelTaskToolResult{Status: "proposal_required", ApprovalProposalID: "proposal-vendor-318"}, nil
+		}
+		return map[string]any{"id": "vendor-318"}, nil
+	})
+	runner.BindEventPublisher(func(_ context.Context, event agentmodulehost.TaskRuntimeEvent) error {
+		if event.Type == agentmodulehost.TaskRuntimeEventToolCompleted && event.Tool == agentsdk.AgentToolInvokeAction {
+			return fmt.Errorf("operator event store unavailable")
+		}
+		return nil
+	})
+	result, err := runner.Start(t.Context(), agentsdk.TaskRequest{
+		TaskRunID: "task-vendor", WorkspaceID: "workspace-1", IdempotencyKey: "vendor-review", ExecutionCredential: "credential",
+		Task:         agentsdk.AgentTaskDefinition{Instruction: "Read and submit.", OutputSchema: map[string]any{"type": "object"}, ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 4, MaxToolCalls: 3, MaxInputBytes: 4096, MaxOutputBytes: 4096}},
+		AllowedTools: []string{agentsdk.AgentToolGetRecord, agentsdk.AgentToolInvokeAction}, AllowedObjects: []string{"vendor_onboarding"}, AllowedActions: []string{"vendor_onboarding.submit_review"},
+	})
+	if err != nil || result.Status != agentsdk.ProviderRunWaitingApproval || result.ApprovalProposalID != "proposal-vendor-318" || result.Usage["task_proposal_event_publication_failed"] != 1 {
+		t.Fatalf("approval wait was lost after event failure: result=%+v err=%v", result, err)
 	}
 }
 

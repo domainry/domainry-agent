@@ -34,6 +34,16 @@ type ModelTaskRunner struct {
 // and execute a read; credentials and authorization evidence never reach it.
 type ModelTaskToolInvoker func(context.Context, agentsdk.TaskRequest, agentsdk.ConversationToolCall, map[string]any) (any, error)
 
+// ModelTaskToolResult is returned only when the tool outcome changes provider
+// control flow. Ordinary read/action acknowledgements may still return their
+// output directly. A proposal result deliberately carries only its durable ID:
+// the task execution service owns the fenced transition to waiting approval.
+type ModelTaskToolResult struct {
+	Status             string
+	Output             any
+	ApprovalProposalID string
+}
+
 // ModelTaskEventPublisher connects the runner's actual execution loop to the
 // embedding Runtime host. It is not model telemetry: every event represents a
 // step the runner accepted or an actual tool invocation it performed.

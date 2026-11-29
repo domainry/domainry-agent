@@ -15,8 +15,10 @@ import (
 
 type taskToolStateStub struct {
 	agentpersistence.AgentTaskStateService
-	run    agentmodel.AgentTaskRun
-	marked bool
+	run        agentmodel.AgentTaskRun
+	marked     bool
+	waited     bool
+	proposalID string
 }
 
 func (s taskToolStateStub) Get(context.Context, string, string) (agentmodel.AgentTaskRun, bool, error) {
@@ -26,6 +28,26 @@ func (s taskToolStateStub) Get(context.Context, string, string) (agentmodel.Agen
 func (s *taskToolStateStub) MarkWorkflowCompletionDelivered(context.Context, string, string) (agentmodel.AgentTaskRun, error) {
 	s.marked = true
 	return s.run, nil
+}
+
+func (s *taskToolStateStub) WaitForApproval(_ context.Context, run agentmodel.AgentTaskRun, owner string, token int64, proposalID string, evidence agentmodel.AgentTaskExecutionEvidence) (agentmodel.AgentTaskRun, error) {
+	if !run.Lease.Matches(owner, token) {
+		return agentmodel.AgentTaskRun{}, errors.New("approval wait changed the task fence")
+	}
+	s.waited, s.proposalID = true, proposalID
+	run.Status, run.Evidence = agentmodel.AgentTaskRunWaitingApproval, evidence
+	return run, nil
+}
+
+type taskProposalDialogState struct {
+	agentsdk.AgentDialogStateService
+	stored agentsdk.AgentProposal
+}
+
+func (s *taskProposalDialogState) StoreProposal(_ context.Context, proposal agentsdk.AgentProposal) (agentsdk.AgentProposal, error) {
+	proposal.CreatedAt, proposal.UpdatedAt = 1, 1
+	s.stored = proposal
+	return proposal, nil
 }
 
 type taskToolLedgerStub struct {
@@ -106,6 +128,54 @@ func TestTaskToolServiceOwnsFencedLedgerAndBudget(t *testing.T) {
 	}
 	if ledger.finish.CallRef != result.CallRef || ledger.finish.Status != "executed" || ledger.finish.Authorization.AuthorizationRevision != "auth-2" || ledger.finish.Evidence["output_hash"] == "" {
 		t.Fatalf("ledger finish=%#v", ledger.finish)
+	}
+}
+
+func TestTaskToolServiceCanDeferApprovalTransitionToExecutionOwner(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		deferTransition bool
+		wantWait        bool
+	}{
+		{name: "local task runner defers", deferTransition: true, wantWait: false},
+		{name: "external tool request transitions", deferTransition: false, wantWait: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state := &taskToolStateStub{run: agentmodel.AgentTaskRun{
+				ID: "task-approval", WorkspaceID: "workspace-1", TaskKey: "vendor.review", TaskVersion: "v01",
+				Status: agentmodel.AgentTaskRunRunning, Lease: agentmodel.AgentTaskLease{Owner: "worker-1", FencingToken: 3, ExpiresAt: time.Now().Add(time.Minute)},
+			}}
+			current := agentmodel.AgentAuthorizationEvidence{AuthorizationRevision: "auth-2", AllowedTools: []string{agentsdk.AgentToolInvokeAction}}
+			host := &taskToolHostStub{
+				authorization: &modulehost.TaskAuthorization{
+					Principal: modulehost.Principal{Known: true, UserID: "reviewer", RoleKey: "risk", WorkspaceID: "workspace-1"},
+					Task:      agentsdk.AgentTaskDefinition{Key: "vendor.review", Version: "v01"}, AllowedTools: []string{agentsdk.AgentToolInvokeAction}, Evidence: current,
+				},
+				result: modulehost.TaskToolResult{Status: "proposal_required", Tool: agentsdk.AgentToolInvokeAction, Proposal: map[string]any{
+					"title": "Review vendor", "reference": "VND-318",
+					"proposed": map[string]any{"action_binding": map[string]any{"object_key": "vendor_onboarding", "record_id": "vendor-318", "action_key": "vendor_onboarding.submit_review", "data": map[string]any{"status": "waiting_approval"}}},
+					"metadata": map[string]any{"idempotency_key": "vendor-review:call-proposal", "task_run_id": "task-approval"},
+				}, Authorization: current},
+			}
+			dialogs := &taskProposalDialogState{}
+			proposals := NewProposalService(dialogs, nil, nil, nil)
+			service := NewTaskToolService(state, &taskToolLedgerStub{}, host, proposals)
+			request := TaskToolInvocation{WorkspaceID: "workspace-1", TaskRunID: "task-approval", Tool: agentsdk.AgentToolInvokeAction, IdempotencyKey: "vendor-review:call-proposal", Input: map[string]any{"object_key": "vendor_onboarding"}}
+			var result TaskToolResult
+			var err error
+			if test.deferTransition {
+				result, err = service.InvokeForTaskRunner(t.Context(), request)
+			} else {
+				result, err = service.Invoke(t.Context(), request)
+			}
+			proposal, ok := result.Proposal.(agentsdk.AgentProposal)
+			if err != nil || !ok || proposal.ProposalID == "" || proposal.Status != "draft" || dialogs.stored.ProposalID != proposal.ProposalID {
+				t.Fatalf("proposal result=%+v stored=%+v err=%v", result, dialogs.stored, err)
+			}
+			if state.waited != test.wantWait || state.proposalID != map[bool]string{true: proposal.ProposalID, false: ""}[test.wantWait] {
+				t.Fatalf("approval transition waited=%t proposal=%q want_wait=%t", state.waited, state.proposalID, test.wantWait)
+			}
+		})
 	}
 }
 

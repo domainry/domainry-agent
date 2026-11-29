@@ -512,19 +512,28 @@ func (b *binding) BindApplicationHost(host modulehost.ApplicationHost) error {
 	}
 	if b.localTaskModelRunner != nil {
 		taskHost := host.TaskAgent()
-		tools := agentapplication.NewTaskToolService(b.taskState, ledger, taskHost)
+		proposals := agentapplication.NewProposalService(b.dialogState, host.ProposalAgent(), host.AuditAgent(), b.taskExecution)
+		tools := agentapplication.NewTaskToolService(b.taskState, ledger, taskHost, proposals)
 		b.localTaskModelRunner.BindToolInvoker(func(ctx context.Context, request agentsdk.TaskRequest, call agentsdk.ConversationToolCall, input map[string]any) (any, error) {
-			result, invokeErr := tools.Invoke(ctx, agentapplication.TaskToolInvocation{
+			result, invokeErr := tools.InvokeForTaskRunner(ctx, agentapplication.TaskToolInvocation{
 				Credential: request.ExecutionCredential, WorkspaceID: request.WorkspaceID, TaskRunID: request.TaskRunID,
 				Tool: call.Name, IdempotencyKey: request.IdempotencyKey + ":" + call.ID, Input: input,
 			})
 			if invokeErr != nil {
 				return nil, invokeErr
 			}
-			if result.Status != "executed" {
-				return nil, fmt.Errorf("Agent task read tool did not execute")
+			switch result.Status {
+			case "executed":
+				return result.Output, nil
+			case "proposal_required":
+				proposal, ok := result.Proposal.(agentsdk.AgentProposal)
+				if !ok || strings.TrimSpace(proposal.ProposalID) == "" {
+					return nil, fmt.Errorf("Agent task proposal result is invalid")
+				}
+				return provider.ModelTaskToolResult{Status: result.Status, ApprovalProposalID: proposal.ProposalID}, nil
+			default:
+				return nil, fmt.Errorf("Agent task tool did not execute")
 			}
-			return result.Output, nil
 		})
 		if events, ok := taskHost.(modulehost.TaskRuntimeEventHost); ok {
 			b.localTaskModelRunner.BindEventPublisher(events.PublishTaskRuntimeEvent)

@@ -124,9 +124,9 @@ func TestModelTaskBudgetUsesExecutedCallsAndKeepsCorrectionToolsDisabled(t *test
 		t.Fatalf("result=%+v err=%v reads=%d", result, err, reads)
 	}
 	for i, want := range []string{
-		"read_calls_used=0; read_calls_remaining=4; model_steps_remaining_including_this=4",
-		"read_calls_used=2; read_calls_remaining=2; model_steps_remaining_including_this=3",
-		"read_calls_used=2; read_calls_remaining=0; model_steps_remaining_including_this=2",
+		"tool_calls_used=0; tool_calls_remaining=4; model_steps_remaining_including_this=4",
+		"tool_calls_used=2; tool_calls_remaining=2; model_steps_remaining_including_this=3",
+		"tool_calls_used=2; tool_calls_remaining=0; model_steps_remaining_including_this=2",
 	} {
 		if !strings.Contains(model.steps[i].Messages[0].Content, want) {
 			t.Fatalf("step %d has no authoritative budget %q", i, want)

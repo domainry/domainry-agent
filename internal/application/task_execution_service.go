@@ -443,6 +443,21 @@ func (s *TaskExecutionService) executeClaim(parent context.Context, claim agentp
 		}
 		return errors.Join(executeErr, s.failClaim(parent, run, claim.Lease, "provider", valueOrDefault(result.ErrorCode, errorCode(executeErr, "agent.task.execution_failed")), providerRetryable(result, executeErr)))
 	}
+	if result.Status == agentsdk.ProviderRunWaitingApproval {
+		proposalID := strings.TrimSpace(result.ApprovalProposalID)
+		if proposalID == "" || strings.TrimSpace(externalRunID) == "" || len(result.MemoryCandidates) != 0 {
+			err := fmt.Errorf("Agent provider returned an invalid approval wait")
+			return errors.Join(err, s.failClaim(parent, run, claim.Lease, "provider_contract", "agent.task.approval_wait_invalid", false))
+		}
+		run.Evidence.TaskVersion, run.Evidence.AgentKey = authorization.Task.Version, authorization.Task.AgentKey
+		run.Evidence.Authorization = append(run.Evidence.Authorization, authorization.Evidence)
+		run.RawEvidenceRef = stableHash(result.RawEvidence)
+		if len(run.Attempts) > 0 {
+			run.Attempts[len(run.Attempts)-1].ExternalRunID = externalRunID
+		}
+		_, err := s.state.WaitForApproval(parent, run, claim.Lease.Owner, claim.Lease.FencingToken, proposalID, run.Evidence)
+		return err
+	}
 	if len(result.MemoryCandidates) != 0 && !validateTaskMemoryCandidates(result.MemoryCandidates, run, authorization.Task.Memory) {
 		logging.RecordFailure(parent, "agent_task_memory_candidates_invalid", fmt.Errorf("task provider returned invalid memory candidates"), logging.Failure{Stage: "memory_candidate_validation", Dependency: "task_runner"})
 		result.MemoryCandidates = nil
@@ -854,8 +869,13 @@ func taskResultFromRun(run agentmodel.AgentTaskRun) agentsdk.TaskResult {
 	switch run.Status {
 	case agentmodel.AgentTaskRunPending, agentmodel.AgentTaskRunRetryScheduled:
 		result.Status = agentsdk.ProviderRunAccepted
-	case agentmodel.AgentTaskRunRunning, agentmodel.AgentTaskRunWaitingApproval:
+	case agentmodel.AgentTaskRunRunning:
 		result.Status = agentsdk.ProviderRunRunning
+	case agentmodel.AgentTaskRunWaitingApproval:
+		result.Status = agentsdk.ProviderRunWaitingApproval
+		if run.Approval != nil {
+			result.ApprovalProposalID = run.Approval.ProposalID
+		}
 	case agentmodel.AgentTaskRunSucceeded, agentmodel.AgentTaskRunManualReview, agentmodel.AgentTaskRunRejected, agentmodel.AgentTaskRunNoResult:
 		result.Status = agentsdk.ProviderRunCompleted
 	case agentmodel.AgentTaskRunCancelled:

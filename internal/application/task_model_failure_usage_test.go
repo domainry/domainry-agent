@@ -33,6 +33,33 @@ type taskFailureUsageProvider struct {
 	err    error
 }
 
+type taskWaitingApprovalState struct {
+	agentpersistence.AgentTaskStateService
+	waited    agentmodel.AgentTaskRun
+	proposal  string
+	completed bool
+	failed    bool
+}
+
+func (s *taskWaitingApprovalState) WaitForApproval(_ context.Context, run agentmodel.AgentTaskRun, owner string, token int64, proposalID string, evidence agentmodel.AgentTaskExecutionEvidence) (agentmodel.AgentTaskRun, error) {
+	if owner != run.Lease.Owner || token != run.Lease.FencingToken {
+		return agentmodel.AgentTaskRun{}, errors.New("approval wait changed the task fence")
+	}
+	run.Status, run.Evidence = agentmodel.AgentTaskRunWaitingApproval, evidence
+	s.waited, s.proposal = run, proposalID
+	return run, nil
+}
+
+func (s *taskWaitingApprovalState) Complete(context.Context, agentmodel.AgentTaskRun, string, int64, agentpersistence.AgentTaskRunCompletion) (agentmodel.AgentTaskRun, error) {
+	s.completed = true
+	return agentmodel.AgentTaskRun{}, errors.New("waiting approval task was completed")
+}
+
+func (s *taskWaitingApprovalState) FailAttempt(context.Context, agentmodel.AgentTaskRun, string, int64, string, string, bool, time.Time) (agentmodel.AgentTaskRun, error) {
+	s.failed = true
+	return agentmodel.AgentTaskRun{}, errors.New("waiting approval task was failed")
+}
+
 func (p taskFailureUsageProvider) Start(context.Context, agentsdk.TaskRequest) (agentsdk.TaskResult, error) {
 	return p.result, p.err
 }
@@ -65,5 +92,41 @@ func TestTaskWorkerKeepsModelUsageWhenGenerationOrOutputValidationFails(t *testi
 		if state.failed.Output != nil || state.failed.RawEvidenceRef != "" {
 			t.Fatal("invalid output was accepted as durable business evidence")
 		}
+	}
+}
+
+func TestTaskWorkerPersistsProviderApprovalWaitWithExecutionEvidence(t *testing.T) {
+	state := &taskWaitingApprovalState{}
+	result := agentsdk.TaskResult{
+		ExternalRunID: "model-task-vendor", Status: agentsdk.ProviderRunWaitingApproval,
+		ApprovalProposalID: "proposal-vendor-318", Model: "task-model",
+		Usage: map[string]any{"prompt_tokens": 20, "completion_tokens": 4},
+	}
+	service := NewTaskExecutionService(state, taskFailureUsageProvider{result: result}, "worker")
+	authorization := modulehost.TaskAuthorization{
+		Principal: modulehost.Principal{Known: true, UserID: "user", WorkspaceID: "workspace"},
+		Task:      agentsdk.AgentTaskDefinition{Key: "vendor.review", Version: "v01", AgentKey: "enterprise-evaluator", OutputSchema: map[string]any{"type": "object"}},
+		Evidence:  agentmodel.AgentAuthorizationEvidence{AuthorizationRevision: "auth-v2", AllowedOutcomes: []string{"success"}},
+	}
+	if err := service.BindHost(&taskToolHostStub{authorization: &authorization}); err != nil {
+		t.Fatal(err)
+	}
+	run := agentmodel.AgentTaskRun{
+		ID: "task-vendor", WorkspaceID: "workspace", TaskKey: "vendor.review", TaskVersion: "v01",
+		Status: agentmodel.AgentTaskRunRunning, Attempt: 1, MaxAttempts: 1,
+		Lease:    agentmodel.AgentTaskLease{Owner: "worker", FencingToken: 7},
+		Attempts: []agentmodel.AgentTaskAttempt{{Number: 1}},
+	}
+	if err := service.executeClaim(t.Context(), agentpersistence.AgentTaskClaim{Run: run, Lease: run.Lease}); err != nil {
+		t.Fatal(err)
+	}
+	if state.completed || state.failed || state.proposal != "proposal-vendor-318" || state.waited.Status != agentmodel.AgentTaskRunWaitingApproval {
+		t.Fatalf("approval wait transition=%+v", state)
+	}
+	if state.waited.Evidence.Model != "task-model" || state.waited.Evidence.Usage["prompt_tokens"] != 20 || state.waited.Evidence.TaskVersion != "v01" || state.waited.Evidence.AgentKey != "enterprise-evaluator" || len(state.waited.Evidence.Authorization) != 1 {
+		t.Fatalf("approval wait lost execution evidence: %+v", state.waited.Evidence)
+	}
+	if state.waited.Attempts[0].ExternalRunID != "model-task-vendor" || state.waited.Attempts[0].FinishedAt != nil {
+		t.Fatalf("approval wait attempt=%+v", state.waited.Attempts[0])
 	}
 }
