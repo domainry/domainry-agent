@@ -29,4 +29,3 @@ func TestPublishedModuleAcceptsProductOwnedRunPlanner(t *testing.T) {
 		t.Fatal("public module dropped the product run planner")
 	}
 }
-
