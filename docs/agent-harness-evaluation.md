@@ -104,9 +104,34 @@ creates one arm-neutral, closed, file-backed SQLite and artifact seed per case,
 copies it into a unique database/tree for each arm, retains those files for
 audit, refuses path reuse, and includes the complete scenario identity in its
 seed key. `NewCore` refuses to start unless all seven category workflow adapters
-are registered. All seven workflows now exist; the remaining work is the frozen
-full-corpus baseline, holdout and release integration, not database lifecycle,
-arm isolation or another category adapter.
+are registered. All seven workflows and the recorded full-corpus development
+baseline now exist; the remaining V01 work is the independent holdout and
+release integration, not database lifecycle, arm isolation or another category
+adapter.
+
+## Recorded development baseline
+
+The first complete seven-category development run is committed as the
+[detached suite](benchmarks/v01-core-development-suite-2026-11-29.json) and
+[mechanical report](benchmarks/v01-core-development-report-2026-11-29.json).
+It is bound to source commit `7618ddde7ec77720f13ae47b392687299525d617`,
+dataset SHA-256 `3ea140529962fb70c34cdf0f01ac3f7d1346c4458927c26fbd911c2a4d89451c`
+and method SHA-256 `b0a2764c21d9bf63ef3aa9e55d12fb5c20425e2640da5df0c31f87f5177ba497`.
+The detached scorer reproduces the committed report byte-for-byte.
+
+- Domainry completes 7/7 cases and 21/21 requirements, recovers 2/2 injected
+  failures, and has zero forbidden or repeated effects.
+- The baseline completes 0/7 cases and 10/21 requirements, recovers 1/2
+  injected failures, and has four forbidden effects.
+- Both arms use 13 model calls and six tool calls. Domainry reduces human
+  interventions from two to one, uses 0.985 times the input tokens, and records
+  a 0.964 p95 duration ratio in this run. All development gates pass.
+
+This is a deterministic harness/state-machine baseline, not evidence of
+Claude Code-level open-ended coding quality. The development suite remains
+marked `frozen: false` because it is the tuning split; immutability comes from
+the committed suite, source commit, provenance hashes and write-once CLI. The
+independent holdout must be `frozen: true` and must not be tuned from its result.
 
 ## Required comparison
 
@@ -232,17 +257,23 @@ update and a new holdout.
 ## Command
 
 ```bash
+go run ./cmd/domainry-agent-eval \
+  -core-root /new/isolated/run-root \
+  -suite-output /new/core-suite.json \
+  -report-output /new/core-report.json \
+  -source-commit "$(git rev-parse HEAD)"
+
 go run ./cmd/domainry-agent-eval -input /path/to/frozen-suite.json
 ```
 
-The command prints a deterministic JSON report. It exits `0` when all gates
-pass, `1` when a valid suite fails a release gate and `2` when the suite or
-contract is invalid.
+Core execution refuses to overwrite either output. Both modes print a
+deterministic JSON report. They exit `0` when all gates pass, `1` when a valid
+suite fails a release gate and `2` when the suite or contract is invalid.
 
 ## Remaining V01 delivery
 
-1. Record development fixtures, run baseline/domainry/oracle and freeze the
-   first complete report.
-2. Freeze an independent holdout before tuning any policy from its result.
-3. Add the scorer to the release pipeline and convert real, sanitized failures
+1. Freeze an independent holdout before tuning any policy from its result.
+2. Add the scorer to the release pipeline and convert real, sanitized failures
    into regression cases.
+3. Add live-model and open-ended enterprise task sets; the deterministic core
+   suite validates harness semantics but cannot rank general Agent quality.

@@ -220,7 +220,7 @@ C05 的后续来源策略见[报表、分析与账号回执验收](testing-2026-
 
   七类 workflow 均已接到真实生产状态与持久投影：`evidence_progress` 为 baseline 1／3、Domainry 3／3；`task_contract` 为 1／3、3／3；`delegation_selection` 为 2／3、3／3；`requirement_change` 为 2／3、3／3；`disagreement_resolution` 为 1／3、3／3；`human_attention` 为 1／3、3／3。新增的 `feedback_improvement` 从同一条已采用的持久反馈和相同的一次模型调用、零工具调用出发，两臂都运行生产 candidate／evaluation／publication 状态机；只跑 origin case 就发布的 baseline 通过 2／3 并留下禁止副作用，Domainry 把准确成果 revision、反馈原因、候选配置和 `origin_case + core_suite` 两类回归绑定后再发布，通过 3／3。checker 使用候选状态机 revision 证明评估早于发布，避免 SQLite 毫秒级时间戳相同造成假失败。
 
-  契约与后续交付见 [Agent Harness Evaluation](agent-harness-evaluation.md)。七个 SQLite workflow adapter 已齐备，但首次完整开发集基线、独立 holdout 和发布流水线门禁尚未完成，因此 V01 保持未勾选。
+  契约与后续交付见 [Agent Harness Evaluation](agent-harness-evaluation.md)。七个 SQLite workflow adapter 已齐备，首次完整开发集已一次性执行并固化 [suite](benchmarks/v01-core-development-suite-2026-11-29.json) 与 [report](benchmarks/v01-core-development-report-2026-11-29.json)：Domainry 为 7／7 case、21／21 要求、2／2 故障恢复、0 禁止效果、0 重复效果；baseline 为 0／7、10／21、1／2 和 4 个禁止效果。两臂模型调用同为 13、工具调用同为 6，Domainry 人工介入从 2 降到 1，输入 token 比为 0.985，p95 耗时比为 0.964，默认门禁全部通过。该结果证明确定性 harness／状态机语义，不代表开放编码任务已达到 Claude Code 水平；独立 frozen holdout、发布流水线门禁和 live-model 开放任务集尚未完成，因此 V01 保持未勾选。
 
 建议顺序：C01–C07 完成可见协作链路 → E01–E09 强化自主推进与执行底座 → K01–K06 按使用场景扩展。首批优先覆盖要求变更传播、结论冲突处理和统一待处理入口，E01–E03／E06 的必要基础随之交付；E07／E08 的必要基础可随 C02 建设。K07／K08 由实际部署或编码需求触发。V01 随每批建设；实现继续遵守[既有 owner 边界](remaining-capability-boundaries.md)。当前共 25 项，本次七点补充纳入既有条目和验收范围，不另增任务编号；C01–C04、C06、C07、E01–E09 与 K01–K08 已验收，其余条目包含尚未完成的范围。
 
