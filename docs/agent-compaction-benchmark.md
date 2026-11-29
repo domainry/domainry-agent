@@ -244,17 +244,17 @@ code, corrected deadline, unresolved task, current decision and current owner.
 
 | Mode | Task score | Summary saved | Cumulative model input | Peak reply input | Duration |
 | --- | ---: | --- | ---: | ---: | ---: |
-| Full context | 5/5 | No | 197,008 bytes | 29,718 bytes | 13.3 s |
-| Dense semantic ledger v4 | 5/5 | Yes | 190,291 bytes | 21,216 bytes | 48.9 s |
-| Intentionally lossy | 0/5 | Yes | 188,267 bytes | 20,826 bytes | 13.9 s |
+| Full context | 5/5 | No | 197,008 bytes | 29,718 bytes | 14.7 s |
+| Dense semantic ledger v4 plus bounded recall | 5/5 | Yes | 191,399 bytes | 22,294 bytes | 44.9 s |
+| Intentionally lossy | 3/5 | Yes | 189,335 bytes | 21,778 bytes | 11.9 s |
 
 Production preserves full-context task quality while reducing cumulative model
-input by 3.4%, reply-only input by 17.3% and peak reply input by 28.6%. The
-lossy control returns `unknown` for all five fields, proving that the production
-reader uses retained summary facts rather than answering from the final prompt
-or guessing. Production now makes two summary calls per compaction, which raises
-this fixture's elapsed time from 13.3 seconds to 48.9 seconds. Recall improved,
-but latency is an explicit cost rather than a hidden win.
+input by 2.8%, reply-only input by 16.7% and peak reply input by 25.0%. The
+lossy control keeps only three of five fields and returns the obsolete deadline
+and owner, exposing the exact correction loss that the production ledger avoids.
+Production makes two summary calls per compaction, which raises this fixture's
+elapsed time from 14.7 seconds to 44.9 seconds. Recall improved, but latency is
+an explicit cost rather than a hidden win.
 
 ### Focused hybrid recall study
 
@@ -333,11 +333,44 @@ Frozen v0.52 evidence:
 - results SHA-256: `b7f2ab6f900f8898df44982f7a54ee42fa9c85e21b450c515869a2824cc59000`
 - trace SHA-256: `b3ee41872b76cf47623bb2648d1ce43181e9246459e3807d4184d0ca2f8be613`
 
+### Automatic same-conversation recall after v0.52
+
+The fixed summary remains lossy, so the reply path now performs bounded,
+question-aware recovery from the original messages in the summarized portion
+of the same conversation. Exact identifiers use the existing owner-scoped
+literal history search. Backward-looking questions without an exact term add a
+head/tail candidate sample and use the configured semantic memory ranker. The
+host accepts at most 64 candidates, injects at most six messages and 4,096
+bytes, filters every hit to `seq <= summarized_through_seq`, and includes exact
+conversation/message/run locators. Retrieved text is framed as untrusted
+historical data; newer messages, the current-state projection and explicit
+corrections take precedence.
+
+Recall is opportunistic rather than another compaction trigger. The assembler
+computes the remaining reply and history envelopes first, reserves transport
+overhead, shrinks excerpts to the available room and discards the recall block
+if the fully serialized request would cross either bound. Semantic ranking is
+used only for a backward-looking request and retains the existing five-second
+production deadline; a timeout or invalid score set degrades to literal recall
+and the compact memory instead of failing the run.
+
+The isolated live boundary comparison deliberately replaces the summary with
+`Continue the current work`, then asks a generic follow-up with no literal
+overlap. Full context recovered the corrected task, owner and blocker at 3/3;
+summary-only returned `unknown` for all fields at 0/3; automatic recall restored
+the same corrected 3/3 answer and the captured model input contained the source
+message block. This is a focused product-path result, not a new CompactBench
+score: the frozen artifact-only v0.52 result remains 0.723 because that lane
+intentionally forbids external history retrieval.
+
 Reproduce with:
 
 ```bash
 DOMAINRY_COMPACTION_COMPARISON_LIVE=1 go test ./internal/integration \
   -run '^TestCodexLiveCompactionComparison$' -count=1 -v
+
+DOMAINRY_CONVERSATION_RECALL_LIVE=1 go test ./internal/integration \
+  -run '^TestCodexLiveConversationRecallComparison$' -count=1 -v
 ```
 
 ## Recoverable execution lane evidence

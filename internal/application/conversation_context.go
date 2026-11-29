@@ -39,11 +39,14 @@ func conversationHistoryContextLimit(contextLimit int) int {
 }
 
 func conversationHistoryFits(size, messages, budget int, toolEnabled bool) bool {
-	limit := budget * 7 / 10
+	return size <= conversationHistoryByteLimit(messages, budget, toolEnabled)
+}
+
+func conversationHistoryByteLimit(messages, budget int, toolEnabled bool) int {
 	if !toolEnabled && messages <= 9 {
-		limit = budget
+		return budget
 	}
-	return size <= limit
+	return budget * 7 / 10
 }
 
 func conversationDigest(v any) string {
@@ -238,8 +241,27 @@ func (s *ConversationService) buildConversationContext(ctx context.Context, clai
 			}
 			messages = appendConversationSummaryContext(messages, summary, stateRecords)
 		}
+		historyStart := len(messages)
 		messages = appendConversationHistoryMessages(messages, history, executionLinks)
 		all := history[len(history)-1].Seq == claim.Run.UserSeq
+		// Recall is optional evidence, so it may use only room already available
+		// in the reply/history envelopes. It must never trigger another summary
+		// pass or make an otherwise valid current request fail its context bound.
+		if all && summary.ID != "" {
+			withoutRecallSize := conversationContextSize(messages)
+			withoutRecallHistorySize := max(0, conversationHistoryContextSize(messages)-baseSize)
+			recallBytes := min(conversationRecallMaxBytes, replyBudget-withoutRecallSize, conversationHistoryByteLimit(len(history), historyBudget, s.options.ToolHost != nil)-withoutRecallHistorySize) - 256
+			if recallBytes >= 512 {
+				if recall := s.conversationRecallContext(ctx, claim, summary, history, recallBytes); recall.Content != "" {
+					messages = append(messages, agentsdk.ConversationModelMessage{})
+					copy(messages[historyStart+1:], messages[historyStart:])
+					messages[historyStart] = recall
+					if conversationContextSize(messages) > replyBudget || !conversationHistoryFits(max(0, conversationHistoryContextSize(messages)-baseSize), len(history), historyBudget, s.options.ToolHost != nil) {
+						messages = append(messages[:historyStart], messages[historyStart+1:]...)
+					}
+				}
+			}
+		}
 		size := conversationContextSize(messages)
 		historySize := max(0, conversationHistoryContextSize(messages)-baseSize)
 		sources := collectSources(len(history))

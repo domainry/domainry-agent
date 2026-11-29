@@ -40,6 +40,32 @@ func (f conversationStreamingModelFunc) GenerateConversation(ctx context.Context
 func (f conversationStreamingModelFunc) StreamConversation(ctx context.Context, in agentsdk.ConversationModelRequest, emit func(string) error) (agentsdk.ConversationModelResult, error) {
 	return f(ctx, in, emit)
 }
+
+type conversationRecallRanker struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (r *conversationRecallRanker) RankMemoryContext(_ context.Context, request agentsdk.MemoryContextRankRequest) (agentsdk.MemoryContextRankResult, error) {
+	r.mu.Lock()
+	r.calls++
+	r.mu.Unlock()
+	scores := make([]agentsdk.MemoryContextRankScore, 0, len(request.Items))
+	for _, item := range request.Items {
+		relevance := 0.05
+		if strings.Contains(item.Content, "RETRIEVE-77") {
+			relevance = 0.99
+		}
+		scores = append(scores, agentsdk.MemoryContextRankScore{ProviderKey: item.ProviderKey, MemoryID: item.ID, Revision: item.Revision, Relevance: relevance})
+	}
+	return agentsdk.MemoryContextRankResult{Ranker: "recall-fixture", Scores: scores}, nil
+}
+
+func (r *conversationRecallRanker) count() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.calls
+}
 func conversationAuthority() agentsdk.ConversationAuthority {
 	return agentsdk.ConversationAuthority{Known: true, RuntimeID: "conversation-runtime", WorkspaceID: "workspace", UserID: "user"}
 }
@@ -233,6 +259,71 @@ func TestConversationCompactionMemoryAndOriginalHistory(t *testing.T) {
 	mu.Unlock()
 	if len(last.Messages) != 2 || strings.Contains(last.Messages[0].Content, "PREFERENCE_ONLY") {
 		t.Fatal("history leaked between conversations")
+	}
+}
+
+func TestConversationCompactionAutomaticallyRecallsRelevantOriginalMessage(t *testing.T) {
+	repo := conversationRepository(t)
+	ranker := &conversationRecallRanker{}
+	var mu sync.Mutex
+	requests := []agentsdk.ConversationModelRequest{}
+	model := conversationModelFunc(func(_ context.Context, in agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+		mu.Lock()
+		requests = append(requests, in)
+		mu.Unlock()
+		if in.Purpose == "summary" {
+			if strings.Contains(in.Messages[0].Content, "broad historical recall") {
+				return agentsdk.ConversationModelResult{Content: "Continue the current work without extra details.", Model: "recall-fixture"}, nil
+			}
+			return agentsdk.ConversationModelResult{Content: `{"handoff":"Continue the current work.","retain_ids":[],"updates":[]}`, Model: "recall-fixture"}, nil
+		}
+		return agentsdk.ConversationModelResult{Content: strings.Repeat("r", 280), Model: "recall-fixture"}, nil
+	})
+	options := conversationOptions()
+	options.MemoryRanker = ranker
+	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	a := conversationAuthority()
+	conversation, err := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "automatic-recall"}, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := func(index int, message string) {
+		run, sendErr := service.Send(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: fmt.Sprintf("recall-%d", index), Message: message}, a)
+		if sendErr != nil {
+			t.Fatal(sendErr)
+		}
+		if completed := waitConversation(t, service, conversation.ID, run.ID); completed.Status != "completed" {
+			t.Fatalf("round %d failed: %+v", index, completed)
+		}
+	}
+	send(0, "RETRIEVE-77 is the unresolved deployment task owned by Lin and blocked on security review. "+strings.Repeat("x", 300))
+	for index := 1; index < 14; index++ {
+		send(index, fmt.Sprintf("ordinary filler round %d %s", index, strings.Repeat("u", 330)))
+	}
+	summary, err := repo.Summary(t.Context(), conversation.ID, a)
+	if err != nil || summary.ID == "" || summary.ThroughSeq < 2 {
+		t.Fatalf("fixture did not compact the original task: %+v err=%v", summary, err)
+	}
+	send(14, "之前还有哪个未完成任务，负责人和阻塞项是什么？")
+	mu.Lock()
+	replies := []agentsdk.ConversationModelRequest{}
+	for _, request := range requests {
+		if request.Purpose == "reply" {
+			replies = append(replies, request)
+		}
+	}
+	last := replies[len(replies)-1]
+	mu.Unlock()
+	joined, _ := json.Marshal(last.Messages)
+	if !strings.Contains(string(joined), "Automatically retrieved original messages") || !strings.Contains(string(joined), "RETRIEVE-77") {
+		t.Fatalf("relevant compacted source was not recalled: %s", joined)
+	}
+	if ranker.count() == 0 {
+		t.Fatal("semantic recall ranker was not used for the backward-looking request")
 	}
 }
 

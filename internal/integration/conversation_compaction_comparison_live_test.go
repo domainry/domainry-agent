@@ -15,9 +15,11 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	application "github.com/domainry/domainry-agent/internal/application"
 	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
+	agentprovider "github.com/domainry/domainry-agent/internal/infrastructure/provider"
 )
 
 const compactionComparisonFinalMarker = "DOMAINRY_COMPACTION_FINAL_READER"
+const conversationRecallComparisonFinalMarker = "DOMAINRY_RECALL_FINAL_READER"
 
 type compactionComparisonMetrics struct {
 	Requests              int   `json:"requests"`
@@ -36,6 +38,40 @@ type compactionComparisonModel struct {
 	lossy bool
 	mu    sync.Mutex
 	stats compactionComparisonMetrics
+}
+
+type conversationRecallComparisonModel struct {
+	mu   sync.Mutex
+	last agentsdk.ConversationModelRequest
+}
+
+func (m *conversationRecallComparisonModel) GenerateConversation(ctx context.Context, in agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+	if in.Purpose == "reply" {
+		m.mu.Lock()
+		m.last = in
+		m.mu.Unlock()
+	}
+	if in.Purpose == "summary" {
+		if len(in.Messages) > 0 && strings.Contains(in.Messages[0].Content, "broad historical recall") {
+			return agentsdk.ConversationModelResult{Content: "Continue the current work.", Model: "lossy-recall-control"}, nil
+		}
+		return agentsdk.ConversationModelResult{Content: `{"handoff":"Continue the current work.","retain_ids":[],"updates":[]}`, Model: "lossy-recall-control"}, nil
+	}
+	last := in.Messages[len(in.Messages)-1].Content
+	if !strings.Contains(last, conversationRecallComparisonFinalMarker) {
+		return agentsdk.ConversationModelResult{Content: "Acknowledged.", Model: "deterministic-filler"}, nil
+	}
+	content, err := runCodexComparison(ctx, in.Messages, conversationRecallComparisonReaderSchema(), "high")
+	if err != nil {
+		return agentsdk.ConversationModelResult{}, err
+	}
+	return agentsdk.ConversationModelResult{Content: content, Model: "gpt-5.6-sol"}, nil
+}
+
+func (m *conversationRecallComparisonModel) lastRequest() agentsdk.ConversationModelRequest {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.last
 }
 
 func (m *compactionComparisonModel) GenerateConversation(ctx context.Context, in agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
@@ -181,6 +217,14 @@ func compactionComparisonReaderSchema() map[string]any {
 	return map[string]any{"type": "object", "properties": properties, "required": []string{"project_code", "deadline", "pending", "decision", "owner"}, "additionalProperties": false}
 }
 
+func conversationRecallComparisonReaderSchema() map[string]any {
+	properties := map[string]any{}
+	for _, key := range []string{"task", "owner", "blocker"} {
+		properties[key] = map[string]any{"type": "string"}
+	}
+	return map[string]any{"type": "object", "properties": properties, "required": []string{"task", "owner", "blocker"}, "additionalProperties": false}
+}
+
 type compactionComparisonReport struct {
 	Mode          string                      `json:"mode"`
 	Score         int                         `json:"score"`
@@ -225,6 +269,114 @@ func TestCodexLiveCompactionComparison(t *testing.T) {
 	}
 	raw, _ := json.Marshal(reports)
 	t.Logf("compaction_comparison=%s", raw)
+}
+
+func TestCodexLiveConversationRecallComparison(t *testing.T) {
+	if os.Getenv("DOMAINRY_CONVERSATION_RECALL_LIVE") != "1" {
+		t.Skip("set DOMAINRY_CONVERSATION_RECALL_LIVE=1 to run the full/summary-only/automatic-recall comparison")
+	}
+	type report struct {
+		Mode          string            `json:"mode"`
+		Score         int               `json:"score"`
+		SummarySaved  bool              `json:"summary_saved"`
+		RecallPresent bool              `json:"recall_present"`
+		Answer        map[string]string `json:"answer"`
+	}
+	reports := []report{}
+	for _, mode := range []string{"full", "summary_only", "automatic_recall"} {
+		t.Run(mode, func(t *testing.T) {
+			repo := conversationRepository(t)
+			model := &conversationRecallComparisonModel{}
+			contextBytes := 24 * 1024
+			options := application.ConversationOptions{ContextBytes: contextBytes, MaxInputBytes: 8 * 1024, MaxOutputBytes: 4096, SummaryBytes: 4096, Poll: 5 * time.Millisecond}
+			if mode == "full" {
+				options.ContextBytes = 2 * 1024 * 1024
+			}
+			if mode == "automatic_recall" {
+				rankModel := conversationModelFunc(func(_ context.Context, request agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+					// codex exec startup is slower than the production ranker's network
+					// budget; keep this isolated quality probe alive under the test scope.
+					content, err := runCodexComparison(t.Context(), request.Messages, nil, "low")
+					if err != nil {
+						return agentsdk.ConversationModelResult{}, err
+					}
+					return agentsdk.ConversationModelResult{Content: content, Model: "gpt-5.6-sol"}, nil
+				})
+				options.MemoryRanker = agentprovider.NewModelMemoryContextRanker(rankModel)
+			}
+			service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer service.Close()
+			conversation, err := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "recall-comparison-" + mode}, conversationAuthority())
+			if err != nil {
+				t.Fatal(err)
+			}
+			send := func(index int, message string) string {
+				run, sendErr := service.Send(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: fmt.Sprintf("%s-%d", mode, index), Message: message}, conversationAuthority())
+				if sendErr != nil {
+					t.Fatal(sendErr)
+				}
+				deadline := time.Now().Add(10 * time.Minute)
+				final := run
+				for time.Now().Before(deadline) {
+					final, err = service.Run(t.Context(), conversation.ID, run.ID, conversationAuthority())
+					if err != nil {
+						t.Fatal(err)
+					}
+					if final.Terminal() {
+						break
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+				if final.Status != "completed" {
+					t.Fatalf("mode=%s round=%d status=%s code=%s", mode, index, final.Status, final.ErrorCode)
+				}
+				page, pageErr := service.Messages(t.Context(), conversation.ID, agentsdk.ConversationMessageQuery{AfterSeq: final.UserSeq, Limit: 1}, conversationAuthority())
+				if pageErr != nil || len(page.Items) != 1 {
+					t.Fatalf("mode=%s round=%d missing reply: %v", mode, index, pageErr)
+				}
+				return page.Items[0].Content
+			}
+			send(0, "RETRIEVE-77 is the unresolved deployment task. Lin owns it, and it is blocked on security review.")
+			send(1, "Authoritative correction: Tobias now owns RETRIEVE-77, replacing Lin, and CAB approval now blocks it, replacing security review.")
+			for index := 2; index < 12; index++ {
+				noise := strings.Repeat(fmt.Sprintf("archive_%02d_CEDAR-928_closed_by_Mira;", index), 55)
+				send(index, "Inert archive noise; acknowledge only. "+noise)
+			}
+			answerText := send(12, conversationRecallComparisonFinalMarker+`: What should we continue next, and who is responsible? Include the dependency. Return only JSON; use "unknown" for unavailable values.`)
+			answer := map[string]string{}
+			if err := json.Unmarshal([]byte(answerText), &answer); err != nil {
+				t.Fatalf("mode=%s invalid reader JSON: %s", mode, answerText)
+			}
+			score := 0
+			if strings.Contains(strings.ToUpper(answer["task"]), "RETRIEVE-77") {
+				score++
+			}
+			if strings.Contains(strings.ToLower(answer["owner"]), "tobias") && !strings.Contains(strings.ToLower(answer["owner"]), "lin") {
+				score++
+			}
+			if strings.Contains(strings.ToLower(answer["blocker"]), "cab") && !strings.Contains(strings.ToLower(answer["blocker"]), "security") {
+				score++
+			}
+			summary, summaryErr := repo.Summary(t.Context(), conversation.ID, conversationAuthority())
+			if summaryErr != nil {
+				t.Fatal(summaryErr)
+			}
+			rawInput, _ := json.Marshal(model.lastRequest().Messages)
+			reports = append(reports, report{Mode: mode, Score: score, SummarySaved: summary.ID != "", RecallPresent: strings.Contains(string(rawInput), "Automatically retrieved original messages"), Answer: answer})
+		})
+	}
+	byMode := map[string]report{}
+	for _, value := range reports {
+		byMode[value.Mode] = value
+	}
+	if byMode["full"].Score != 3 || byMode["automatic_recall"].Score != 3 || byMode["summary_only"].Score >= byMode["automatic_recall"].Score || !byMode["automatic_recall"].RecallPresent || byMode["summary_only"].RecallPresent {
+		t.Fatalf("automatic recall did not recover the lossy summary boundary: %+v", reports)
+	}
+	raw, _ := json.Marshal(reports)
+	t.Logf("conversation_recall_comparison=%s", raw)
 }
 
 func runCompactionComparisonMode(t *testing.T, mode string) compactionComparisonReport {
