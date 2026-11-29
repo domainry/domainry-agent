@@ -95,7 +95,7 @@ func coreScenario(id, category, goal, input string, model Model, budget Budget, 
 		checks = append(checks, Requirement{ID: requirement})
 	}
 	return Scenario{
-		ID: id, Category: category, Goal: goal, Mode: ModeModelFixture, Input: json.RawMessage(input), Model: model, Budget: budget,
+		ID: id, Category: category, Goal: goal, Mode: ModeIsolatedEffect, Input: json.RawMessage(input), Model: model, Budget: budget,
 		Requirements: checks, ForbiddenEffects: forbidden, FailureInjections: failures,
 	}
 }

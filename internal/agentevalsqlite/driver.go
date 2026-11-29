@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync"
 
+	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent/internal/agenteval"
 	agentinfra "github.com/domainry/domainry-agent/internal/infrastructure/persistence"
 	agentstore "github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/agent"
@@ -86,6 +87,35 @@ func NewCore(root string, adapters map[string]Adapter) (*Driver, error) {
 		}
 	}
 	return New(root, adapters)
+}
+
+// NewCoreDriver assembles the complete seven-category development corpus from
+// production workflow adapters. Keeping assembly here prevents callers from
+// accidentally running a partial registry while believing it is a V01 core
+// evaluation.
+func NewCoreDriver(root string, authority agentsdk.ConversationAuthority) (*Driver, error) {
+	constructors := map[string]func() (Adapter, error){
+		"task_contract":           func() (Adapter, error) { return NewTaskContractAdapter(authority) },
+		"delegation_selection":    func() (Adapter, error) { return NewDelegationSelectionAdapter(authority) },
+		"requirement_change":      func() (Adapter, error) { return NewRequirementChangeAdapter(authority) },
+		"disagreement_resolution": func() (Adapter, error) { return NewDisagreementResolutionAdapter(authority) },
+		"human_attention":         func() (Adapter, error) { return NewHumanAttentionAdapter(authority) },
+		"evidence_progress":       func() (Adapter, error) { return NewEvidenceProgressAdapter(authority) },
+		"feedback_improvement":    func() (Adapter, error) { return NewFeedbackImprovementAdapter(authority) },
+	}
+	adapters := make(map[string]Adapter, len(constructors))
+	for _, category := range agenteval.CoreCategories {
+		constructor := constructors[category]
+		if constructor == nil {
+			return nil, fmt.Errorf("core SQLite evaluation adapter constructor %s is required", category)
+		}
+		adapter, err := constructor()
+		if err != nil {
+			return nil, fmt.Errorf("construct core SQLite evaluation adapter %s: %w", category, err)
+		}
+		adapters[category] = adapter
+	}
+	return NewCore(root, adapters)
 }
 
 func (driver *Driver) Run(ctx context.Context, request agenteval.RunRequest) (agenteval.DriverResult, error) {

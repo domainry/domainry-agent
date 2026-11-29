@@ -17,7 +17,7 @@ func TestCoreDevelopmentPlanOwnsAllSevenMechanicalScenarioContracts(t *testing.T
 	categories := map[string]bool{}
 	for _, scenario := range plan.Cases {
 		categories[scenario.Category] = true
-		if len(scenario.Requirements) < 3 || !jsonValidObject(scenario.Input) || scenario.Model != model || scenario.Budget != budget {
+		if scenario.Mode != ModeIsolatedEffect || len(scenario.Requirements) < 3 || !jsonValidObject(scenario.Input) || scenario.Model != model || scenario.Budget != budget {
 			t.Fatalf("scenario=%+v", scenario)
 		}
 	}
