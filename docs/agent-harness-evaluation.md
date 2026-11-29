@@ -40,12 +40,14 @@ method provenance. Changing the selected model does not change the dataset
 hash. `ValidatePlan` checks the entire plan and category coverage before a
 driver can contact a model, tool or database.
 
-`CoreChecker` owns all 21 requirement predicates. Current adapters derive five
+`CoreChecker` owns all 21 requirement predicates. Adapters derive all seven
 category snapshots from existing durable SDK projections: task completion and
-model attempts, Agent matching and delegation, disagreement claims/decision
-receipts, run-plan progress and tool result references, and feedback candidate
-evaluation/publication. Requirement-change and human-attention extraction still
-need their production adapters; no baseline is frozen until all seven run.
+model attempts; Agent matching and delegation; immutable agreement revisions,
+cancelled stale work and preserved unrelated agreements; disagreement claims,
+decisions and receipts; persisted interactions plus the authorized resumed
+trajectory; run-plan progress and tool result references; and feedback
+candidate evaluation/publication. These adapters are not a baseline: they still
+need to be composed into the isolated per-arm driver and run as one corpus.
 
 ## Required comparison
 
@@ -172,9 +174,8 @@ contract is invalid.
 
 ## Remaining V01 delivery
 
-1. Complete requirement-change and human-attention adapters, then compose the
-   seven adapters into one isolated SQLite driver per arm using the complete
-   fixture and production trajectory APIs.
+1. Compose the seven adapters into one isolated SQLite driver per arm using the
+   complete fixture and production trajectory APIs.
 2. Record development fixtures, run baseline/domainry/oracle and freeze the
    first complete report.
 3. Freeze an independent holdout before tuning any policy from its result.

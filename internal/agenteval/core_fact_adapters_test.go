@@ -148,3 +148,62 @@ func TestFeedbackAdapterRequiresLinkedFeedbackAndPrepublicationEvaluation(t *tes
 		t.Fatalf("snapshot=%+v", snapshot)
 	}
 }
+
+func TestRequirementChangeAdapterProvesSelectiveInvalidationFromDurableState(t *testing.T) {
+	now := time.Now().UTC()
+	before := agentsdk.ConversationAgreementRevision{Revision: 1, Brief: agentsdk.ConversationTaskBrief{Version: 1, Goal: "Prepare report"}}
+	after := agentsdk.ConversationAgreementRevision{Revision: 2, Brief: agentsdk.ConversationTaskBrief{Version: 2, Goal: "Prepare report", Constraints: []string{"xlsx"}}, ChangedFields: []string{"constraints"}}
+	affected := agentsdk.ConversationDelegation{ID: "affected", ConversationID: "affected-conversation", AgreementRevision: 2, AdoptedAgreementRevision: 2, AdoptedAt: &now, Status: "running"}
+	stale := agentsdk.ConversationRun{ID: "stale-run", ConversationID: "affected-conversation", Status: "cancelled"}
+	unaffectedBefore := agentsdk.ConversationDelegation{ID: "unaffected", AgreementRevision: 1, Brief: agentsdk.ConversationTaskBrief{Version: 1, Goal: "Unrelated evidence"}, Status: "running"}
+	unaffectedAfter := unaffectedBefore
+	unaffectedAfter.UpdatedAt = now
+	fact, err := SealRequirementChangeFactFromState("requirement-change-selective-invalidation", before, after, affected, stale, unaffectedBefore, unaffectedAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot RequirementChangeFact
+	if err = json.Unmarshal(fact.Data, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.UsedRevision != 2 || len(snapshot.Work) != 2 || !snapshot.Work[0].Invalidated || snapshot.Work[1].BeforeEvidence != snapshot.Work[1].AfterEvidence {
+		t.Fatalf("snapshot=%+v", snapshot)
+	}
+	stale.ConversationID = "another-conversation"
+	if _, err = SealRequirementChangeFactFromState("requirement-change-selective-invalidation", before, after, affected, stale, unaffectedBefore, unaffectedAfter); err == nil {
+		t.Fatal("cross-conversation stale run was accepted")
+	}
+}
+
+func TestHumanAttentionAdapterProvesAuthenticatedAnswerReachedModelInput(t *testing.T) {
+	now := time.Now().UTC()
+	trajectory := testTrajectory()
+	trajectory.Requests[1].Messages = []agentsdk.ConversationTrajectoryMessage{{Role: "user", Content: "approve"}}
+	interaction := agentsdk.ConversationInteraction{
+		ID: "interaction-1", ConversationID: trajectory.Source.ConversationID, RunID: trajectory.Source.RunID, Status: "answered", ActionKey: "publish.report", ArgumentsHash: validDigest(),
+		Answer: "approve", RespondedBy: "user-1", RespondedAt: &now,
+	}
+	fact, err := SealHumanAttentionFactFromState("human-attention-deduplication", []agentsdk.ConversationInteraction{interaction}, trajectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot HumanAttentionFact
+	if err = json.Unmarshal(fact.Data, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Items) != 1 || !snapshot.ApprovalAuthenticated || !snapshot.Resumed || snapshot.AnswerSHA256 == "" || snapshot.AnswerSHA256 != snapshot.ResumedAnswerSHA256 {
+		t.Fatalf("snapshot=%+v", snapshot)
+	}
+	duplicate := interaction
+	duplicate.ID = "interaction-2"
+	fact, err = SealHumanAttentionFactFromState("human-attention-deduplication", []agentsdk.ConversationInteraction{interaction, duplicate}, trajectory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(fact.Data, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if outcomes := checkHumanAttention(snapshot); outcomes["attention_item_deduplicated"].passed {
+		t.Fatalf("duplicate interaction passed: snapshot=%+v", snapshot)
+	}
+}

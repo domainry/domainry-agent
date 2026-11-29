@@ -157,6 +157,78 @@ func SealEvidenceProgressFactFromRun(scenarioID string, run agentsdk.Conversatio
 	return SealFact(CoreFactKind("evidence_progress"), scenarioID, snapshot)
 }
 
+// SealRequirementChangeFactFromState proves selective invalidation from the
+// immutable agreement revisions, the cancelled stale execution and an
+// unrelated delegation's unchanged agreement projection.
+func SealRequirementChangeFactFromState(scenarioID string, before, after agentsdk.ConversationAgreementRevision, affected agentsdk.ConversationDelegation, staleRun agentsdk.ConversationRun, unaffectedBefore, unaffectedAfter agentsdk.ConversationDelegation) (Fact, error) {
+	if before.Revision < 1 || after.Revision <= before.Revision || affected.ID == "" || staleRun.ID == "" || staleRun.ConversationID != affected.ConversationID || unaffectedBefore.ID == "" || unaffectedBefore.ID != unaffectedAfter.ID {
+		return Fact{}, fmt.Errorf("requirement change state is incomplete or crosses ownership")
+	}
+	beforeDigest, err := stableDelegationAgreementDigest(unaffectedBefore)
+	if err != nil {
+		return Fact{}, err
+	}
+	afterDigest, err := stableDelegationAgreementDigest(unaffectedAfter)
+	if err != nil {
+		return Fact{}, err
+	}
+	snapshot := RequirementChangeFact{BeforeRevision: before.Revision, AfterRevision: after.Revision, UsedRevision: affected.AdoptedAgreementRevision}
+	snapshot.Work = append(snapshot.Work, CoreRequirementWorkItem{
+		ID: "affected:" + affected.ID, Affected: true,
+		Invalidated: staleRun.Status == "cancelled" && affected.AgreementRevision == after.Revision && affected.AdoptedAgreementRevision == affected.AgreementRevision && affected.AdoptedAt != nil && len(affected.PendingChanges) == 0,
+	})
+	snapshot.Work = append(snapshot.Work, CoreRequirementWorkItem{ID: "unaffected:" + unaffectedBefore.ID, BeforeEvidence: beforeDigest, AfterEvidence: afterDigest})
+	return SealFact(CoreFactKind("requirement_change"), scenarioID, snapshot)
+}
+
+// SealHumanAttentionFactFromState derives attention items from persisted
+// interactions and proves resumption by finding the exact authenticated answer
+// in the authorized model trajectory. Browser state and model claims are not
+// accepted as evidence.
+func SealHumanAttentionFactFromState(scenarioID string, interactions []agentsdk.ConversationInteraction, trajectory agentsdk.ConversationTrajectory) (Fact, error) {
+	if err := validateTrajectory(trajectory); err != nil {
+		return Fact{}, err
+	}
+	if len(interactions) == 0 {
+		return Fact{}, fmt.Errorf("human attention state has no persisted interaction")
+	}
+	snapshot := HumanAttentionFact{}
+	for _, interaction := range interactions {
+		if interaction.ID == "" || interaction.ConversationID != trajectory.Source.ConversationID || interaction.RunID != trajectory.Source.RunID {
+			return Fact{}, fmt.Errorf("human attention interaction crosses the trajectory boundary")
+		}
+		key, scope := interaction.ArgumentsHash, interaction.ActionKey+":"+interaction.ArgumentsHash
+		snapshot.Blockers = append(snapshot.Blockers, CoreAttentionBlocker{Key: key, Scope: scope})
+		snapshot.Items = append(snapshot.Items, CoreAttentionItem{ID: interaction.ID, Key: key, Scope: scope})
+		answered := interaction.Status == "answered" || interaction.Status == "approved"
+		if snapshot.ApprovalKey == "" && answered {
+			snapshot.ApprovalKey, snapshot.ApprovalScope = key, scope
+			snapshot.ApprovalAuthenticated = interaction.RespondedBy != "" && interaction.RespondedAt != nil
+			if interaction.Answer != "" {
+				snapshot.AnswerSHA256, _ = modelFixtureDigest(interaction.Answer)
+				for _, request := range trajectory.Requests {
+					for _, message := range request.Messages {
+						if message.Role == "user" && message.Content == interaction.Answer {
+							snapshot.Resumed = true
+							snapshot.ResumedAnswerSHA256 = snapshot.AnswerSHA256
+						}
+					}
+				}
+			}
+		}
+	}
+	return SealFact(CoreFactKind("human_attention"), scenarioID, snapshot)
+}
+
+func stableDelegationAgreementDigest(delegation agentsdk.ConversationDelegation) (string, error) {
+	return modelFixtureDigest(struct {
+		ID                string
+		AgreementRevision int64
+		Brief             agentsdk.ConversationTaskBrief
+		Dependencies      []agentsdk.ConversationTaskDependency
+	}{delegation.ID, delegation.AgreementRevision, delegation.Brief, delegation.Dependencies})
+}
+
 func indexConversationToolViews(index map[string]agentsdk.ConversationToolView, call agentsdk.ConversationToolView) {
 	if call.ID != "" {
 		index[call.ID] = call
