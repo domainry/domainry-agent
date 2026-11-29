@@ -39,7 +39,7 @@ func BindApplicationAdapter(dependencies ApplicationAdapterDependencies) (module
 	}
 	proposals := agentapplication.NewProposalService(dependencies.DialogState, host.ProposalAgent(), host.AuditAgent(), dependencies.TaskExecution)
 	execution := agentapplication.NewInteractiveExecutionService(agentapplication.InteractiveExecutionDependencies{
-		State: dependencies.InteractiveState, Runner: dependencies.InteractiveRunner, Host: host.InteractiveAgent(), Proposals: proposals,
+		State: dependencies.InteractiveState, Runner: dependencies.InteractiveRunner, Host: host.InteractiveAgent(), Audit: host.AuditAgent(), Proposals: proposals,
 		WakeTask: func(_ context.Context, workspaceID, runID string) {
 			dependencies.TaskExecution.Wake(workspaceID, runID)
 		},

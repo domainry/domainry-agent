@@ -13,12 +13,14 @@ import (
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
 	"github.com/domainry/domainry-agent/internal/execution"
 	"github.com/domainry/domainry-foundation/entityid"
+	"github.com/domainry/domainry-foundation/logging"
 )
 
 type InteractiveExecutionDependencies struct {
 	State     agentpersistence.AgentInteractiveStateService
 	Runner    agentsdk.InteractiveRunner
 	Host      agentmodulehost.InteractiveHost
+	Audit     agentmodulehost.AuditHost
 	Proposals *ProposalService
 	Now       func() time.Time
 	NewID     func() (string, error)
@@ -32,6 +34,7 @@ type InteractiveExecutionService struct {
 	state     agentpersistence.AgentInteractiveStateService
 	runner    agentsdk.InteractiveRunner
 	host      agentmodulehost.InteractiveHost
+	audit     agentmodulehost.AuditHost
 	proposals *ProposalService
 	now       func() time.Time
 	newID     func() (string, error)
@@ -48,7 +51,7 @@ func NewInteractiveExecutionService(dependencies InteractiveExecutionDependencie
 		newID = newAgentExecutionID
 	}
 	return &InteractiveExecutionService{
-		state: dependencies.State, runner: dependencies.Runner, host: dependencies.Host, proposals: dependencies.Proposals,
+		state: dependencies.State, runner: dependencies.Runner, host: dependencies.Host, audit: dependencies.Audit, proposals: dependencies.Proposals,
 		now: now, newID: newID, wakeTask: dependencies.WakeTask,
 	}
 }
@@ -90,6 +93,9 @@ func (s *InteractiveExecutionService) Execute(ctx context.Context, request Inter
 	authorized, err := s.host.AuthorizeInteractive(ctx, agentmodulehost.InteractiveAuthorizationRequest{Context: request.Context, Principal: request.Principal})
 	if err != nil {
 		s.state.ObservePermissionDenied(ctx)
+		if errorClass(err, "") == "forbidden" {
+			s.appendPermissionDeniedAudit(ctx, request.Principal, "", request.Context, "authorization", interactiveExecutionErrorCode(err, "agent.authorization.denied"))
+		}
 		return InteractiveExecutionResult{}, err
 	}
 	run, replayed, err := s.state.Create(ctx, agentmodel.AgentInteractiveRun{
@@ -154,7 +160,42 @@ func (s *InteractiveExecutionService) Execute(ctx context.Context, request Inter
 	}
 	run.ExternalRunID, run.Model, run.Usage = strings.TrimSpace(result.ExternalRunID), strings.TrimSpace(result.Model), cloneTaskMap(result.Usage)
 	completed, err := s.state.Complete(ctx, run, agentmodel.AgentInteractiveRunCompleted, result.Structured, "")
+	if err == nil && interactiveStructuredAccessDenied(result.Structured) {
+		s.state.ObservePermissionDenied(ctx)
+		s.appendPermissionDeniedAudit(ctx, authorized.Principal, completed.ID, completed.Context, "agent_response", "agent.interactive.access_denied")
+	}
 	return InteractiveExecutionResult{Run: completed, Result: result}, err
+}
+
+func interactiveStructuredAccessDenied(structured map[string]any) bool {
+	decision, ok := structured["access_decision"].(string)
+	return ok && strings.TrimSpace(decision) == "denied"
+}
+
+func (s *InteractiveExecutionService) appendPermissionDeniedAudit(ctx context.Context, principal agentmodulehost.Principal, runID string, global agentsdk.GlobalContext, source, code string) {
+	if s == nil || s.audit == nil || !principal.Known {
+		return
+	}
+	objectKey, recordID := "agent_interactive_run", strings.TrimSpace(runID)
+	if recordID == "" {
+		objectKey, recordID = "agent_entrypoint", strings.TrimSpace(global.EntrypointKey)
+	}
+	metadata := map[string]any{
+		"decision": "denied", "source": strings.TrimSpace(source), "error_code": strings.TrimSpace(code),
+		"entrypoint_key": strings.TrimSpace(global.EntrypointKey), "route_key": strings.TrimSpace(global.RouteKey),
+	}
+	if value := strings.TrimSpace(global.ObjectKey); value != "" {
+		metadata["context_object_key"] = value
+	}
+	if value := strings.TrimSpace(global.ContextRevision); value != "" {
+		metadata["context_revision"] = value
+	}
+	if err := s.audit.AppendAgentAudit(ctx, agentmodulehost.AuditRequest{
+		Event: "agent.permission_denied", ObjectKey: objectKey, RecordID: recordID,
+		Summary: "Agent denied an interactive access request", Principal: principal, Metadata: metadata,
+	}); err != nil {
+		logging.RecordFailure(ctx, "agent_audit_append_failed", err, logging.Failure{Stage: "interactive_permission_audit_append", Dependency: "audit"})
+	}
 }
 
 func (s *InteractiveExecutionService) handoffTask(ctx context.Context, run agentmodel.AgentInteractiveRun, result agentsdk.InteractiveResult, route agentsdk.RouteResult, authorized agentmodulehost.InteractiveAuthorization) (InteractiveExecutionResult, error) {

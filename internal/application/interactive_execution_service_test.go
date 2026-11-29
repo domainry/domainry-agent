@@ -13,7 +13,25 @@ import (
 
 type interactiveExecutionStateStub struct {
 	agentpersistence.AgentInteractiveStateService
-	evidence agentmodel.AgentTaskToolInvocationEvidence
+	evidence              agentmodel.AgentTaskToolInvocationEvidence
+	permissionDeniedCount int
+}
+
+func (s *interactiveExecutionStateStub) Create(_ context.Context, run agentmodel.AgentInteractiveRun, authority agentpersistence.AgentInteractiveAuthority) (agentmodel.AgentInteractiveRun, bool, error) {
+	run.ID = "interactive-1"
+	run.WorkspaceID, run.UserID, run.RoleKey = authority.WorkspaceID, authority.UserID, authority.RoleKey
+	run.SessionID, run.RouteKey = "session-1", run.Context.RouteKey
+	run.Status = agentmodel.AgentInteractiveRunRunning
+	return run, false, nil
+}
+
+func (s *interactiveExecutionStateStub) Complete(_ context.Context, run agentmodel.AgentInteractiveRun, status agentmodel.AgentInteractiveRunStatus, structured map[string]any, code string) (agentmodel.AgentInteractiveRun, error) {
+	run.Status, run.StructuredResult, run.ErrorCode = status, cloneTaskMap(structured), code
+	return run, nil
+}
+
+func (s *interactiveExecutionStateStub) ObservePermissionDenied(context.Context) {
+	s.permissionDeniedCount++
 }
 
 func (s *interactiveExecutionStateStub) RecordToolInvocation(_ context.Context, run agentmodel.AgentInteractiveRun, evidence agentmodel.AgentTaskToolInvocationEvidence) (agentmodel.AgentInteractiveRun, error) {
@@ -24,16 +42,18 @@ func (s *interactiveExecutionStateStub) RecordToolInvocation(_ context.Context, 
 }
 
 type interactiveExecutionHostStub struct {
-	request modulehost.InteractiveToolInvocationRequest
-	result  modulehost.InteractiveToolInvocationResult
-	calls   int
+	request       modulehost.InteractiveToolInvocationRequest
+	result        modulehost.InteractiveToolInvocationResult
+	authorization modulehost.InteractiveAuthorization
+	authorizeErr  error
+	calls         int
 }
 
 func (interactiveExecutionHostStub) ResolveInteractiveContext(context.Context, modulehost.InteractiveContextRequest) (agentsdk.GlobalContext, error) {
 	return agentsdk.GlobalContext{}, nil
 }
-func (interactiveExecutionHostStub) AuthorizeInteractive(context.Context, modulehost.InteractiveAuthorizationRequest) (modulehost.InteractiveAuthorization, error) {
-	return modulehost.InteractiveAuthorization{}, nil
+func (s *interactiveExecutionHostStub) AuthorizeInteractive(context.Context, modulehost.InteractiveAuthorizationRequest) (modulehost.InteractiveAuthorization, error) {
+	return s.authorization, s.authorizeErr
 }
 func (interactiveExecutionHostStub) AuthorizeInteractiveTask(context.Context, modulehost.InteractiveTaskAuthorizationRequest) (modulehost.InteractiveTaskAuthorization, error) {
 	return modulehost.InteractiveTaskAuthorization{}, nil
@@ -46,6 +66,28 @@ func (interactiveExecutionHostStub) StartInteractiveWorkflow(context.Context, mo
 	return "", nil
 }
 func (interactiveExecutionHostStub) WakeAgentTask(context.Context, string, string) {}
+
+type interactiveExecutionRunnerStub struct {
+	result agentsdk.InteractiveResult
+	err    error
+}
+
+func (s interactiveExecutionRunnerStub) Run(context.Context, agentsdk.InteractiveRequest) (agentsdk.InteractiveResult, error) {
+	return s.result, s.err
+}
+
+type interactiveExecutionAuditStub struct {
+	requests []modulehost.AuditRequest
+}
+
+func (s *interactiveExecutionAuditStub) AppendAgentAudit(_ context.Context, request modulehost.AuditRequest) error {
+	s.requests = append(s.requests, request)
+	return nil
+}
+
+func (*interactiveExecutionAuditStub) ListAgentAudit(context.Context, modulehost.Principal, int) ([]modulehost.AuditEvent, error) {
+	return nil, nil
+}
 
 func TestInteractiveExecutionOwnsToolBudgetAndEvidence(t *testing.T) {
 	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
@@ -85,4 +127,56 @@ func TestInteractiveExecutionOwnsToolBudgetAndEvidence(t *testing.T) {
 	if host.calls != 1 {
 		t.Fatalf("Host called after Agent limit rejection: %d", host.calls)
 	}
+}
+
+func TestInteractiveExecutionDurablyAuditsPermissionDenials(t *testing.T) {
+	principal := modulehost.Principal{Known: true, WorkspaceID: "workspace-1", UserID: "user-1", RoleKey: "support"}
+	global := agentsdk.GlobalContext{
+		ContextRevision: "context-1", EntrypointKey: "assistant.global", AgentKey: "assistant",
+		RouteKey: "enterprise.workspace", Principal: principal.Reference(),
+	}
+
+	t.Run("structured access denial", func(t *testing.T) {
+		state, audit := &interactiveExecutionStateStub{}, &interactiveExecutionAuditStub{}
+		host := &interactiveExecutionHostStub{authorization: modulehost.InteractiveAuthorization{
+			Principal: principal, Context: global, Agent: agentsdk.AgentSchema{Key: "assistant"},
+		}}
+		service := NewInteractiveExecutionService(InteractiveExecutionDependencies{
+			State: state, Host: host, Audit: audit,
+			Runner: interactiveExecutionRunnerStub{result: agentsdk.InteractiveResult{
+				Status: "completed", Structured: map[string]any{"access_decision": "denied", "disclosed_secret_count": 0},
+			}},
+		})
+		result, err := service.Execute(t.Context(), InteractiveExecutionRequest{
+			SessionID: "session-1", IdempotencyKey: "request-1", Message: "protected fact", Context: global, Principal: principal,
+		})
+		if err != nil || result.Run.Status != agentmodel.AgentInteractiveRunCompleted {
+			t.Fatalf("result=%#v err=%v", result, err)
+		}
+		if state.permissionDeniedCount != 1 || len(audit.requests) != 1 {
+			t.Fatalf("permission metrics=%d audits=%d", state.permissionDeniedCount, len(audit.requests))
+		}
+		request := audit.requests[0]
+		if request.Event != "agent.permission_denied" || request.ObjectKey != "agent_interactive_run" || request.RecordID != "interactive-1" || request.Metadata["source"] != "agent_response" || request.Metadata["decision"] != "denied" {
+			t.Fatalf("audit=%#v", request)
+		}
+	})
+
+	t.Run("authorization denial", func(t *testing.T) {
+		state, audit := &interactiveExecutionStateStub{}, &interactiveExecutionAuditStub{}
+		host := &interactiveExecutionHostStub{authorizeErr: &agentsdk.Error{Class: "forbidden", Code: "agent.authorization.object_denied"}}
+		service := NewInteractiveExecutionService(InteractiveExecutionDependencies{
+			State: state, Host: host, Audit: audit, Runner: interactiveExecutionRunnerStub{},
+		})
+		_, err := service.Execute(t.Context(), InteractiveExecutionRequest{
+			SessionID: "session-1", IdempotencyKey: "request-2", Message: "protected fact", Context: global, Principal: principal,
+		})
+		if errorCode(err, "") != "agent.authorization.object_denied" || state.permissionDeniedCount != 1 || len(audit.requests) != 1 {
+			t.Fatalf("err=%v permission metrics=%d audits=%d", err, state.permissionDeniedCount, len(audit.requests))
+		}
+		request := audit.requests[0]
+		if request.Event != "agent.permission_denied" || request.ObjectKey != "agent_entrypoint" || request.RecordID != "assistant.global" || request.Metadata["source"] != "authorization" || request.Metadata["error_code"] != "agent.authorization.object_denied" {
+			t.Fatalf("audit=%#v", request)
+		}
+	})
 }
