@@ -422,17 +422,22 @@ func (s *TaskStateService) Operate(ctx context.Context, workspaceID, runID, kind
 		run.MaxAttempts = max(run.MaxAttempts, run.Attempt+1)
 		run.Reconciliation = agentmodel.AgentTaskReconciliation{State: "force_restart"}
 	case "reconcile":
-		if !run.Reconciliation.Required || strings.TrimSpace(run.Reconciliation.ExternalRunID) == "" {
+		if !run.Status.Terminal() || !run.Reconciliation.Required || strings.TrimSpace(run.Reconciliation.ExternalRunID) == "" {
 			return run, false, conflict("agent.task.reconcile_state_invalid")
 		}
 		run.Status, run.Outcome, run.CompletedAt, run.NextAttemptAt = agentmodel.AgentTaskRunPending, "", nil, nil
+		run.MaxAttempts = max(run.MaxAttempts, run.Attempt+1)
 		run.Reconciliation.State, run.Reconciliation.Reason = "poll_required", "operator requested reconciliation"
 	case "resolve":
 		if !run.Status.Terminal() || !run.Reconciliation.Required {
 			return run, false, conflict("agent.task.resolve_state_invalid")
 		}
 		run.Status, run.Outcome, run.LastErrorCode = agentmodel.AgentTaskRunManualReview, "manual_review", ""
-		run.Reconciliation.Required, run.Reconciliation.State, run.Reconciliation.Reason = false, "manually_resolved", reason
+		if run.ProcessID != "" {
+			run.Reconciliation = agentmodel.AgentTaskReconciliation{Required: true, State: "workflow_callback_pending", Reason: "manual resolution has not been delivered to the workflow"}
+		} else {
+			run.Reconciliation.Required, run.Reconciliation.State, run.Reconciliation.Reason = false, "manually_resolved", reason
+		}
 	default:
 		return run, false, badRequest("agent.task.operation_invalid")
 	}

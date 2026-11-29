@@ -391,24 +391,28 @@ func (s *TaskExecutionService) executeClaim(parent context.Context, claim agentp
 	if err != nil {
 		return errors.Join(err, s.failClaim(parent, run, claim.Lease, "authorization", errorCode(err, "agent.task.authorization_failed"), false))
 	}
-	memoryContext, err := s.resolveTaskMemoryContext(parent, run, authorization)
-	if err != nil {
-		return errors.Join(err, s.failClaim(parent, run, claim.Lease, "memory", errorCode(err, "agent.task.memory_resolution_failed"), false))
-	}
-	if memoryContext != nil {
-		run.MemoryContext = memoryContext
-		run.Evidence.Memory = &agentsdk.AgentMemoryEvidence{
-			SnapshotID: memoryContext.ID, ContentHash: memoryContext.ContentHash, ItemCount: len(memoryContext.Items),
-			Receipts: append([]agentsdk.MemoryContextReceipt(nil), memoryContext.Receipts...), Ranking: memoryContext.Ranking,
+	reconcilingProvider := run.Reconciliation.Required && run.Reconciliation.State == "poll_required" && strings.TrimSpace(run.Reconciliation.ExternalRunID) != ""
+	credential := ""
+	if !reconcilingProvider {
+		memoryContext, memoryErr := s.resolveTaskMemoryContext(parent, run, authorization)
+		if memoryErr != nil {
+			return errors.Join(memoryErr, s.failClaim(parent, run, claim.Lease, "memory", errorCode(memoryErr, "agent.task.memory_resolution_failed"), false))
 		}
-	}
-	credential, err := host.IssueTaskCredential(parent, modulehost.TaskCredentialRequest{
-		WorkspaceID: run.WorkspaceID, ProcessID: run.ProcessID, TaskRunID: run.ID,
-		Principal: authorization.Principal, AllowedTools: append([]string(nil), authorization.AllowedTools...),
-		TTLSeconds: taskCredentialTTL(run.TimeoutSeconds),
-	})
-	if err != nil {
-		return errors.Join(err, s.failClaim(parent, run, claim.Lease, "credential", errorCode(err, "agent.task.credential_failed"), true))
+		if memoryContext != nil {
+			run.MemoryContext = memoryContext
+			run.Evidence.Memory = &agentsdk.AgentMemoryEvidence{
+				SnapshotID: memoryContext.ID, ContentHash: memoryContext.ContentHash, ItemCount: len(memoryContext.Items),
+				Receipts: append([]agentsdk.MemoryContextReceipt(nil), memoryContext.Receipts...), Ranking: memoryContext.Ranking,
+			}
+		}
+		credential, err = host.IssueTaskCredential(parent, modulehost.TaskCredentialRequest{
+			WorkspaceID: run.WorkspaceID, ProcessID: run.ProcessID, TaskRunID: run.ID,
+			Principal: authorization.Principal, AllowedTools: append([]string(nil), authorization.AllowedTools...),
+			TTLSeconds: taskCredentialTTL(run.TimeoutSeconds),
+		})
+		if err != nil {
+			return errors.Join(err, s.failClaim(parent, run, claim.Lease, "credential", errorCode(err, "agent.task.credential_failed"), true))
+		}
 	}
 	executionContext, cancel := context.WithCancel(parent)
 	if run.TimeoutSeconds > 0 {
@@ -418,7 +422,15 @@ func (s *TaskExecutionService) executeClaim(parent context.Context, claim agentp
 	heartbeatErrors := make(chan error, 1)
 	stopHeartbeat := make(chan struct{})
 	go s.heartbeat(executionContext, run, claim.Lease, stopHeartbeat, heartbeatErrors, cancel)
-	result, externalRunID, executeErr := s.runProvider(executionContext, run, authorization, credential)
+	var result agentsdk.TaskResult
+	var externalRunID string
+	var providerUncertain bool
+	var executeErr error
+	if reconcilingProvider {
+		result, externalRunID, providerUncertain, executeErr = s.reconcileProvider(executionContext, run)
+	} else {
+		result, externalRunID, providerUncertain, executeErr = s.runProvider(executionContext, run, authorization, credential)
+	}
 	close(stopHeartbeat)
 	// Billed model steps remain evidence even when generation or the final
 	// output contract fails. Do not discard an attempted format correction's
@@ -436,12 +448,31 @@ func (s *TaskExecutionService) executeClaim(parent context.Context, claim agentp
 		}
 	default:
 	}
+	if providerUncertain && externalRunID != "" {
+		if len(run.Attempts) > 0 {
+			run.Attempts[len(run.Attempts)-1].ExternalRunID = externalRunID
+		}
+		now := time.Now().UTC()
+		run.Reconciliation = agentmodel.AgentTaskReconciliation{
+			Required: true, ExternalRunID: externalRunID, State: "provider_outcome_uncertain", LastCheckedAt: &now,
+			Reason: "provider execution was accepted but its terminal outcome could not be confirmed",
+		}
+		if executeErr == nil {
+			executeErr = fmt.Errorf("Agent provider outcome requires reconciliation")
+		}
+		logging.RecordFailure(parent, "agent_task_provider_reconciliation_required", executeErr, logging.Failure{Stage: "task_provider", Dependency: "task_runner"})
+		return errors.Join(executeErr, s.failClaim(parent, run, claim.Lease, "provider", "agent.task.provider_outcome_uncertain", false))
+	}
 	if executeErr != nil {
 		logging.RecordFailure(parent, "agent_task_provider_failed", executeErr, logging.Failure{Stage: "task_provider", Dependency: "task_runner"})
 		if len(run.Attempts) > 0 {
 			run.Attempts[len(run.Attempts)-1].ExternalRunID = externalRunID
 		}
 		return errors.Join(executeErr, s.failClaim(parent, run, claim.Lease, "provider", valueOrDefault(result.ErrorCode, errorCode(executeErr, "agent.task.execution_failed")), providerRetryable(result, executeErr)))
+	}
+	if reconcilingProvider {
+		now := time.Now().UTC()
+		run.Reconciliation = agentmodel.AgentTaskReconciliation{ExternalRunID: externalRunID, State: "provider_reconciled", LastCheckedAt: &now}
 	}
 	if result.Status == agentsdk.ProviderRunWaitingApproval {
 		proposalID := strings.TrimSpace(result.ApprovalProposalID)
@@ -478,6 +509,8 @@ func (s *TaskExecutionService) executeClaim(parent context.Context, claim agentp
 	}
 	if run.ProcessID != "" {
 		completion.Reconciliation = agentmodel.AgentTaskReconciliation{Required: true, State: "workflow_callback_pending", Reason: "workflow completion callback has not been acknowledged"}
+	} else if reconcilingProvider {
+		completion.Reconciliation = run.Reconciliation
 	}
 	completed, err := s.state.Complete(parent, run, claim.Lease.Owner, claim.Lease.FencingToken, completion)
 	if err != nil {
@@ -499,10 +532,10 @@ func (s *TaskExecutionService) executeClaim(parent context.Context, claim agentp
 	return nil
 }
 
-func (s *TaskExecutionService) runProvider(ctx context.Context, run agentmodel.AgentTaskRun, authorization modulehost.TaskAuthorization, credential string) (agentsdk.TaskResult, string, error) {
+func (s *TaskExecutionService) runProvider(ctx context.Context, run agentmodel.AgentTaskRun, authorization modulehost.TaskAuthorization, credential string) (agentsdk.TaskResult, string, bool, error) {
 	attachments, err := s.materializeTaskAttachments(ctx, run)
 	if err != nil {
-		return taskFailure("attachment", errorCode(err, "agent.task.attachment_unavailable"), false), "", err
+		return taskFailure("attachment", errorCode(err, "agent.task.attachment_unavailable"), false), "", false, err
 	}
 	request := agentsdk.TaskRequest{
 		TaskRunID: run.ID, ProcessID: run.ProcessID, NodeInstanceID: run.NodeInstanceID, WorkspaceID: run.WorkspaceID,
@@ -527,30 +560,62 @@ func (s *TaskExecutionService) runProvider(ctx context.Context, run agentmodel.A
 		var costErr error
 		usedCost, costErr = execution.AddCost(usedCost, call.CostUnits)
 		if costErr != nil {
-			return agentsdk.TaskResult{}, "", costErr
+			return agentsdk.TaskResult{}, "", false, costErr
 		}
 	}
 	ctx = execution.WithTaskBudget(ctx, execution.TaskBudget{Limit: execution.Budget{Calls: agentTaskMaxToolCalls(run.MaxToolCalls), Cost: agentTaskMaxCostUnits(run.MaxCostUnits)}, Used: execution.Usage{Calls: attemptToolCalls, Cost: usedCost}})
 	result, err := s.provider.Start(ctx, request)
 	externalRunID := strings.TrimSpace(result.ExternalRunID)
 	if err != nil {
-		return result, externalRunID, err
+		return result, externalRunID, providerResultUncertain(result, externalRunID), err
 	}
+	return s.awaitProvider(ctx, result, externalRunID, run.IdempotencyKey)
+}
+
+func (s *TaskExecutionService) reconcileProvider(ctx context.Context, run agentmodel.AgentTaskRun) (agentsdk.TaskResult, string, bool, error) {
+	externalRunID := strings.TrimSpace(run.Reconciliation.ExternalRunID)
+	result, err := s.provider.Poll(ctx, externalRunID, run.IdempotencyKey)
+	if err != nil {
+		return result, externalRunID, true, err
+	}
+	if returned := strings.TrimSpace(result.ExternalRunID); returned != "" && returned != externalRunID {
+		return result, externalRunID, true, fmt.Errorf("Agent provider changed external run identity during reconciliation")
+	}
+	return s.awaitProvider(ctx, result, externalRunID, run.IdempotencyKey)
+}
+
+func (s *TaskExecutionService) awaitProvider(ctx context.Context, result agentsdk.TaskResult, externalRunID, idempotencyKey string) (agentsdk.TaskResult, string, bool, error) {
 	for result.Status == agentsdk.ProviderRunAccepted || result.Status == agentsdk.ProviderRunRunning {
 		if externalRunID == "" {
-			return result, "", fmt.Errorf("agent provider external run id is required")
+			return result, "", false, fmt.Errorf("agent provider external run id is required")
 		}
 		select {
 		case <-ctx.Done():
-			return result, externalRunID, ctx.Err()
+			return result, externalRunID, true, ctx.Err()
 		case <-time.After(s.pollInterval):
 		}
-		result, err = s.provider.Poll(ctx, externalRunID, run.IdempotencyKey)
+		polled, err := s.provider.Poll(ctx, externalRunID, idempotencyKey)
 		if err != nil {
-			return result, externalRunID, err
+			return polled, externalRunID, true, err
 		}
+		if returned := strings.TrimSpace(polled.ExternalRunID); returned != "" && returned != externalRunID {
+			return polled, externalRunID, true, fmt.Errorf("Agent provider changed external run identity while polling")
+		}
+		result = polled
 	}
-	return result, externalRunID, nil
+	return result, externalRunID, providerResultUncertain(result, externalRunID), nil
+}
+
+func providerResultUncertain(result agentsdk.TaskResult, externalRunID string) bool {
+	if strings.TrimSpace(externalRunID) == "" {
+		return false
+	}
+	switch result.Status {
+	case agentsdk.ProviderRunCompleted, agentsdk.ProviderRunFailed, agentsdk.ProviderRunCancelled, agentsdk.ProviderRunWaitingApproval:
+		return false
+	default:
+		return true
+	}
 }
 
 func (s *TaskExecutionService) persistTaskAttachments(ctx context.Context, request agentsdk.TaskRequest) ([]agentsdk.TaskAttachment, error) {
@@ -766,7 +831,7 @@ func (s *TaskExecutionService) heartbeat(ctx context.Context, run agentmodel.Age
 
 func (s *TaskExecutionService) failClaim(ctx context.Context, run agentmodel.AgentTaskRun, lease agentmodel.AgentTaskLease, class, code string, retryable bool) error {
 	next := time.Now().UTC().Add(time.Second * time.Duration(1<<min(run.Attempt, 10)))
-	if run.ProcessID != "" && (!retryable || run.Attempt >= run.MaxAttempts) {
+	if run.ProcessID != "" && (!retryable || run.Attempt >= run.MaxAttempts) && !run.Reconciliation.Required {
 		run.Reconciliation = agentmodel.AgentTaskReconciliation{Required: true, State: "workflow_callback_pending", Reason: "workflow completion callback has not been acknowledged"}
 	}
 	failed, err := s.state.FailAttempt(ctx, run, lease.Owner, lease.FencingToken, class, code, retryable, next)

@@ -40,6 +40,60 @@ type taskBudgetCaptureProvider struct {
 	found  bool
 }
 
+type taskReconciliationProvider struct {
+	agentsdk.TaskRunner
+	startResult agentsdk.TaskResult
+	startErr    error
+	pollResults []agentsdk.TaskResult
+	pollErrors  []error
+	starts      int
+	polls       int
+}
+
+func (p *taskReconciliationProvider) Start(context.Context, agentsdk.TaskRequest) (agentsdk.TaskResult, error) {
+	p.starts++
+	return p.startResult, p.startErr
+}
+
+func (p *taskReconciliationProvider) Poll(context.Context, string, string) (agentsdk.TaskResult, error) {
+	index := p.polls
+	p.polls++
+	var result agentsdk.TaskResult
+	var err error
+	if index < len(p.pollResults) {
+		result = p.pollResults[index]
+	}
+	if index < len(p.pollErrors) {
+		err = p.pollErrors[index]
+	}
+	return result, err
+}
+
+type taskReconciliationState struct {
+	agentpersistence.AgentTaskStateService
+	failed     agentmodel.AgentTaskRun
+	completed  agentmodel.AgentTaskRun
+	completion agentpersistence.AgentTaskRunCompletion
+}
+
+func (s *taskReconciliationState) FailAttempt(_ context.Context, run agentmodel.AgentTaskRun, owner string, token int64, _, code string, retryable bool, _ time.Time) (agentmodel.AgentTaskRun, error) {
+	if !run.Lease.Matches(owner, token) || retryable {
+		return agentmodel.AgentTaskRun{}, errors.New("reconciliation failure changed the task fence or retried an uncertain outcome")
+	}
+	run.Status, run.LastErrorCode = agentmodel.AgentTaskRunDeadLetter, code
+	s.failed = run
+	return run, nil
+}
+
+func (s *taskReconciliationState) Complete(_ context.Context, run agentmodel.AgentTaskRun, owner string, token int64, completion agentpersistence.AgentTaskRunCompletion) (agentmodel.AgentTaskRun, error) {
+	if !run.Lease.Matches(owner, token) {
+		return agentmodel.AgentTaskRun{}, errors.New("reconciliation completion changed the task fence")
+	}
+	run.Status, run.Reconciliation = completion.Status, completion.Reconciliation
+	s.completed, s.completion = run, completion
+	return run, nil
+}
+
 func (p *taskBudgetCaptureProvider) Start(ctx context.Context, _ agentsdk.TaskRequest) (agentsdk.TaskResult, error) {
 	p.budget, p.found = execution.TaskBudgetFromContext(ctx)
 	return agentsdk.TaskResult{Status: agentsdk.ProviderRunCompleted}, nil
@@ -87,11 +141,81 @@ func TestTaskProviderReceivesOnlyCurrentAttemptBudgetUsage(t *testing.T) {
 			{Ref: "attempt-2-a", Attempt: 2, CostUnits: 2},
 		}},
 	}
-	if _, _, err := service.runProvider(t.Context(), run, modulehost.TaskAuthorization{}, "credential"); err != nil {
+	if _, _, _, err := service.runProvider(t.Context(), run, modulehost.TaskAuthorization{}, "credential"); err != nil {
 		t.Fatal(err)
 	}
 	if !provider.found || provider.budget.Limit.Calls != 4 || provider.budget.Limit.Cost != 5 || provider.budget.Used.Calls != 1 || provider.budget.Used.Cost != 2 {
 		t.Fatalf("provider budget=%+v found=%v", provider.budget, provider.found)
+	}
+}
+
+func TestTaskWorkerRequiresReconciliationAfterAcceptedProviderPollFailure(t *testing.T) {
+	provider := &taskReconciliationProvider{
+		startResult: agentsdk.TaskResult{ExternalRunID: "provider-run-1", Status: agentsdk.ProviderRunAccepted},
+		pollErrors:  []error{errors.New("provider transport interrupted")},
+	}
+	state := &taskReconciliationState{}
+	service := NewTaskExecutionService(state, provider, "worker")
+	service.pollInterval = time.Millisecond
+	authorization := modulehost.TaskAuthorization{
+		Principal: modulehost.Principal{Known: true, UserID: "user", WorkspaceID: "workspace"},
+		Task:      agentsdk.AgentTaskDefinition{Key: "review", Version: "1", OutputSchema: map[string]any{"type": "object"}},
+	}
+	if err := service.BindHost(&taskToolHostStub{authorization: &authorization}); err != nil {
+		t.Fatal(err)
+	}
+	run := agentmodel.AgentTaskRun{
+		ID: "task-reconcile", WorkspaceID: "workspace", TaskKey: "review", TaskVersion: "1", IdempotencyKey: "task-reconcile",
+		Status: agentmodel.AgentTaskRunRunning, Attempt: 1, MaxAttempts: 1,
+		Lease:    agentmodel.AgentTaskLease{Owner: "worker", FencingToken: 3, ExpiresAt: time.Now().Add(time.Minute)},
+		Attempts: []agentmodel.AgentTaskAttempt{{Number: 1}},
+	}
+	err := service.executeClaim(t.Context(), agentpersistence.AgentTaskClaim{Run: run, Lease: run.Lease})
+	if err == nil || provider.starts != 1 || provider.polls != 1 {
+		t.Fatalf("provider starts=%d polls=%d err=%v", provider.starts, provider.polls, err)
+	}
+	if state.failed.Status != agentmodel.AgentTaskRunDeadLetter || state.failed.LastErrorCode != "agent.task.provider_outcome_uncertain" || !state.failed.Reconciliation.Required || state.failed.Reconciliation.ExternalRunID != "provider-run-1" || state.failed.Reconciliation.State != "provider_outcome_uncertain" {
+		t.Fatalf("uncertain provider state was not preserved for reconciliation: %+v", state.failed)
+	}
+	if len(state.failed.Attempts) != 1 || state.failed.Attempts[0].ExternalRunID != "provider-run-1" {
+		t.Fatalf("attempt lost provider identity: %+v", state.failed.Attempts)
+	}
+}
+
+func TestTaskWorkerReconcilesByPollingWithoutRestartingProvider(t *testing.T) {
+	provider := &taskReconciliationProvider{pollResults: []agentsdk.TaskResult{{
+		ExternalRunID: "provider-run-1", Status: agentsdk.ProviderRunCompleted, Outcome: "success",
+		Output: map[string]any{"summary": "reconciled"}, Model: "provider-model",
+	}}}
+	state := &taskReconciliationState{}
+	service := NewTaskExecutionService(state, provider, "worker")
+	authorization := modulehost.TaskAuthorization{
+		Principal: modulehost.Principal{Known: true, UserID: "user", WorkspaceID: "workspace"},
+		Task: agentsdk.AgentTaskDefinition{
+			Key: "review", Version: "1", OutputSchema: map[string]any{
+				"type": "object", "properties": map[string]any{"summary": map[string]any{"type": "string"}}, "required": []string{"summary"},
+			},
+		},
+		Evidence: agentmodel.AgentAuthorizationEvidence{AllowedOutcomes: []string{"success"}},
+	}
+	if err := service.BindHost(&taskToolHostStub{authorization: &authorization}); err != nil {
+		t.Fatal(err)
+	}
+	run := agentmodel.AgentTaskRun{
+		ID: "task-reconcile", WorkspaceID: "workspace", TaskKey: "review", TaskVersion: "1", IdempotencyKey: "task-reconcile",
+		Status: agentmodel.AgentTaskRunRunning, Attempt: 2, MaxAttempts: 2,
+		Lease:          agentmodel.AgentTaskLease{Owner: "worker", FencingToken: 4, ExpiresAt: time.Now().Add(time.Minute)},
+		Attempts:       []agentmodel.AgentTaskAttempt{{Number: 1, ExternalRunID: "provider-run-1"}, {Number: 2}},
+		Reconciliation: agentmodel.AgentTaskReconciliation{Required: true, ExternalRunID: "provider-run-1", State: "poll_required"},
+	}
+	if err := service.executeClaim(t.Context(), agentpersistence.AgentTaskClaim{Run: run, Lease: run.Lease}); err != nil {
+		t.Fatal(err)
+	}
+	if provider.starts != 0 || provider.polls != 1 {
+		t.Fatalf("reconciliation starts=%d polls=%d", provider.starts, provider.polls)
+	}
+	if state.completion.Status != agentmodel.AgentTaskRunSucceeded || state.completion.Output["summary"] != "reconciled" || state.completion.Reconciliation.Required || state.completion.Reconciliation.State != "provider_reconciled" || state.completion.Reconciliation.ExternalRunID != "provider-run-1" {
+		t.Fatalf("reconciled completion=%+v", state.completion)
 	}
 }
 

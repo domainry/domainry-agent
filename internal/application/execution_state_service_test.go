@@ -116,6 +116,34 @@ func TestTaskStateServiceRejectsOperationsForMissingRuns(t *testing.T) {
 	}
 }
 
+func TestTaskStateServiceReconcileRequiresTerminalUncertainProviderRunAndGrantsOnePollAttempt(t *testing.T) {
+	now := time.Date(2026, 8, 31, 9, 30, 0, 0, time.UTC)
+	run := agentmodel.AgentTaskRun{
+		ID: "run-reconcile", WorkspaceID: "workspace-1", Status: agentmodel.AgentTaskRunDeadLetter,
+		Attempt: 1, MaxAttempts: 1, Revision: 4,
+		Reconciliation: agentmodel.AgentTaskReconciliation{Required: true, ExternalRunID: "provider-run-1", State: "provider_outcome_uncertain"},
+	}
+	repository := &taskStateRepositoryStub{current: run}
+	service := NewTaskStateServiceWithClock(repository, func() time.Time { return now })
+	actor := agentpersistence.AgentTaskActor{Known: true, WorkspaceID: run.WorkspaceID, UserID: "operator"}
+	audit := &taskAuditStub{}
+	reconciled, replayed, err := service.Operate(t.Context(), run.WorkspaceID, run.ID, "reconcile", "reconcile-1", "provider recovered", actor, audit)
+	if err != nil || replayed || reconciled.Status != agentmodel.AgentTaskRunPending || reconciled.MaxAttempts != 2 || reconciled.Reconciliation.State != "poll_required" || reconciled.Reconciliation.ExternalRunID != "provider-run-1" || audit.request.Event != "agent_task_reconcile" {
+		t.Fatalf("reconciled=%+v replayed=%v audit=%+v err=%v", reconciled, replayed, audit.request, err)
+	}
+	run.Status = agentmodel.AgentTaskRunRunning
+	repository.current = run
+	if _, _, err := service.Operate(t.Context(), run.WorkspaceID, run.ID, "reconcile", "reconcile-running", "must be terminal", actor, &taskAuditStub{}); executionErrorCode(err) != "agent.task.reconcile_state_invalid" {
+		t.Fatalf("running reconcile error=%v", err)
+	}
+	run.Status, run.ProcessID = agentmodel.AgentTaskRunDeadLetter, "process-1"
+	repository.current = run
+	resolved, _, err := service.Operate(t.Context(), run.WorkspaceID, run.ID, "resolve", "resolve-1", "operator confirmed terminal provider outcome", actor, &taskAuditStub{})
+	if err != nil || resolved.Status != agentmodel.AgentTaskRunManualReview || !resolved.Reconciliation.Required || resolved.Reconciliation.State != "workflow_callback_pending" {
+		t.Fatalf("workflow manual resolution=%+v err=%v", resolved, err)
+	}
+}
+
 func TestTaskStateServiceAcceptsConcurrentWorkflowDeliveryCommit(t *testing.T) {
 	run := agentmodel.AgentTaskRun{
 		ID: "run-1", WorkspaceID: "workspace-1", Status: agentmodel.AgentTaskRunSucceeded, Revision: 4,
