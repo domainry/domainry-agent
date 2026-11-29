@@ -137,6 +137,7 @@ type executionHost struct {
 	mu                              sync.Mutex
 	invokes, reconciles, authorizes int
 	keys                            []string
+	citations                       []toolsdk.Citation
 	allowed                         bool
 	uncertain                       bool
 	idempotency                     string
@@ -188,7 +189,7 @@ func (h *executionHost) InvokeConversationTool(ctx context.Context, request agen
 	if h.uncertain {
 		return agentsdk.ConversationToolResult{}, fmt.Errorf("connection lost after effect")
 	}
-	return agentsdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"id":"created-id"}`), ResourceID: "created-id"}, nil
+	return agentsdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"id":"created-id"}`), ResourceID: "created-id", Citations: append([]toolsdk.Citation(nil), h.citations...)}, nil
 }
 
 func TestConversationExecutionRejectsACompletedResultWithAnIncompletePlan(t *testing.T) {

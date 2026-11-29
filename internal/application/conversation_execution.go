@@ -482,7 +482,7 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 			if err = s.finishConversationRunPlanForModelStop(ctx, claim); err != nil {
 				return agentsdk.ConversationModelResult{}, err
 			}
-			if claim.Run.BackgroundTask == nil {
+			if claim.Run.BackgroundTask == nil && !interactiveConversationRouteResponse(step.Input, result.Message.Content) {
 				currentRun, runErr := s.repo.Run(ctx, claim.Run.ConversationID, claim.Run.ID, claim.Authority)
 				if runErr != nil {
 					return agentsdk.ConversationModelResult{}, runErr

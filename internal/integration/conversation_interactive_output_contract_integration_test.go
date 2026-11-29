@@ -11,6 +11,7 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	application "github.com/domainry/domainry-agent/internal/application"
 	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
+	toolsdk "github.com/domainry/domainry-tools-sdk"
 )
 
 type interactiveOutputContractModel struct {
@@ -126,5 +127,71 @@ func TestInteractiveConversationRepairsOneStructuredOutputViolationWithoutTools(
 	model.mu.Unlock()
 	if calls != 2 || host.invokes != 0 {
 		t.Fatalf("calls=%d tool invocations=%d", calls, host.invokes)
+	}
+}
+
+func TestInteractiveConversationRouteDoesNotRequireAnswerCitation(t *testing.T) {
+	schema := map[string]any{
+		"type": "object", "properties": map[string]any{"answer_value": map[string]any{"type": "string"}},
+		"required": []any{"answer_value"}, "additionalProperties": false,
+	}
+	profile := agentsdk.AgentSchema{
+		Key: "route-agent", Version: "1", Name: "Route Agent", Instructions: "Return an authorized route through the interactive protocol.",
+		Tools: []string{"create_item"}, InteractiveOutputSchema: schema,
+		ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 3, MaxToolCalls: 2, MaxOutputBytes: 4096, TimeoutSeconds: 10},
+	}
+	model := &executionModel{}
+	model.step = func(number int, _ agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
+		if number == 1 {
+			return model.callResult(`{"title":"inspect route evidence"}`), nil
+		}
+		content := `{"message":"提交异步审查任务。","route":{"route_type":"agent_task","target_key":"vendor.review","target_version":"v01","input":{"record_id":"vendor-318"},"reason":"用户要求异步审查"}}`
+		return agentsdk.ConversationStepResult{
+			Message:      agentsdk.ConversationStepMessage{Role: "assistant", Content: content},
+			FinishReason: "stop", Model: "tool-model", Usage: map[string]any{"total_tokens": 5},
+		}, nil
+	}
+	host := &executionHost{allowed: true, citations: []toolsdk.Citation{{
+		ID: "vendor:vendor-318", Source: "business", Operation: "read", ObjectKey: "vendor", RecordID: "vendor-318",
+	}}}
+	repository := conversationRepository(t)
+	service, err := conversationassembly.NewService(repository, model, conversationAuthority().RuntimeID, application.ConversationOptions{
+		ToolHost: host, AgentDefinitions: []agentsdk.AgentSchema{profile},
+		ContextSources: application.InteractiveConversationContextSources(64 << 10),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	runner := application.NewConversationInteractiveRunner(conversationAuthority().RuntimeID)
+	if err = runner.Bind(service); err != nil {
+		t.Fatal(err)
+	}
+	authority := conversationAuthority()
+	result, err := runner.Run(t.Context(), agentsdk.InteractiveRequest{
+		SessionID: "interactive-route-citation", IdempotencyKey: "logical-route-request", Message: "启动异步供应商审查",
+		Context: agentsdk.GlobalContext{
+			ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "context-one",
+			EntrypointKey: "assistant.global", AgentKey: profile.Key, RouteKey: "vendor.detail",
+			AllowedTaskKeys: []string{"vendor.review"},
+			Principal:       agentsdk.PrincipalReference{WorkspaceID: authority.WorkspaceID, UserID: authority.UserID, RoleKey: authority.RoleKey},
+		},
+		Candidates:   []agentsdk.RouteCandidate{{RouteType: agentsdk.AgentRouteTask, TargetKey: "vendor.review", Version: "v01"}},
+		OutputSchema: schema, Deadline: time.Now().Add(5 * time.Second),
+	})
+	if err != nil {
+		t.Fatalf("route was rejected as an uncited direct answer: result=%#v err=%v", result, err)
+	}
+	if result.Status != "completed" || result.Route == nil || result.Route.RouteType != agentsdk.AgentRouteTask || result.Route.TargetKey != "vendor.review" || result.Route.TargetVersion != "v01" {
+		t.Fatalf("route result=%#v", result)
+	}
+	if len(result.EvidenceRefs) != 0 {
+		t.Fatalf("uncited route projected unrelated evidence: %#v", result.EvidenceRefs)
+	}
+	host.mu.Lock()
+	invokes := host.invokes
+	host.mu.Unlock()
+	if invokes != 1 {
+		t.Fatalf("route evidence tool calls=%d", invokes)
 	}
 }

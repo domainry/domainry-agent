@@ -31,3 +31,17 @@ func TestInteractiveConversationOutputContractRejectsDefinitionDrift(t *testing.
 		t.Fatalf("drifted contract active=%t err=%v", active, err)
 	}
 }
+
+func TestInteractiveConversationRouteResponseIsProtocolScoped(t *testing.T) {
+	content := `{"message":"handoff","route":{"route_type":"agent_task","target_key":"vendor.review"}}`
+	input := agentsdk.ConversationStepRequest{Context: &agentsdk.ConversationContextManifest{Sources: []agentsdk.ConversationContextSourceReference{{Key: interactiveConversationProtocolSourceKey}}}}
+	if !interactiveConversationRouteResponse(input, content) {
+		t.Fatal("authorized interactive route was treated as a direct answer")
+	}
+	if interactiveConversationRouteResponse(agentsdk.ConversationStepRequest{}, content) {
+		t.Fatal("generic conversation JSON bypassed direct-answer citation checks")
+	}
+	if interactiveConversationRouteResponse(input, `{"message":"direct answer"}`) || interactiveConversationRouteResponse(input, `not-json`) {
+		t.Fatal("direct or malformed output was treated as an interactive route")
+	}
+}

@@ -49,6 +49,28 @@ func validateInteractiveConversationOutput(content string, schema *jsonschema.Sc
 	return nil
 }
 
+// interactiveConversationRouteResponse identifies a routing decision only
+// inside the server-owned interactive protocol. Route messages describe a
+// requested handoff; they are not direct source-backed answers and their
+// target/input are reauthorized by InteractiveExecutionService.
+func interactiveConversationRouteResponse(input agentsdk.ConversationStepRequest, content string) bool {
+	if input.Context == nil {
+		return false
+	}
+	active := false
+	for _, source := range input.Context.Sources {
+		if strings.TrimSpace(source.Key) == interactiveConversationProtocolSourceKey {
+			active = true
+			break
+		}
+	}
+	if !active {
+		return false
+	}
+	envelope, ok := decodeInteractiveConversationEnvelope(content)
+	return ok && envelope.Route != nil
+}
+
 func interactiveConversationOutputContract(input agentsdk.ConversationStepRequest, run agentsdk.ConversationRun) (*jsonschema.Schema, json.RawMessage, bool, error) {
 	if input.Context == nil {
 		return nil, nil, false, nil
