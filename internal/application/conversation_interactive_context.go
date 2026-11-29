@@ -148,7 +148,10 @@ func (s interactiveConversationContextSource) ReadConversationContext(_ context.
 		content = conversationJSONText(interactiveConversationProjection(payload))
 	}
 	return agentsdk.ConversationContextSourceContent{
-		Version: conversationDigest([]any{s.definition.Key, content}), Content: content, UpdatedAt: time.Unix(0, 0).UTC(),
+		// Context manifests reject both the zero time and the Unix epoch. Use a
+		// stable non-zero sentinel because these code-owned sources change by
+		// version hash, not by wall clock.
+		Version: conversationDigest([]any{s.definition.Key, content}), Content: content, UpdatedAt: time.Unix(1, 0).UTC(),
 	}, nil
 }
 
