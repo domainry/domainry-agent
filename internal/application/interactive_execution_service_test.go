@@ -14,6 +14,7 @@ import (
 type interactiveExecutionStateStub struct {
 	agentpersistence.AgentInteractiveStateService
 	evidence              agentmodel.AgentTaskToolInvocationEvidence
+	task                  agentmodel.AgentTaskRun
 	permissionDeniedCount int
 }
 
@@ -41,12 +42,19 @@ func (s *interactiveExecutionStateStub) RecordToolInvocation(_ context.Context, 
 	return run, nil
 }
 
+func (s *interactiveExecutionStateStub) HandoffTask(_ context.Context, run agentmodel.AgentInteractiveRun, _ agentpersistence.AgentInteractiveRoute, task agentmodel.AgentTaskRun) (agentmodel.AgentInteractiveRun, bool, error) {
+	s.task = task
+	run.Status, run.TaskRunID = agentmodel.AgentInteractiveRunHandedOff, task.ID
+	return run, false, nil
+}
+
 type interactiveExecutionHostStub struct {
-	request       modulehost.InteractiveToolInvocationRequest
-	result        modulehost.InteractiveToolInvocationResult
-	authorization modulehost.InteractiveAuthorization
-	authorizeErr  error
-	calls         int
+	request           modulehost.InteractiveToolInvocationRequest
+	result            modulehost.InteractiveToolInvocationResult
+	authorization     modulehost.InteractiveAuthorization
+	taskAuthorization modulehost.InteractiveTaskAuthorization
+	authorizeErr      error
+	calls             int
 }
 
 func (interactiveExecutionHostStub) ResolveInteractiveContext(context.Context, modulehost.InteractiveContextRequest) (agentsdk.GlobalContext, error) {
@@ -55,8 +63,8 @@ func (interactiveExecutionHostStub) ResolveInteractiveContext(context.Context, m
 func (s *interactiveExecutionHostStub) AuthorizeInteractive(context.Context, modulehost.InteractiveAuthorizationRequest) (modulehost.InteractiveAuthorization, error) {
 	return s.authorization, s.authorizeErr
 }
-func (interactiveExecutionHostStub) AuthorizeInteractiveTask(context.Context, modulehost.InteractiveTaskAuthorizationRequest) (modulehost.InteractiveTaskAuthorization, error) {
-	return modulehost.InteractiveTaskAuthorization{}, nil
+func (s *interactiveExecutionHostStub) AuthorizeInteractiveTask(context.Context, modulehost.InteractiveTaskAuthorizationRequest) (modulehost.InteractiveTaskAuthorization, error) {
+	return s.taskAuthorization, nil
 }
 func (s *interactiveExecutionHostStub) InvokeInteractiveTool(_ context.Context, request modulehost.InteractiveToolInvocationRequest) (modulehost.InteractiveToolInvocationResult, error) {
 	s.request, s.calls = request, s.calls+1
@@ -126,6 +134,44 @@ func TestInteractiveExecutionOwnsToolBudgetAndEvidence(t *testing.T) {
 	}
 	if host.calls != 1 {
 		t.Fatalf("Host called after Agent limit rejection: %d", host.calls)
+	}
+}
+
+func TestInteractiveExecutionHandoffPersistsRunnerEvidence(t *testing.T) {
+	principal := modulehost.Principal{Known: true, WorkspaceID: "workspace-1", UserID: "user-1", RoleKey: "operator"}
+	global := agentsdk.GlobalContext{
+		ContextRevision: "context-1", EntrypointKey: "assistant.global", AgentKey: "assistant", RouteKey: "enterprise.workspace",
+		Principal: principal.Reference(), AllowedTaskKeys: []string{"review"},
+	}
+	state := &interactiveExecutionStateStub{}
+	host := &interactiveExecutionHostStub{
+		authorization: modulehost.InteractiveAuthorization{
+			Principal: principal, Context: global,
+			Agent:      agentsdk.AgentSchema{Key: "assistant", ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 8, MaxToolCalls: 8, TimeoutSeconds: 30}},
+			Candidates: []agentsdk.RouteCandidate{{RouteType: agentsdk.AgentRouteTask, TargetKey: "review", Version: "v1"}},
+		},
+		taskAuthorization: modulehost.InteractiveTaskAuthorization{Task: agentsdk.AgentTaskDefinition{
+			Key: "review", Version: "v1", AgentKey: "assistant", ExecutionLimits: agentsdk.AgentExecutionLimits{MaxToolCalls: 8, TimeoutSeconds: 30},
+		}},
+	}
+	service := NewInteractiveExecutionService(InteractiveExecutionDependencies{
+		State: state, Host: host, NewID: func() (string, error) { return "task-1", nil },
+		Runner: interactiveExecutionRunnerStub{result: agentsdk.InteractiveResult{
+			ExternalRunID: "conversation-run-1", Status: "completed", Model: "model-1", Usage: map[string]any{"human_interventions": 0},
+			Route: &agentsdk.RouteResult{RouteType: agentsdk.AgentRouteTask, TargetKey: "review", TargetVersion: "v1", IdempotencyKey: "handoff-1"},
+		}},
+	})
+	result, err := service.Execute(t.Context(), InteractiveExecutionRequest{
+		SessionID: "session-1", IdempotencyKey: "request-1", Message: "review", Context: global, Principal: principal,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Run.Status != agentmodel.AgentInteractiveRunHandedOff || result.Run.TaskRunID != "task-1" || result.Run.ExternalRunID != "conversation-run-1" || result.Run.Model != "model-1" || result.Run.Usage["human_interventions"] != 0 {
+		t.Fatalf("handoff lost runner evidence: %+v", result.Run)
+	}
+	if state.task.ID != "task-1" || state.task.InteractiveRunID != "interactive-1" {
+		t.Fatalf("task handoff=%+v", state.task)
 	}
 }
 

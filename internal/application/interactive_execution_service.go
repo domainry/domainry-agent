@@ -136,6 +136,7 @@ func (s *InteractiveExecutionService) Execute(ctx context.Context, request Inter
 		return InteractiveExecutionResult{Run: failed, Result: result}, runErr
 	}
 	result.RunID = run.ID
+	run.ExternalRunID, run.Model, run.Usage = strings.TrimSpace(result.ExternalRunID), strings.TrimSpace(result.Model), cloneTaskMap(result.Usage)
 	if result.Route != nil {
 		route, routeErr := ValidateInteractiveRoute(*result.Route, authorized.Candidates)
 		if routeErr != nil {
@@ -159,7 +160,6 @@ func (s *InteractiveExecutionService) Execute(ctx context.Context, request Inter
 			}
 		}
 	}
-	run.ExternalRunID, run.Model, run.Usage = strings.TrimSpace(result.ExternalRunID), strings.TrimSpace(result.Model), cloneTaskMap(result.Usage)
 	completed, err := s.state.Complete(ctx, run, agentmodel.AgentInteractiveRunCompleted, result.Structured, "")
 	if err == nil && interactiveStructuredAccessDenied(result.Structured) {
 		s.state.ObservePermissionDenied(ctx)
