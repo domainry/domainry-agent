@@ -464,11 +464,12 @@ func (b *binding) AuthorizationActions() ([]actioncontract.ActionDefinition, err
 	}
 	result := make([]actioncontract.ActionDefinition, 0, len(definitions))
 	for _, definition := range definitions {
-		// The authenticated direct-task ingress is assembled only after Runtime
-		// supplies its application authorization host. Keep that Action visible
-		// before binding so Runtime cannot mistake the persistence-only adapter
-		// for the complete product adapter and skip BindApplicationHost.
-		if definition.HTTP == nil || mounted[definition.Key] || (!applicationHostBound && definition.Key == agentsdk.ActionAgentTaskRunsStart) {
+		// The authenticated direct-task ingress and Monitoring recovery grant are
+		// configured before Runtime supplies the application authorization host.
+		// Keep both Actions visible during project activation while leaving every
+		// other unmounted HTTP Action fail-closed.
+		prebindAction := definition.Key == agentsdk.ActionAgentTaskRunsStart || definition.Key == agentsdk.ActionAgentTasksRetry
+		if definition.HTTP == nil || mounted[definition.Key] || (!applicationHostBound && prebindAction) {
 			result = append(result, definition)
 		}
 	}

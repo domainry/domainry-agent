@@ -68,4 +68,21 @@ func TestMonitoringControlUsesAuthenticatedAgentApplicationService(t *testing.T)
 	}
 }
 
+func TestMonitoringRecoveryPermissionIsPublishedBeforeApplicationHostBinding(t *testing.T) {
+	definitions, err := (&binding{}).AuthorizationActions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[string]bool{}
+	for _, definition := range definitions {
+		found[definition.Key] = true
+	}
+	if !found[agentsdk.ActionAgentTaskRunsStart] || !found[agentsdk.ActionAgentTasksRetry] {
+		t.Fatalf("pre-bind actions=%v", found)
+	}
+	if found[agentsdk.ActionAgentTasksResolve] || found[agentsdk.ActionAgentTasksReconcile] {
+		t.Fatalf("unmounted sibling task actions leaked before Host binding: %v", found)
+	}
+}
+
 var _ agentsdk.Binding = (*binding)(nil)
