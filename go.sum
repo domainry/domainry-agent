@@ -13,6 +13,8 @@ github.com/domainry/domainry-agent-sdk v0.1.66-0.20261130003657-1eeb4e194208 h1:
 github.com/domainry/domainry-agent-sdk v0.1.66-0.20261130003657-1eeb4e194208/go.mod h1:R+CON4e9ct2W+GjWD0+qI7HdPe87Wz6UTX82BJQiozc=
 github.com/domainry/domainry-agent-sdk v0.1.66-0.20261130035406-fa1decb9ce75 h1:QoDlv7HqmmTcEmyHyUtuUa5ZLksUgqEQcULKftqZv0k=
 github.com/domainry/domainry-agent-sdk v0.1.66-0.20261130035406-fa1decb9ce75/go.mod h1:R+CON4e9ct2W+GjWD0+qI7HdPe87Wz6UTX82BJQiozc=
+github.com/domainry/domainry-agent-sdk v0.1.66-0.20261130040345-c33935d6e25e h1:MFYLqayX9Gt4pmg+NyIBjEASAg8hPmdGuQxGbWQa63c=
+github.com/domainry/domainry-agent-sdk v0.1.66-0.20261130040345-c33935d6e25e/go.mod h1:R+CON4e9ct2W+GjWD0+qI7HdPe87Wz6UTX82BJQiozc=
 github.com/domainry/domainry-connector-sdk v0.1.25 h1:rHcy68tLo1QaqqEOE377ReNuQwujJCf36UdvvVLVDp4=
 github.com/domainry/domainry-connector-sdk v0.1.25/go.mod h1:u3QMI5PqDxkZBQunhzODrLD93ap8ZDEbnBNF98GxnNU=
 github.com/domainry/domainry-foundation v0.2.32 h1:ZkaYGy+n5c+CPtMOq1Dc9p49M89GHc2OydP6wewvA34=

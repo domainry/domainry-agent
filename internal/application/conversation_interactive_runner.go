@@ -209,15 +209,20 @@ func interactiveConversationUsage(run agentsdk.ConversationRun) map[string]any {
 	return usage
 }
 
-func interactiveCitations(citations []agentsdk.ConversationCitation) []agentsdk.ConversationCitation {
+func interactiveCitations(citations []agentsdk.ConversationCitation) []agentsdk.InteractiveCitationReference {
 	seen := map[string]bool{}
-	result := make([]agentsdk.ConversationCitation, 0, len(citations))
+	result := make([]agentsdk.InteractiveCitationReference, 0, len(citations))
 	for _, citation := range citations {
 		value := strings.TrimSpace(citation.ID)
 		if value != "" && !seen[value] {
 			seen[value] = true
-			citation.ID = value
-			result = append(result, citation)
+			result = append(result, agentsdk.InteractiveCitationReference{
+				ID: value, Provider: citation.Provider, Operation: citation.Operation,
+				ObjectKey: citation.ObjectKey, RecordID: citation.RecordID,
+				DocumentID: citation.DocumentID, PageID: citation.PageID, PageVersion: citation.PageVersion,
+				ChunkID: citation.ChunkID, DocumentVersion: citation.DocumentVersion,
+				ContentSHA256: citation.ContentSHA256, SourceRevision: citation.SourceRevision,
+			})
 		}
 	}
 	return result

@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,7 +46,7 @@ func TestConversationInteractiveRunnerUsesDurableConversationHarness(t *testing.
 		messages: agentsdk.ConversationMessagePage{Items: []agentsdk.ConversationMessage{{
 			Role: "assistant", RunID: "conversation-run-one",
 			Content:   `{"message":"proposal prepared","structured":{"answer_value":"720"},"route":{"route_type":"proposal","target_key":"quota.topup","input":{"tool":"invoke_action","object_key":"quota_account","record_id":"account-one","data":{"amount":500}},"idempotency_key":"model-controlled"}}`,
-			Citations: []agentsdk.ConversationCitation{{ID: "quota_snapshot:record-one", Source: "runtime-business", Operation: "query_records", ObjectKey: "quota_snapshot", RecordID: "record-one"}, {ID: "quota_snapshot:record-one"}},
+			Citations: []agentsdk.ConversationCitation{{ID: "quota_snapshot:record-one", Source: "runtime-business", Operation: "query_records", ObjectKey: "quota_snapshot", RecordID: "record-one", Excerpt: `{"reference":"secret-source-value"}`}, {ID: "quota_snapshot:record-one"}},
 		}}},
 	}
 	runner := NewConversationInteractiveRunner("runtime-one")
@@ -71,6 +73,10 @@ func TestConversationInteractiveRunnerUsesDurableConversationHarness(t *testing.
 	}
 	if len(result.Citations) != 1 || result.Citations[0].ID != "quota_snapshot:record-one" || result.Citations[0].Operation != "query_records" || result.Citations[0].ObjectKey != "quota_snapshot" || result.Citations[0].RecordID != "record-one" {
 		t.Fatalf("citations=%#v", result.Citations)
+	}
+	rawResult, marshalErr := json.Marshal(result)
+	if marshalErr != nil || strings.Contains(string(rawResult), "secret-source-value") || strings.Contains(string(rawResult), "runtime-business") {
+		t.Fatalf("interactive citation leaked its source projection: json=%s err=%v", rawResult, marshalErr)
 	}
 	if result.Usage["input_tokens"] != 21 || result.Usage["model_calls"] != 2 || result.Usage["model_retries"] != 1 || result.Usage["tool_calls"] != 3 || result.Usage["context_compactions"] != 1 {
 		t.Fatalf("usage=%#v", result.Usage)
