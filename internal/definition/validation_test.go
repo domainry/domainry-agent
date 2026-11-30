@@ -1,6 +1,8 @@
 package definition
 
 import (
+	"strconv"
+	"strings"
 	"testing"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
@@ -57,6 +59,54 @@ func TestValidateInteractiveRequest(t *testing.T) {
 	request.OutputSchema = map[string]any{"type": "not-a-json-schema-type"}
 	if err := ValidateInteractiveRequest(request); err == nil {
 		t.Fatal("invalid interactive output schema accepted")
+	}
+}
+
+func TestValidateInteractiveRequestChecksProposalSchemaHints(t *testing.T) {
+	oversizedFields := make([]string, 0, 200)
+	for index := 0; index < cap(oversizedFields); index++ {
+		oversizedFields = append(oversizedFields, "field_"+strconv.Itoa(index)+"_"+strings.Repeat("x", 96))
+	}
+	base := agentsdk.InteractiveRequest{
+		RunID: "run", SessionID: "session", IdempotencyKey: "key", Message: "top up quota",
+		Context: agentsdk.GlobalContext{
+			ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "revision",
+			EntrypointKey: "assistant", AgentKey: "assistant",
+			Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user"},
+		},
+		Candidates: []agentsdk.RouteCandidate{{
+			RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", ObjectKey: "quota_account",
+			ReadableFields: []string{"account", "limit"},
+			InputSchema: map[string]any{
+				"type": "object", "properties": map[string]any{"amount": map[string]any{"type": "integer"}},
+				"required": []any{"amount"}, "additionalProperties": false,
+			},
+		}},
+	}
+	if err := ValidateInteractiveRequest(base); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name      string
+		candidate agentsdk.RouteCandidate
+	}{
+		{name: "metadata on task route", candidate: agentsdk.RouteCandidate{RouteType: agentsdk.AgentRouteTask, TargetKey: "quota.review", ObjectKey: "quota_account"}},
+		{name: "missing object", candidate: agentsdk.RouteCandidate{RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", ReadableFields: []string{"limit"}}},
+		{name: "duplicate field", candidate: agentsdk.RouteCandidate{RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", ObjectKey: "quota_account", ReadableFields: []string{"limit", "limit"}}},
+		{name: "oversized field", candidate: agentsdk.RouteCandidate{RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", ObjectKey: "quota_account", ReadableFields: []string{strings.Repeat("x", agentsdk.AgentRouteCandidateKeyMaxBytes+1)}}},
+		{name: "oversized candidate", candidate: agentsdk.RouteCandidate{RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", ObjectKey: "quota_account", ReadableFields: oversizedFields}},
+		{name: "invalid schema", candidate: agentsdk.RouteCandidate{RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", ObjectKey: "quota_account", InputSchema: map[string]any{"type": "string"}}},
+		{name: "oversized schema", candidate: agentsdk.RouteCandidate{RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", ObjectKey: "quota_account", InputSchema: map[string]any{"type": "object", "description": strings.Repeat("x", agentsdk.AgentRouteCandidateMaxBytes)}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			request := base
+			request.Candidates = []agentsdk.RouteCandidate{test.candidate}
+			if err := ValidateInteractiveRequest(request); err == nil {
+				t.Fatalf("invalid route candidate accepted: %#v", test.candidate)
+			}
+		})
 	}
 }
 
