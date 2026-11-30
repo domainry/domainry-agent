@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -71,6 +72,38 @@ func (s *contextSourceTestValue) AuthorizeConversationContext(_ context.Context,
 
 func contextSourceDefinition(key, kind, refresh, trust string, order int, stable bool) sdk.ConversationContextSourceDefinition {
 	return sdk.ConversationContextSourceDefinition{Key: key, Kind: kind, Scope: sdk.ConversationContextScopeTask, Refresh: refresh, Trust: trust, Order: order, MaxBytes: 1024, StablePrefix: stable}
+}
+
+func TestConversationContextSourceMessageEmbedsJSONWithoutDoubleEncoding(t *testing.T) {
+	definition := contextSourceDefinition(interactiveConversationRequestSourceKey, sdk.ConversationContextKindHostData, sdk.ConversationContextRefreshRun, sdk.ConversationContextTrustData, 0, false)
+	jsonContent := `{"route_candidates":[{"route_type":"proposal","target_key":"quota.topup"}]}`
+	message := conversationContextSourceMessage(definition, sdk.ConversationContextSourceContent{Version: "v1", Content: jsonContent, UpdatedAt: time.Unix(1, 0).UTC()})
+	newline := strings.IndexByte(message, '\n')
+	if newline < 0 || strings.Contains(message, `\"route_candidates\"`) {
+		t.Fatalf("JSON source was double encoded: %q", message)
+	}
+	var envelope struct {
+		Content json.RawMessage `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(message[newline+1:]), &envelope); err != nil || string(envelope.Content) != jsonContent {
+		t.Fatalf("JSON source envelope content=%s err=%v", envelope.Content, err)
+	}
+	legacyEnvelope := conversationJSONText(map[string]any{
+		"key": definition.Key, "kind": definition.Kind, "scope": definition.Scope, "version": "v1", "updated_at": time.Unix(1, 0).UTC(), "content": jsonContent,
+	})
+	if len(message)-newline-1 >= len(legacyEnvelope) {
+		t.Fatalf("structured interactive source did not reduce bytes: current=%d legacy=%d", len(message)-newline-1, len(legacyEnvelope))
+	}
+
+	genericDefinition := contextSourceDefinition("current", sdk.ConversationContextKindHostData, sdk.ConversationContextRefreshRun, sdk.ConversationContextTrustData, 0, false)
+	textMessage := conversationContextSourceMessage(genericDefinition, sdk.ConversationContextSourceContent{Version: "v2", Content: `{"quarter":"Q3"}`, UpdatedAt: time.Unix(1, 0).UTC()})
+	newline = strings.IndexByte(textMessage, '\n')
+	var textEnvelope struct {
+		Content string `json:"content"`
+	}
+	if newline < 0 || json.Unmarshal([]byte(textMessage[newline+1:]), &textEnvelope) != nil || textEnvelope.Content != `{"quarter":"Q3"}` {
+		t.Fatalf("generic source content was reinterpreted: %q", textMessage)
+	}
 }
 
 func TestConversationContextSourceRegistryRejectsAmbiguousTrustAndFreezesOrder(t *testing.T) {

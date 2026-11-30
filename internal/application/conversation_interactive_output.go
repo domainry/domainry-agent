@@ -98,13 +98,13 @@ func interactiveConversationOutputContract(input agentsdk.ConversationStepReques
 		return nil, nil, true, errInteractiveConversationOutputInvalid
 	}
 	var sourceEnvelope struct {
-		Content string `json:"content"`
+		Content json.RawMessage `json:"content"`
 	}
-	if json.Unmarshal([]byte(requestMessage[newline+1:]), &sourceEnvelope) != nil || sourceEnvelope.Content == "" {
+	if json.Unmarshal([]byte(requestMessage[newline+1:]), &sourceEnvelope) != nil || len(sourceEnvelope.Content) == 0 {
 		return nil, nil, true, errInteractiveConversationOutputInvalid
 	}
 	var projection interactiveConversationContextProjection
-	if json.Unmarshal([]byte(sourceEnvelope.Content), &projection) != nil || projection.InteractiveOutputContract != compactInteractiveOutputSchema(run.Agent.Profile.InteractiveOutputSchema) {
+	if json.Unmarshal(sourceEnvelope.Content, &projection) != nil || projection.InteractiveOutputContract != compactInteractiveOutputSchema(run.Agent.Profile.InteractiveOutputSchema) {
 		return nil, nil, true, errInteractiveConversationOutputInvalid
 	}
 	if run.Agent.Profile.InteractiveOutputSchema == nil {
