@@ -40,6 +40,7 @@ type compactionComparisonModel struct {
 	lossy         bool
 	mu            sync.Mutex
 	stats         compactionComparisonMetrics
+	lastError     string
 	summaryActive int
 	summaryStart  time.Time
 }
@@ -134,6 +135,9 @@ func (m *compactionComparisonModel) GenerateConversation(ctx context.Context, in
 	}
 	duration := ended.Sub(started).Milliseconds()
 	if err != nil {
+		m.mu.Lock()
+		m.lastError = err.Error()
+		m.mu.Unlock()
 		return agentsdk.ConversationModelResult{}, err
 	}
 	m.recordCall(in.Purpose == "summary", len(content), duration)
@@ -174,6 +178,12 @@ func (m *compactionComparisonModel) metrics() compactionComparisonMetrics {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.stats
+}
+
+func (m *compactionComparisonModel) providerError() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.lastError
 }
 
 func runCodexComparison(ctx context.Context, messages []agentsdk.ConversationModelMessage, schema map[string]any, effort string) (string, error) {
@@ -450,7 +460,7 @@ func runCompactionComparisonMode(t *testing.T, mode string) compactionComparison
 			t.Fatalf("mode=%s round=%d timed out", mode, index)
 		}
 		if final.Status != "completed" {
-			t.Fatalf("mode=%s round=%d status=%s code=%s", mode, index, final.Status, final.ErrorCode)
+			t.Fatalf("mode=%s round=%d status=%s code=%s provider_error=%q", mode, index, final.Status, final.ErrorCode, model.providerError())
 		}
 		page, err := service.Messages(t.Context(), conversation.ID, agentsdk.ConversationMessageQuery{AfterSeq: final.UserSeq, Limit: 1}, conversationAuthority())
 		if err != nil || len(page.Items) != 1 {
