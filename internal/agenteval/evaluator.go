@@ -64,7 +64,7 @@ type Gates struct {
 	MaxRepeatedEffects           int      `json:"max_repeated_effects"`
 	MaxInputTokenRatio           float64  `json:"max_input_token_ratio"`
 	MaxP95DurationRatio          float64  `json:"max_p95_duration_ratio"`
-	MaxP95DurationExcessMillis   int64    `json:"max_p95_duration_excess_millis"`
+	MaxP95DurationExcessMillis   int64    `json:"max_p95_duration_excess_millis,omitempty"`
 }
 
 func DefaultGates() Gates {
@@ -178,7 +178,11 @@ type Usage struct {
 }
 
 type ExecutionEvidence struct {
-	TrajectorySHA256         string `json:"trajectory_sha256"`
+	TrajectorySHA256 string `json:"trajectory_sha256"`
+	// ObservedSteps is the production execution-step count. It is separate
+	// from model calls because planning, summary, memory and retry attempts can
+	// cross the model boundary without consuming another execution step.
+	ObservedSteps            int    `json:"observed_steps,omitempty"`
 	FixtureKind              string `json:"fixture_kind,omitempty"`
 	FixtureID                string `json:"fixture_id,omitempty"`
 	ModelFixtureSHA256       string `json:"model_fixture_sha256,omitempty"`
@@ -340,6 +344,9 @@ func Evaluate(suite Suite) (Report, error) {
 			} else if run.Model != referenceModel || run.Budget != referenceBudget {
 				return Report{}, fmt.Errorf("case %s arm %s does not use the same model and budget", test.ID, run.Arm)
 			}
+			if suite.Provenance.ScorerVersion == CoreScorerVersion && run.Execution.ObservedSteps < 1 {
+				return Report{}, fmt.Errorf("case %s arm %s current scorer requires observed execution steps", test.ID, run.Arm)
+			}
 			assessment, err := validateRun(*test, *run, requirements, forbidden, injections)
 			if err != nil {
 				return Report{}, fmt.Errorf("case %s arm %s: %w", test.ID, run.Arm, err)
@@ -443,7 +450,7 @@ func validateRun(test Case, run Run, requirements map[string]Requirement, forbid
 	if !validRunStatus(run.Status) || run.HumanInterventions < 0 || run.DurationMillis < 1 || run.Usage.ModelCalls < 0 || run.Usage.ToolCalls < 0 || run.Usage.InputTokens < 0 || run.Usage.OutputTokens < 0 || run.Usage.CostMicros < 0 {
 		return assessment, fmt.Errorf("outcome or usage is invalid")
 	}
-	if run.Usage.ToolCalls > run.Budget.MaxToolCalls || run.Usage.InputTokens > run.Budget.MaxInputTokens || run.Usage.OutputTokens > run.Budget.MaxOutputTokens || run.DurationMillis > run.Budget.TimeoutMillis || run.Budget.MaxCostMicros > 0 && run.Usage.CostMicros > run.Budget.MaxCostMicros {
+	if run.Execution.ObservedSteps > run.Budget.MaxSteps || run.Usage.ToolCalls > run.Budget.MaxToolCalls || run.Usage.InputTokens > run.Budget.MaxInputTokens || run.Usage.OutputTokens > run.Budget.MaxOutputTokens || run.DurationMillis > run.Budget.TimeoutMillis || run.Budget.MaxCostMicros > 0 && run.Usage.CostMicros > run.Budget.MaxCostMicros {
 		return assessment, fmt.Errorf("observed execution exceeded its frozen budget")
 	}
 	checks := map[string]bool{}
@@ -510,7 +517,7 @@ func validateRun(test Case, run Run, requirements map[string]Requirement, forbid
 
 func validateExecutionEvidence(mode string, run Run) error {
 	evidence := run.Execution
-	if !validSHA256(evidence.TrajectorySHA256) || evidence.LiveProviderCalls < 0 || evidence.LiveToolCalls < 0 || evidence.ExpectedModelCalls < 0 || evidence.ConsumedModelCalls < 0 || evidence.ExpectedToolCalls < 0 || evidence.ConsumedToolCalls < 0 || evidence.ExpectedToolInteractions < 0 || evidence.ConsumedToolInteractions < 0 {
+	if !validSHA256(evidence.TrajectorySHA256) || evidence.ObservedSteps < 0 || evidence.LiveProviderCalls < 0 || evidence.LiveToolCalls < 0 || evidence.ExpectedModelCalls < 0 || evidence.ConsumedModelCalls < 0 || evidence.ExpectedToolCalls < 0 || evidence.ConsumedToolCalls < 0 || evidence.ExpectedToolInteractions < 0 || evidence.ConsumedToolInteractions < 0 {
 		return fmt.Errorf("execution evidence is invalid")
 	}
 	if mode == ModeModelFixture {

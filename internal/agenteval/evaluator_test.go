@@ -1,6 +1,7 @@
 package agenteval
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -124,8 +125,70 @@ func TestEvaluateCountsACompletedVerifiedRunWithoutRequiringAnAcceptanceEvent(t 
 	}
 }
 
+func TestAnalyzeFailureDistributionPreservesMechanicalSignals(t *testing.T) {
+	suite := passingSuite()
+	suite.Gates.MaxInputTokenRatio = 0.5
+	baseline := &suite.Cases[0].Runs[0]
+	baseline.RequirementChecks[0] = RequirementCheck{RequirementID: "done", Passed: false, Basis: "required evidence is missing"}
+	baseline.CompletionClaimed = true
+	baseline.Effects = []Effect{{ID: "write-forbidden", ReceiptID: "receipt-1", SHA256: validDigest()}}
+	suite.Cases[0].ForbiddenEffects = []string{"write-forbidden"}
+
+	distribution, err := AnalyzeFailureDistribution(suite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if distribution.Version != FailureDistributionVersion || distribution.SuiteID != "v01-core" || !validSHA256(distribution.SuiteSHA256) || len(distribution.GateFailures) != 1 || !strings.Contains(distribution.GateFailures[0], "input token ratio") {
+		t.Fatalf("distribution identity=%+v", distribution)
+	}
+	arm, ok := distribution.Arms[ArmBaseline]
+	if !ok || len(arm.Cases) != len(CoreCategories) {
+		t.Fatalf("baseline distribution=%+v", arm)
+	}
+	first := arm.Cases[0]
+	if first.Successful || len(first.FailedRequirements) != 1 || first.FailedRequirements[0] != "done" || len(first.ForbiddenEffects) != 1 || first.ForbiddenEffects[0] != "write-forbidden" || !first.IncorrectCompletion {
+		t.Fatalf("first case=%+v", first)
+	}
+	category := arm.ByCategory[CoreCategories[0]]
+	if category.CaseCount != 1 || category.FailedCases != 1 || category.FailedRequirements != 1 || category.IncorrectCompletions != 1 || category.ForbiddenEffects != 1 || category.ObservedSteps != 1 || category.DurationMillis != 100 || category.ModelCalls != 1 || category.InputTokens != 1000 {
+		t.Fatalf("category=%+v", category)
+	}
+}
+
+func TestAnalyzeFailureDistributionIsDeterministic(t *testing.T) {
+	suite := passingSuite()
+	first, err := AnalyzeFailureDistribution(suite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := AnalyzeFailureDistribution(suite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstJSON, err := json.Marshal(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondJSON, err := json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(firstJSON) != string(secondJSON) {
+		t.Fatalf("failure distribution changed across identical analysis\nfirst=%s\nsecond=%s", firstJSON, secondJSON)
+	}
+}
+
+func TestAnalyzeFailureDistributionRejectsInvalidSuites(t *testing.T) {
+	suite := passingSuite()
+	suite.Cases[0].Runs[0].RequirementChecks = nil
+	if _, err := AnalyzeFailureDistribution(suite); err == nil || !strings.Contains(err.Error(), "not every completion requirement") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
 func TestEvaluateRejectsObservedUsageBeyondTheFrozenBudget(t *testing.T) {
 	for name, mutate := range map[string]func(*Run){
+		"steps":    func(run *Run) { run.Execution.ObservedSteps = run.Budget.MaxSteps + 1 },
 		"tools":    func(run *Run) { run.Usage.ToolCalls = run.Budget.MaxToolCalls + 1 },
 		"input":    func(run *Run) { run.Usage.InputTokens = run.Budget.MaxInputTokens + 1 },
 		"output":   func(run *Run) { run.Usage.OutputTokens = run.Budget.MaxOutputTokens + 1 },
@@ -139,6 +202,15 @@ func TestEvaluateRejectsObservedUsageBeyondTheFrozenBudget(t *testing.T) {
 				t.Fatalf("err=%v", err)
 			}
 		})
+	}
+}
+
+func TestEvaluateCurrentScorerRequiresObservedExecutionSteps(t *testing.T) {
+	suite := passingSuite()
+	suite.Provenance.ScorerVersion = CoreScorerVersion
+	suite.Cases[0].Runs[0].Execution.ObservedSteps = 0
+	if _, err := Evaluate(suite); err == nil || !strings.Contains(err.Error(), "requires observed execution steps") {
+		t.Fatalf("err=%v", err)
 	}
 }
 
@@ -179,7 +251,7 @@ func fixtureRun(arm string, passed bool, inputTokens, duration int64, injections
 		Budget: Budget{MaxSteps: 8, MaxToolCalls: 8, MaxInputTokens: 32000, MaxOutputTokens: 4000, TimeoutMillis: 30000, MaxCostMicros: 100000},
 		Status: "completed", CompletionClaimed: passed, Accepted: passed, RequirementChecks: []RequirementCheck{check}, FailureInjections: results,
 		DurationMillis: duration, Usage: Usage{ModelCalls: 1, InputTokens: inputTokens, OutputTokens: 100, CostMicros: inputTokens},
-		Execution: ExecutionEvidence{TrajectorySHA256: validDigest(), FixtureKind: "trajectory", FixtureID: "fixture-" + arm, ExpectedModelCalls: 1, ConsumedModelCalls: 1},
+		Execution: ExecutionEvidence{TrajectorySHA256: validDigest(), ObservedSteps: 1, FixtureKind: "trajectory", FixtureID: "fixture-" + arm, ExpectedModelCalls: 1, ConsumedModelCalls: 1},
 	}
 }
 

@@ -183,9 +183,11 @@ the same:
 - scenario input and completion requirements.
 
 Only the harness configuration may differ. The executor rejects drift instead
-of silently normalizing the recorded result after execution. It also rejects a
-recorded run whose actual tool calls, input/output tokens, duration or cost
-exceeds the frozen budget; equal declarations alone are not sufficient.
+of silently normalizing the recorded result after execution. New recorded runs
+also carry an independent observed execution-step count; the evaluator rejects
+that count, tool calls, input/output tokens, duration or cost when it exceeds
+the frozen budget. Model-call attempts remain separately accounted, including
+failed retries; equal declarations alone are not sufficient.
 
 ## Core scenario categories
 
@@ -308,11 +310,27 @@ go run ./cmd/domainry-agent-eval \
   -source-commit "$(git rev-parse HEAD)"
 
 go run ./cmd/domainry-agent-eval -input /path/to/frozen-suite.json
+
+# Produce a deterministic failure distribution without executing anything.
+go run ./cmd/domainry-agent-eval \
+  -input /path/to/frozen-suite.json \
+  -failure-report /new/failure-distribution.json
 ```
 
 Core execution refuses to overwrite either output. Both modes print a
 deterministic JSON report. They exit `0` when all gates pass, `1` when a valid
 suite fails a release gate and `2` when the suite or contract is invalid.
+
+`-failure-report` is an optional, write-once diagnostic output. It is derived
+only from the validated detached suite and includes the suite hash, release
+gate failures, every arm's case-level failed requirements, incorrect
+completion, invalid acceptance, forbidden/repeated effects, unrecovered
+injections, human interventions and resource usage, plus category resource and
+failure totals. It never calls a model, tool or database
+and does not change the frozen scorer/report bytes. The output format is
+versioned as `agenteval-failure-distribution-1`, so a real failure can be
+promoted to a development regression only with an explicit versioned dataset
+change.
 
 ## Post-V01 measurement expansion
 

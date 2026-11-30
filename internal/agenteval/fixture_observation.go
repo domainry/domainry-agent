@@ -47,7 +47,7 @@ func FullFixtureObservation(trajectory agentsdk.ConversationTrajectory, modelFix
 		return ExecutionEvidence{}, Usage{}, err
 	}
 	evidence := ExecutionEvidence{
-		TrajectorySHA256: trajectory.SHA256, FixtureKind: "full", FixtureID: modelFixture.ID,
+		TrajectorySHA256: trajectory.SHA256, ObservedSteps: stepResults, FixtureKind: "full", FixtureID: modelFixture.ID,
 		ModelFixtureSHA256: modelFixture.SHA256, ExpectedModelCalls: len(modelFixture.Calls), ConsumedModelCalls: len(modelFixture.Calls),
 	}
 	if toolFixture == nil && replayTools == nil {

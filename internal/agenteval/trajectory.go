@@ -39,6 +39,7 @@ func ModelFixtureObservation(trajectory agentsdk.ConversationTrajectory, replay 
 	}
 	return ExecutionEvidence{
 		TrajectorySHA256:         trajectory.SHA256,
+		ObservedSteps:            len(trajectory.Responses),
 		FixtureKind:              "trajectory",
 		FixtureID:                fixtureID,
 		ExpectedModelCalls:       len(trajectory.Requests),
@@ -73,7 +74,7 @@ func IsolatedEffectObservation(trajectory agentsdk.ConversationTrajectory, run a
 		return ExecutionEvidence{}, Usage{}, fmt.Errorf("durable model attempts do not match the isolated trajectory")
 	}
 	usage.ToolCalls = trajectoryUsage.ToolCalls
-	return ExecutionEvidence{TrajectorySHA256: trajectory.SHA256, LiveProviderCalls: usage.ModelCalls, LiveToolCalls: usage.ToolCalls}, usage, nil
+	return ExecutionEvidence{TrajectorySHA256: trajectory.SHA256, ObservedSteps: len(trajectory.Responses), LiveProviderCalls: usage.ModelCalls, LiveToolCalls: usage.ToolCalls}, usage, nil
 }
 
 func modelAttemptUsage(attempts []agentsdk.ConversationModelAttempt) (Usage, Usage, error) {

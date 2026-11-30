@@ -17,7 +17,7 @@ func TestModelFixtureObservationRequiresExactReadOnlyReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if evidence.FixtureKind != "trajectory" || evidence.ExpectedModelCalls != 2 || evidence.ConsumedModelCalls != 2 || evidence.ExpectedToolCalls != 1 || evidence.ConsumedToolCalls != 1 || evidence.ExpectedToolInteractions != 1 || evidence.ConsumedToolInteractions != 1 || evidence.LiveProviderCalls != 0 || usage.ModelCalls != 2 || usage.ToolCalls != 1 || usage.InputTokens != 17 || usage.OutputTokens != 6 || usage.CostMicros != 4 {
+	if evidence.FixtureKind != "trajectory" || evidence.ObservedSteps != 2 || evidence.ExpectedModelCalls != 2 || evidence.ConsumedModelCalls != 2 || evidence.ExpectedToolCalls != 1 || evidence.ConsumedToolCalls != 1 || evidence.ExpectedToolInteractions != 1 || evidence.ConsumedToolInteractions != 1 || evidence.LiveProviderCalls != 0 || usage.ModelCalls != 2 || usage.ToolCalls != 1 || usage.InputTokens != 17 || usage.OutputTokens != 6 || usage.CostMicros != 4 {
 		t.Fatalf("evidence=%+v usage=%+v", evidence, usage)
 	}
 
@@ -48,7 +48,7 @@ func TestIsolatedEffectObservationUsesProductionTrajectoryUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if evidence.FixtureID != "" || evidence.LiveProviderCalls != 3 || evidence.LiveToolCalls != 1 || usage.ModelCalls != 3 || usage.InputTokens != 20 || usage.OutputTokens != 6 || usage.CostMicros != 6 {
+	if evidence.FixtureID != "" || evidence.ObservedSteps != 2 || evidence.LiveProviderCalls != 3 || evidence.LiveToolCalls != 1 || usage.ModelCalls != 3 || usage.InputTokens != 20 || usage.OutputTokens != 6 || usage.CostMicros != 6 {
 		t.Fatalf("evidence=%+v usage=%+v", evidence, usage)
 	}
 }

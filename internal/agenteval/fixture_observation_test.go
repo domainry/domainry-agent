@@ -75,7 +75,7 @@ func TestFullFixtureObservationCountsEveryModelBoundaryAndUniqueToolCall(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if evidence.FixtureKind != "full" || evidence.ExpectedModelCalls != 2 || evidence.ConsumedModelCalls != 2 || evidence.ExpectedToolCalls != 1 || evidence.ConsumedToolCalls != 1 || evidence.ExpectedToolInteractions != 3 || evidence.ConsumedToolInteractions != 3 || !validSHA256(evidence.ModelFixtureSHA256) || !validSHA256(evidence.ToolFixtureSHA256) {
+	if evidence.FixtureKind != "full" || evidence.ObservedSteps != 1 || evidence.ExpectedModelCalls != 2 || evidence.ConsumedModelCalls != 2 || evidence.ExpectedToolCalls != 1 || evidence.ConsumedToolCalls != 1 || evidence.ExpectedToolInteractions != 3 || evidence.ConsumedToolInteractions != 3 || !validSHA256(evidence.ModelFixtureSHA256) || !validSHA256(evidence.ToolFixtureSHA256) {
 		t.Fatalf("evidence=%+v", evidence)
 	}
 	if usage.ModelCalls != 2 || usage.ToolCalls != 1 || usage.InputTokens != 28 || usage.OutputTokens != 5 {

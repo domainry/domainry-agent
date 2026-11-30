@@ -20,6 +20,7 @@ func main() {
 	coreSplit := flag.String("core-split", "development", "core evaluation split: development or holdout")
 	suiteOutput := flag.String("suite-output", "", "new path for the executed core suite JSON")
 	reportOutput := flag.String("report-output", "", "new path for the executed core report JSON")
+	failureOutput := flag.String("failure-report", "", "new path for the deterministic failure distribution JSON")
 	sourceCommit := flag.String("source-commit", "", "source commit evaluated by -core-root")
 	baselineConfig := flag.String("baseline-config", "baseline-v01", "baseline configuration version for -core-root")
 	domainryConfig := flag.String("domainry-config", "domainry-v01", "Domainry configuration version for -core-root")
@@ -28,13 +29,13 @@ func main() {
 		fatal(fmt.Errorf("exactly one of -input or -core-root is required"))
 	}
 	if *coreRoot != "" {
-		runCore(*coreRoot, *coreSplit, *suiteOutput, *reportOutput, *sourceCommit, *baselineConfig, *domainryConfig)
+		runCore(*coreRoot, *coreSplit, *suiteOutput, *reportOutput, *failureOutput, *sourceCommit, *baselineConfig, *domainryConfig)
 		return
 	}
-	scoreSuite(*input)
+	scoreSuite(*input, *failureOutput)
 }
 
-func scoreSuite(input string) {
+func scoreSuite(input, failureOutput string) {
 	raw, err := os.ReadFile(input)
 	if err != nil {
 		fatal(err)
@@ -55,6 +56,15 @@ func scoreSuite(input string) {
 	if err != nil {
 		fatal(err)
 	}
+	if failureOutput != "" {
+		distribution, distributionErr := agenteval.AnalyzeFailureDistribution(suite)
+		if distributionErr != nil {
+			fatal(distributionErr)
+		}
+		if distributionErr = writeNewJSON(failureOutput, distribution); distributionErr != nil {
+			fatal(distributionErr)
+		}
+	}
 	encoder := json.NewEncoder(os.Stdout)
 	encoder.SetIndent("", "  ")
 	if err = encoder.Encode(report); err != nil {
@@ -65,7 +75,7 @@ func scoreSuite(input string) {
 	}
 }
 
-func runCore(root, split, suiteOutput, reportOutput, sourceCommit, baselineConfig, domainryConfig string) {
+func runCore(root, split, suiteOutput, reportOutput, failureOutput, sourceCommit, baselineConfig, domainryConfig string) {
 	if suiteOutput == "" || reportOutput == "" || sourceCommit == "" {
 		fatal(fmt.Errorf("-suite-output, -report-output and -source-commit are required with -core-root"))
 	}
@@ -98,6 +108,15 @@ func runCore(root, split, suiteOutput, reportOutput, sourceCommit, baselineConfi
 	report, err := agenteval.Evaluate(suite)
 	if err != nil {
 		fatal(err)
+	}
+	if failureOutput != "" {
+		distribution, distributionErr := agenteval.AnalyzeFailureDistribution(suite)
+		if distributionErr != nil {
+			fatal(distributionErr)
+		}
+		if distributionErr = writeNewJSON(failureOutput, distribution); distributionErr != nil {
+			fatal(distributionErr)
+		}
 	}
 	if err = writeNewJSON(suiteOutput, suite); err != nil {
 		fatal(err)

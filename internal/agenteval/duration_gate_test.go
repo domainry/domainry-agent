@@ -1,6 +1,10 @@
 package agenteval
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -49,5 +53,25 @@ func TestP95DurationGateRejectsNegativePracticalExcess(t *testing.T) {
 	suite.Gates.MaxP95DurationExcessMillis = -1
 	if _, err := Evaluate(suite); err == nil || !strings.Contains(err.Error(), "maxima") {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestP95DurationGatePreservesFrozenSuiteHashWhenPracticalExcessIsAbsent(t *testing.T) {
+	suite := passingSuite()
+	suite.Gates.MaxP95DurationExcessMillis = 0
+	raw, err := json.Marshal(suite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("max_p95_duration_excess_millis")) {
+		t.Fatalf("legacy suite unexpectedly encoded the new gate: %s", raw)
+	}
+	report, err := Evaluate(suite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(raw)
+	if report.SuiteSHA256 != hex.EncodeToString(digest[:]) {
+		t.Fatalf("suite hash changed: got=%s want=%s", report.SuiteSHA256, hex.EncodeToString(digest[:]))
 	}
 }
