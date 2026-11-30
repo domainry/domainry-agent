@@ -2,6 +2,9 @@ package integration_test
 
 import (
 	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -73,10 +76,36 @@ func TestMonitoringTraceAcceptance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := service.Send(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "monitoring-trace-send", Message: "Create one acceptance item"}, authority)
+	type sendResult struct {
+		run agentsdk.ConversationRun
+		err error
+	}
+	sent := make(chan sendResult, 1)
+	handler := telemetry.HTTPRoute("POST /agent/v1/conversations/{id}/runs", http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		run, sendErr := service.Send(request.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "monitoring-trace-send", Message: "Create one acceptance item"}, authority)
+		sent <- sendResult{run: run, err: sendErr}
+		if sendErr != nil {
+			http.Error(writer, sendErr.Error(), http.StatusInternalServerError)
+			return
+		}
+		writer.WriteHeader(http.StatusAccepted)
+	}))
+	server := httptest.NewServer(telemetry.HTTPServerMiddleware(telemetry.HTTPServerConfig{TracerName: "github.com/domainry/domainry-agent/acceptance", ListenerGroup: "acceptance"}, handler))
+	defer server.Close()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/agent/v1/conversations/"+conversation.ID+"/runs", strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatal(err)
 	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = response.Body.Close()
+	result := <-sent
+	if result.err != nil || response.StatusCode != http.StatusAccepted {
+		t.Fatalf("HTTP durable send status=%d err=%v", response.StatusCode, result.err)
+	}
+	run := result.run
 	final := waitConversation(t, service, conversation.ID, run.ID)
 	if final.Status != "completed" || final.Attempt != 1 || len(final.Steps) != 2 || len(final.Steps[0].Calls) != 1 || final.Steps[0].Calls[0].Status != "completed" {
 		t.Fatalf("trace acceptance run did not exercise the complete model/tool path: %+v", final)
@@ -87,5 +116,9 @@ func TestMonitoringTraceAcceptance(t *testing.T) {
 	if invocations != 1 {
 		t.Fatalf("tool invocations=%d", invocations)
 	}
-	t.Logf("monitoring trace acceptance execution_id=%s model_calls=2 tool_calls=%d", final.ID, invocations)
+	traceID := strings.TrimSpace(response.Header.Get(telemetry.RequestIDHeader))
+	if len(traceID) != 32 {
+		t.Fatal(fmt.Sprintf("HTTP acceptance trace id is invalid: %q", traceID))
+	}
+	t.Logf("monitoring trace acceptance trace_id=%s execution_id=%s model_calls=2 tool_calls=%d", traceID, final.ID, invocations)
 }
