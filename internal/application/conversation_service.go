@@ -85,6 +85,7 @@ type ConversationOptions struct {
 	MaxQueuedPerUser, MaxQueuedPerWorkspace                    int
 	MaxRunningPerUser, MaxRunningPerWorkspace                  int
 	Lease, Poll, RunTimeout, ExternalCallTimeout               time.Duration
+	CancellationPoll                                           time.Duration
 	MaxModelAttempts                                           int
 	ModelRetryBaseDelay, ModelRetryMaxDelay                    time.Duration
 	InteractionTTL                                             time.Duration
@@ -93,6 +94,7 @@ type ConversationOptions struct {
 type conversationActive struct {
 	cancel      context.CancelFunc
 	delegations map[string]struct{}
+	owner       string
 	fence       int64
 	attempt     int
 }
@@ -179,6 +181,9 @@ func NewConversationService(repo agentpersistence.ConversationRepository, model 
 	if options.Poll == 0 {
 		options.Poll = time.Second
 	}
+	if options.CancellationPoll == 0 {
+		options.CancellationPoll = min(250*time.Millisecond, options.Lease/3)
+	}
 	if options.RunTimeout == 0 {
 		options.RunTimeout = 5 * time.Minute
 	}
@@ -258,7 +263,7 @@ func NewConversationService(repo agentpersistence.ConversationRepository, model 
 		options.ToolHost = &copy
 	}
 	minimumSummaryContext := int64(options.MaxInputBytes) + int64(options.SummaryBytes) + int64(len(conversationSummarySystem)) + 1024
-	if options.ContextBytes < 4096 || options.MaxInputBytes < 1 || options.MaxOutputBytes < 1 || options.SummaryBytes < 256 || minimumSummaryContext >= int64(options.ContextBytes) || options.Workers < 1 || options.Workers > 32 || options.Lease < 300*time.Millisecond || options.Poll <= 0 || options.RunTimeout <= 0 || options.ExternalCallTimeout <= 0 || options.ExternalCallTimeout > 5*time.Minute {
+	if options.ContextBytes < 4096 || options.MaxInputBytes < 1 || options.MaxOutputBytes < 1 || options.SummaryBytes < 256 || minimumSummaryContext >= int64(options.ContextBytes) || options.Workers < 1 || options.Workers > 32 || options.Lease < 300*time.Millisecond || options.Poll <= 0 || options.CancellationPoll < 25*time.Millisecond || options.CancellationPoll > options.Lease/2 || options.RunTimeout <= 0 || options.ExternalCallTimeout <= 0 || options.ExternalCallTimeout > 5*time.Minute {
 		return nil, fmt.Errorf("invalid conversation limits")
 	}
 	capacity, capacityEnabled := repo.(agentpersistence.ConversationCapacityRepository)
@@ -416,6 +421,10 @@ func NewConversationService(repo agentpersistence.ConversationRepository, model 
 		if _, ok := repo.(agentpersistence.ConversationTaskWorkerRepository); ok {
 			s.wg.Add(1)
 			go s.conversationTaskWorker(ctx, repo.(agentpersistence.ConversationTaskWorkerRepository))
+		}
+		if interruptions, ok := repo.(conversationRunInterruptionRepository); ok {
+			s.wg.Add(1)
+			go s.watchConversationRunInterruptions(ctx, interruptions)
 		}
 	}
 	if options.FollowUpPublisher != nil {
@@ -976,7 +985,7 @@ func (s *ConversationService) execute(parent context.Context, claim agentpersist
 	defer cancel()
 	// Keys are generated globally, while storage still fences every scoped write.
 	s.mu.Lock()
-	s.active[claim.Run.ID] = conversationActive{cancel: cancel, delegations: conversationActiveDelegations(claim.Run.BackgroundTask), fence: claim.Fence, attempt: claim.Run.Attempt}
+	s.active[claim.Run.ID] = conversationActive{cancel: cancel, delegations: conversationActiveDelegations(claim.Run.BackgroundTask), owner: claim.Owner, fence: claim.Fence, attempt: claim.Run.Attempt}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
