@@ -39,8 +39,15 @@ func TestInteractiveConversationContextSeparatesProtocolDataAndAuthority(t *test
 		t.Fatalf("sources=%#v", sources)
 	}
 	protocol, err := sources[0].ReadConversationContext(t.Context(), sourceRequest)
-	if err != nil || !strings.Contains(protocol.Content, "exactly one JSON object") || strings.Contains(protocol.Content, "account-one") {
+	if err != nil || !strings.Contains(protocol.Content, "one JSON object") ||
+		!strings.Contains(protocol.Content, "discover only missing facts") ||
+		!strings.Contains(protocol.Content, "not a business record") ||
+		!strings.Contains(protocol.Content, "still read required current records") ||
+		strings.Contains(protocol.Content, "account-one") {
 		t.Fatalf("protocol=%#v err=%v", protocol, err)
+	}
+	if len(protocol.Content) > sources[0].ConversationContextSourceDefinition().MaxBytes {
+		t.Fatalf("protocol exceeds source budget: bytes=%d max=%d", len(protocol.Content), sources[0].ConversationContextSourceDefinition().MaxBytes)
 	}
 	if protocol.UpdatedAt.IsZero() || protocol.UpdatedAt.UnixMilli() == 0 {
 		t.Fatalf("protocol source uses an invalid manifest timestamp: %s", protocol.UpdatedAt)
