@@ -328,6 +328,9 @@ func (s *ConversationStore) projectConversationRunAudit(ctx context.Context, run
 			entry.Type, entry.Status = "interaction", interaction.Status
 			entry.Step, entry.CallID, entry.Tool, entry.ActionKey = interaction.Step, interaction.CallID, interaction.Tool, interaction.ActionKey
 			entry.InteractionID, entry.ActorID = interaction.ID, interaction.RespondedBy
+			if event.Type == "interaction.responded" {
+				run.Metrics.HumanInterventions++
+			}
 			if interaction.Kind == "confirmation" {
 				entry.Type = "confirmation"
 				if event.Type == "interaction.responded" {

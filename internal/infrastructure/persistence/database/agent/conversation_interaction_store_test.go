@@ -115,12 +115,39 @@ func TestConversationInteractionWaitFencesWorkerAndResponseIsDurableAndIdempoten
 	if err != nil || snapshot.Interaction.Status != "resolved" {
 		t.Fatal("reconciliation not resolved", err)
 	}
-	if snapshot.Metrics.ConfirmationDecisions != 1 {
-		t.Fatalf("confirmation decisions=%d", snapshot.Metrics.ConfirmationDecisions)
+	if snapshot.Metrics.ConfirmationDecisions != 1 || snapshot.Metrics.HumanInterventions != 1 {
+		t.Fatalf("interaction metrics=%+v", snapshot.Metrics)
 	}
 	confirmation := snapshot.Steps[0].Calls[0].Confirmation
 	if confirmation == nil || confirmation.ID != i.ID || confirmation.Status != "approved" || confirmation.RespondedBy != a.UserID || confirmation.RespondedAt == nil {
 		t.Fatalf("confirmation audit=%+v", confirmation)
+	}
+}
+
+func TestConversationAnsweredInputCountsOneDurableHumanIntervention(t *testing.T) {
+	store, _ := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	claim := interactionFixture(t, repo, "input")
+	ctx, authority := t.Context(), claim.Authority
+	interaction, err := repo.WaitExecution(ctx, claim, persistence.ConversationWait{Step: 0, CallID: "call", Kind: "input", Question: "Which quarter?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := agentsdk.ConversationInteractionResponse{InteractionID: interaction.ID, ClientID: "answer", ExpectedRevision: interaction.Revision, Decision: "answer", Answer: "Q2"}
+	if _, err = repo.RespondExecution(ctx, claim.Run.ConversationID, claim.Run.ID, response, authority); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err = repo.RespondExecution(ctx, claim.Run.ConversationID, claim.Run.ID, response, authority); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run, err := repo.Run(ctx, claim.Run.ConversationID, claim.Run.ID, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Metrics.HumanInterventions != 1 || run.Metrics.ConfirmationDecisions != 0 {
+		t.Fatalf("answered input metrics=%+v", run.Metrics)
 	}
 }
 

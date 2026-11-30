@@ -42,7 +42,7 @@ func (s *interactiveConversationServiceStub) Messages(context.Context, string, a
 
 func TestConversationInteractiveRunnerUsesDurableConversationHarness(t *testing.T) {
 	service := &interactiveConversationServiceStub{
-		awaited: agentsdk.ConversationRun{ID: "conversation-run-one", Status: "completed", UserSeq: 7, Model: "evaluated-model", Usage: map[string]any{"input_tokens": 21}, Metrics: agentsdk.ConversationRunMetrics{Steps: 4, ModelCalls: 2, ModelRetries: 1, ToolCalls: 3, ContextCompactions: 1}},
+		awaited: agentsdk.ConversationRun{ID: "conversation-run-one", Status: "completed", UserSeq: 7, Model: "evaluated-model", Usage: map[string]any{"input_tokens": 21}, Metrics: agentsdk.ConversationRunMetrics{Steps: 4, ModelCalls: 2, ModelRetries: 1, ToolCalls: 3, HumanInterventions: 1, ContextCompactions: 1}},
 		messages: agentsdk.ConversationMessagePage{Items: []agentsdk.ConversationMessage{{
 			Role: "assistant", RunID: "conversation-run-one",
 			Content:   `{"message":"proposal prepared","structured":{"answer_value":"720"},"route":{"route_type":"proposal","target_key":"quota.topup","input":{"tool":"invoke_action","object_key":"quota_account","record_id":"account-one","data":{"amount":500}},"idempotency_key":"model-controlled"}}`,
@@ -78,7 +78,7 @@ func TestConversationInteractiveRunnerUsesDurableConversationHarness(t *testing.
 	if marshalErr != nil || strings.Contains(string(rawResult), "secret-source-value") || strings.Contains(string(rawResult), "runtime-business") {
 		t.Fatalf("interactive citation leaked its source projection: json=%s err=%v", rawResult, marshalErr)
 	}
-	if result.Usage["input_tokens"] != 21 || result.Usage["steps"] != 4 || result.Usage["model_calls"] != 2 || result.Usage["model_retries"] != 1 || result.Usage["tool_calls"] != 3 || result.Usage["context_compactions"] != 1 {
+	if result.Usage["input_tokens"] != 21 || result.Usage["steps"] != 4 || result.Usage["model_calls"] != 2 || result.Usage["model_retries"] != 1 || result.Usage["tool_calls"] != 3 || result.Usage["human_interventions"] != 1 || result.Usage["context_compactions"] != 1 {
 		t.Fatalf("usage=%#v", result.Usage)
 	}
 	if len(service.createInputs) != 1 || service.createInputs[0].ClientID == "external-session" || service.createInputs[0].Binding == nil || service.createInputs[0].MemoryEnabled || service.createInputs[0].AgentID != "assistant" {

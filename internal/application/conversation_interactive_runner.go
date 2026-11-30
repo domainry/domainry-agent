@@ -206,6 +206,7 @@ func interactiveConversationUsage(run agentsdk.ConversationRun) map[string]any {
 	usage["model_calls"] = run.Metrics.ModelCalls
 	usage["model_retries"] = run.Metrics.ModelRetries
 	usage["tool_calls"] = run.Metrics.ToolCalls
+	usage["human_interventions"] = run.Metrics.HumanInterventions
 	usage["context_compactions"] = run.Metrics.ContextCompactions
 	return usage
 }
