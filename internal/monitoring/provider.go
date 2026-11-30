@@ -11,6 +11,7 @@ import (
 	"github.com/domainry/domainry-agent/internal/monitoringmodel"
 	monitoringcontract "github.com/domainry/domainry-monitoring-sdk/contract"
 	monitoringmodulehost "github.com/domainry/domainry-monitoring-sdk/modulehost"
+	monitoringopenmetrics "github.com/domainry/domainry-monitoring-sdk/openmetrics"
 )
 
 const (
@@ -300,54 +301,26 @@ func agentStatus(capacities []monitoringcontract.CapacityObservation, queue moni
 	return status
 }
 
-// WritePrometheus is registered exactly once behind a standalone processhost
-// ops route. Embedded Agent observations are exported by Runtime's aggregate.
+type providerMetricsHost struct {
+	provider monitoringmodulehost.Provider
+}
+
+func (host providerMetricsHost) Identity() monitoringcontract.Identity {
+	return monitoringcontract.Identity{ServiceName: "domainry-agent", ServiceVersion: "metrics"}
+}
+
+func (host providerMetricsHost) Providers() []monitoringmodulehost.Provider {
+	return []monitoringmodulehost.Provider{host.provider}
+}
+
+// WritePrometheus exports the shared owner contract and then appends the one
+// Agent-specific bounded breakdown that is not part of the generic contract.
 func (provider *Provider) WritePrometheus(ctx context.Context, writer io.Writer) error {
-	observation, persistence, err := provider.observe(ctx)
+	if err := monitoringopenmetrics.WriteHost(ctx, writer, "domainry-agent", providerMetricsHost{provider: provider}); err != nil {
+		return err
+	}
+	_, persistence, err := provider.observe(ctx)
 	if err != nil {
-		return err
-	}
-	if _, err = fmt.Fprintln(writer, "# HELP domainry_owner_status Domainry owner status (healthy=0, degraded=1, unavailable=2, unknown=3).\n# TYPE domainry_owner_status gauge"); err != nil {
-		return err
-	}
-	statusValue := map[monitoringcontract.OwnerStatus]int{
-		monitoringcontract.OwnerStatusHealthy: 0, monitoringcontract.OwnerStatusDegraded: 1,
-		monitoringcontract.OwnerStatusUnavailable: 2, monitoringcontract.OwnerStatusUnknown: 3,
-	}[observation.Status]
-	if _, err = fmt.Fprintf(writer, "domainry_owner_status{owner=%q,module=%q,topology=%q} %d\n", ownerAgent, "agent", provider.descriptor.Topology, statusValue); err != nil {
-		return err
-	}
-	if _, err = fmt.Fprintln(writer, "# HELP domainry_owner_capacity_current Current source-owned capacity usage.\n# TYPE domainry_owner_capacity_current gauge\n# HELP domainry_owner_capacity_limit Source-owned configured capacity limit.\n# TYPE domainry_owner_capacity_limit gauge\n# HELP domainry_owner_capacity_headroom Source-owned capacity headroom.\n# TYPE domainry_owner_capacity_headroom gauge\n# HELP domainry_owner_capacity_utilization_ratio Source-owned capacity utilization ratio.\n# TYPE domainry_owner_capacity_utilization_ratio gauge"); err != nil {
-		return err
-	}
-	for _, capacity := range observation.Capacities {
-		key := strings.TrimPrefix(capacity.Key, "agent.")
-		if capacity.Current != nil {
-			if _, err = fmt.Fprintf(writer, "domainry_owner_capacity_current{owner=%q,key=%q,unit=%q} %g\n", ownerAgent, key, capacity.Meta.Unit, *capacity.Current); err != nil {
-				return err
-			}
-		}
-		if capacity.ConfiguredLimit != nil {
-			if _, err = fmt.Fprintf(writer, "domainry_owner_capacity_limit{owner=%q,key=%q,unit=%q} %g\n", ownerAgent, key, capacity.Meta.Unit, *capacity.ConfiguredLimit); err != nil {
-				return err
-			}
-		}
-		if capacity.Headroom != nil {
-			if _, err = fmt.Fprintf(writer, "domainry_owner_capacity_headroom{owner=%q,key=%q,unit=%q} %g\n", ownerAgent, key, capacity.Meta.Unit, *capacity.Headroom); err != nil {
-				return err
-			}
-		}
-		if capacity.UtilizationRatio != nil {
-			if _, err = fmt.Fprintf(writer, "domainry_owner_capacity_utilization_ratio{owner=%q,key=%q} %g\n", ownerAgent, key, *capacity.UtilizationRatio); err != nil {
-				return err
-			}
-		}
-	}
-	if _, err = fmt.Fprintln(writer, "# HELP domainry_owner_queue_depth Current source-owned queue depth.\n# TYPE domainry_owner_queue_depth gauge\n# HELP domainry_owner_queue_oldest_age_seconds Oldest queued work age.\n# TYPE domainry_owner_queue_oldest_age_seconds gauge\n# HELP domainry_owner_queue_arrival_rate Source-owned queue arrivals per second.\n# TYPE domainry_owner_queue_arrival_rate gauge\n# HELP domainry_owner_queue_completion_rate Source-owned queue completions per second.\n# TYPE domainry_owner_queue_completion_rate gauge"); err != nil {
-		return err
-	}
-	queue := observation.Queues[0]
-	if _, err = fmt.Fprintf(writer, "domainry_owner_queue_depth{owner=%q,key=%q} %g\ndomainry_owner_queue_oldest_age_seconds{owner=%q,key=%q} %g\ndomainry_owner_queue_arrival_rate{owner=%q,key=%q} %g\ndomainry_owner_queue_completion_rate{owner=%q,key=%q} %g\n", ownerAgent, "task", *queue.Depth, ownerAgent, "task", *queue.OldestAgeSeconds, ownerAgent, "task", *queue.ArrivalRate, ownerAgent, "task", *queue.CompletionRate); err != nil {
 		return err
 	}
 	if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_task_waiting Current Agent work by bounded waiting reason.\n# TYPE domainry_agent_task_waiting gauge"); err != nil {
@@ -357,12 +330,6 @@ func (provider *Provider) WritePrometheus(ctx context.Context, writer io.Writer)
 		if _, err = fmt.Fprintf(writer, "domainry_agent_task_waiting{reason=%q} %d\n", reason, persistence.WaitingByReason[reason]); err != nil {
 			return err
 		}
-	}
-	if _, err = fmt.Fprintln(writer, "# HELP domainry_owner_slo_total Total source-owned SLO events in the current window.\n# TYPE domainry_owner_slo_total gauge\n# HELP domainry_owner_slo_good Good source-owned SLO events in the current window.\n# TYPE domainry_owner_slo_good gauge\n# HELP domainry_owner_slo_bad Bad source-owned SLO events in the current window.\n# TYPE domainry_owner_slo_bad gauge"); err != nil {
-		return err
-	}
-	if _, err = fmt.Fprintf(writer, "domainry_owner_slo_total{owner=%q,key=%q} %g\ndomainry_owner_slo_good{owner=%q,key=%q} %g\ndomainry_owner_slo_bad{owner=%q,key=%q} %g\n", ownerAgent, "task_completion", *observation.SLOInputs[0].Total, ownerAgent, "task_completion", *observation.SLOInputs[0].Good, ownerAgent, "task_completion", *observation.SLOInputs[0].Bad); err != nil {
-		return err
 	}
 	return nil
 }

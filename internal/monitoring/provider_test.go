@@ -88,6 +88,7 @@ func TestAgentProviderPublishesLowCardinalityCapacityQueueAndSLO(t *testing.T) {
 	}
 	text := output.String()
 	for _, fragment := range []string{
+		`domainry_owner_signal_availability{owner="agent",kind="capacity",key="workspace_queue",availability="available"} 1`,
 		`domainry_owner_capacity_current{owner="agent",key="workspace_queue",unit="runs"} 7`,
 		`domainry_owner_queue_depth{owner="agent",key="task"} 7`,
 		`domainry_agent_task_waiting{reason="needs_reconciliation"} 1`,
