@@ -1,0 +1,210 @@
+package integration_test
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent/internal/application"
+	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
+)
+
+type allowAllConversationCollaboration struct{}
+
+func (allowAllConversationCollaboration) AuthorizeConversationCollaboration(_ context.Context, in agentsdk.ConversationCollaborationAuthorizationRequest) (agentsdk.ConversationCollaborationAuthorization, error) {
+	return agentsdk.ConversationCollaborationAuthorization{Allowed: append([]string(nil), in.Operations...), Revision: "allow-all-v1"}, nil
+}
+
+type blockingDelegationModelRun struct {
+	started, cancelled, release, finished chan struct{}
+	startOnce, cancelOnce, finishOnce     sync.Once
+}
+
+type delegationCancellationModel struct {
+	generate func(context.Context, agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error)
+	stream   func(context.Context, agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error)
+}
+
+func (m *delegationCancellationModel) GenerateConversation(ctx context.Context, in agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+	return m.generate(ctx, in)
+}
+
+func (*delegationCancellationModel) ConversationModelIdentity() agentsdk.ConversationModelIdentity {
+	return agentsdk.ConversationModelIdentity{Provider: "test", Protocol: "chat_completions", Model: "delegation-cancellation", Fingerprint: "delegation-cancellation-v1"}
+}
+
+func (m *delegationCancellationModel) StreamConversationStep(ctx context.Context, in agentsdk.ConversationStepRequest, _ func(agentsdk.ConversationModelEvent) error) (agentsdk.ConversationStepResult, error) {
+	if m.stream == nil {
+		return agentsdk.ConversationStepResult{}, fmt.Errorf("unexpected execution model request")
+	}
+	return m.stream(ctx, in)
+}
+
+func newBlockingDelegationModelRun() *blockingDelegationModelRun {
+	return &blockingDelegationModelRun{
+		started: make(chan struct{}), cancelled: make(chan struct{}),
+		release: make(chan struct{}), finished: make(chan struct{}),
+	}
+}
+
+func (r *blockingDelegationModelRun) generate(ctx context.Context, label string) (agentsdk.ConversationModelResult, error) {
+	r.startOnce.Do(func() { close(r.started) })
+	select {
+	case <-ctx.Done():
+		r.cancelOnce.Do(func() { close(r.cancelled) })
+		return agentsdk.ConversationModelResult{}, ctx.Err()
+	case <-r.release:
+		r.finishOnce.Do(func() { close(r.finished) })
+		return agentsdk.ConversationModelResult{Content: label + " completed", Model: "delegation-cancellation-fixture"}, nil
+	}
+}
+
+func TestDelegationCancellationImmediatelyCancelsActiveDescendantsOnly(t *testing.T) {
+	parent := newBlockingDelegationModelRun()
+	child := newBlockingDelegationModelRun()
+	independent := newBlockingDelegationModelRun()
+	defer func() {
+		for _, run := range []*blockingDelegationModelRun{parent, child, independent} {
+			select {
+			case <-run.release:
+			default:
+				close(run.release)
+			}
+		}
+	}()
+
+	route := func(ctx context.Context, content string) (agentsdk.ConversationModelResult, error) {
+		switch {
+		case strings.Contains(content, "CTX-CANCEL-CHILD"):
+			return child.generate(ctx, "child")
+		case strings.Contains(content, "CTX-CANCEL-PARENT"):
+			return parent.generate(ctx, "parent")
+		case strings.Contains(content, "CTX-CANCEL-INDEPENDENT"):
+			return independent.generate(ctx, "independent")
+		default:
+			t.Fatalf("unexpected model request: %q", content)
+			return agentsdk.ConversationModelResult{}, context.Canceled
+		}
+	}
+	model := &delegationCancellationModel{
+		generate: func(ctx context.Context, in agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+			content := ""
+			for _, message := range in.Messages {
+				content += "\n" + message.Content
+			}
+			return route(ctx, content)
+		},
+		stream: func(ctx context.Context, in agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
+			content := ""
+			for _, message := range in.Messages {
+				content += "\n" + message.Content
+			}
+			result, err := route(ctx, content)
+			return agentsdk.ConversationStepResult{
+				Message:      agentsdk.ConversationStepMessage{Role: "assistant", Content: result.Content},
+				FinishReason: "stop", Model: result.Model,
+			}, err
+		},
+	}
+	options := conversationOptions()
+	options.ContextBytes = 64 * 1024
+	options.MaxInputBytes = 16 * 1024
+	options.Workers = 3
+	options.MaxRunningPerUser = 3
+	options.MaxRunningPerWorkspace = 3
+	// A 30 second lease means the first heartbeat is about 10 seconds away.
+	// The sub-second assertions below therefore prove local context cancellation,
+	// rather than eventually observing the durable cancellation through a lease.
+	options.Lease = 30 * time.Second
+	options.RunTimeout = 15 * time.Second
+	options.CollaborationAuthorizer = allowAllConversationCollaboration{}
+	options.ToolHost = &executionHost{allowed: true}
+	service, err := conversationassembly.NewService(conversationRepository(t), model, conversationAuthority().RuntimeID, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+
+	authority := conversationAuthority()
+	parentAgent := createDelegationCancellationAgent(t, service, authority, "parent")
+	childAgent := createDelegationCancellationAgent(t, service, authority, "child")
+	independentAgent := createDelegationCancellationAgent(t, service, authority, "independent")
+	source, err := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "delegation-cancel-source"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentDelegation := createBlockingDelegation(t, service, authority, source.ID, parentAgent.ID, "CTX-CANCEL-PARENT", "parent")
+	createBlockingDelegation(t, service, authority, parentDelegation.ConversationID, childAgent.ID, "CTX-CANCEL-CHILD", "child")
+	createBlockingDelegation(t, service, authority, source.ID, independentAgent.ID, "CTX-CANCEL-INDEPENDENT", "independent")
+
+	for label, started := range map[string]<-chan struct{}{
+		"parent": parent.started, "child": child.started, "independent": independent.started,
+	} {
+		awaitDelegationCancellationSignal(t, started, 5*time.Second, label+" model start")
+	}
+
+	current, err := service.ConversationDelegation(t.Context(), parentDelegation.ID, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancelled, err := service.UpdateConversationDelegation(t.Context(), current.ID, agentsdk.ConversationDelegationUpdate{
+		ClientID: "cancel-parent-tree", ExpectedRevision: current.Revision,
+		Action: "cancel", Reason: "Cancel the complete dependent delegation tree",
+	}, authority)
+	if err != nil || cancelled.Status != "cancelled" {
+		t.Fatalf("cancel result=%+v err=%v", cancelled.ConversationDelegation, err)
+	}
+
+	for label, signal := range map[string]<-chan struct{}{"parent": parent.cancelled, "child": child.cancelled} {
+		awaitDelegationCancellationSignal(t, signal, 500*time.Millisecond, label+" provider context cancellation")
+	}
+	select {
+	case <-independent.cancelled:
+		t.Fatal("independent delegation provider context was cancelled")
+	case <-time.After(250 * time.Millisecond):
+	}
+	close(independent.release)
+	awaitDelegationCancellationSignal(t, independent.finished, time.Second, "independent provider completion")
+}
+
+func createDelegationCancellationAgent(t *testing.T, service *application.ConversationService, authority agentsdk.ConversationAuthority, key string) agentsdk.ConversationAgent {
+	t.Helper()
+	out, err := service.WriteConversationAgent(t.Context(), "", agentsdk.ConversationAgentWrite{
+		ClientID: "delegation-cancel-agent-" + key,
+		Name:     "Cancellation " + key, Instructions: "Execute the " + key + " cancellation fixture.",
+		ModelKey: "default", Enabled: true, MaxConcurrent: 3,
+	}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func createBlockingDelegation(t *testing.T, service agentsdk.ConversationCollaborationService, authority agentsdk.ConversationAuthority, conversationID, agentID, marker, clientID string) agentsdk.ConversationDelegationDetail {
+	t.Helper()
+	out, err := service.CreateConversationDelegation(t.Context(), agentsdk.ConversationDelegationCreate{
+		ClientID: clientID, ConversationID: conversationID, AgentID: agentID,
+		Purpose: "Exercise durable delegation cancellation",
+		Brief: agentsdk.ConversationTaskBrief{
+			Version: 1, Goal: marker, Deliverable: marker + " result",
+			CompletionConditions: []string{"Return after the fixture releases the provider."},
+		},
+	}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func awaitDelegationCancellationSignal(t *testing.T, signal <-chan struct{}, timeout time.Duration, label string) {
+	t.Helper()
+	select {
+	case <-signal:
+	case <-time.After(timeout):
+		t.Fatalf("timeout waiting for %s", label)
+	}
+}
