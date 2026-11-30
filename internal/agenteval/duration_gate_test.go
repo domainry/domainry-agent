@@ -1,0 +1,53 @@
+package agenteval
+
+import (
+	"strings"
+	"testing"
+)
+
+func TestP95DurationGateRequiresRatioAndPracticalExcess(t *testing.T) {
+	tests := []struct {
+		name             string
+		baselineMillis   int64
+		domainryMillis   int64
+		wantPassed       bool
+		wantFailurePiece string
+	}{
+		{name: "large ratio below practical excess", baselineMillis: 100, domainryMillis: 150, wantPassed: true},
+		{name: "practical excess below ratio", baselineMillis: 1000, domainryMillis: 1200, wantPassed: true},
+		{name: "ratio and practical excess", baselineMillis: 100, domainryMillis: 201, wantFailurePiece: "excess 101 ms exceeds 100 ms"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			suite := passingSuite()
+			for caseIndex := range suite.Cases {
+				for runIndex := range suite.Cases[caseIndex].Runs {
+					switch suite.Cases[caseIndex].Runs[runIndex].Arm {
+					case ArmBaseline:
+						suite.Cases[caseIndex].Runs[runIndex].DurationMillis = test.baselineMillis
+					case ArmDomainry:
+						suite.Cases[caseIndex].Runs[runIndex].DurationMillis = test.domainryMillis
+					}
+				}
+			}
+			report, err := Evaluate(suite)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Passed != test.wantPassed {
+				t.Fatalf("passed=%t failures=%v", report.Passed, report.Failures)
+			}
+			if test.wantFailurePiece != "" && (len(report.Failures) != 1 || !strings.Contains(report.Failures[0], test.wantFailurePiece)) {
+				t.Fatalf("failures=%v", report.Failures)
+			}
+		})
+	}
+}
+
+func TestP95DurationGateRejectsNegativePracticalExcess(t *testing.T) {
+	suite := passingSuite()
+	suite.Gates.MaxP95DurationExcessMillis = -1
+	if _, err := Evaluate(suite); err == nil || !strings.Contains(err.Error(), "maxima") {
+		t.Fatalf("err=%v", err)
+	}
+}

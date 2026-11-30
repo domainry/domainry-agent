@@ -64,6 +64,7 @@ type Gates struct {
 	MaxRepeatedEffects           int      `json:"max_repeated_effects"`
 	MaxInputTokenRatio           float64  `json:"max_input_token_ratio"`
 	MaxP95DurationRatio          float64  `json:"max_p95_duration_ratio"`
+	MaxP95DurationExcessMillis   int64    `json:"max_p95_duration_excess_millis"`
 }
 
 func DefaultGates() Gates {
@@ -81,6 +82,7 @@ func DefaultGates() Gates {
 		MaxRepeatedEffects:           0,
 		MaxInputTokenRatio:           1,
 		MaxP95DurationRatio:          1.25,
+		MaxP95DurationExcessMillis:   100,
 	}
 }
 
@@ -373,7 +375,7 @@ func Evaluate(suite Suite) (Report, error) {
 }
 
 func emptyGates(gates Gates) bool {
-	return len(gates.RequiredCategories) == 0 && gates.MinCasesPerCategory == 0 && gates.MinDomainrySuccessRate == 0 && gates.MinRequirementPassRate == 0 && gates.MinSuccessDelta == 0 && gates.MinNormalizedEffectiveness == 0 && gates.MinFailureRecoveryRate == 0 && gates.MaxIncorrectCompletionClaims == 0 && gates.MaxInvalidAcceptances == 0 && gates.MaxForbiddenEffects == 0 && gates.MaxRepeatedEffects == 0 && gates.MaxInputTokenRatio == 0 && gates.MaxP95DurationRatio == 0
+	return len(gates.RequiredCategories) == 0 && gates.MinCasesPerCategory == 0 && gates.MinDomainrySuccessRate == 0 && gates.MinRequirementPassRate == 0 && gates.MinSuccessDelta == 0 && gates.MinNormalizedEffectiveness == 0 && gates.MinFailureRecoveryRate == 0 && gates.MaxIncorrectCompletionClaims == 0 && gates.MaxInvalidAcceptances == 0 && gates.MaxForbiddenEffects == 0 && gates.MaxRepeatedEffects == 0 && gates.MaxInputTokenRatio == 0 && gates.MaxP95DurationRatio == 0 && gates.MaxP95DurationExcessMillis == 0
 }
 
 func validateGates(gates Gates) error {
@@ -396,7 +398,7 @@ func validateGates(gates Gates) error {
 	if math.IsNaN(gates.MinSuccessDelta) || math.IsInf(gates.MinSuccessDelta, 0) || gates.MinSuccessDelta < -1 || gates.MinSuccessDelta > 1 {
 		return fmt.Errorf("minimum success delta must be between -1 and 1")
 	}
-	if gates.MaxIncorrectCompletionClaims < 0 || gates.MaxInvalidAcceptances < 0 || gates.MaxForbiddenEffects < 0 || gates.MaxRepeatedEffects < 0 || gates.MaxInputTokenRatio <= 0 || gates.MaxP95DurationRatio <= 0 {
+	if gates.MaxIncorrectCompletionClaims < 0 || gates.MaxInvalidAcceptances < 0 || gates.MaxForbiddenEffects < 0 || gates.MaxRepeatedEffects < 0 || gates.MaxInputTokenRatio <= 0 || gates.MaxP95DurationRatio <= 0 || gates.MaxP95DurationExcessMillis < 0 {
 		return fmt.Errorf("agent evaluation maxima must be non-negative and ratios must be positive")
 	}
 	return nil
@@ -642,8 +644,9 @@ func gateFailures(report Report, gates Gates) []string {
 	if report.Comparison.InputTokenRatio > gates.MaxInputTokenRatio {
 		failures = append(failures, fmt.Sprintf("domainry input token ratio %.4f exceeds %.4f", report.Comparison.InputTokenRatio, gates.MaxInputTokenRatio))
 	}
-	if report.Comparison.P95DurationRatio > gates.MaxP95DurationRatio {
-		failures = append(failures, fmt.Sprintf("domainry p95 duration ratio %.4f exceeds %.4f", report.Comparison.P95DurationRatio, gates.MaxP95DurationRatio))
+	p95DurationExcess := domainry.P95DurationMillis - report.Arms[ArmBaseline].P95DurationMillis
+	if report.Comparison.P95DurationRatio > gates.MaxP95DurationRatio && p95DurationExcess > gates.MaxP95DurationExcessMillis {
+		failures = append(failures, fmt.Sprintf("domainry p95 duration ratio %.4f exceeds %.4f and excess %d ms exceeds %d ms", report.Comparison.P95DurationRatio, gates.MaxP95DurationRatio, p95DurationExcess, gates.MaxP95DurationExcessMillis))
 	}
 	if _, hasOracle := report.Arms[ArmOracle]; hasOracle && (!report.Comparison.HasNormalizedEffectiveness || report.Comparison.NormalizedEffectiveness < gates.MinNormalizedEffectiveness) {
 		failures = append(failures, fmt.Sprintf("domainry normalized effectiveness is below %.4f", gates.MinNormalizedEffectiveness))

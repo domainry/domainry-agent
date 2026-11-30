@@ -275,7 +275,11 @@ The initial default gate requires:
 - no incorrect completion, invalid acceptance, forbidden effect or repeated effect;
 - failure recovery at least 95% when failures are injected;
 - no more input tokens than baseline;
-- p95 latency no more than 1.25 times baseline;
+- p95 latency fails only when it is both more than 1.25 times baseline and more
+  than 100 ms slower. The absolute allowance prevents a few milliseconds of
+  scheduler or SQLite jitter from becoming a false relative regression; every
+  run still has its frozen absolute timeout budget. Repeated live Enterprise
+  evaluation, not the seven single-sample Core cases, owns product latency;
 - normalized effectiveness at least 75% when an oracle arm exists.
 
 These are release floors, not a claim of top-tier performance. After the first
