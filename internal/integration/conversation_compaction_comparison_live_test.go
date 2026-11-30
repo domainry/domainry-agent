@@ -32,12 +32,16 @@ type compactionComparisonMetrics struct {
 	PeakReplyInputBytes   int   `json:"peak_reply_input_bytes"`
 	PeakSummaryInputBytes int   `json:"peak_summary_input_bytes"`
 	DurationMillis        int64 `json:"duration_millis"`
+	SummaryDurationMillis int64 `json:"summary_duration_millis"`
+	SummaryWallMillis     int64 `json:"summary_wall_duration_millis"`
 }
 
 type compactionComparisonModel struct {
-	lossy bool
-	mu    sync.Mutex
-	stats compactionComparisonMetrics
+	lossy         bool
+	mu            sync.Mutex
+	stats         compactionComparisonMetrics
+	summaryActive int
+	summaryStart  time.Time
 }
 
 type conversationRecallComparisonModel struct {
@@ -120,8 +124,15 @@ func (m *compactionComparisonModel) GenerateConversation(ctx context.Context, in
 		schema = nil
 	}
 	started := time.Now()
+	if in.Purpose == "summary" {
+		m.startSummaryCall(started)
+	}
 	content, err := runCodexComparison(ctx, in.Messages, schema, effort)
-	duration := time.Since(started).Milliseconds()
+	ended := time.Now()
+	if in.Purpose == "summary" {
+		m.finishSummaryCall(ended)
+	}
+	duration := ended.Sub(started).Milliseconds()
 	if err != nil {
 		return agentsdk.ConversationModelResult{}, err
 	}
@@ -135,9 +146,28 @@ func (m *compactionComparisonModel) recordCall(summary bool, outputBytes int, du
 	m.stats.ModelCalls++
 	if summary {
 		m.stats.SummaryCalls++
+		m.stats.SummaryDurationMillis += durationMillis
 	}
 	m.stats.OutputBytes += outputBytes
 	m.stats.DurationMillis += durationMillis
+}
+
+func (m *compactionComparisonModel) startSummaryCall(started time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.summaryActive == 0 {
+		m.summaryStart = started
+	}
+	m.summaryActive++
+}
+
+func (m *compactionComparisonModel) finishSummaryCall(ended time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.summaryActive--
+	if m.summaryActive == 0 {
+		m.stats.SummaryWallMillis += ended.Sub(m.summaryStart).Milliseconds()
+	}
 }
 
 func (m *compactionComparisonModel) metrics() compactionComparisonMetrics {
@@ -263,6 +293,9 @@ func TestCodexLiveCompactionComparison(t *testing.T) {
 	}
 	if byMode["production"].Metrics.InputBytes >= byMode["full"].Metrics.InputBytes {
 		t.Fatalf("production compaction did not reduce cumulative model-input bytes: %+v", reports)
+	}
+	if byMode["production"].Metrics.SummaryCalls > 1 && byMode["production"].Metrics.SummaryWallMillis >= byMode["production"].Metrics.SummaryDurationMillis {
+		t.Fatalf("production summary calls did not overlap: %+v", reports)
 	}
 	if byMode["lossy"].Score >= byMode["production"].Score {
 		t.Fatalf("lossy control did not expose retention loss: %+v", reports)

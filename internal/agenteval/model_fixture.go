@@ -14,7 +14,7 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 )
 
-const ModelFixtureVersion = 1
+const ModelFixtureVersion = 2
 
 const (
 	fixtureCallGenerate = "generate"
@@ -24,7 +24,9 @@ const (
 // ModelFixture records every paid model boundary used by the conversation
 // runtime, including planning, summary, memory and execution calls. Requests
 // are represented by canonical hashes; only provider outputs needed to replay
-// the loop are retained.
+// the loop are retained. Overlapping calls share a concurrency group. Replay
+// preserves strict order between groups while matching calls inside one group
+// by their canonical request identity instead of scheduler arrival order.
 type ModelFixture struct {
 	Version                int                                    `json:"version"`
 	ID                     string                                 `json:"id"`
@@ -43,13 +45,14 @@ type ModelFixtureSize struct {
 }
 
 type ModelFixtureCall struct {
-	Kind           string                            `json:"kind"`
-	Purpose        string                            `json:"purpose"`
-	RequestSHA256  string                            `json:"request_sha256"`
-	Events         []agentsdk.ConversationModelEvent `json:"events,omitempty"`
-	GenerateResult *agentsdk.ConversationModelResult `json:"generate_result,omitempty"`
-	StepResult     *agentsdk.ConversationStepResult  `json:"step_result,omitempty"`
-	Failure        *ModelFixtureFailure              `json:"failure,omitempty"`
+	ConcurrencyGroup int                               `json:"concurrency_group"`
+	Kind             string                            `json:"kind"`
+	Purpose          string                            `json:"purpose"`
+	RequestSHA256    string                            `json:"request_sha256"`
+	Events           []agentsdk.ConversationModelEvent `json:"events,omitempty"`
+	GenerateResult   *agentsdk.ConversationModelResult `json:"generate_result,omitempty"`
+	StepResult       *agentsdk.ConversationStepResult  `json:"step_result,omitempty"`
+	Failure          *ModelFixtureFailure              `json:"failure,omitempty"`
 }
 
 type ModelFixtureFailure struct {
@@ -69,11 +72,12 @@ type RecordingModel struct {
 	sizer        agentsdk.ConversationStepInputSizer
 	limiter      agentsdk.ConversationModelOutputLimiter
 
-	mu        sync.Mutex
-	active    bool
-	calls     []ModelFixtureCall
-	sizeOrder []string
-	sizes     map[string]int
+	mu               sync.Mutex
+	active           int
+	concurrencyGroup int
+	calls            []ModelFixtureCall
+	sizeOrder        []string
+	sizes            map[string]int
 }
 
 func NewRecordingModel(base agentsdk.ConversationModel) (*RecordingModel, error) {
@@ -147,9 +151,7 @@ func (model *RecordingModel) GenerateConversation(ctx context.Context, request a
 	if err != nil {
 		return agentsdk.ConversationModelResult{}, err
 	}
-	if err = model.begin(); err != nil {
-		return agentsdk.ConversationModelResult{}, err
-	}
+	callIndex := model.begin(fixtureCallGenerate, request.Purpose, digest)
 	result, callErr := model.base.GenerateConversation(ctx, request)
 	call := ModelFixtureCall{Kind: fixtureCallGenerate, Purpose: request.Purpose, RequestSHA256: digest}
 	if callErr == nil {
@@ -158,7 +160,7 @@ func (model *RecordingModel) GenerateConversation(ctx context.Context, request a
 	} else {
 		call.Failure = recordedModelFailure(callErr)
 	}
-	model.finish(call)
+	model.finish(callIndex, call)
 	return result, callErr
 }
 
@@ -167,9 +169,7 @@ func (model *RecordingModel) StreamConversationStep(ctx context.Context, request
 	if err != nil {
 		return agentsdk.ConversationStepResult{}, err
 	}
-	if err = model.begin(); err != nil {
-		return agentsdk.ConversationStepResult{}, err
-	}
+	callIndex := model.begin(fixtureCallStep, "execution", digest)
 	events := []agentsdk.ConversationModelEvent{}
 	result, callErr := model.agent.StreamConversationStep(ctx, request, func(event agentsdk.ConversationModelEvent) error {
 		events = append(events, event)
@@ -182,31 +182,34 @@ func (model *RecordingModel) StreamConversationStep(ctx context.Context, request
 	} else {
 		call.Failure = recordedModelFailure(callErr)
 	}
-	model.finish(call)
+	model.finish(callIndex, call)
 	return result, callErr
 }
 
-func (model *RecordingModel) begin() error {
+func (model *RecordingModel) begin(kind, purpose, digest string) int {
 	model.mu.Lock()
 	defer model.mu.Unlock()
-	if model.active {
-		return fmt.Errorf("recording model does not permit concurrent calls")
+	if model.active == 0 {
+		model.concurrencyGroup++
 	}
-	model.active = true
-	return nil
+	model.active++
+	index := len(model.calls)
+	model.calls = append(model.calls, ModelFixtureCall{ConcurrencyGroup: model.concurrencyGroup, Kind: kind, Purpose: purpose, RequestSHA256: digest})
+	return index
 }
 
-func (model *RecordingModel) finish(call ModelFixtureCall) {
+func (model *RecordingModel) finish(index int, call ModelFixtureCall) {
 	model.mu.Lock()
 	defer model.mu.Unlock()
-	model.calls = append(model.calls, call)
-	model.active = false
+	call.ConcurrencyGroup = model.calls[index].ConcurrencyGroup
+	model.calls[index] = call
+	model.active--
 }
 
 func (model *RecordingModel) Fixture(id string) (ModelFixture, error) {
 	model.mu.Lock()
 	defer model.mu.Unlock()
-	if model.active {
+	if model.active != 0 {
 		return ModelFixture{}, fmt.Errorf("cannot freeze an active model fixture")
 	}
 	if len(model.calls) == 0 {
@@ -224,10 +227,11 @@ func (model *RecordingModel) Fixture(id string) (ModelFixture, error) {
 }
 
 type ReplayModel struct {
-	fixture ModelFixture
-	sizes   map[string]int
-	mu      sync.Mutex
-	cursor  int
+	fixture  ModelFixture
+	sizes    map[string]int
+	mu       sync.Mutex
+	cursor   int
+	consumed []bool
 }
 
 func NewReplayModel(fixture ModelFixture) (*ReplayModel, error) {
@@ -242,7 +246,7 @@ func NewReplayModel(fixture ModelFixture) (*ReplayModel, error) {
 	for _, size := range fixture.Sizes {
 		sizes[size.RequestSHA256] = size.Bytes
 	}
-	return &ReplayModel{fixture: fixture, sizes: sizes}, nil
+	return &ReplayModel{fixture: fixture, sizes: sizes, consumed: make([]bool, len(fixture.Calls))}, nil
 }
 
 func (model *ReplayModel) ConversationModelIdentity() agentsdk.ConversationModelIdentity {
@@ -314,12 +318,20 @@ func (model *ReplayModel) next(kind, purpose, digest string) (ModelFixtureCall, 
 	if model.cursor >= len(model.fixture.Calls) {
 		return ModelFixtureCall{}, fmt.Errorf("model fixture received an unrecorded %s call", kind)
 	}
-	call := model.fixture.Calls[model.cursor]
-	if call.Kind != kind || call.Purpose != purpose || call.RequestSHA256 != digest {
-		return ModelFixtureCall{}, fmt.Errorf("model fixture call %d does not match: got %s/%s/%s, want %s/%s/%s", model.cursor, kind, purpose, digest, call.Kind, call.Purpose, call.RequestSHA256)
+	group := model.fixture.Calls[model.cursor].ConcurrencyGroup
+	for index := model.cursor; index < len(model.fixture.Calls) && model.fixture.Calls[index].ConcurrencyGroup == group; index++ {
+		call := model.fixture.Calls[index]
+		if model.consumed[index] || call.Kind != kind || call.Purpose != purpose || call.RequestSHA256 != digest {
+			continue
+		}
+		model.consumed[index] = true
+		for model.cursor < len(model.fixture.Calls) && model.consumed[model.cursor] {
+			model.cursor++
+		}
+		return call, nil
 	}
-	model.cursor++
-	return call, nil
+	call := model.fixture.Calls[model.cursor]
+	return ModelFixtureCall{}, fmt.Errorf("model fixture concurrency group %d does not match: got %s/%s/%s, next recorded call is %s/%s/%s", group, kind, purpose, digest, call.Kind, call.Purpose, call.RequestSHA256)
 }
 
 func (model *ReplayModel) AssertConsumed() error {
@@ -407,7 +419,21 @@ func validateModelFixture(fixture ModelFixture) error {
 		}
 		seenSizes[size.RequestSHA256] = true
 	}
+	lastGroup := 0
+	seenInGroup := map[string]bool{}
 	for index, call := range fixture.Calls {
+		if call.ConcurrencyGroup < 1 || call.ConcurrencyGroup < lastGroup || call.ConcurrencyGroup > lastGroup+1 {
+			return fmt.Errorf("model fixture call %d has invalid concurrency group", index)
+		}
+		if call.ConcurrencyGroup != lastGroup {
+			lastGroup = call.ConcurrencyGroup
+			seenInGroup = map[string]bool{}
+		}
+		identity := call.Kind + "\x00" + call.Purpose + "\x00" + call.RequestSHA256
+		if seenInGroup[identity] {
+			return fmt.Errorf("model fixture call %d is ambiguous within concurrency group %d", index, call.ConcurrencyGroup)
+		}
+		seenInGroup[identity] = true
 		generate := call.Kind == fixtureCallGenerate && call.GenerateResult != nil && call.StepResult == nil && call.Failure == nil
 		step := call.Kind == fixtureCallStep && call.StepResult != nil && call.GenerateResult == nil && call.Failure == nil
 		failed := call.Failure != nil && call.GenerateResult == nil && call.StepResult == nil && call.Failure.ErrorCode != "" && call.Failure.RetryAfterMilliseconds >= 0

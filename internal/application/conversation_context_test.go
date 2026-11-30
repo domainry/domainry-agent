@@ -1,11 +1,184 @@
 package application
 
 import (
+	"context"
+	"errors"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
 )
+
+type summaryPairTestRepository struct {
+	persistence.ConversationRepository
+	mu       sync.Mutex
+	numbers  map[int]int
+	statuses map[int]string
+}
+
+func newSummaryPairTestRepository() *summaryPairTestRepository {
+	return &summaryPairTestRepository{numbers: map[int]int{}, statuses: map[int]string{}}
+}
+
+func (repo *summaryPairTestRepository) BeginConversationModelAttempt(_ context.Context, claim persistence.ConversationClaim, step int) (agentsdk.ConversationModelAttempt, error) {
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	repo.numbers[step]++
+	repo.statuses[step] = "started"
+	return agentsdk.ConversationModelAttempt{Step: step, RunAttempt: claim.Run.Attempt, Number: repo.numbers[step], Status: "started", StartedAt: time.Now().UTC()}, nil
+}
+
+func (repo *summaryPairTestRepository) FailConversationModelAttempt(_ context.Context, _ persistence.ConversationClaim, step, number int, _ agentsdk.ConversationModelFailureDetails, _ *time.Time) error {
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	if repo.numbers[step] != number || repo.statuses[step] != "started" {
+		return errors.New("model attempt was not started")
+	}
+	repo.statuses[step] = "failed"
+	return nil
+}
+
+func (repo *summaryPairTestRepository) CompleteConversationModelAttempt(_ context.Context, _ persistence.ConversationClaim, step, number int, _ map[string]any) error {
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	if repo.numbers[step] != number || repo.statuses[step] != "started" {
+		return errors.New("model attempt was not started")
+	}
+	repo.statuses[step] = "completed"
+	return nil
+}
+
+func (repo *summaryPairTestRepository) snapshot() map[int]string {
+	repo.mu.Lock()
+	defer repo.mu.Unlock()
+	out := make(map[int]string, len(repo.statuses))
+	for step, status := range repo.statuses {
+		out[step] = status
+	}
+	return out
+}
+
+type summaryPairTestModel struct {
+	started  chan string
+	release  <-chan struct{}
+	failures map[string]error
+}
+
+func (model *summaryPairTestModel) GenerateConversation(ctx context.Context, request agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+	phase := "state"
+	content := `{"handoff":"Continue the current work.","retain_ids":[],"updates":[]}`
+	if strings.HasSuffix(request.IdempotencyKey, ":memory") {
+		phase = "memory"
+		content = "Continue the current work."
+	}
+	select {
+	case model.started <- phase:
+	case <-ctx.Done():
+		return agentsdk.ConversationModelResult{}, ctx.Err()
+	}
+	select {
+	case <-model.release:
+	case <-ctx.Done():
+		return agentsdk.ConversationModelResult{}, ctx.Err()
+	}
+	if err := model.failures[phase]; err != nil {
+		return agentsdk.ConversationModelResult{}, err
+	}
+	return agentsdk.ConversationModelResult{Content: content, Model: phase + "-fixture"}, nil
+}
+
+func summaryPairTestClaim() persistence.ConversationClaim {
+	return persistence.ConversationClaim{
+		Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"},
+		Run:       agentsdk.ConversationRun{ID: "run", ConversationID: "conversation", Attempt: 1},
+	}
+}
+
+func summaryPairTestRequests() (agentsdk.ConversationModelRequest, agentsdk.ConversationModelRequest) {
+	memory := agentsdk.ConversationModelRequest{Purpose: "summary", IdempotencyKey: "summary:conversation:hash:memory", MaxOutputBytes: 4096}
+	state := agentsdk.ConversationModelRequest{Purpose: "summary", IdempotencyKey: "summary:conversation:hash:state", MaxOutputBytes: 4096}
+	return memory, state
+}
+
+func waitForSummaryPairStarts(t *testing.T, started <-chan string) map[string]bool {
+	t.Helper()
+	phases := map[string]bool{}
+	for len(phases) < 2 {
+		select {
+		case phase := <-started:
+			phases[phase] = true
+		case <-time.After(time.Second):
+			t.Fatalf("summary calls did not overlap; started=%v", phases)
+		}
+	}
+	return phases
+}
+
+func TestConversationSummaryPairRunsConcurrentlyAndCompletesBothAttempts(t *testing.T) {
+	release := make(chan struct{})
+	repo := newSummaryPairTestRepository()
+	model := &summaryPairTestModel{started: make(chan string, 2), release: release, failures: map[string]error{}}
+	service := &ConversationService{repo: repo, model: model, runtimeID: "runtime", options: ConversationOptions{ExternalCallTimeout: time.Second, MaxModelAttempts: 1}}
+	memoryRequest, stateRequest := summaryPairTestRequests()
+	type result struct {
+		memory agentsdk.ConversationModelResult
+		state  agentsdk.ConversationModelResult
+		err    error
+	}
+	done := make(chan result, 1)
+	go func() {
+		memory, state, err := service.generateConversationSummaryPair(t.Context(), summaryPairTestClaim(), 0, memoryRequest, stateRequest)
+		done <- result{memory: memory, state: state, err: err}
+	}()
+	phases := waitForSummaryPairStarts(t, model.started)
+	if !phases["memory"] || !phases["state"] {
+		t.Fatalf("wrong summary phases started: %v", phases)
+	}
+	close(release)
+	select {
+	case got := <-done:
+		if got.err != nil || got.memory.Model != "memory-fixture" || got.state.Model != "state-fixture" {
+			t.Fatalf("summary pair=%+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("summary pair did not finish")
+	}
+	statuses := repo.snapshot()
+	if statuses[conversationSummaryModelStep(0, 0)] != "completed" || statuses[conversationSummaryModelStep(0, 1)] != "completed" {
+		t.Fatalf("summary attempts were not completed: %v", statuses)
+	}
+}
+
+func TestConversationSummaryPairWaitsForSiblingTerminalStateOnFailure(t *testing.T) {
+	release := make(chan struct{})
+	repo := newSummaryPairTestRepository()
+	memoryFailure := errors.New("memory failed")
+	model := &summaryPairTestModel{started: make(chan string, 2), release: release, failures: map[string]error{"memory": memoryFailure}}
+	service := &ConversationService{repo: repo, model: model, runtimeID: "runtime", options: ConversationOptions{ExternalCallTimeout: time.Second, MaxModelAttempts: 1}}
+	memoryRequest, stateRequest := summaryPairTestRequests()
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := service.generateConversationSummaryPair(t.Context(), summaryPairTestClaim(), 0, memoryRequest, stateRequest)
+		done <- err
+	}()
+	waitForSummaryPairStarts(t, model.started)
+	close(release)
+	select {
+	case err := <-done:
+		if !errors.Is(err, memoryFailure) {
+			t.Fatalf("wrong summary error: %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("failed summary pair did not finish")
+	}
+	statuses := repo.snapshot()
+	if statuses[conversationSummaryModelStep(0, 0)] != "failed" || statuses[conversationSummaryModelStep(0, 1)] != "completed" {
+		t.Fatalf("sibling attempt was cancelled or left started: %v", statuses)
+	}
+}
 
 func TestConversationSummaryPolicyUsesBroadMemoryAndFocusedAuxiliaryState(t *testing.T) {
 	for _, required := range []string{

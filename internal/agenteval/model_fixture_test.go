@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -50,6 +51,91 @@ type fixtureRetryError struct{}
 func (*fixtureRetryError) Error() string { return "temporary failure" }
 func (*fixtureRetryError) ConversationModelFailureDetails() agentsdk.ConversationModelFailureDetails {
 	return agentsdk.ConversationModelFailureDetails{Retryable: true, RetryAfter: 25 * time.Millisecond, ErrorCode: "provider_busy", Usage: map[string]any{"input_tokens": 5, "output_tokens": 0}}
+}
+
+type concurrentFixtureBaseModel struct {
+	*fixtureBaseModel
+	started chan string
+	release <-chan struct{}
+}
+
+func (model *concurrentFixtureBaseModel) GenerateConversation(ctx context.Context, request agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+	select {
+	case model.started <- request.IdempotencyKey:
+	case <-ctx.Done():
+		return agentsdk.ConversationModelResult{}, ctx.Err()
+	}
+	select {
+	case <-model.release:
+	case <-ctx.Done():
+		return agentsdk.ConversationModelResult{}, ctx.Err()
+	}
+	return agentsdk.ConversationModelResult{Content: request.IdempotencyKey, Model: "frontier"}, nil
+}
+
+func TestModelFixtureRecordsAndReplaysConcurrentCallsWithoutArrivalOrder(t *testing.T) {
+	release := make(chan struct{})
+	base := &concurrentFixtureBaseModel{fixtureBaseModel: &fixtureBaseModel{}, started: make(chan string, 2), release: release}
+	recorder, err := NewRecordingModel(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory := agentsdk.ConversationModelRequest{Messages: []agentsdk.ConversationModelMessage{{Role: "user", Content: "memory"}}, Purpose: "summary", IdempotencyKey: "summary:memory", MaxOutputBytes: 4096}
+	state := agentsdk.ConversationModelRequest{Messages: []agentsdk.ConversationModelMessage{{Role: "user", Content: "state"}}, Purpose: "summary", IdempotencyKey: "summary:state", MaxOutputBytes: 4096}
+	var wait sync.WaitGroup
+	callErrors := make(chan error, 2)
+	for _, request := range []agentsdk.ConversationModelRequest{memory, state} {
+		request := request
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
+			_, callErr := recorder.GenerateConversation(t.Context(), request)
+			callErrors <- callErr
+		}()
+	}
+	started := map[string]bool{}
+	for len(started) < 2 {
+		select {
+		case key := <-base.started:
+			started[key] = true
+		case <-time.After(time.Second):
+			t.Fatalf("recording model serialized concurrent calls: %v", started)
+		}
+	}
+	close(release)
+	wait.Wait()
+	close(callErrors)
+	for callErr := range callErrors {
+		if callErr != nil {
+			t.Fatal(callErr)
+		}
+	}
+	final := agentsdk.ConversationModelRequest{Messages: []agentsdk.ConversationModelMessage{{Role: "user", Content: "final"}}, Purpose: "summary", IdempotencyKey: "summary:final", MaxOutputBytes: 4096}
+	if _, err = recorder.GenerateConversation(t.Context(), final); err != nil {
+		t.Fatal(err)
+	}
+	fixture, err := recorder.Fixture("concurrent-model-calls")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fixture.Version != 2 || len(fixture.Calls) != 3 || fixture.Calls[0].ConcurrencyGroup != 1 || fixture.Calls[1].ConcurrencyGroup != 1 || fixture.Calls[2].ConcurrencyGroup != 2 {
+		t.Fatalf("fixture concurrency groups=%+v", fixture.Calls)
+	}
+	replay, err := NewReplayModel(fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Calls inside one overlap group are identified by their request digest, not
+	// by a scheduler-dependent slice position.
+	for _, request := range []agentsdk.ConversationModelRequest{state, memory, final} {
+		result, replayErr := replay.GenerateConversation(t.Context(), request)
+		if replayErr != nil || result.Content != request.IdempotencyKey {
+			t.Fatalf("replay request=%s result=%+v err=%v", request.IdempotencyKey, result, replayErr)
+		}
+	}
+	if err = replay.AssertConsumed(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestRecordingModelReplaysAllModelBoundariesAndExactSizing(t *testing.T) {

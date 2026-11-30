@@ -34,6 +34,38 @@ func conversationSummaryModelStep(iteration, phase int) int {
 	return -2 - iteration*conversationCompactionModelPhases - phase
 }
 
+type conversationSummaryCallResult struct {
+	result agentsdk.ConversationModelResult
+	err    error
+}
+
+// The semantic memory and source-backed state projection are derived from the
+// same frozen history prefix and do not depend on each other's output. Run both
+// model calls concurrently, but always wait for both calls to reach a terminal
+// persistence state before returning either error. Cancelling one call when its
+// sibling fails could otherwise leave a durable model attempt in "started".
+func (s *ConversationService) generateConversationSummaryPair(ctx context.Context, claim agentpersistence.ConversationClaim, iteration int, memoryRequest, stateRequest agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, agentsdk.ConversationModelResult, error) {
+	memoryDone := make(chan conversationSummaryCallResult, 1)
+	stateDone := make(chan conversationSummaryCallResult, 1)
+	go func() {
+		result, err := s.generateConversationSummary(ctx, claim, conversationSummaryModelStep(iteration, 0), memoryRequest)
+		memoryDone <- conversationSummaryCallResult{result: result, err: err}
+	}()
+	go func() {
+		result, err := s.generateConversationSummary(ctx, claim, conversationSummaryModelStep(iteration, 1), stateRequest)
+		stateDone <- conversationSummaryCallResult{result: result, err: err}
+	}()
+	memory := <-memoryDone
+	state := <-stateDone
+	if memory.err != nil {
+		return agentsdk.ConversationModelResult{}, agentsdk.ConversationModelResult{}, memory.err
+	}
+	if state.err != nil {
+		return agentsdk.ConversationModelResult{}, agentsdk.ConversationModelResult{}, state.err
+	}
+	return memory.result, state.result, nil
+}
+
 func conversationHistoryContextLimit(contextLimit int) int {
 	return min(contextLimit, conversationHistoryContextBytes)
 }
@@ -364,17 +396,15 @@ func (s *ConversationService) buildConversationContext(ctx context.Context, clai
 		}
 		summarySources := collectSources(end)
 		hash := conversationDigest([]any{memoryMessages, summaryMessages, summarySources})
-		memoryResult, err := s.generateConversationSummary(ctx, claim, conversationSummaryModelStep(iteration, 0), agentsdk.ConversationModelRequest{Messages: memoryMessages, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, ReasoningEffort: descriptor.DefaultReasoningEffort, Purpose: "summary", IdempotencyKey: fmt.Sprintf("summary:%s:%s:memory", c.ID, hash), MaxOutputBytes: s.options.SummaryBytes * 2})
+		memoryRequest := agentsdk.ConversationModelRequest{Messages: memoryMessages, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, ReasoningEffort: descriptor.DefaultReasoningEffort, Purpose: "summary", IdempotencyKey: fmt.Sprintf("summary:%s:%s:memory", c.ID, hash), MaxOutputBytes: s.options.SummaryBytes * 2}
+		stateRequest := agentsdk.ConversationModelRequest{Messages: summaryMessages, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, ReasoningEffort: descriptor.DefaultReasoningEffort, Purpose: "summary", IdempotencyKey: fmt.Sprintf("summary:%s:%s:state", c.ID, hash), MaxOutputBytes: s.options.SummaryBytes * 4}
+		memoryResult, stateResult, err := s.generateConversationSummaryPair(ctx, claim, iteration, memoryRequest, stateRequest)
 		if err != nil {
 			return agentsdk.ConversationModelRequest{}, err
 		}
 		memory, err := decodeConversationMemory(memoryResult.Content, s.options.SummaryBytes*2)
 		if err != nil {
 			return agentsdk.ConversationModelRequest{}, fmt.Errorf("invalid conversation memory: %w", err)
-		}
-		stateResult, err := s.generateConversationSummary(ctx, claim, conversationSummaryModelStep(iteration, 1), agentsdk.ConversationModelRequest{Messages: summaryMessages, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, ReasoningEffort: descriptor.DefaultReasoningEffort, Purpose: "summary", IdempotencyKey: fmt.Sprintf("summary:%s:%s:state", c.ID, hash), MaxOutputBytes: s.options.SummaryBytes * 4})
-		if err != nil {
-			return agentsdk.ConversationModelRequest{}, err
 		}
 		nextState := []conversationStateRecord{}
 		if draft, draftErr := decodeConversationSummaryDraft(stateResult.Content, s.options.SummaryBytes*4); draftErr == nil {
