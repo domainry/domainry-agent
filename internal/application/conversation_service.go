@@ -969,7 +969,7 @@ func (s *ConversationService) worker(ctx context.Context) {
 func (s *ConversationService) execute(parent context.Context, claim agentpersistence.ConversationClaim) (returnErr error) {
 	defer s.signalConversationRun(claim.Run.ID)
 	parent = observability.WithThread(parent, claim.Run.ConversationID)
-	parent, runSpan := observability.StartAgent(parent, "agent.conversation.run", claim.Run.ID, claim.Run.Attempt)
+	parent, runSpan := observability.StartAgentConsumer(parent, "agent.conversation.run", claim.Run.ID, claim.Run.Attempt, claim.TraceContext, claim.EligibleAt)
 	traceOutcome, traceCode := "", ""
 	defer func() {
 		if traceCode == "" && returnErr != nil {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/domainry/domainry-agent/internal/monitoringmodel"
+	"github.com/domainry/domainry-foundation/requestcontext"
 	"github.com/domainry/domainry-foundation/telemetry"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -47,6 +48,45 @@ type ModelTrace struct {
 
 func StartAgent(ctx context.Context, operation, executionID string, attempt int) (context.Context, trace.Span) {
 	return start(ctx, operation, "control", "agent", executionID, ContentReference("run", executionID), "", nil, attempt)
+}
+
+// StartAgentConsumer continues the HTTP/producer trace captured beside one
+// durable Agent run. Every lease attempt gets a distinct CONSUMER span while
+// executionID remains stable across recovery.
+func StartAgentConsumer(ctx context.Context, operation, executionID string, attempt int, raw json.RawMessage, eligibleAt time.Time) (context.Context, trace.Span) {
+	operation = bounded(operation, 128)
+	executionID = bounded(executionID, 128)
+	attributes := []attribute.KeyValue{
+		attribute.String("domainry.owner", ownerAgent),
+		attribute.String("domainry.module", moduleAgent),
+		attribute.String("domainry.operation.key", operation),
+		attribute.String("domainry.operation.kind", "execute"),
+		attribute.String("domainry.span.kind", "agent"),
+		attribute.String("domainry.execution_id", executionID),
+		attribute.String("domainry.content.reference", ContentReference("run", executionID)),
+	}
+	if attempt > 0 {
+		attributes = append(attributes, attribute.Int("domainry.attempt", attempt))
+	}
+	if !eligibleAt.IsZero() {
+		wait := time.Since(eligibleAt)
+		if wait < 0 {
+			wait = 0
+		}
+		attributes = append(attributes, attribute.Float64("domainry.queue.wait_ms", float64(wait)/float64(time.Millisecond)))
+	}
+	if thread, _ := ctx.Value(threadTraceContextKey{}).(string); thread != "" {
+		attributes = append(attributes, attribute.String("domainry.thread_id", thread))
+	}
+	var payload map[string]any
+	_ = json.Unmarshal(raw, &payload)
+	link := telemetry.ParseAsyncLink(payload)
+	if link.OwnerExecutionID == "" {
+		link.OwnerExecutionID = executionID
+	}
+	ctx = requestcontext.WithOwnerExecutionID(ctx, executionID)
+	return telemetry.StartAsyncSpan(ctx, "github.com/domainry/domainry-agent/run", operation, link,
+		trace.WithSpanKind(trace.SpanKindConsumer), trace.WithAttributes(attributes...))
 }
 
 // WithThread binds an opaque, stable conversation grouping reference to the

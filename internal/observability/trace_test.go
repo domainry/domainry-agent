@@ -1,15 +1,57 @@
 package observability
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/domainry/domainry-foundation/requestcontext"
+	"github.com/domainry/domainry-foundation/telemetry"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
+
+func TestAgentConsumerContinuesDurableProducerWithPerAttemptQueueWait(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		_ = provider.Shutdown(t.Context())
+		otel.SetTracerProvider(previous)
+	})
+
+	producerCtx, producer := otel.Tracer("test").Start(t.Context(), "agent.enqueue")
+	producerCtx = requestcontext.WithOwnerExecutionID(producerCtx, "run-durable")
+	raw, err := json.Marshal(telemetry.CaptureAsyncLink(producerCtx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, consumer := StartAgentConsumer(WithThread(t.Context(), "conversation-durable"), "agent.conversation.run", "run-durable", 2, raw, time.Now().Add(-250*time.Millisecond))
+	Finish(consumer, "completed", "", nil)
+	producer.End()
+
+	var observed sdktrace.ReadOnlySpan
+	for _, span := range recorder.Ended() {
+		if span.Name() == "agent.conversation.run" {
+			observed = span
+			break
+		}
+	}
+	if observed == nil || observed.SpanKind() != trace.SpanKindConsumer || observed.Parent().SpanID() != producer.SpanContext().SpanID() || observed.Parent().TraceID() != producer.SpanContext().TraceID() {
+		t.Fatalf("consumer=%v producer=%v", observed, producer.SpanContext())
+	}
+	attributes := spanAttributes(observed.Attributes())
+	wait, ok := attributes["domainry.queue.wait_ms"].(float64)
+	if !ok || wait < 0 || wait > 5_000 || attributes["domainry.attempt"] != int64(2) || attributes["domainry.execution_id"] != "run-durable" || attributes["domainry.operation.kind"] != "execute" {
+		t.Fatalf("attributes=%v", attributes)
+	}
+}
 
 func TestAgentModelTracePublishesSafeOperationalFacts(t *testing.T) {
 	recorder := tracetest.NewSpanRecorder()

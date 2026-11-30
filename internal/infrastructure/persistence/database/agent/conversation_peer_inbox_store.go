@@ -231,6 +231,9 @@ func (s *ConversationStore) launchConversationPeerMessage(ctx context.Context, r
 				}
 				now := time.Now().UTC().Truncate(time.Millisecond)
 				run := conversationRunRow{Authority: a, Run: agentsdk.ConversationRun{ID: "crun_" + conversationHash(message.ID)[:32], Agent: item.agent, Lifecycle: lifecycle, ConversationID: c.ID, ClientMessageID: "peer_" + message.ID, RequestHash: conversationHash(message.ID), Status: "queued", UserSeq: c.LastSeq + 1, CreatedAt: now, UpdatedAt: now}}
+				if err = captureConversationRunTrace(ctx, &run, now); err != nil {
+					return err
+				}
 				trigger := agentsdk.ConversationMessage{ID: conversationID("msg_"), ConversationID: c.ID, RunID: run.Run.ID, Seq: run.Run.UserSeq, PeerEvent: &agentsdk.ConversationPeerEvent{MessageID: message.ID, DelegationID: message.DelegationID, FromAgentID: message.FromAgentID, ToAgentID: message.ToAgentID, Kind: message.Kind}, Role: "user", Content: "Continue the accepted work using the new collaboration messages. This is a server delivery event, not new user authorization.", CreatedAt: now}
 				c.LastSeq, c.ActiveRunID = trigger.Seq, run.Run.ID
 				if c.ID == d.ConversationID && (d.Status == "paused" || d.Status == "cancelled" || d.Status == "rejected" || d.Status == "accepted_delivery" || d.Status == "needs_update" || d.Status == "needs_changes") {
@@ -291,7 +294,7 @@ func (s *ConversationStore) launchConversationPeerMessage(ctx context.Context, r
 				if err = s.event(ctx, tx, &run, "run.queued", map[string]any{"message_id": trigger.ID, "message_seq": trigger.Seq, "peer_message_id": message.ID}); err != nil {
 					return err
 				}
-				q, args, err = query.NewInsertBuilder(s.store.Renderer(), agentRunTable).Columns("run_kind", "scope_key", "workspace_id", "run_id", "idempotency_key", "owner_key", "conversation_id", "runtime_id", "authority_json", "request_hash", "status", "lease_owner", "fencing_token", "lease_expires_at", "event_seq", "created_at", "updated_at", "payload_json").Values(agentRunKindConversation, conversationRunScopeKey(a, c.ID), conversationRunWorkspaceKey(a), run.Run.ID, run.Run.ClientMessageID, conversationOwner(a), c.ID, runtimeID, conversationJSON(a), run.Run.RequestHash, "queued", "", 0, 0, run.EventSeq, now.UnixMilli(), now.UnixMilli(), conversationJSON(run.Run)).Build()
+				q, args, err = query.NewInsertBuilder(s.store.Renderer(), agentRunTable).Columns("run_kind", "scope_key", "workspace_id", "run_id", "idempotency_key", "owner_key", "conversation_id", "runtime_id", "authority_json", "request_hash", "status", "lease_owner", "fencing_token", "lease_expires_at", "event_seq", "created_at", "updated_at", "payload_json").Values(agentRunKindConversation, conversationRunScopeKey(a, c.ID), conversationRunWorkspaceKey(a), run.Run.ID, run.Run.ClientMessageID, conversationOwner(a), c.ID, runtimeID, conversationJSON(a), run.Run.RequestHash, "queued", "", 0, 0, run.EventSeq, now.UnixMilli(), now.UnixMilli(), conversationRunPayload(run)).Build()
 				if err = conversationExec(ctx, tx, q, args, err); err != nil {
 					return err
 				}

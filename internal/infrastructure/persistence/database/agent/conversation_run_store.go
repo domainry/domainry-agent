@@ -11,6 +11,8 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-foundation/requestcontext"
+	"github.com/domainry/domainry-foundation/telemetry"
 	"github.com/domainry/domainry-orm/query"
 )
 
@@ -20,6 +22,14 @@ type conversationRunRow struct {
 	Authority                agentsdk.ConversationAuthority
 	Owner                    string
 	Fence, Expires, EventSeq int64
+	TraceContext             json.RawMessage
+	EligibleAt               time.Time
+}
+
+type conversationRunDurablePayload struct {
+	agentsdk.ConversationRun
+	TraceContext json.RawMessage `json:"_domainry_trace_context,omitempty"`
+	EligibleAt   time.Time       `json:"_domainry_eligible_at,omitempty"`
 }
 
 var conversationRunColumns = []string{"payload_json", "authority_json", "request_hash", "lease_owner", "fencing_token", "lease_expires_at", "event_seq"}
@@ -47,9 +57,13 @@ func scanConversationRun(row interface{ Scan(...any) error }) (conversationRunRo
 		return v, err
 	}
 	hash := v.Run.RequestHash
-	if err = unmarshalDurableJSON(raw, &v.Run); err != nil {
+	var durable conversationRunDurablePayload
+	if err = unmarshalDurableJSON(raw, &durable); err != nil {
 		return v, err
 	}
+	v.Run = durable.ConversationRun
+	v.TraceContext = append(json.RawMessage(nil), durable.TraceContext...)
+	v.EligibleAt = durable.EligibleAt
 	var envelope struct {
 		BackgroundTask map[string]json.RawMessage `json:"background_task"`
 	}
@@ -61,6 +75,28 @@ func scanConversationRun(row interface{ Scan(...any) error }) (conversationRunRo
 	v.Run.LastEventSeq = v.EventSeq
 	err = unmarshalDurableJSON(authority, &v.Authority)
 	return v, err
+}
+
+func conversationRunPayload(v conversationRunRow) []byte {
+	return conversationJSON(conversationRunDurablePayload{
+		ConversationRun: v.Run,
+		TraceContext:    append(json.RawMessage(nil), v.TraceContext...),
+		EligibleAt:      v.EligibleAt,
+	})
+}
+
+func captureConversationRunTrace(ctx context.Context, v *conversationRunRow, eligibleAt time.Time) error {
+	if v == nil {
+		return conversationError("bad_request", "run_invalid")
+	}
+	producer := requestcontext.WithOwnerExecutionID(ctx, v.Run.ID)
+	encoded, err := json.Marshal(telemetry.CaptureAsyncLink(producer))
+	if err != nil {
+		return err
+	}
+	v.TraceContext = append(json.RawMessage(nil), encoded...)
+	v.EligibleAt = eligibleAt.UTC()
+	return nil
 }
 func (s *ConversationStore) runRow(ctx context.Context, db conversationDB, id, runID string, a agentsdk.ConversationAuthority) (conversationRunRow, error) {
 	q, args, err := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Columns(conversationRunColumns...).Where(query.And(conversationRunScope(a, id), query.Equal("run_id", runID))).Build()
@@ -85,7 +121,7 @@ func (s *ConversationStore) saveRun(ctx context.Context, tx *sql.Tx, v, old conv
 		return conversationError("forbidden", "authority_invalid")
 	}
 	v.Run.UpdatedAt = time.Now().UTC()
-	q, args, err := query.NewUpdateBuilder(s.store.Renderer(), agentRunTable).Set("payload_json", conversationJSON(v.Run)).Set("authority_json", conversationJSON(v.Authority)).Set("status", v.Run.Status).Set("memory_candidate_state", memoryCandidateState(v.Run.Memory)).Set("lease_owner", v.Owner).Set("fencing_token", v.Fence).Set("lease_expires_at", v.Expires).Set("event_seq", v.EventSeq).Set("updated_at", v.Run.UpdatedAt.UnixMilli()).Where(query.And(conversationRunScope(old.Authority, v.Run.ConversationID), query.Equal("run_id", v.Run.ID), query.Equal("fencing_token", old.Fence), query.Equal("status", old.Run.Status), query.Equal("event_seq", old.EventSeq))).Build()
+	q, args, err := query.NewUpdateBuilder(s.store.Renderer(), agentRunTable).Set("payload_json", conversationRunPayload(v)).Set("authority_json", conversationJSON(v.Authority)).Set("status", v.Run.Status).Set("memory_candidate_state", memoryCandidateState(v.Run.Memory)).Set("lease_owner", v.Owner).Set("fencing_token", v.Fence).Set("lease_expires_at", v.Expires).Set("event_seq", v.EventSeq).Set("updated_at", v.Run.UpdatedAt.UnixMilli()).Where(query.And(conversationRunScope(old.Authority, v.Run.ConversationID), query.Equal("run_id", v.Run.ID), query.Equal("fencing_token", old.Fence), query.Equal("status", old.Run.Status), query.Equal("event_seq", old.EventSeq))).Build()
 	return conversationCAS(ctx, tx, q, args, err)
 }
 func (s *ConversationStore) event(ctx context.Context, tx *sql.Tx, v *conversationRunRow, kind string, data map[string]any) error {
@@ -147,6 +183,9 @@ func (s *ConversationStore) Enqueue(ctx context.Context, id string, in agentsdk.
 			return conversationError("conflict", "agent_changed")
 		}
 		v := conversationRunRow{Authority: a, Run: agentsdk.ConversationRun{ID: conversationID("crun_"), Agent: in.ExecutionAgent, Lifecycle: in.ExecutionLifecycle, ConversationID: id, ClientMessageID: in.ClientMessageID, RequestHash: hash, Status: "queued", UserSeq: c.LastSeq + 1, CreatedAt: now, UpdatedAt: now}}
+		if err = captureConversationRunTrace(ctx, &v, now); err != nil {
+			return err
+		}
 		if in.WriteScope != nil {
 			scope := *in.WriteScope
 			v.Run.WriteScope = &scope
@@ -170,7 +209,7 @@ func (s *ConversationStore) Enqueue(ctx context.Context, id string, in agentsdk.
 		if err = s.event(ctx, tx, &v, "run.queued", map[string]any{"message_id": m.ID, "message_seq": m.Seq}); err != nil {
 			return err
 		}
-		q, args, err = query.NewInsertBuilder(s.store.Renderer(), agentRunTable).Columns("run_kind", "scope_key", "workspace_id", "run_id", "idempotency_key", "owner_key", "conversation_id", "runtime_id", "authority_json", "request_hash", "status", "lease_owner", "fencing_token", "lease_expires_at", "event_seq", "created_at", "updated_at", "payload_json").Values(agentRunKindConversation, conversationRunScopeKey(a, id), conversationRunWorkspaceKey(a), v.Run.ID, in.ClientMessageID, conversationOwner(a), id, a.RuntimeID, conversationJSON(a), hash, "queued", "", 0, 0, v.EventSeq, now.UnixMilli(), now.UnixMilli(), conversationJSON(v.Run)).Build()
+		q, args, err = query.NewInsertBuilder(s.store.Renderer(), agentRunTable).Columns("run_kind", "scope_key", "workspace_id", "run_id", "idempotency_key", "owner_key", "conversation_id", "runtime_id", "authority_json", "request_hash", "status", "lease_owner", "fencing_token", "lease_expires_at", "event_seq", "created_at", "updated_at", "payload_json").Values(agentRunKindConversation, conversationRunScopeKey(a, id), conversationRunWorkspaceKey(a), v.Run.ID, in.ClientMessageID, conversationOwner(a), id, a.RuntimeID, conversationJSON(a), hash, "queued", "", 0, 0, v.EventSeq, now.UnixMilli(), now.UnixMilli(), conversationRunPayload(v)).Build()
 		out = v.Run
 		return conversationExec(ctx, tx, q, args, err)
 	})
@@ -270,7 +309,7 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 				if err = s.saveRun(ctx, tx, v, old); err != nil {
 					return err
 				}
-				claim = agentpersistence.ConversationClaim{Authority: v.Authority, Run: v.Run, Owner: owner, Fence: v.Fence, ExpiresAt: time.UnixMilli(v.Expires)}
+				claim = agentpersistence.ConversationClaim{Authority: v.Authority, Run: v.Run, Owner: owner, Fence: v.Fence, ExpiresAt: time.UnixMilli(v.Expires), TraceContext: append(json.RawMessage(nil), v.TraceContext...), EligibleAt: v.EligibleAt}
 				found = true
 				return nil
 			}
@@ -493,6 +532,7 @@ func (s *ConversationStore) transitionRun(ctx context.Context, tx *sql.Tx, id, r
 			return out, err
 		}
 		v.Run.Status = "queued"
+		v.EligibleAt = time.Now().UTC()
 		// Explicit resumption refreshes the trusted role selection only;
 		// owner scope and frozen operations remain unchanged.
 		v.Authority = a
