@@ -122,7 +122,7 @@ func (r *Runner) call(ctx context.Context, method, path string, payload any, key
 	return result, decodeErr
 }
 func (r *Runner) request(ctx context.Context, method, path string, payload any, key string) ([]byte, int, error) {
-	ctx = telemetry.WithHTTPClientOperation(ctx, "agent.provider_runner.request")
+	ctx = telemetry.WithHTTPClientDependency(ctx, "agent.provider_runner.request", telemetry.HTTPDependencyExternal)
 	var body io.Reader
 	if payload != nil {
 		raw, err := json.Marshal(payload)

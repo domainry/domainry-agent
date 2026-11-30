@@ -293,7 +293,7 @@ func (c *client) call(ctx context.Context, method, path string, payload any, key
 		}
 		body = bytes.NewReader(raw)
 	}
-	ctx = telemetry.WithHTTPClientOperation(ctx, "agent.remote")
+	ctx = telemetry.WithHTTPClientDependency(ctx, "agent.remote", telemetry.HTTPDependencyRemoteSDK)
 	request, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, body)
 	if err != nil {
 		return err

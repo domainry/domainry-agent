@@ -219,7 +219,7 @@ func (m *ConversationModel) sendConversationPayload(ctx context.Context, payload
 	if err != nil {
 		return nil, err
 	}
-	ctx = telemetry.WithHTTPClientOperation(ctx, "agent.conversation_model.generate")
+	ctx = telemetry.WithHTTPClientDependency(ctx, "agent.conversation_model.generate", telemetry.HTTPDependencyExternal)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.config.URL, bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
