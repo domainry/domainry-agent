@@ -91,9 +91,10 @@ type ConversationOptions struct {
 }
 
 type conversationActive struct {
-	cancel  context.CancelFunc
-	fence   int64
-	attempt int
+	cancel      context.CancelFunc
+	delegations map[string]struct{}
+	fence       int64
+	attempt     int
 }
 
 type conversationRunWaiters struct {
@@ -975,7 +976,7 @@ func (s *ConversationService) execute(parent context.Context, claim agentpersist
 	defer cancel()
 	// Keys are generated globally, while storage still fences every scoped write.
 	s.mu.Lock()
-	s.active[claim.Run.ID] = conversationActive{cancel: cancel, fence: claim.Fence, attempt: claim.Run.Attempt}
+	s.active[claim.Run.ID] = conversationActive{cancel: cancel, delegations: conversationActiveDelegations(claim.Run.BackgroundTask), fence: claim.Fence, attempt: claim.Run.Attempt}
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
