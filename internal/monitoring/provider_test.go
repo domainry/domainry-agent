@@ -65,7 +65,7 @@ func TestAgentProviderPublishesLowCardinalityCapacityQueueAndSLO(t *testing.T) {
 	if err != nil || observation.Validate() != nil {
 		t.Fatalf("observation=%+v err=%v validate=%v", observation, err, observation.Validate())
 	}
-	if observation.Status != monitoringcontract.OwnerStatusDegraded || len(observation.Capacities) != 4 || len(observation.Queues) != 1 || len(observation.Dependencies) != 2 || len(observation.SLOInputs) != 1 || len(observation.Controls) != 3 {
+	if observation.Status != monitoringcontract.OwnerStatusDegraded || len(observation.Capacities) != 4 || len(observation.Queues) != 1 || len(observation.Dependencies) != 2 || len(observation.SLOInputs) != 1 || len(observation.Controls) != 1 || observation.Controls[0].Permission != "agent.tasks.retry" {
 		t.Fatalf("unexpected observation=%+v", observation)
 	}
 	capacities := map[string]monitoringcontract.CapacityObservation{}

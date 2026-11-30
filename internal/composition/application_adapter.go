@@ -21,6 +21,7 @@ type ApplicationAdapterDependencies struct {
 	TaskExecution     *agentapplication.TaskExecutionService
 	InteractiveRunner agentsdk.InteractiveRunner
 	Host              modulehost.ApplicationHost
+	TaskOperations    *agentapplication.TaskOperationsService
 }
 
 // BindApplicationAdapter is the single Module/SaaS composition path for all
@@ -44,16 +45,20 @@ func BindApplicationAdapter(dependencies ApplicationAdapterDependencies) (module
 			dependencies.TaskExecution.Wake(workspaceID, runID)
 		},
 	})
-	applications := agenthttp.AdapterApplications{
-		Interactive: execution,
-		Proposals:   proposals,
-		TaskOperations: agentapplication.NewTaskOperationsService(
+	taskOperations := dependencies.TaskOperations
+	if taskOperations == nil {
+		taskOperations = agentapplication.NewTaskOperationsService(
 			dependencies.TaskState, host.AuditAgent(), dependencies.TaskExecution.Wake,
-		),
-		TaskTools:   agentapplication.NewTaskToolService(dependencies.TaskState, dependencies.ToolLedger, host.TaskAgent(), proposals),
-		Analysis:    agentapplication.NewAnalysisService(host.AnalysisAgent(), host.AuditAgent()),
-		Diagnostics: agentapplication.NewDiagnosticsService(dependencies.DialogState, host.AuditAgent()),
-		DirectTasks: agentapplication.NewDirectTaskExecutionService(dependencies.TaskExecution, host.InteractiveAgent()),
+		)
+	}
+	applications := agenthttp.AdapterApplications{
+		Interactive:    execution,
+		Proposals:      proposals,
+		TaskOperations: taskOperations,
+		TaskTools:      agentapplication.NewTaskToolService(dependencies.TaskState, dependencies.ToolLedger, host.TaskAgent(), proposals),
+		Analysis:       agentapplication.NewAnalysisService(host.AnalysisAgent(), host.AuditAgent()),
+		Diagnostics:    agentapplication.NewDiagnosticsService(dependencies.DialogState, host.AuditAgent()),
+		DirectTasks:    agentapplication.NewDirectTaskExecutionService(dependencies.TaskExecution, host.InteractiveAgent()),
 	}
 	return agenthttp.NewOwnedAdapter(dependencies.Binding, applications)
 }

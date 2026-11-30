@@ -401,6 +401,7 @@ type binding struct {
 	pendingConversations    *conversationAssembly
 	conversationToolActions []actioncontract.ActionDefinition
 	monitoring              monitoringmodulehost.Provider
+	monitoringControls      *agentapplication.TaskOperationsService
 	applicationHostBound    bool
 	closed                  bool
 }
@@ -519,9 +520,10 @@ func (b *binding) BindApplicationHost(host modulehost.ApplicationHost) error {
 		}
 	}
 	ledger, _ := b.runs.(agentpersistence.AgentToolCallLedger)
+	monitoringControls := agentapplication.NewTaskOperationsService(b.taskState, host.AuditAgent(), b.taskExecution.Wake)
 	adapter, err := agentcomposition.BindApplicationAdapter(agentcomposition.ApplicationAdapterDependencies{
 		Binding: b, DialogState: b.dialogState, TaskState: b.taskState, InteractiveState: b.interactive,
-		ToolLedger: ledger, TaskExecution: b.taskExecution, InteractiveRunner: b.runner, Host: host,
+		ToolLedger: ledger, TaskExecution: b.taskExecution, InteractiveRunner: b.runner, Host: host, TaskOperations: monitoringControls,
 	})
 	if err != nil {
 		return err
@@ -566,6 +568,7 @@ func (b *binding) BindApplicationHost(host modulehost.ApplicationHost) error {
 		b.pendingConversations = nil
 	}
 	b.adapters = []modulehttp.Adapter{adapter}
+	b.monitoringControls = monitoringControls
 	if b.conversationAdapter != nil {
 		b.adapters = append(b.adapters, b.conversationAdapter)
 	}

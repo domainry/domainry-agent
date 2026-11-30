@@ -81,7 +81,7 @@ func NewProvider(sources Sources, topology string) (*Provider, error) {
 			QueueKeys:      []string{queueTask},
 			DependencyKeys: []string{dependencyModel, dependencyTools},
 			SLOKeys:        []string{sloTaskCompletion},
-			ControlKeys:    []string{"agent.pause", "agent.resume", "agent.retry"},
+			ControlKeys:    []string{"agent.retry"},
 		}),
 		now: func() time.Time { return time.Now().UTC() },
 	}
@@ -155,9 +155,7 @@ func (provider *Provider) observe(ctx context.Context) (monitoringcontract.Owner
 		Good: monitoringcontract.Number(float64(persistence.CompletionGood)), Bad: monitoringcontract.Number(float64(persistence.CompletionBad)),
 	}
 	controls := []monitoringcontract.ControlDescriptor{
-		{Key: "agent.pause", Label: "Pause Agent execution", Effect: "write", Risk: "medium", Permission: "agent.operations.pause"},
-		{Key: "agent.resume", Label: "Resume Agent execution", Effect: "write", Risk: "medium", Permission: "agent.operations.resume"},
-		{Key: "agent.retry", Label: "Retry Agent task", Effect: "write", Risk: "high", Permission: "agent.operations.retry"},
+		{Key: "agent.retry", Label: "Retry Agent task", Effect: "write", Risk: "high", Permission: "agent.tasks.retry"},
 	}
 	observation := monitoringcontract.OwnerObservation{
 		Descriptor: provider.descriptor, ObservedAt: observedAt,
