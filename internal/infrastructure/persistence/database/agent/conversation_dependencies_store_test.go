@@ -152,6 +152,67 @@ func TestPeerDependencyChangeStopsOnlyAffectedWorkAndRebasesTransitively(t *test
 	}
 }
 
+func TestPeerCancellationStopsDependentWorkTransitivelyAndCannotBeReadmitted(t *testing.T) {
+	repo, a, root := peerFixture(t)
+	ref := func(d sdk.ConversationDelegation) sdk.ConversationDependencyInput {
+		return sdk.ConversationDependencyInput{DelegationID: d.ID, BriefVersion: d.Brief.Version, AgreementRevision: d.AgreementRevision}
+	}
+	child := dependentPeer(t, repo, a, root, "cancel-child", ref(root))
+	grandchild := dependentPeer(t, repo, a, root, "cancel-grandchild", ref(child))
+	unrelated := dependentPeer(t, repo, a, root, "cancel-unrelated")
+	claims := map[string]persistence.ConversationClaim{}
+	for range 4 {
+		launch, ok, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID)
+		if err != nil || !ok {
+			t.Fatalf("launch %+v %v", launch, err)
+		}
+		claim, ok, err := repo.Claim(t.Context(), a.RuntimeID, "cancel-worker", time.Minute)
+		if err != nil || !ok {
+			t.Fatalf("claim %v %v", ok, err)
+		}
+		input := executionStoreInput()
+		if _, _, err = repo.ExecutionStep(t.Context(), claim, 0, &input); err != nil {
+			t.Fatal(err)
+		}
+		claims[claim.Run.BackgroundTask.DelegationID] = claim
+	}
+
+	root = currentPeer(t, repo, a, root.ID)
+	request := sdk.ConversationDelegationUpdate{ClientID: "cancel-tree", ExpectedRevision: root.Revision, Action: "cancel", Reason: "The parent work is no longer authorized"}
+	cancelled, err := repo.UpdateConversationDelegation(t.Context(), root.ID, request, a)
+	if err != nil || cancelled.Status != "cancelled" {
+		t.Fatalf("cancel root=%+v err=%v", cancelled, err)
+	}
+	replay, err := NewConversationStore(repo.store).UpdateConversationDelegation(t.Context(), root.ID, request, a)
+	if err != nil || replay.Revision != cancelled.Revision {
+		t.Fatalf("cancel replay changed state: %+v err=%v", replay, err)
+	}
+	for _, d := range []sdk.ConversationDelegation{child, grandchild} {
+		current := currentPeer(t, repo, a, d.ID)
+		if current.Status != "needs_update" || len(current.PendingChanges) != 1 || current.PendingChanges[0].SourceDelegationID != root.ID || len(current.PendingChanges[0].ChangedFields) != 1 || current.PendingChanges[0].ChangedFields[0] != "dependencies" {
+			t.Fatalf("dependent cancellation was not recorded: %+v", current)
+		}
+		if err = repo.Finish(t.Context(), claims[d.ID], sdk.ConversationModelResult{Content: "stale result"}, ""); err == nil {
+			t.Fatal("cancelled dependent worker committed", d.ID)
+		}
+		run, runErr := repo.Run(t.Context(), d.ConversationID, claims[d.ID].Run.ID, a)
+		if runErr != nil || run.Status != "cancelled" {
+			t.Fatalf("dependent run stayed live: %+v err=%v", run, runErr)
+		}
+	}
+	if currentPeer(t, repo, a, unrelated.ID).Status != "running" {
+		t.Fatal("independent sibling was cancelled")
+	}
+	if run, err := repo.Run(t.Context(), unrelated.ConversationID, claims[unrelated.ID].Run.ID, a); err != nil || run.Status != "running" {
+		t.Fatalf("independent sibling run changed: %+v err=%v", run, err)
+	}
+
+	child = currentPeer(t, repo, a, child.ID)
+	refs := []sdk.ConversationDependencyInput{ref(cancelled)}
+	_, err = repo.UpdateConversationDelegation(t.Context(), child.ID, sdk.ConversationDelegationUpdate{ClientID: "resume-cancelled-parent", ExpectedRevision: child.Revision, Action: "resume", Reason: "Try to reuse cancelled work", Dependencies: &refs}, a)
+	requireConversationCode(t, err, "dependency_source_unavailable")
+}
+
 func TestPeerDependencyGraphRejectsCyclesAndCrossGoal(t *testing.T) {
 	repo, a, root := peerFixture(t)
 	d := dependentPeer(t, repo, a, root, "consumer", sdk.ConversationDependencyInput{DelegationID: root.ID, BriefVersion: 1})

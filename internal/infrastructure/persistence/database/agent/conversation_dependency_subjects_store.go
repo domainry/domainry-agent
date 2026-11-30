@@ -15,7 +15,7 @@ func (s *ConversationStore) dependencyDelegation(ctx context.Context, db convers
 	if err != nil {
 		return d, err
 	}
-	if d.SubjectExited {
+	if d.SubjectExited || d.Status == "cancelled" || d.Status == "rejected" {
 		return d, conversationError("forbidden", "dependency_source_unavailable")
 	}
 	executor := d.ExecutionSubject != nil && d.ExecutionSubject.UserID == actor.UserID && d.ExecutionSubject.RuntimeID == actor.RuntimeID && d.ExecutionSubject.WorkspaceID == actor.WorkspaceID

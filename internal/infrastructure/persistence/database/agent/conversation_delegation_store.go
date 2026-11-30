@@ -606,6 +606,16 @@ func (s *ConversationStore) UpdateConversationDelegation(ctx context.Context, id
 				}
 			}
 		}
+		if in.Action == "cancel" {
+			// A delegated worker may have admitted further work. Every such
+			// descendant carries an explicit dependency edge to its parent.
+			// Reuse the durable dependency invalidation path so cancellation
+			// stops the whole affected subtree in this transaction without
+			// rewriting already recorded outcomes as if they never happened.
+			if err = s.propagateRequirementChange(ctx, tx, out, []string{"dependencies"}, a); err != nil {
+				return err
+			}
+		}
 		if in.Action == "reject" {
 			notice := agentsdk.ConversationAgentMessage{ID: "amsg_" + conversationHash([]any{out.ID, out.Revision, "rejected"})[:32], DelegationID: out.ID, FromAgentID: out.ToAgentID, ToAgentID: out.FromAgentID, ConversationID: out.SourceConversationID, Kind: "task_rejected", Content: "The receiving Agent rejected delegation " + out.ID + ". Inspect the recorded decision and arrange the remaining work.", BriefVersion: out.Brief.Version, AgreementRevision: out.AgreementRevision, CreatedAt: out.UpdatedAt}
 			if err = s.insertConversationPeerNotice(ctx, tx, notice, out.SourceAgent, a); err != nil {

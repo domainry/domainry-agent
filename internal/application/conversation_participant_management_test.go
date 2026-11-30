@@ -49,7 +49,10 @@ func (p *participantManagementTestPolicy) AuthorizeConversationCollaboration(_ c
 
 func (r *participantManagementTestRepository) UpdateConversationDelegation(_ context.Context, _ string, in sdk.ConversationDelegationUpdate, a sdk.ConversationAuthority) (sdk.ConversationDelegation, error) {
 	r.actor, r.writes = a, r.writes+1
-	r.delegation.Status = "paused"
+	r.delegation.Status = map[string]string{"cancel": "cancelled"}[in.Action]
+	if r.delegation.Status == "" {
+		r.delegation.Status = "paused"
+	}
 	r.delegation.Decision = in.Reason
 	r.delegation.Revision++
 	return r.delegation, nil
@@ -83,5 +86,43 @@ func TestParticipantManagementReturnsOnlyReceiptAndChecksCurrentRoleAndGrant(t *
 	repo.delegation.Participants[0].Operations = []string{"view"}
 	if _, err := s.UpdateConversationDelegation(t.Context(), "work", in, actor); !collaborationDenied(err) || repo.writes != 1 {
 		t.Fatal("view-only grant inherited global manage permission", err, repo.writes)
+	}
+}
+
+func TestDelegationCancellationInterruptsOnlyDurablyAffectedLocalRuns(t *testing.T) {
+	owner := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "owner", RoleKey: "granting-role"}
+	actor := owner
+	actor.UserID, actor.RoleKey = "participant", "managing-role"
+	repo := &participantManagementTestRepository{
+		participantReceiptTestRepository: participantReceiptTestRepository{delegation: sdk.ConversationDelegation{
+			ID: "work", OwnerUserID: owner.UserID, Revision: 4, Status: "running",
+			Participants: []sdk.ConversationDelegationParticipant{{UserID: actor.UserID, Operations: []string{"view", "manage"}, Revision: 1, Publisher: &owner}},
+		}},
+	}
+	rootCtx, cancelRoot := context.WithCancel(t.Context())
+	childCtx, cancelChild := context.WithCancel(t.Context())
+	otherCtx, cancelOther := context.WithCancel(t.Context())
+	defer cancelRoot()
+	defer cancelChild()
+	defer cancelOther()
+	s := &ConversationService{
+		runtimeID: "runtime", repo: repo, options: ConversationOptions{CollaborationAuthorizer: &participantManagementTestPolicy{}},
+		active: map[string]conversationActive{
+			"root-run":  {cancel: cancelRoot, delegations: conversationActiveDelegations(&sdk.ConversationTaskExecution{DelegationID: "work"})},
+			"child-run": {cancel: cancelChild, delegations: conversationActiveDelegations(&sdk.ConversationTaskExecution{DelegationID: "child", Dependencies: []sdk.ConversationTaskDependency{{ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: "work"}}}})},
+			"other-run": {cancel: cancelOther, delegations: conversationActiveDelegations(&sdk.ConversationTaskExecution{DelegationID: "other"})},
+		},
+	}
+	result, err := s.UpdateConversationDelegation(t.Context(), "work", sdk.ConversationDelegationUpdate{ClientID: "cancel", ExpectedRevision: 4, Action: "cancel", Reason: "Stop the delegated work"}, actor)
+	if err != nil || result.Status != "cancelled" {
+		t.Fatalf("cancel result=%+v err=%v", result, err)
+	}
+	for name, ctx := range map[string]context.Context{"root": rootCtx, "child": childCtx} {
+		if ctx.Err() != context.Canceled {
+			t.Fatal(name, "run context stayed active")
+		}
+	}
+	if otherCtx.Err() != nil {
+		t.Fatal("unaffected run context was cancelled")
 	}
 }

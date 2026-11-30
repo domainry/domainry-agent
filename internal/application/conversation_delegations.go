@@ -727,6 +727,9 @@ func (s *ConversationService) UpdateConversationDelegation(ctx context.Context, 
 	if err != nil {
 		return out, err
 	}
+	if in.Action == "cancel" {
+		s.cancelActiveDelegationRuns(ctx, d.ID, a)
+	}
 
 	s.signalConversationTasks()
 	if participantManager {
