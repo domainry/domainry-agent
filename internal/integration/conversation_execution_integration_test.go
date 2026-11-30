@@ -460,6 +460,10 @@ func TestConversationExecutionRetriesModelWithoutReplayingMessageStreamOrTool(t 
 	if value, _ := traceAttribute(root, "domainry.execution_id"); value != run.ID {
 		t.Fatalf("root execution identity=%#v want=%q", value, run.ID)
 	}
+	thread, _ := traceAttribute(root, "domainry.thread_id")
+	if !strings.HasPrefix(fmt.Sprint(thread), "agentthread_") || strings.Contains(fmt.Sprint(thread), conversation.ID) {
+		t.Fatalf("root thread reference=%#v conversation=%q", thread, conversation.ID)
+	}
 	for index, modelSpan := range models {
 		if modelSpan.Parent().SpanID() != root.SpanContext().SpanID() || modelSpan.SpanContext().TraceID() != root.SpanContext().TraceID() {
 			t.Fatalf("model span %d is outside the Agent run", index)

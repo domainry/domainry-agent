@@ -2,6 +2,7 @@ package observability
 
 import (
 	"errors"
+	"strings"
 	"testing"
 
 	"go.opentelemetry.io/otel"
@@ -20,7 +21,7 @@ func TestAgentModelTracePublishesSafeOperationalFacts(t *testing.T) {
 		otel.SetTracerProvider(previous)
 	})
 
-	ctx, root := StartAgent(t.Context(), "agent.conversation.run", "run-1", 2)
+	ctx, root := StartAgent(WithThread(t.Context(), "conversation-secret"), "agent.conversation.run", "run-1", 2)
 	modelCtx, model := StartModel(ctx, "agent.conversation.model", "run-1", ContentReference("model", "run-1", 0, 3), "openai", "gpt-domainry", 0, 3)
 	RecordFirstToken(modelCtx)
 	model.Finish(ModelResult{
@@ -50,6 +51,7 @@ func TestAgentModelTracePublishesSafeOperationalFacts(t *testing.T) {
 		"domainry.module":            "agent",
 		"domainry.span.kind":         "model",
 		"domainry.execution_id":      "run-1",
+		"domainry.thread_id":         "agentthread_7a7035344a3139c332d480c50e2467b5b3bc990e4cd46cdcab7dc1ab9572ff14",
 		"domainry.content.reference": ContentReference("model", "run-1", 0, 3),
 		"domainry.step":              int64(0),
 		"domainry.attempt":           int64(3),
@@ -73,6 +75,9 @@ func TestAgentModelTracePublishesSafeOperationalFacts(t *testing.T) {
 		if _, found := attributes[forbidden]; found {
 			t.Fatalf("unsafe attribute %q was exported", forbidden)
 		}
+	}
+	if strings.Contains(attributes["domainry.thread_id"].(string), "conversation-secret") {
+		t.Fatal("raw conversation identity leaked into telemetry")
 	}
 }
 

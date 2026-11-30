@@ -2,6 +2,8 @@ package observability
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"math"
 	"strings"
@@ -32,6 +34,7 @@ type ModelResult struct {
 }
 
 type modelTraceContextKey struct{}
+type threadTraceContextKey struct{}
 
 // ModelTrace owns exactly one provider request. Each retry must start another
 // ModelTrace so Grafana never presents several billed attempts as one span.
@@ -44,6 +47,18 @@ type ModelTrace struct {
 
 func StartAgent(ctx context.Context, operation, executionID string, attempt int) (context.Context, trace.Span) {
 	return start(ctx, operation, "control", "agent", executionID, ContentReference("run", executionID), "", nil, attempt)
+}
+
+// WithThread binds an opaque, stable conversation grouping reference to the
+// trace context. The raw conversation identity never crosses into telemetry.
+func WithThread(ctx context.Context, conversationID string) context.Context {
+	conversationID = strings.TrimSpace(conversationID)
+	if conversationID == "" {
+		return ctx
+	}
+	digest := sha256.Sum256([]byte("domainry-agent-thread-v1\x00" + conversationID))
+	reference := "agentthread_" + hex.EncodeToString(digest[:])
+	return context.WithValue(ctx, threadTraceContextKey{}, reference)
 }
 
 func StartRetrieval(ctx context.Context, operation, executionID string, attempt int) (context.Context, trace.Span) {
@@ -78,6 +93,9 @@ func start(ctx context.Context, operation, operationKind, spanKind, executionID,
 	if attempt > 0 {
 		attributes = append(attributes, attribute.Int("domainry.attempt", attempt))
 	}
+	if thread, _ := ctx.Value(threadTraceContextKey{}).(string); thread != "" {
+		attributes = append(attributes, attribute.String("domainry.thread_id", thread))
+	}
 	return telemetry.StartUseCase(ctx, operation, attributes...)
 }
 
@@ -106,6 +124,9 @@ func StartModel(ctx context.Context, operation, executionID, contentReference, p
 	}
 	if attempt > 0 {
 		attributes = append(attributes, attribute.Int("domainry.attempt", attempt))
+	}
+	if thread, _ := ctx.Value(threadTraceContextKey{}).(string); thread != "" {
+		attributes = append(attributes, attribute.String("domainry.thread_id", thread))
 	}
 	modelCtx, span := telemetry.StartUseCase(ctx, operation, attributes...)
 	modelTrace := &ModelTrace{span: span, startedAt: time.Now()}
