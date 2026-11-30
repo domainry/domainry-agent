@@ -202,6 +202,7 @@ func interactiveConversationUsage(run agentsdk.ConversationRun) map[string]any {
 	if usage == nil {
 		usage = map[string]any{}
 	}
+	usage["steps"] = run.Metrics.Steps
 	usage["model_calls"] = run.Metrics.ModelCalls
 	usage["model_retries"] = run.Metrics.ModelRetries
 	usage["tool_calls"] = run.Metrics.ToolCalls
