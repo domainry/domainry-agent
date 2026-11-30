@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	agentmodel "github.com/domainry/domainry-agent-sdk/state"
 	"github.com/domainry/domainry-agent/internal/monitoringmodel"
+	identitysdk "github.com/domainry/domainry-identity-sdk"
 	monitoringcontract "github.com/domainry/domainry-monitoring-sdk/contract"
 )
 
@@ -38,6 +40,16 @@ type runtimeStub struct {
 	snapshot monitoringmodel.RuntimeSnapshot
 }
 
+type controlStateStub struct {
+	run   agentmodel.AgentTaskRun
+	found bool
+	err   error
+}
+
+func (stub *controlStateStub) Get(context.Context, string, string) (agentmodel.AgentTaskRun, bool, error) {
+	return stub.run, stub.found, stub.err
+}
+
 func (stub runtimeStub) AgentRuntimeMonitoringSnapshot() monitoringmodel.RuntimeSnapshot {
 	return stub.snapshot
 }
@@ -56,7 +68,7 @@ func TestAgentProviderPublishesLowCardinalityCapacityQueueAndSLO(t *testing.T) {
 	runtime := runtimeStub{snapshot: monitoringmodel.RuntimeSnapshot{
 		WorkerSlots: 4, WorkerRunning: true, ModelConfigured: true, ModelReady: true, ToolsConfigured: true, ToolsReady: true,
 	}}
-	provider, err := NewProvider(Sources{Persistence: persistenceStub{snapshot: persistence}, Conversation: func() RuntimeSource { return runtime }}, "module")
+	provider, err := NewProvider(Sources{Persistence: persistenceStub{snapshot: persistence}, Conversation: func() RuntimeSource { return runtime }, Control: &controlStateStub{}}, "module")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,5 +172,39 @@ func TestAgentProviderRoutesAuthorizedTraceDetailToOwnerSource(t *testing.T) {
 	detail, err := provider.ResolveTraceDetail(t.Context(), request, principal)
 	if err != nil || detail.Title != "Agent task" || source.request != request || source.principal != principal {
 		t.Fatalf("detail=%+v source=%+v err=%v", detail, source, err)
+	}
+}
+
+func TestAgentProviderVerifiesCurrentTaskAndQueueMembership(t *testing.T) {
+	now := time.Date(2026, time.November, 30, 13, 0, 0, 0, time.UTC)
+	state := &controlStateStub{found: true, run: agentmodel.AgentTaskRun{ID: "task-1", WorkspaceID: "workspace", Status: agentmodel.AgentTaskRunRetryScheduled, Revision: 4}}
+	provider, err := NewProvider(Sources{Persistence: persistenceStub{}, Control: state}, "module")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider.now = func() time.Time { return now }
+	principal := monitoringcontract.ControlPrincipal{WorkspaceID: "workspace", SubjectID: "operator", AuthorizationRevision: "revision-1", RequestID: "request-1"}
+	ctx := identitysdk.WithRequestIdentity(t.Context(), identitysdk.RequestIdentity{Principal: identitysdk.Principal{Known: true, WorkspaceID: principal.WorkspaceID, UserID: principal.SubjectID, AuthorizationRevision: principal.AuthorizationRevision}})
+	request := monitoringcontract.ControlRequest{ContractVersion: monitoringcontract.ControlContractVersion, Owner: ownerAgent, Control: "agent.retry", ResourceType: "agent_task", ResourceID: "task-1", Reason: "Recover failed task"}
+	receipt := monitoringcontract.ControlReceipt{ContractVersion: monitoringcontract.ControlContractVersion, Owner: request.Owner, Control: request.Control, ResourceType: request.ResourceType, ResourceID: request.ResourceID, OperationID: "operation-1", Outcome: "succeeded", ResourceState: "retry_scheduled", ExecutedAt: now.Add(-time.Second)}
+	verification, err := provider.VerifyControl(ctx, request, principal, "control-1", receipt)
+	if err != nil || verification.Status != monitoringcontract.ControlVerificationPending || verification.QueueState != monitoringcontract.ControlQueuePending || verification.ResourceState != "retry_scheduled" {
+		t.Fatalf("pending verification=%+v err=%v", verification, err)
+	}
+	state.run.Status, state.run.Revision = agentmodel.AgentTaskRunSucceeded, 5
+	verification, err = provider.VerifyControl(ctx, request, principal, "control-1", receipt)
+	if err != nil || verification.Status != monitoringcontract.ControlVerificationVerified || verification.QueueState != monitoringcontract.ControlQueueConverged || verification.Revision == nil || *verification.Revision != 5 {
+		t.Fatalf("verified=%+v err=%v", verification, err)
+	}
+}
+
+func TestAgentProviderOmitsControlWhenNoExecutorStateIsBound(t *testing.T) {
+	provider, err := NewProvider(Sources{Persistence: persistenceStub{}}, "saas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	observation, err := provider.Observe(t.Context())
+	if err != nil || len(observation.Controls) != 0 || len(observation.Descriptor.ControlKeys) != 0 {
+		t.Fatalf("observation=%+v err=%v", observation, err)
 	}
 }

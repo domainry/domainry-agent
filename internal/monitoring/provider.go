@@ -8,7 +8,9 @@ import (
 	"strings"
 	"time"
 
+	agentmodel "github.com/domainry/domainry-agent-sdk/state"
 	"github.com/domainry/domainry-agent/internal/monitoringmodel"
+	identitysdk "github.com/domainry/domainry-identity-sdk"
 	monitoringcontract "github.com/domainry/domainry-monitoring-sdk/contract"
 	monitoringmodulehost "github.com/domainry/domainry-monitoring-sdk/modulehost"
 	monitoringopenmetrics "github.com/domainry/domainry-monitoring-sdk/openmetrics"
@@ -42,10 +44,15 @@ type TraceDetailSource interface {
 	AgentTraceDetail(context.Context, monitoringcontract.TraceDetailRequest, monitoringcontract.TraceDetailPrincipal) (monitoringcontract.TraceDetail, error)
 }
 
+type ControlStateSource interface {
+	Get(context.Context, string, string) (agentmodel.AgentTaskRun, bool, error)
+}
+
 type Sources struct {
 	Persistence  PersistenceSource
 	Conversation func() RuntimeSource
 	Task         RuntimeSource
+	Control      ControlStateSource
 	Static       monitoringmodel.RuntimeSnapshot
 }
 
@@ -73,6 +80,10 @@ func NewProvider(sources Sources, topology string) (*Provider, error) {
 		return nil, errors.New("Agent monitoring persistence source is required")
 	}
 	topology = strings.TrimSpace(topology)
+	controlKeys := []string{}
+	if sources.Control != nil {
+		controlKeys = []string{"agent.retry"}
+	}
 	provider := &Provider{
 		sources: sources,
 		descriptor: monitoringcontract.SealOwnerDescriptor(monitoringcontract.OwnerDescriptor{
@@ -81,7 +92,7 @@ func NewProvider(sources Sources, topology string) (*Provider, error) {
 			QueueKeys:      []string{queueTask},
 			DependencyKeys: []string{dependencyModel, dependencyTools},
 			SLOKeys:        []string{sloTaskCompletion},
-			ControlKeys:    []string{"agent.retry"},
+			ControlKeys:    controlKeys,
 		}),
 		now: func() time.Time { return time.Now().UTC() },
 	}
@@ -127,6 +138,61 @@ func (provider *Provider) ResolveTraceDetail(ctx context.Context, request monito
 	return detail, nil
 }
 
+// VerifyControl reads the current Agent task state without repeating the
+// retry mutation. A retry is pending while queued or executing, verified only
+// after succeeded, and failed for every other terminal state.
+func (provider *Provider) VerifyControl(ctx context.Context, request monitoringcontract.ControlRequest, principal monitoringcontract.ControlPrincipal, idempotencyKey string, receipt monitoringcontract.ControlReceipt) (monitoringcontract.ControlVerification, error) {
+	if provider == nil || provider.sources.Control == nil || provider.now == nil {
+		return monitoringcontract.ControlVerification{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorUnavailable, nil)
+	}
+	if err := request.Validate(); err != nil || request.Owner != ownerAgent || request.Control != "agent.retry" || request.ResourceType != "agent_task" || request.ExpectedRevision != nil {
+		return monitoringcontract.ControlVerification{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorInvalid, err)
+	}
+	if err := principal.Validate(); err != nil {
+		return monitoringcontract.ControlVerification{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorDenied, err)
+	}
+	if err := monitoringcontract.ValidateControlIdempotencyKey(idempotencyKey); err != nil {
+		return monitoringcontract.ControlVerification{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorInvalid, err)
+	}
+	if err := receipt.ValidateExecutionFor(request); err != nil {
+		return monitoringcontract.ControlVerification{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorUnavailable, err)
+	}
+	identity, ok := identitysdk.RequestIdentityFromContext(ctx)
+	if !ok || !identity.Principal.Known || strings.TrimSpace(identity.Principal.WorkspaceID) != principal.WorkspaceID || strings.TrimSpace(identity.Principal.UserID) != principal.SubjectID ||
+		(principal.AuthorizationRevision != "" && strings.TrimSpace(identity.Principal.AuthorizationRevision) != principal.AuthorizationRevision) {
+		return monitoringcontract.ControlVerification{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorDenied, nil)
+	}
+	run, found, err := provider.sources.Control.Get(ctx, principal.WorkspaceID, request.ResourceID)
+	if err != nil {
+		return monitoringcontract.ControlVerification{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorUnavailable, err)
+	}
+	if !found || run.WorkspaceID != principal.WorkspaceID || run.ID != request.ResourceID {
+		return monitoringcontract.ControlVerification{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorNotFound, nil)
+	}
+	status, queueState := monitoringcontract.ControlVerificationPending, monitoringcontract.ControlQueueConverged
+	switch run.Status {
+	case agentmodel.AgentTaskRunPending, agentmodel.AgentTaskRunRetryScheduled:
+		queueState = monitoringcontract.ControlQueuePending
+	case agentmodel.AgentTaskRunSucceeded:
+		status = monitoringcontract.ControlVerificationVerified
+	default:
+		if run.Status.Terminal() {
+			status = monitoringcontract.ControlVerificationFailed
+		}
+	}
+	revision := run.Revision
+	verification := monitoringcontract.ControlVerification{
+		Status: status, ResourceState: string(run.Status), Revision: &revision,
+		QueueKey: queueTask, QueueState: queueState, ObservedAt: provider.now().UTC(),
+	}
+	if err := verification.Validate(); err != nil {
+		return monitoringcontract.ControlVerification{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorUnavailable, err)
+	}
+	return verification, nil
+}
+
+var _ monitoringmodulehost.ControlVerifier = (*Provider)(nil)
+
 func (provider *Provider) observe(ctx context.Context) (monitoringcontract.OwnerObservation, monitoringmodel.PersistenceSnapshot, error) {
 	if provider == nil || provider.sources.Persistence == nil || provider.now == nil {
 		return monitoringcontract.OwnerObservation{}, monitoringmodel.PersistenceSnapshot{}, errors.New("Agent monitoring provider is unavailable")
@@ -154,8 +220,9 @@ func (provider *Provider) observe(ctx context.Context) (monitoringcontract.Owner
 		Objective: monitoringcontract.Number(.99), Total: monitoringcontract.Number(float64(persistence.CompletionTotal)),
 		Good: monitoringcontract.Number(float64(persistence.CompletionGood)), Bad: monitoringcontract.Number(float64(persistence.CompletionBad)),
 	}
-	controls := []monitoringcontract.ControlDescriptor{
-		{Key: "agent.retry", Label: "Retry Agent task", Effect: "write", Risk: "high", Permission: "agent.tasks.retry"},
+	controls := []monitoringcontract.ControlDescriptor{}
+	if provider.sources.Control != nil {
+		controls = append(controls, monitoringcontract.ControlDescriptor{Key: "agent.retry", Label: "Retry Agent task", Effect: "write", Risk: "high", Permission: "agent.tasks.retry"})
 	}
 	observation := monitoringcontract.OwnerObservation{
 		Descriptor: provider.descriptor, ObservedAt: observedAt,

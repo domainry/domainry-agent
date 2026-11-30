@@ -370,7 +370,7 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 			defer binding.assemblyMu.Unlock()
 			return binding.conversations
 		},
-		Task: binding.taskExecution,
+		Task: binding.taskExecution, Control: binding.taskState,
 	}, "module")
 	if err != nil {
 		return nil, fmt.Errorf("assemble Agent monitoring provider: %w", err)

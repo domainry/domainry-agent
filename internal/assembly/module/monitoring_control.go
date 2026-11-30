@@ -61,7 +61,7 @@ func (b *binding) ExecuteControl(ctx context.Context, request monitoringcontract
 		ResourceType: request.ResourceType, ResourceID: request.ResourceID, OperationID: "agent-task-" + hex.EncodeToString(digest[:]),
 		Outcome: "succeeded", ResourceState: string(run.Status), Revision: &revision, Replayed: replayed, ExecutedAt: executedAt,
 	}
-	if err := receipt.ValidateFor(request); err != nil {
+	if err := receipt.ValidateExecutionFor(request); err != nil {
 		return monitoringcontract.ControlReceipt{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorUnavailable, err)
 	}
 	return receipt, nil

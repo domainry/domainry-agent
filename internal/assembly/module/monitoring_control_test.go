@@ -54,7 +54,7 @@ func TestMonitoringControlUsesAuthenticatedAgentApplicationService(t *testing.T)
 	if state.calls != 1 || state.workspaceID != "workspace" || state.runID != "task-1" || state.kind != "retry" || state.idempotencyKey != "control-1" || state.reason != "Recover failed task" || !state.actor.Known || state.actor.UserID != "operator" {
 		t.Fatalf("state=%+v", state)
 	}
-	if receipt.ResourceState != string(agentmodel.AgentTaskRunRetryScheduled) || receipt.Revision == nil || *receipt.Revision != 4 || receipt.Replayed || receipt.ValidateFor(request) != nil {
+	if receipt.ResourceState != string(agentmodel.AgentTaskRunRetryScheduled) || receipt.Revision == nil || *receipt.Revision != 4 || receipt.Replayed || receipt.ValidateExecutionFor(request) != nil {
 		t.Fatalf("receipt=%+v", receipt)
 	}
 	replayed, err := binding.ExecuteControl(ctx, request, principal, "control-1")
