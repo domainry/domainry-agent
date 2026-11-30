@@ -22,6 +22,7 @@ func (allowAllConversationCollaboration) AuthorizeConversationCollaboration(_ co
 
 type blockingDelegationModelRun struct {
 	started, cancelled, release, finished chan struct{}
+	cause                                 chan error
 	startOnce, cancelOnce, finishOnce     sync.Once
 }
 
@@ -48,7 +49,7 @@ func (m *delegationCancellationModel) StreamConversationStep(ctx context.Context
 func newBlockingDelegationModelRun() *blockingDelegationModelRun {
 	return &blockingDelegationModelRun{
 		started: make(chan struct{}), cancelled: make(chan struct{}),
-		release: make(chan struct{}), finished: make(chan struct{}),
+		release: make(chan struct{}), finished: make(chan struct{}), cause: make(chan error, 1),
 	}
 }
 
@@ -56,7 +57,10 @@ func (r *blockingDelegationModelRun) generate(ctx context.Context, label string)
 	r.startOnce.Do(func() { close(r.started) })
 	select {
 	case <-ctx.Done():
-		r.cancelOnce.Do(func() { close(r.cancelled) })
+		r.cancelOnce.Do(func() {
+			r.cause <- context.Cause(ctx)
+			close(r.cancelled)
+		})
 		return agentsdk.ConversationModelResult{}, ctx.Err()
 	case <-r.release:
 		r.finishOnce.Do(func() { close(r.finished) })
@@ -171,6 +175,11 @@ func TestDelegationCancellationImmediatelyCancelsActiveDescendantsOnly(t *testin
 	for label, signal := range map[string]<-chan struct{}{"parent": parent.cancelled, "child": child.cancelled} {
 		awaitDelegationCancellationSignal(t, signal, 500*time.Millisecond, label+" provider context cancellation")
 	}
+	for label, run := range map[string]*blockingDelegationModelRun{"parent": parent, "child": child} {
+		if cause := <-run.cause; cause == nil || cause.Error() != "conversation delegation cancelled" {
+			t.Fatalf("%s cancellation cause=%v", label, cause)
+		}
+	}
 	select {
 	case <-independent.cancelled:
 		t.Fatal("independent delegation provider context was cancelled")
@@ -248,6 +257,11 @@ func TestDelegationCancellationWatcherInterruptsRemoteServiceDescendants(t *test
 	}
 	for label, signal := range map[string]<-chan struct{}{"parent": parent.cancelled, "child": child.cancelled} {
 		awaitDelegationCancellationSignal(t, signal, 500*time.Millisecond, "remote "+label+" provider context cancellation")
+	}
+	for label, run := range map[string]*blockingDelegationModelRun{"parent": parent, "child": child} {
+		if cause := <-run.cause; cause == nil || cause.Error() != "conversation run interrupted" {
+			t.Fatalf("remote %s cancellation cause=%v", label, cause)
+		}
 	}
 }
 

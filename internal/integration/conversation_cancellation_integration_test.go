@@ -17,6 +17,7 @@ import (
 type cancelledEffectHost struct {
 	*executionHost
 	started, stopped, release chan struct{}
+	cause                     chan error
 	unknown                   bool
 }
 
@@ -102,6 +103,7 @@ func (h *cancelledEffectHost) InvokeConversationTool(ctx context.Context, in age
 	}
 	close(h.started) // External commit happened; its receipt has not arrived yet.
 	<-ctx.Done()
+	h.cause <- context.Cause(ctx)
 	close(h.stopped)
 	<-h.release // Simulate a definitive response racing transport cancellation.
 	if h.unknown {
@@ -123,7 +125,7 @@ func TestConversationCancellationPreservesLateEffectsAndReconcilesUnknown(t *tes
 	for _, unknown := range []bool{false, true} {
 		t.Run(fmt.Sprintf("unknown=%v", unknown), func(t *testing.T) {
 			repo := conversationRepository(t)
-			host := &cancelledEffectHost{executionHost: &executionHost{allowed: true}, started: make(chan struct{}), stopped: make(chan struct{}), release: make(chan struct{}), unknown: unknown}
+			host := &cancelledEffectHost{executionHost: &executionHost{allowed: true}, started: make(chan struct{}), stopped: make(chan struct{}), release: make(chan struct{}), cause: make(chan error, 1), unknown: unknown}
 			var release sync.Once
 			var modelCalls atomic.Int32
 			model := &executionModel{step: func(n int, in agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
@@ -158,6 +160,9 @@ func TestConversationCancellationPreservesLateEffectsAndReconcilesUnknown(t *tes
 				t.Fatal(stopped, err)
 			}
 			awaitCancellationSignal(t, host.stopped, "tool request cancellation")
+			if cause := <-host.cause; cause == nil || cause.Error() != "conversation run cancelled" {
+				t.Fatalf("tool cancellation cause=%v", cause)
+			}
 			if stopped.Steps[0].Calls[0].Status != "completed" || stopped.Steps[0].Calls[1].Status != "uncertain" || stopped.Steps[0].Calls[2].Status != "not_started" {
 				t.Fatal("false cancellation outcomes", stopped.Steps)
 			}

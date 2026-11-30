@@ -92,7 +92,7 @@ type ConversationOptions struct {
 }
 
 type conversationActive struct {
-	cancel      context.CancelFunc
+	cancel      context.CancelCauseFunc
 	delegations map[string]struct{}
 	owner       string
 	fence       int64
@@ -876,11 +876,15 @@ func (s *ConversationService) Cancel(ctx context.Context, id, run string, a agen
 	}
 	out, err := s.repo.Cancel(ctx, id, run, a)
 	if err == nil {
+		var cancel context.CancelCauseFunc
 		s.mu.Lock()
 		if active, ok := s.active[run]; ok && out.Status == "cancelled" && active.attempt == out.Attempt {
-			active.cancel()
+			cancel = active.cancel
 		}
 		s.mu.Unlock()
+		if cancel != nil {
+			cancel(errConversationRunCancelled)
+		}
 	}
 	if err == nil {
 		s.signalConversationRun(run)
@@ -981,8 +985,10 @@ func (s *ConversationService) execute(parent context.Context, claim agentpersist
 		parent, selectionErr = s.selectConversationTaskModel(parent, claim.Run.BackgroundTask.Model)
 	}
 	_, _, maxOutputBytes, runTimeout := s.conversationRunLimits(claim)
-	ctx, cancel := context.WithTimeout(parent, runTimeout)
-	defer cancel()
+	timeoutCtx, timeoutCancel := context.WithTimeout(parent, runTimeout)
+	defer timeoutCancel()
+	ctx, cancel := context.WithCancelCause(timeoutCtx)
+	defer cancel(nil)
 	// Keys are generated globally, while storage still fences every scoped write.
 	s.mu.Lock()
 	s.active[claim.Run.ID] = conversationActive{cancel: cancel, delegations: conversationActiveDelegations(claim.Run.BackgroundTask), owner: claim.Owner, fence: claim.Fence, attempt: claim.Run.Attempt}
@@ -1006,13 +1012,13 @@ func (s *ConversationService) execute(parent context.Context, claim agentpersist
 			case <-ticker.C:
 				ok, err := s.repo.Heartbeat(heartbeatCtx, claim, s.options.Lease)
 				if err != nil || !ok {
-					cancel()
+					cancel(errConversationRunLeaseLost)
 					return
 				}
 			}
 		}
 	}(ctx)
-	defer func() { cancel(); <-heartbeatDone }()
+	defer func() { cancel(nil); <-heartbeatDone }()
 	var input agentsdk.ConversationModelRequest
 	found := false
 	err := s.authorizeConversationClaim(ctx, claim, "execute")
@@ -1101,7 +1107,7 @@ func (s *ConversationService) execute(parent context.Context, claim agentpersist
 		s.updateConversationMemory(ctx, claim, input, &result)
 	}
 	if ctx.Err() != nil {
-		code = "execution_interrupted"
+		code = conversationCancellationCode(ctx)
 	}
 	finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
 	defer finishCancel()

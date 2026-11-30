@@ -53,7 +53,7 @@ func (s *ConversationService) activeConversationRunLeases() (map[string]string, 
 }
 
 func (s *ConversationService) cancelInterruptedConversationRuns(ids []string, owners map[string]string, fences map[string]int64) {
-	cancels := []context.CancelFunc{}
+	cancels := []context.CancelCauseFunc{}
 	s.mu.Lock()
 	for _, id := range ids {
 		active, ok := s.active[id]
@@ -64,6 +64,6 @@ func (s *ConversationService) cancelInterruptedConversationRuns(ids []string, ow
 	}
 	s.mu.Unlock()
 	for _, cancel := range cancels {
-		cancel()
+		cancel(errConversationRunInterrupted)
 	}
 }

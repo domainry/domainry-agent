@@ -108,9 +108,9 @@ func TestDelegationCancellationInterruptsOnlyDurablyAffectedLocalRuns(t *testing
 	s := &ConversationService{
 		runtimeID: "runtime", repo: repo, options: ConversationOptions{CollaborationAuthorizer: &participantManagementTestPolicy{}},
 		active: map[string]conversationActive{
-			"root-run":  {cancel: cancelRoot, delegations: conversationActiveDelegations(&sdk.ConversationTaskExecution{DelegationID: "work"})},
-			"child-run": {cancel: cancelChild, delegations: conversationActiveDelegations(&sdk.ConversationTaskExecution{DelegationID: "child", Dependencies: []sdk.ConversationTaskDependency{{ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: "work"}}}})},
-			"other-run": {cancel: cancelOther, delegations: conversationActiveDelegations(&sdk.ConversationTaskExecution{DelegationID: "other"})},
+			"root-run":  {cancel: func(error) { cancelRoot() }, delegations: conversationActiveDelegations(&sdk.ConversationTaskExecution{DelegationID: "work"})},
+			"child-run": {cancel: func(error) { cancelChild() }, delegations: conversationActiveDelegations(&sdk.ConversationTaskExecution{DelegationID: "child", Dependencies: []sdk.ConversationTaskDependency{{ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: "work"}}}})},
+			"other-run": {cancel: func(error) { cancelOther() }, delegations: conversationActiveDelegations(&sdk.ConversationTaskExecution{DelegationID: "other"})},
 		},
 	}
 	result, err := s.UpdateConversationDelegation(t.Context(), "work", sdk.ConversationDelegationUpdate{ClientID: "cancel", ExpectedRevision: 4, Action: "cancel", Reason: "Stop the delegated work"}, actor)
