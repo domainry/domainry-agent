@@ -10,7 +10,32 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	actioncontract "github.com/domainry/domainry-foundation/action"
+	"github.com/domainry/domainry-foundation/telemetry"
 )
+
+func TestServerRecordsMatchedRouteForOuterProcessTelemetry(t *testing.T) {
+	service, err := New(Config{APIKey: "secret", Runner: runnerStub{}, Interactive: runnerStub{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var observed telemetry.HTTPServerObservation
+	handler := telemetry.HTTPServerMiddleware(telemetry.HTTPServerConfig{
+		ListenerGroup: "public",
+		Observe: func(value telemetry.HTTPServerObservation) {
+			observed = value
+		},
+	}, service.Handler())
+	request := httptest.NewRequest(http.MethodGet, "/agent/v1/descriptor", nil)
+	request.Header.Set("Authorization", "Bearer secret")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("descriptor status=%d body=%s", response.Code, response.Body.String())
+	}
+	if observed.Route != "/agent/v1/descriptor" {
+		t.Fatalf("observed route=%q", observed.Route)
+	}
+}
 
 type incompleteExecutionRepositoryStub struct {
 	agentpersistence.AgentTaskRunRepository

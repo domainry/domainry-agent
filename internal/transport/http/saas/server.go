@@ -14,6 +14,7 @@ import (
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-foundation/httpresponse"
 	"github.com/domainry/domainry-foundation/modulehttp"
+	"github.com/domainry/domainry-foundation/telemetry"
 )
 
 const maxRequestBytes = 2 << 20
@@ -69,7 +70,8 @@ func New(config Config) (*Server, error) {
 		if err != nil {
 			return nil, fmt.Errorf("project Agent SaaS Action %q: %w", action.Key, err)
 		}
-		mux.Handle(route.Pattern(), s.authorizeServiceAction(action.Key, handler))
+		pattern := route.Pattern()
+		mux.Handle(pattern, telemetry.HTTPRoute(pattern, s.authorizeServiceAction(action.Key, handler)))
 		delete(handlers, action.Key)
 	}
 	if len(handlers) != 0 {

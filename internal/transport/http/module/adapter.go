@@ -15,6 +15,7 @@ import (
 	agentapplication "github.com/domainry/domainry-agent/internal/application"
 	"github.com/domainry/domainry-foundation/httpresponse"
 	"github.com/domainry/domainry-foundation/modulehttp"
+	"github.com/domainry/domainry-foundation/telemetry"
 	identitysdk "github.com/domainry/domainry-identity-sdk"
 )
 
@@ -136,7 +137,8 @@ func NewOwnedAdapter(binding agentsdk.Binding, applications AdapterApplications)
 			return nil, fmt.Errorf("project Agent HTTP Action %q: %w", source.Action.Key, err)
 		}
 		s.routes = append(s.routes, route)
-		s.mux.HandleFunc(route.Pattern(), handler)
+		pattern := route.Pattern()
+		s.mux.Handle(pattern, telemetry.HTTPRoute(pattern, handler))
 		delete(handlers, source.Action.Key)
 	}
 	if len(handlers) != 0 {

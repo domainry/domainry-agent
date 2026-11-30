@@ -15,6 +15,7 @@ import (
 	agentapplication "github.com/domainry/domainry-agent/internal/application"
 	"github.com/domainry/domainry-agent/internal/capability"
 	"github.com/domainry/domainry-foundation/modulehttp"
+	"github.com/domainry/domainry-foundation/telemetry"
 	identitysdk "github.com/domainry/domainry-identity-sdk"
 )
 
@@ -44,7 +45,8 @@ func NewConversationAdapter(service agentsdk.ConversationService, runtimeID stri
 			return nil, err
 		}
 		s.routes = append(s.routes, route)
-		s.mux.HandleFunc(route.Pattern(), s.handle(strings.TrimPrefix(action.Key, agentsdk.ConversationActionPrefix)))
+		pattern := route.Pattern()
+		s.mux.Handle(pattern, telemetry.HTTPRoute(pattern, s.handle(strings.TrimPrefix(action.Key, agentsdk.ConversationActionPrefix))))
 	}
 	return s, nil
 }

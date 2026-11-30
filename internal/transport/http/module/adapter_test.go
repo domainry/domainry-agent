@@ -16,6 +16,7 @@ import (
 	"github.com/domainry/domainry-agent/internal/capability"
 	agenttestsupport "github.com/domainry/domainry-agent/internal/testsupport"
 	"github.com/domainry/domainry-foundation/modulehttp"
+	"github.com/domainry/domainry-foundation/telemetry"
 	identitysdk "github.com/domainry/domainry-identity-sdk"
 )
 
@@ -158,13 +159,23 @@ func TestSurfaceOwnsDialogStateRoutesAndUsesAuthenticatedIdentity(t *testing.T) 
 	}
 	request := httptest.NewRequest(http.MethodGet, "/agent/sessions", nil)
 	request = request.WithContext(identitysdk.WithRequestIdentity(request.Context(), identitysdk.RequestIdentity{Principal: identitysdk.Principal{Known: true, WorkspaceID: "workspace-1", UserID: "user-1", RoleKey: "operator"}}))
+	var observed telemetry.HTTPServerObservation
+	handler := telemetry.HTTPServerMiddleware(telemetry.HTTPServerConfig{
+		ListenerGroup: "public",
+		Observe: func(value telemetry.HTTPServerObservation) {
+			observed = value
+		},
+	}, adapter.Handler())
 	response := httptest.NewRecorder()
-	adapter.Handler().ServeHTTP(response, request)
+	handler.ServeHTTP(response, request)
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "session-1") {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 	if state.authority != (agentsdk.AgentAuthority{WorkspaceID: "workspace-1", UserID: "user-1", RoleKey: "operator"}) {
 		t.Fatalf("authority=%+v", state.authority)
+	}
+	if observed.Route != "/agent/sessions" {
+		t.Fatalf("observed route=%q", observed.Route)
 	}
 }
 
