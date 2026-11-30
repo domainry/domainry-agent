@@ -393,13 +393,21 @@ func TestAgentInteractiveHandoffCommitsTaskAtomically(t *testing.T) {
 	if _, _, err := repository.CreateInteractiveRun(t.Context(), interactive); err != nil {
 		t.Fatal(err)
 	}
+	interactive.ExternalRunID = "provider-run-a"
+	interactive.Model = "model-a"
+	interactive.Usage = map[string]any{"human_interventions": 0, "model_calls": 1}
 	task := agentmodel.AgentTaskRun{ID: "task-a", WorkspaceID: interactive.WorkspaceID, InteractiveRunID: interactive.ID, TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunPending, IdempotencyKey: "task-idem", MaxAttempts: 2, CreatedAt: now, UpdatedAt: now}
 	handedOff, replay, err := repository.CommitInteractiveTaskHandoff(t.Context(), interactive, 0, task)
-	if err != nil || replay || handedOff.TaskRunID != task.ID || handedOff.Status != agentmodel.AgentInteractiveRunHandedOff {
+	if err != nil || replay || handedOff.TaskRunID != task.ID || handedOff.Status != agentmodel.AgentInteractiveRunHandedOff || handedOff.ExternalRunID != "provider-run-a" || handedOff.Model != "model-a" || handedOff.Usage["human_interventions"] != 0 {
 		t.Fatalf("handoff=%+v replay=%v err=%v", handedOff, replay, err)
 	}
 	if _, found, err := repository.Get(t.Context(), task.WorkspaceID, task.ID); err != nil || !found {
 		t.Fatalf("task found=%v err=%v", found, err)
+	}
+	persisted, found, err := repository.GetInteractiveRun(t.Context(), interactive.WorkspaceID, interactive.ID)
+	humanInterventions, humanInterventionsOK := persisted.Usage["human_interventions"].(float64)
+	if err != nil || !found || persisted.ExternalRunID != "provider-run-a" || persisted.Model != "model-a" || !humanInterventionsOK || humanInterventions != 0 {
+		t.Fatalf("persisted handoff=%+v found=%v err=%v", persisted, found, err)
 	}
 }
 

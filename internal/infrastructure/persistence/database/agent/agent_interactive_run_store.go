@@ -170,11 +170,13 @@ func (s *AgentTaskRunStore) CommitInteractiveTaskHandoff(ctx context.Context, ru
 	if err := RegisterAgentTaskWorkerScope(ctx, s.store, tx, task.WorkspaceID, task.UpdatedAt); err != nil {
 		return agentmodel.AgentInteractiveRun{}, false, err
 	}
+	expectedUpdatedAt := current.UpdatedAt.UnixMilli()
 	now := time.Now().UTC()
+	current.ExternalRunID, current.Model, current.Usage = run.ExternalRunID, run.Model, run.Usage
 	current.Status, current.RouteType, current.RoutedTargetKey, current.RoutedTargetVersion = agentmodel.AgentInteractiveRunHandedOff, run.RouteType, run.RoutedTargetKey, run.RoutedTargetVersion
 	current.ProcessID, current.TaskRunID, current.UpdatedAt, current.CompletedAt, current.Revision = task.ProcessID, task.ID, now, &now, current.Revision+1
 	updated, _ := marshalDurableJSON(current)
-	update, updateArgs, buildErr := interactiveRunUpdateBuilder(s.store, current, updated, run.UpdatedAt.UnixMilli()).Build()
+	update, updateArgs, buildErr := interactiveRunUpdateBuilder(s.store, current, updated, expectedUpdatedAt).Build()
 	if buildErr != nil {
 		return agentmodel.AgentInteractiveRun{}, false, buildErr
 	}
