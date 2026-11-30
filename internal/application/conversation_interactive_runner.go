@@ -137,7 +137,7 @@ func (r *ConversationInteractiveRunner) Run(ctx context.Context, request agentsd
 	result := agentsdk.InteractiveResult{
 		ExternalRunID: run.ID, Status: "completed", Message: message.Content,
 		Model: run.Model, Usage: interactiveConversationUsage(run),
-		EvidenceRefs: interactiveCitationReferences(message.Citations),
+		Citations: interactiveCitations(message.Citations),
 	}
 	if outputSchema != nil && validateInteractiveConversationOutput(message.Content, outputSchema) != nil {
 		return result, interactiveConversationError("unavailable", "agent.interactive.conversation_output_invalid")
@@ -209,14 +209,15 @@ func interactiveConversationUsage(run agentsdk.ConversationRun) map[string]any {
 	return usage
 }
 
-func interactiveCitationReferences(citations []agentsdk.ConversationCitation) []string {
+func interactiveCitations(citations []agentsdk.ConversationCitation) []agentsdk.ConversationCitation {
 	seen := map[string]bool{}
-	result := make([]string, 0, len(citations))
+	result := make([]agentsdk.ConversationCitation, 0, len(citations))
 	for _, citation := range citations {
 		value := strings.TrimSpace(citation.ID)
 		if value != "" && !seen[value] {
 			seen[value] = true
-			result = append(result, value)
+			citation.ID = value
+			result = append(result, citation)
 		}
 	}
 	return result

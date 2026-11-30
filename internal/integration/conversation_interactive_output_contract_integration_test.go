@@ -185,8 +185,8 @@ func TestInteractiveConversationRouteDoesNotRequireAnswerCitation(t *testing.T) 
 	if result.Status != "completed" || result.Route == nil || result.Route.RouteType != agentsdk.AgentRouteTask || result.Route.TargetKey != "vendor.review" || result.Route.TargetVersion != "v01" {
 		t.Fatalf("route result=%#v", result)
 	}
-	if len(result.EvidenceRefs) != 0 {
-		t.Fatalf("uncited route projected unrelated evidence: %#v", result.EvidenceRefs)
+	if len(result.Citations) != 0 {
+		t.Fatalf("uncited route projected unrelated evidence: %#v", result.Citations)
 	}
 	host.mu.Lock()
 	invokes := host.invokes
