@@ -95,7 +95,13 @@ func (h *collaborationToolHost) AuthorizeConversationTool(ctx context.Context, i
 	if conversationDigest(definition) != conversationDigest(in.Definition) || h.service.options.PersonalAuthorizer == nil {
 		return agentsdk.ConversationToolAuthorization{}, nil
 	}
-	auth, err := h.service.options.PersonalAuthorizer.AuthorizeConversationTool(ctx, in)
+	// Identity policy grants the stable SDK action. Runtime budget
+	// specialization changes the executable argument contract, not the user's
+	// permission to use that action. The specialized definition was matched
+	// above and remains frozen for confirmation, execution and auditing.
+	permissionRequest := in
+	permissionRequest.Definition, _ = collaborationTool(in.Definition.Key)
+	auth, err := h.service.options.PersonalAuthorizer.AuthorizeConversationTool(ctx, permissionRequest)
 	if err != nil || !auth.Granted || in.Definition.Effect != "write" || auth.ConfirmationRequired {
 		return auth, err
 	}

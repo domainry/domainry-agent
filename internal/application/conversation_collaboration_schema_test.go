@@ -1,12 +1,22 @@
 package application
 
 import (
+	"context"
 	"strings"
 	"testing"
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 )
+
+type stableCollaborationAuthorization struct {
+	want, received string
+}
+
+func (a *stableCollaborationAuthorization) AuthorizeConversationTool(_ context.Context, in sdk.ConversationToolRequest) (sdk.ConversationToolAuthorization, error) {
+	a.received = conversationDigest(in.Definition)
+	return sdk.ConversationToolAuthorization{Granted: a.received == a.want}, nil
+}
 
 func TestPeerToolSchemasCompile(t *testing.T) {
 	for _, d := range sdk.ConversationCollaborationTools() {
@@ -54,5 +64,14 @@ func TestPeerDelegationSchemaUsesEffectiveConversationLimits(t *testing.T) {
 	static, _ := collaborationTool("agent_delegate")
 	if !found || conversationDigest(trusted) != conversationDigest(definition) || conversationDigest(trusted) == conversationDigest(static) {
 		t.Fatal("execution and source auditing did not share the specialized delegation contract")
+	}
+	policy := &stableCollaborationAuthorization{want: conversationDigest(static)}
+	service.options.PersonalAuthorizer = policy
+	host := &collaborationToolHost{service: service}
+	authorization, err := host.AuthorizeConversationTool(t.Context(), sdk.ConversationToolRequest{
+		Authority: sdk.ConversationAuthority{Known: true}, Definition: trusted,
+	})
+	if err != nil || !authorization.Granted || !authorization.ConfirmationRequired || policy.received != policy.want {
+		t.Fatal("runtime schema specialization changed stable action authorization", authorization, err)
 	}
 }
