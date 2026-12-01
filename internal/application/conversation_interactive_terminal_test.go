@@ -148,7 +148,7 @@ func TestInteractiveTerminalRouteToolsExposeDistinctLifecycleSemantics(t *testin
 	checks := map[string][]string{
 		"domainry_interactive_route_task_000":     {"durable asynchronous agent task", "never replace it with a direct proposal"},
 		"domainry_interactive_route_workflow_001": {"published workflow", "not an agent task"},
-		"domainry_interactive_route_proposal_002": {"draft proposal", "does not start an agent task"},
+		"domainry_interactive_route_proposal_002": {"draft proposal", "does not start an agent task", "never rediscover them through business_catalog", "instead of rereading it"},
 	}
 	for key, fragments := range checks {
 		description, ok := definitions[key]

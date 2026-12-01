@@ -40,7 +40,7 @@ func interactiveTerminalRouteDefinition(candidate agentsdk.RouteCandidate, index
 			"Start authorized published workflow " + identity + ". Use this when the user asks to start or run this workflow. This is not an agent task or a one-action proposal. The host binds route identity; provide only the typed input."
 	case agentsdk.AgentRouteProposal:
 		return fmt.Sprintf("domainry_interactive_route_proposal_%03d", index),
-			"Create an authorized draft proposal for the single governed business action " + identity + ". This does not start an agent task or workflow and does not execute or approve the action. Use it only for a direct action proposal; when the user asks to start or run a matching task, choose agent_task instead. The host binds route identity; provide only the typed input."
+			"Create an authorized draft proposal for the single governed business action " + identity + ". This does not start an agent task or workflow and does not execute or approve the action. Use it only for a direct action proposal; when the user asks to start or run a matching task, choose agent_task instead. The host already binds the action and input schema: never rediscover them through business_catalog. If query_records returned one matching source record with the required fields, submit its actual record_id directly instead of rereading it. Provide only the typed input."
 	default:
 		return "", ""
 	}
