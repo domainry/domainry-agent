@@ -110,6 +110,24 @@ func TestInteractiveTerminalRejectsParallelBusinessCall(t *testing.T) {
 	}
 }
 
+func TestInteractiveAnswerTerminalSeparatesMachineValuesFromProse(t *testing.T) {
+	request := agentsdk.InteractiveRequest{OutputSchema: map[string]any{
+		"type": "object", "properties": map[string]any{"recalled_fact": map[string]any{"type": "string"}},
+		"required": []any{"recalled_fact"}, "additionalProperties": false,
+	}}
+	run := agentsdk.ConversationRun{Agent: &agentsdk.ConversationAgentSnapshot{Profile: agentsdk.AgentSchema{InteractiveOutputSchema: request.OutputSchema}}}
+	contract, err := interactiveTerminalTestContract(t, request, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	description := contract.definitions[0].Description
+	for _, fragment := range []string{"Structured fields are machine outputs", "without labels, explanations, citations"} {
+		if !strings.Contains(description, fragment) {
+			t.Fatalf("answer terminal omitted %q: %s", fragment, description)
+		}
+	}
+}
+
 func TestInteractiveTerminalRouteToolsExposeDistinctLifecycleSemantics(t *testing.T) {
 	request := agentsdk.InteractiveRequest{
 		Candidates: []agentsdk.RouteCandidate{

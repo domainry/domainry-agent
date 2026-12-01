@@ -19,7 +19,7 @@ var conversationFunctionName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 func (m *ConversationModel) ConversationModelIdentity() agentsdk.ConversationModelIdentity {
 	// The credential and HTTP client are deliberately excluded. Credential
 	// rotation does not change the meaning of an already frozen model step.
-	raw, _ := json.Marshal([]any{m.config.Provider, m.config.Protocol, m.config.URL, m.config.Model, m.config.MaxOutputTokens, m.ConversationModelCapabilities(), m.config.DefaultReasoningEffort, "conversation-step-v3"})
+	raw, _ := json.Marshal([]any{m.config.Provider, m.config.Protocol, m.config.URL, m.config.Model, m.config.MaxOutputTokens, m.ConversationModelCapabilities(), m.config.DefaultReasoningEffort, "conversation-step-v4"})
 	digest := sha256.Sum256(raw)
 	return agentsdk.ConversationModelIdentity{Provider: m.config.Provider, Protocol: m.config.Protocol, Model: m.config.Model, Fingerprint: hex.EncodeToString(digest[:])}
 }
@@ -209,6 +209,14 @@ func (m *ConversationModel) stepPayloadMode(in agentsdk.ConversationStepRequest,
 		}
 		payload["tools"] = tools
 	}
+	if in.RequireToolCall {
+		switch m.config.Protocol {
+		case ConversationProtocolMessages:
+			payload["tool_choice"] = map[string]any{"type": "any"}
+		default:
+			payload["tool_choice"] = "required"
+		}
+	}
 	items := make([]any, 0, len(in.Messages))
 	system := []string{}
 	systemBlocks := []any{}
@@ -363,7 +371,7 @@ func validateStepRequest(in agentsdk.ConversationStepRequest) error {
 }
 
 func validateStepRequestMode(in agentsdk.ConversationStepRequest, requireData bool) error {
-	if len(in.Messages) == 0 || len(in.Messages) > 4096 || len(in.Tools) > 128 || in.MaxOutputBytes < 1 || in.MaxOutputBytes > maxResponseBytes || in.MaxArgumentBytes < 1 || in.MaxArgumentBytes > maxResponseBytes || in.MaxToolCalls < 1 || in.MaxToolCalls > 64 || in.MaxParallelTools < 0 || in.MaxParallelTools > 16 || len(in.IdempotencyKey) > 512 {
+	if len(in.Messages) == 0 || len(in.Messages) > 4096 || len(in.Tools) > 128 || in.RequireToolCall && len(in.Tools) == 0 || in.MaxOutputBytes < 1 || in.MaxOutputBytes > maxResponseBytes || in.MaxArgumentBytes < 1 || in.MaxArgumentBytes > maxResponseBytes || in.MaxToolCalls < 1 || in.MaxToolCalls > 64 || in.MaxParallelTools < 0 || in.MaxParallelTools > 16 || len(in.IdempotencyKey) > 512 {
 		return fmt.Errorf("invalid model step limits")
 	}
 	if in.ReasoningEffort != "" && !validReasoningEffort(in.ReasoningEffort) {

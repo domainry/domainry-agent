@@ -49,6 +49,11 @@ func TestConversationInputSizingRejectsChangedIdentityAndInvalidProtocolWithoutS
 	if _, err := m.ConversationStepInputBytes(in); err == nil {
 		t.Fatal("invalid model payload was admitted by the measurement port")
 	}
+	in = executionTestRequest(m)
+	in.Tools, in.RequireToolCall = nil, true
+	if _, err := m.ConversationStepInputBytes(in); err == nil {
+		t.Fatal("required tool choice without a tool catalog was admitted")
+	}
 	if requests.Load() != 0 {
 		t.Fatal("input measurement performed a network request", requests.Load())
 	}
@@ -156,6 +161,13 @@ func TestConversationExecutionProtocolsContinueToolsWithoutProviderSession(t *te
 				if r.Header.Get("x-api-key") != "test-key" || r.Header.Get("Idempotency-Key") == "" || string(payload["stream"]) != "true" || payload["tools"] == nil {
 					t.Error("missing authentication, idempotency or tools")
 				}
+				if protocol == ConversationProtocolMessages {
+					if string(payload["tool_choice"]) != `{"type":"any"}` {
+						t.Errorf("Messages required tool choice=%s", payload["tool_choice"])
+					}
+				} else if string(payload["tool_choice"]) != `"required"` {
+					t.Errorf("required tool choice=%s", payload["tool_choice"])
+				}
 				for _, key := range []string{"authority", "confirmation", "previous_response_id", "conversation", "execution_credential", "compaction", "result_reference"} {
 					if payload[key] != nil {
 						t.Errorf("unexpected request field %s", key)
@@ -216,6 +228,7 @@ func TestConversationExecutionProtocolsContinueToolsWithoutProviderSession(t *te
 				t.Fatal(err)
 			}
 			in := executionTestRequest(m)
+			in.RequireToolCall = true
 			in.Tools[0].OutputSchema = json.RawMessage(`{"type":"object","description":"` + strings.Repeat("server output policy", 5000) + `"}`)
 			size, err := m.ConversationStepInputBytes(in)
 			snapshot, _ := json.Marshal(in)

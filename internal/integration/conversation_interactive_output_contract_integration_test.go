@@ -41,6 +41,9 @@ func (*interactiveOutputContractModel) ConversationModelCapabilities() agentsdk.
 }
 
 func (model *interactiveOutputContractModel) StreamConversationStep(_ context.Context, request agentsdk.ConversationStepRequest, emit func(agentsdk.ConversationModelEvent) error) (agentsdk.ConversationStepResult, error) {
+	if !request.RequireToolCall {
+		return agentsdk.ConversationStepResult{}, model.fail("interactive terminal did not require a native tool call")
+	}
 	model.mu.Lock()
 	model.calls++
 	number := model.calls
@@ -149,6 +152,9 @@ func TestInteractiveConversationRouteDoesNotRequireAnswerCitation(t *testing.T) 
 	}
 	model := &executionModel{}
 	model.step = func(number int, request agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
+		if !request.RequireToolCall {
+			return agentsdk.ConversationStepResult{}, fmt.Errorf("route terminal did not require a native tool call")
+		}
 		if number == 1 {
 			return model.callResult(`{"title":"inspect route evidence"}`), nil
 		}

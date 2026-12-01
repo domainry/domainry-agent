@@ -337,7 +337,7 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 			if base.Sources != nil {
 				contextSources = append(contextSources, base.Sources.Runs...)
 			}
-			in := agentsdk.ConversationStepRequest{ContextSources: contextSources, Context: currentContext, Messages: messages, Tools: definitions, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, ReasoningEffort: descriptor.DefaultReasoningEffort, IdempotencyKey: fmt.Sprintf("conversation:%s:step:%d", claim.Run.ID, number), MaxOutputBytes: maxOutputBytes, MaxOutputTokens: maxOutputTokens, MaxArgumentBytes: s.options.MaxArgumentBytes, MaxToolCalls: maxToolCalls, MaxParallelTools: s.options.MaxParallelTools}
+			in := agentsdk.ConversationStepRequest{ContextSources: contextSources, Context: currentContext, Messages: messages, Tools: definitions, RequireToolCall: terminal.active, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, ReasoningEffort: descriptor.DefaultReasoningEffort, IdempotencyKey: fmt.Sprintf("conversation:%s:step:%d", claim.Run.ID, number), MaxOutputBytes: maxOutputBytes, MaxOutputTokens: maxOutputTokens, MaxArgumentBytes: s.options.MaxArgumentBytes, MaxToolCalls: maxToolCalls, MaxParallelTools: s.options.MaxParallelTools}
 			if correctionPhase {
 				in.OutputCorrection = &agentsdk.ConversationOutputCorrection{Kind: agentsdk.ConversationOutputCorrectionInteractiveContract, Attempt: 1, PreviousStep: number - 1}
 			}

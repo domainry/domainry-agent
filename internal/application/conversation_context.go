@@ -242,7 +242,7 @@ func (s *ConversationService) buildConversationContext(ctx context.Context, clai
 		if err != nil {
 			return agentsdk.ConversationModelRequest{}, err
 		}
-		framing, err := s.conversationStepInputBytes(ctx, agentsdk.ConversationStepRequest{Messages: []agentsdk.ConversationStepMessage{{Role: "system", Content: ""}}, Tools: definitions, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, ReasoningEffort: descriptor.DefaultReasoningEffort, IdempotencyKey: fmt.Sprintf("conversation:%s:step:255", claim.Run.ID), MaxOutputBytes: maxOutputBytes, MaxArgumentBytes: s.options.MaxArgumentBytes, MaxToolCalls: maxToolCalls, MaxParallelTools: s.options.MaxParallelTools})
+		framing, err := s.conversationStepInputBytes(ctx, agentsdk.ConversationStepRequest{Messages: []agentsdk.ConversationStepMessage{{Role: "system", Content: ""}}, Tools: definitions, RequireToolCall: terminal.active, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, ReasoningEffort: descriptor.DefaultReasoningEffort, IdempotencyKey: fmt.Sprintf("conversation:%s:step:255", claim.Run.ID), MaxOutputBytes: maxOutputBytes, MaxArgumentBytes: s.options.MaxArgumentBytes, MaxToolCalls: maxToolCalls, MaxParallelTools: s.options.MaxParallelTools})
 		if err != nil {
 			return agentsdk.ConversationModelRequest{}, err
 		}
