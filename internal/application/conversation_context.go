@@ -219,6 +219,22 @@ func (s *ConversationService) buildConversationContext(ctx context.Context, clai
 				executionLinks = true
 			}
 		}
+		// Interactive terminal tools are injected after the reply context is
+		// assembled, but they still consume the same provider window. Rebuild the
+		// frozen terminal contract here so history compaction reserves its exact
+		// schemas instead of discovering the extra framing only at execution.
+		framingMessages, err := conversationStepMessages(agentsdk.ConversationModelRequest{Messages: base, Context: contextManifest})
+		if err != nil {
+			return agentsdk.ConversationModelRequest{}, err
+		}
+		terminal, err := s.interactiveConversationTerminalContract(ctx, claim, agentsdk.ConversationStepRequest{Messages: framingMessages, Context: contextManifest}, 0)
+		if err != nil {
+			return agentsdk.ConversationModelRequest{}, err
+		}
+		definitions, err = mergeInteractiveTerminalDefinitions(definitions, terminal)
+		if err != nil {
+			return agentsdk.ConversationModelRequest{}, err
+		}
 		framing, err := s.conversationStepInputBytes(ctx, agentsdk.ConversationStepRequest{Messages: []agentsdk.ConversationStepMessage{{Role: "system", Content: ""}}, Tools: definitions, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, ReasoningEffort: descriptor.DefaultReasoningEffort, IdempotencyKey: fmt.Sprintf("conversation:%s:step:255", claim.Run.ID), MaxOutputBytes: maxOutputBytes, MaxArgumentBytes: s.options.MaxArgumentBytes, MaxToolCalls: maxToolCalls, MaxParallelTools: s.options.MaxParallelTools})
 		if err != nil {
 			return agentsdk.ConversationModelRequest{}, err
