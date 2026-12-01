@@ -119,6 +119,7 @@ func (s *InteractiveExecutionService) Execute(ctx context.Context, request Inter
 	result, runErr := s.runner.Run(workCtx, agentsdk.InteractiveRequest{
 		RunID: run.ID, SessionID: run.SessionID, Context: authorized.Context,
 		Message: request.Message, Candidates: append([]agentsdk.RouteCandidate(nil), authorized.Candidates...),
+		ReadableFields: append([]string(nil), authorized.ReadableFields...),
 		OutputSchema:   cloneTaskMap(authorized.Agent.InteractiveOutputSchema),
 		IdempotencyKey: request.IdempotencyKey, MaxSteps: limits.MaxSteps,
 		MaxToolCalls: limits.MaxToolCalls, Deadline: s.now().UTC().Add(timeout),

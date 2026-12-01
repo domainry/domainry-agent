@@ -11,7 +11,7 @@ import (
 func interactiveTerminalTestInput(t *testing.T, request agentsdk.InteractiveRequest) agentsdk.ConversationStepRequest {
 	t.Helper()
 	projection := interactiveConversationProjection(interactiveConversationReferencePayload{
-		Version: 1, Context: request.Context, Candidates: request.Candidates, OutputSchema: request.OutputSchema,
+		Version: 1, Context: request.Context, Candidates: request.Candidates, ReadableFields: request.ReadableFields, OutputSchema: request.OutputSchema,
 	})
 	definition := agentsdk.ConversationContextSourceDefinition{Key: interactiveConversationRequestSourceKey, Kind: agentsdk.ConversationContextKindHostData, Scope: agentsdk.ConversationContextScopeConversation, Trust: agentsdk.ConversationContextTrustData}
 	requestMessage := conversationContextSourceMessage(definition, agentsdk.ConversationContextSourceContent{Version: "one", Content: conversationJSONText(projection)})
@@ -30,7 +30,7 @@ func interactiveTerminalTestInput(t *testing.T, request agentsdk.InteractiveRequ
 func interactiveTerminalTestContract(t *testing.T, request agentsdk.InteractiveRequest, run agentsdk.ConversationRun) (interactiveTerminalContract, error) {
 	t.Helper()
 	return interactiveConversationTerminalContract(interactiveTerminalTestInput(t, request), run, interactiveConversationReferencePayload{
-		Version: 1, Context: request.Context, Candidates: request.Candidates, OutputSchema: request.OutputSchema,
+		Version: 1, Context: request.Context, Candidates: request.Candidates, ReadableFields: request.ReadableFields, OutputSchema: request.OutputSchema,
 	})
 }
 

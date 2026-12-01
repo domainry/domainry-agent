@@ -76,11 +76,15 @@ func (interactiveExecutionHostStub) StartInteractiveWorkflow(context.Context, mo
 func (interactiveExecutionHostStub) WakeAgentTask(context.Context, string, string) {}
 
 type interactiveExecutionRunnerStub struct {
-	result agentsdk.InteractiveResult
-	err    error
+	result  agentsdk.InteractiveResult
+	err     error
+	request *agentsdk.InteractiveRequest
 }
 
-func (s interactiveExecutionRunnerStub) Run(context.Context, agentsdk.InteractiveRequest) (agentsdk.InteractiveResult, error) {
+func (s interactiveExecutionRunnerStub) Run(_ context.Context, request agentsdk.InteractiveRequest) (agentsdk.InteractiveResult, error) {
+	if s.request != nil {
+		*s.request = request
+	}
 	return s.result, s.err
 }
 
@@ -141,12 +145,13 @@ func TestInteractiveExecutionHandoffPersistsRunnerEvidence(t *testing.T) {
 	principal := modulehost.Principal{Known: true, WorkspaceID: "workspace-1", UserID: "user-1", RoleKey: "operator"}
 	global := agentsdk.GlobalContext{
 		ContextRevision: "context-1", EntrypointKey: "assistant.global", AgentKey: "assistant", RouteKey: "enterprise.workspace",
-		Principal: principal.Reference(), AllowedTaskKeys: []string{"review"},
+		ObjectKey: "quota_snapshot", Principal: principal.Reference(), AllowedTaskKeys: []string{"review"},
 	}
 	state := &interactiveExecutionStateStub{}
+	var runnerRequest agentsdk.InteractiveRequest
 	host := &interactiveExecutionHostStub{
 		authorization: modulehost.InteractiveAuthorization{
-			Principal: principal, Context: global,
+			Principal: principal, Context: global, ReadableFields: []string{"reference", "status"},
 			Agent:      agentsdk.AgentSchema{Key: "assistant", ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 8, MaxToolCalls: 8, TimeoutSeconds: 30}},
 			Candidates: []agentsdk.RouteCandidate{{RouteType: agentsdk.AgentRouteTask, TargetKey: "review", Version: "v1"}},
 		},
@@ -156,7 +161,7 @@ func TestInteractiveExecutionHandoffPersistsRunnerEvidence(t *testing.T) {
 	}
 	service := NewInteractiveExecutionService(InteractiveExecutionDependencies{
 		State: state, Host: host, NewID: func() (string, error) { return "task-1", nil },
-		Runner: interactiveExecutionRunnerStub{result: agentsdk.InteractiveResult{
+		Runner: interactiveExecutionRunnerStub{request: &runnerRequest, result: agentsdk.InteractiveResult{
 			ExternalRunID: "conversation-run-1", Status: "completed", Model: "model-1", Usage: map[string]any{"human_interventions": 0},
 			Route: &agentsdk.RouteResult{RouteType: agentsdk.AgentRouteTask, TargetKey: "review", TargetVersion: "v1", IdempotencyKey: "handoff-1"},
 		}},
@@ -172,6 +177,9 @@ func TestInteractiveExecutionHandoffPersistsRunnerEvidence(t *testing.T) {
 	}
 	if state.task.ID != "task-1" || state.task.InteractiveRunID != "interactive-1" {
 		t.Fatalf("task handoff=%+v", state.task)
+	}
+	if runnerRequest.Context.ObjectKey != "quota_snapshot" || len(runnerRequest.ReadableFields) != 2 || runnerRequest.ReadableFields[0] != "reference" || runnerRequest.ReadableFields[1] != "status" {
+		t.Fatalf("runner lost principal-visible fields: %#v", runnerRequest)
 	}
 }
 

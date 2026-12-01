@@ -329,6 +329,9 @@ func ValidateInteractiveRequest(request agentsdk.InteractiveRequest) error {
 	if strings.TrimSpace(request.Context.Principal.WorkspaceID) == "" || strings.TrimSpace(request.Context.Principal.UserID) == "" {
 		return fmt.Errorf("interactive Agent principal is incomplete")
 	}
+	if err := validateInteractiveReadableFields(request.Context.ObjectKey, request.ReadableFields); err != nil {
+		return err
+	}
 	for _, candidate := range request.Candidates {
 		if err := validateInteractiveRouteCandidate(candidate); err != nil {
 			return err
@@ -345,6 +348,31 @@ func ValidateInteractiveRequest(request agentsdk.InteractiveRequest) error {
 		if _, err = execution.CompileSchema(raw); err != nil {
 			return fmt.Errorf("interactive Agent output schema is invalid: %w", err)
 		}
+	}
+	return nil
+}
+
+func validateInteractiveReadableFields(objectKey string, fields []string) error {
+	if len(fields) == 0 {
+		return nil
+	}
+	if strings.TrimSpace(objectKey) == "" {
+		return fmt.Errorf("interactive Agent readable fields require an object key")
+	}
+	seen := make(map[string]struct{}, len(fields))
+	for _, raw := range fields {
+		field := strings.TrimSpace(raw)
+		if raw != field || field == "" || len([]byte(field)) > agentsdk.AgentRouteCandidateKeyMaxBytes {
+			return fmt.Errorf("interactive Agent readable field is invalid")
+		}
+		if _, found := seen[field]; found {
+			return fmt.Errorf("interactive Agent readable field %q is duplicated", field)
+		}
+		seen[field] = struct{}{}
+	}
+	raw, err := json.Marshal(fields)
+	if err != nil || len(raw) > agentsdk.AgentRouteCandidateMaxBytes {
+		return fmt.Errorf("interactive Agent readable fields exceed the bounded context contract")
 	}
 	return nil
 }

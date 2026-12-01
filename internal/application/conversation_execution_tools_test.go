@@ -12,14 +12,17 @@ import (
 
 func TestConversationExecutionSystemRequiresTrustedBusinessSchema(t *testing.T) {
 	for _, required := range []string{
-		"Before the first query_records, get_record or query_related_records call",
-		"unless the exact object key and every requested, search, filter, relation and returned field are already present",
-		"trusted host context or a prior business_catalog result",
-		"Never guess object keys or readable, searchable, filterable, relation or returned fields",
+		"only exact readable_fields from trusted interactive context",
+		"prior business_catalog fields",
+		"missing object, field, search, filter, or relation schema",
+		"never guess",
 	} {
 		if !strings.Contains(conversationExecutionSystem, required) {
 			t.Fatalf("execution system is missing trusted business-schema rule %q", required)
 		}
+	}
+	if size := len([]byte(conversationExecutionSystem)); size > 1_150 {
+		t.Fatalf("execution system is %d bytes, want at most 1150", size)
 	}
 }
 

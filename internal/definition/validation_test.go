@@ -47,7 +47,7 @@ func TestValidateTaskMemoryRetrievalModeCanOnlyBeNarrowed(t *testing.T) {
 }
 
 func TestValidateInteractiveRequest(t *testing.T) {
-	request := agentsdk.InteractiveRequest{RunID: "run", SessionID: "session", IdempotencyKey: "key", Message: "hello", Context: agentsdk.GlobalContext{ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "revision", EntrypointKey: "assistant", AgentKey: "assistant", Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user"}}, Candidates: []agentsdk.RouteCandidate{{RouteType: agentsdk.AgentRouteTask, TargetKey: "review"}}, OutputSchema: map[string]any{"type": "object", "properties": map[string]any{"status": map[string]any{"enum": []any{"approved"}}}, "required": []any{"status"}, "additionalProperties": false}}
+	request := agentsdk.InteractiveRequest{RunID: "run", SessionID: "session", IdempotencyKey: "key", Message: "hello", Context: agentsdk.GlobalContext{ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "revision", EntrypointKey: "assistant", AgentKey: "assistant", ObjectKey: "quota_snapshot", Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user"}}, ReadableFields: []string{"reference", "status"}, Candidates: []agentsdk.RouteCandidate{{RouteType: agentsdk.AgentRouteTask, TargetKey: "review"}}, OutputSchema: map[string]any{"type": "object", "properties": map[string]any{"status": map[string]any{"enum": []any{"approved"}}}, "required": []any{"status"}, "additionalProperties": false}}
 	if err := ValidateInteractiveRequest(request); err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +59,40 @@ func TestValidateInteractiveRequest(t *testing.T) {
 	request.OutputSchema = map[string]any{"type": "not-a-json-schema-type"}
 	if err := ValidateInteractiveRequest(request); err == nil {
 		t.Fatal("invalid interactive output schema accepted")
+	}
+}
+
+func TestValidateInteractiveRequestRejectsInvalidReadableFields(t *testing.T) {
+	oversizedFields := make([]string, 0, 200)
+	for index := 0; index < cap(oversizedFields); index++ {
+		oversizedFields = append(oversizedFields, "field_"+strconv.Itoa(index)+"_"+strings.Repeat("x", 96))
+	}
+	base := agentsdk.InteractiveRequest{
+		RunID: "run", SessionID: "session", IdempotencyKey: "key", Message: "hello",
+		Context: agentsdk.GlobalContext{
+			ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "revision",
+			EntrypointKey: "assistant", AgentKey: "assistant", ObjectKey: "quota_snapshot",
+			Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user"},
+		},
+	}
+	for _, test := range []struct {
+		name      string
+		objectKey string
+		fields    []string
+	}{
+		{name: "missing object", fields: []string{"reference"}},
+		{name: "duplicate", objectKey: "quota_snapshot", fields: []string{"reference", "reference"}},
+		{name: "oversized field", objectKey: "quota_snapshot", fields: []string{strings.Repeat("x", agentsdk.AgentRouteCandidateKeyMaxBytes+1)}},
+		{name: "oversized list", objectKey: "quota_snapshot", fields: oversizedFields},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := base
+			request.Context.ObjectKey = test.objectKey
+			request.ReadableFields = test.fields
+			if err := ValidateInteractiveRequest(request); err == nil {
+				t.Fatalf("invalid readable fields accepted: %#v", request)
+			}
+		})
 	}
 }
 

@@ -16,6 +16,7 @@ func TestInteractiveConversationContextSeparatesProtocolDataAndAuthority(t *test
 			ObjectKey: "quota_account", RecordID: "account-one", AvailableOperations: []string{"action:quota.topup"},
 			Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user", RoleKey: "workspace_admin"},
 		},
+		ReadableFields: []string{"limit", "account"},
 		Candidates: []agentsdk.RouteCandidate{{
 			RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", Version: "v2", ObjectKey: "quota_account",
 			ReadableFields: []string{"account", "limit"},
@@ -53,7 +54,7 @@ func TestInteractiveConversationContextSeparatesProtocolDataAndAuthority(t *test
 		t.Fatalf("protocol source uses an invalid manifest timestamp: %s", protocol.UpdatedAt)
 	}
 	data, err := sources[1].ReadConversationContext(t.Context(), sourceRequest)
-	if err != nil || !strings.Contains(data.Content, `"record_id":"account-one"`) || !strings.Contains(data.Content, `"object_key":"quota_account"`) || !strings.Contains(data.Content, `"route_contract_sha256":"`) || !strings.Contains(data.Content, `"interactive_output_contract"`) || !strings.Contains(data.Content, "approved") || strings.Contains(data.Content, `"target_key":"quota.topup"`) || strings.Contains(data.Content, `"input_schema"`) || strings.Contains(data.Content, `"amount"`) || strings.Contains(data.Content, `"interactive_output_schema"`) || strings.Contains(data.Content, "workspace_admin") {
+	if err != nil || !strings.Contains(data.Content, `"record_id":"account-one"`) || !strings.Contains(data.Content, `"object_key":"quota_account"`) || !strings.Contains(data.Content, `"readable_fields":["account","limit"]`) || !strings.Contains(data.Content, `"route_contract_sha256":"`) || !strings.Contains(data.Content, `"interactive_output_contract"`) || !strings.Contains(data.Content, "approved") || strings.Contains(data.Content, `"target_key":"quota.topup"`) || strings.Contains(data.Content, `"input_schema"`) || strings.Contains(data.Content, `"amount"`) || strings.Contains(data.Content, `"interactive_output_schema"`) || strings.Contains(data.Content, "workspace_admin") {
 		t.Fatalf("data=%#v err=%v", data, err)
 	}
 	if data.UpdatedAt != protocol.UpdatedAt {
@@ -70,5 +71,33 @@ func TestInteractiveConversationContextSeparatesProtocolDataAndAuthority(t *test
 	sourceRequest.Authority.RoleKey = "support_reader"
 	if _, err = sources[1].ReadConversationContext(t.Context(), sourceRequest); err == nil {
 		t.Fatal("role change reused stale interactive context")
+	}
+}
+
+func TestInteractiveConversationContextRejectsInvalidReadableFields(t *testing.T) {
+	base := agentsdk.InteractiveRequest{
+		Context: agentsdk.GlobalContext{
+			EntrypointKey: "assistant.global", AgentKey: "assistant", ObjectKey: "quota_account",
+			Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user"},
+		},
+	}
+	for _, test := range []struct {
+		name      string
+		objectKey string
+		fields    []string
+	}{
+		{name: "missing object", fields: []string{"limit"}},
+		{name: "duplicate", objectKey: "quota_account", fields: []string{"limit", "limit"}},
+		{name: "blank", objectKey: "quota_account", fields: []string{""}},
+		{name: "oversized", objectKey: "quota_account", fields: []string{strings.Repeat("x", agentsdk.AgentRouteCandidateKeyMaxBytes+1)}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := base
+			request.Context.ObjectKey = test.objectKey
+			request.ReadableFields = test.fields
+			if _, err := interactiveConversationReference(request); err == nil {
+				t.Fatalf("invalid readable fields accepted: %#v", request)
+			}
+		})
 	}
 }

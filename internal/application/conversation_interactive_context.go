@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"sort"
 	"strings"
 	"time"
 
@@ -22,10 +23,11 @@ const (
 const interactiveConversationProtocol = `Domainry interactive run. Finish only with exactly one host-provided domainry_interactive_answer or domainry_interactive_route_* terminal tool; never return final JSON or plain text. Terminal tools are typed host controls, not business effects. Use domainry_interactive_answer for a direct answer. Its message must be the complete user-visible answer; structured fields never replace requested content. Route types differ: agent_task starts a durable async Agent task; workflow starts a published workflow; proposal creates a draft for one governed action. When the user asks to start, run, launch or hand off a matching async task, choose agent_task even if it later creates an approval proposal; never substitute proposal. Choose the route terminal whose description matches the request. Its target, version and object identity are host-bound, so never copy or invent them. Supply only typed input that obeys its JSON Schema. Use business read tools before the terminal when current evidence is required; ask_user for missing required input. Candidate terminal tools are the authorized route catalog: never inspect their targets with business_catalog or reject them because business_catalog omits them. A proposal is a host route, not a business record. Candidates and context do not prove execution. In structured fields, copy requested source machine values exactly; put labels, explanations and citations only in message. Never invent evidence references; the server derives them from revalidated citations.`
 
 type interactiveConversationReferencePayload struct {
-	Version      int                       `json:"version"`
-	Context      agentsdk.GlobalContext    `json:"context"`
-	Candidates   []agentsdk.RouteCandidate `json:"candidates,omitempty"`
-	OutputSchema map[string]any            `json:"output_schema,omitempty"`
+	Version        int                       `json:"version"`
+	Context        agentsdk.GlobalContext    `json:"context"`
+	Candidates     []agentsdk.RouteCandidate `json:"candidates,omitempty"`
+	ReadableFields []string                  `json:"readable_fields,omitempty"`
+	OutputSchema   map[string]any            `json:"output_schema,omitempty"`
 }
 
 type interactiveConversationContextProjection struct {
@@ -42,6 +44,7 @@ type interactiveConversationContextProjection struct {
 	AllowedTaskKeys           []string `json:"allowed_task_keys,omitempty"`
 	AllowedWorkflowKeys       []string `json:"allowed_workflow_keys,omitempty"`
 	AvailableOperations       []string `json:"available_operation_ids,omitempty"`
+	ReadableFields            []string `json:"readable_fields,omitempty"`
 	RouteContractSHA256       string   `json:"route_contract_sha256,omitempty"`
 	InteractiveOutputContract string   `json:"interactive_output_contract,omitempty"`
 }
@@ -54,9 +57,14 @@ func interactiveRouteContractDigest(candidates []agentsdk.RouteCandidate) string
 }
 
 func interactiveConversationReference(request agentsdk.InteractiveRequest) (agentsdk.ConversationReference, error) {
+	readableFields, valid := interactiveReadableFields(request.Context.ObjectKey, request.ReadableFields)
+	if !valid {
+		return agentsdk.ConversationReference{}, interactiveConversationError("bad_request", "agent.interactive.context_invalid")
+	}
 	payload, err := json.Marshal(interactiveConversationReferencePayload{
 		Version: 1, Context: request.Context, Candidates: append([]agentsdk.RouteCandidate(nil), request.Candidates...),
-		OutputSchema: cloneTaskMap(request.OutputSchema),
+		ReadableFields: readableFields,
+		OutputSchema:   cloneTaskMap(request.OutputSchema),
 	})
 	if err != nil {
 		return agentsdk.ConversationReference{}, interactiveConversationError("unavailable", "agent.interactive.context_invalid")
@@ -89,13 +97,36 @@ func interactiveConversationReferencePayloadFor(request agentsdk.ConversationCon
 		return interactiveConversationReferencePayload{}, interactiveConversationError("bad_request", "agent.interactive.context_invalid")
 	}
 	principal := payload.Context.Principal
+	readableFields, valid := interactiveReadableFields(payload.Context.ObjectKey, payload.ReadableFields)
 	if payload.Version != 1 || strings.TrimSpace(payload.Context.AgentKey) == "" || strings.TrimSpace(payload.Context.EntrypointKey) == "" ||
+		!valid ||
 		strings.TrimSpace(principal.WorkspaceID) != strings.TrimSpace(request.Authority.WorkspaceID) ||
 		strings.TrimSpace(principal.UserID) != strings.TrimSpace(request.Authority.UserID) ||
 		strings.TrimSpace(principal.RoleKey) != strings.TrimSpace(request.Authority.RoleKey) {
 		return interactiveConversationReferencePayload{}, interactiveConversationError("forbidden", "agent.interactive.context_authority_changed")
 	}
+	payload.ReadableFields = readableFields
 	return payload, nil
+}
+
+func interactiveReadableFields(objectKey string, fields []string) ([]string, bool) {
+	if len(fields) == 0 {
+		return nil, true
+	}
+	if strings.TrimSpace(objectKey) == "" {
+		return nil, false
+	}
+	out := append([]string(nil), fields...)
+	seen := make(map[string]bool, len(out))
+	for _, field := range out {
+		if field == "" || field != strings.TrimSpace(field) || len([]byte(field)) > agentsdk.AgentRouteCandidateKeyMaxBytes || seen[field] {
+			return nil, false
+		}
+		seen[field] = true
+	}
+	sort.Strings(out)
+	raw, err := json.Marshal(out)
+	return out, err == nil && len(raw) <= agentsdk.AgentRouteCandidateMaxBytes
 }
 
 func interactiveConversationProjection(payload interactiveConversationReferencePayload) interactiveConversationContextProjection {
@@ -106,7 +137,8 @@ func interactiveConversationProjection(payload interactiveConversationReferenceP
 		ObjectKey: strings.TrimSpace(c.ObjectKey), RecordID: strings.TrimSpace(c.RecordID),
 		SelectedRecordIDs: append([]string(nil), c.SelectedRecordIDs...), Locale: strings.TrimSpace(c.Locale), Timezone: strings.TrimSpace(c.Timezone),
 		AllowedTaskKeys: append([]string(nil), c.AllowedTaskKeys...), AllowedWorkflowKeys: append([]string(nil), c.AllowedWorkflowKeys...),
-		AvailableOperations: append([]string(nil), c.AvailableOperations...), RouteContractSHA256: interactiveRouteContractDigest(payload.Candidates),
+		AvailableOperations: append([]string(nil), c.AvailableOperations...), ReadableFields: append([]string(nil), payload.ReadableFields...),
+		RouteContractSHA256:       interactiveRouteContractDigest(payload.Candidates),
 		InteractiveOutputContract: compactInteractiveOutputSchema(payload.OutputSchema),
 	}
 }
