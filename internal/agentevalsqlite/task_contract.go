@@ -199,7 +199,7 @@ func taskContractBrief(version int64, goal string, conditions []string) agentsdk
 	return agentsdk.ConversationTaskBrief{
 		Version: version, Goal: goal, Deliverable: "A verified task result", Audience: "evaluation owner",
 		Constraints: []string{"Use the current agreement revision."}, CompletionConditions: append([]string(nil), conditions...), Assumptions: []string{"The isolated input remains readable."},
-		ExplicitFields: []string{"completion_conditions", "deliverable", "goal"}, InferredFields: []string{"assumptions", "audience", "constraints"},
+		ExplicitFields: []string{"completion_conditions", "deliverable", "goal"},
 	}
 }
 

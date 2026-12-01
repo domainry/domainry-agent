@@ -53,13 +53,11 @@ func (s *ConversationService) prepareConversationTaskStart(ctx context.Context, 
 	if start.Brief != nil {
 		completionMode = agentsdk.ConversationTaskCompletionModeAssessed
 		brief = *start.Brief
-		brief.ExplicitFields = append([]string(nil), brief.ExplicitFields...)
-		brief.InferredFields = append([]string(nil), brief.InferredFields...)
-		sort.Strings(brief.ExplicitFields)
-		sort.Strings(brief.InferredFields)
-		if brief.Version != 1 || brief.Goal != start.Goal || !validConversationBrief(brief) || !conversationText(brief.Audience, 512, true) || !validConversationBriefProvenance(brief, true) {
+		if brief.Version != 1 || brief.Goal != start.Goal || !validConversationBrief(brief) || !conversationText(brief.Audience, 512, true) {
 			return agentsdk.ConversationTask{}, conversationFailure("bad_request", "task_brief_invalid")
 		}
+		brief.ExplicitFields = append([]string{}, brief.ExplicitFields...)
+		sort.Strings(brief.ExplicitFields)
 		if brief.DueAt != nil {
 			due := brief.DueAt.UTC().Truncate(time.Millisecond)
 			brief.DueAt = &due

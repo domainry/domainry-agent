@@ -285,7 +285,7 @@ func createBlockingDelegation(t *testing.T, service agentsdk.ConversationCollabo
 		Purpose: "Exercise durable delegation cancellation",
 		Brief: agentsdk.ConversationTaskBrief{
 			Version: 1, Goal: marker, Deliverable: marker + " result",
-			CompletionConditions: []string{"Return after the fixture releases the provider."},
+			CompletionConditions: []string{"Return after the fixture releases the provider."}, ExplicitFields: []string{},
 		},
 	}, authority)
 	if err != nil {

@@ -34,29 +34,22 @@ func validConversationBrief(in agentsdk.ConversationTaskBrief) bool {
 		}
 	}
 	raw, err := json.Marshal(in)
-	return err == nil && len(raw) <= 8192 && (in.DueAt == nil || !in.DueAt.IsZero()) && validConversationBriefProvenance(in, false)
+	return err == nil && len(raw) <= 8192 && (in.DueAt == nil || !in.DueAt.IsZero()) && validConversationBriefProvenance(in)
 }
 
-func validConversationBriefProvenance(in agentsdk.ConversationTaskBrief, required bool) bool {
-	allowed := map[string]bool{"goal": true, "deliverable": true, "audience": true, "constraints": true, "completion_conditions": true, "assumptions": true, "due_at": true}
+func validConversationBriefProvenance(in agentsdk.ConversationTaskBrief) bool {
+	if in.ExplicitFields == nil {
+		return false
+	}
+	allowed := map[string]bool{"goal": true, "deliverable": true, "audience": true, "constraints": true, "completion_conditions": true, "assumptions": true}
 	seen := map[string]bool{}
-	for _, fields := range [][]string{in.ExplicitFields, in.InferredFields} {
-		for _, field := range fields {
-			if !allowed[field] || seen[field] {
-				return false
-			}
-			seen[field] = true
-		}
-	}
-	if len(seen) == 0 {
-		return !required
-	}
-	for _, field := range []string{"goal", "deliverable", "audience", "constraints", "completion_conditions", "assumptions"} {
-		if !seen[field] {
+	for _, field := range in.ExplicitFields {
+		if !allowed[field] || seen[field] {
 			return false
 		}
+		seen[field] = true
 	}
-	return in.DueAt == nil || seen["due_at"]
+	return true
 }
 
 func validConversationWorkBudget(value agentsdk.ConversationWorkBudget) bool {

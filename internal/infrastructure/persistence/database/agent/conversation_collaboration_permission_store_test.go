@@ -37,7 +37,7 @@ func delegationPermissionFixture(t *testing.T, definition sdk.ConversationToolDe
 	brief := sdk.ConversationTaskBrief{
 		Version: 1, Goal: "Review the report", Deliverable: "Findings", Audience: "Manager",
 		Constraints: []string{"Use only the assigned report"}, CompletionConditions: []string{"Return checked findings"}, Assumptions: []string{},
-		ExplicitFields: []string{"goal", "constraints", "completion_conditions"}, InferredFields: []string{"deliverable", "audience", "assumptions"},
+		ExplicitFields: []string{"goal", "constraints", "completion_conditions"},
 	}
 	budget := sdk.ConversationTaskBudget{MaxSteps: 4, MaxToolCalls: 6, MaxOutputBytes: 8192, TimeoutSeconds: 300}
 	request := sdk.ConversationDelegationCreate{

@@ -46,12 +46,13 @@ func TestPeerDelegationSchemaUsesEffectiveConversationLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	valid := `{"agent_id":"worker-1","purpose":"Inspect SAFE-42","brief":{"version":1,"goal":"Inspect SAFE-42","deliverable":"A checklist result","audience":"The manager","constraints":["SAFE-42 only"],"completion_conditions":["Return one result"],"assumptions":[],"explicit_fields":["goal","constraints","completion_conditions"],"inferred_fields":["deliverable","audience","assumptions"]},"input":"Inspect only SAFE-42","budget":{"max_steps":4,"max_tool_calls":6,"max_output_bytes":8192,"timeout_seconds":300}}`
+	valid := `{"agent_id":"worker-1","purpose":"Inspect SAFE-42","brief":{"version":1,"goal":"Inspect SAFE-42","deliverable":"A checklist result","audience":"The manager","constraints":["SAFE-42 only"],"completion_conditions":["Return one result"],"assumptions":[],"explicit_fields":["goal","constraints","completion_conditions"]},"input":"Inspect only SAFE-42","budget":{"max_steps":4,"max_tool_calls":6,"max_output_bytes":8192,"timeout_seconds":300}}`
 	if err := validateToolJSON(compiled, []byte(valid)); err != nil {
 		t.Fatalf("effective deployment limits rejected a valid delegation: %v", err)
 	}
 	for name, invalid := range map[string]string{
 		"semantic brief provenance": strings.Replace(valid, `"explicit_fields":["goal","constraints","completion_conditions"]`, `"explicit_fields":["SAFE-42"]`, 1),
+		"redundant inferred fields": strings.Replace(valid, `"explicit_fields":["goal","constraints","completion_conditions"]`, `"explicit_fields":["goal","constraints","completion_conditions"],"inferred_fields":["deliverable","audience","assumptions"]`, 1),
 		"output bytes":              strings.Replace(valid, `"max_output_bytes":8192`, `"max_output_bytes":20000`, 1),
 		"timeout":                   strings.Replace(valid, `"timeout_seconds":300`, `"timeout_seconds":301`, 1),
 	} {

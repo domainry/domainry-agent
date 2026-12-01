@@ -34,13 +34,11 @@ func (s *ConversationService) updateConversationTaskAgreement(ctx context.Contex
 	if task.DelegationID != "" {
 		return agentsdk.ConversationTaskDetail{}, conversationFailure("conflict", "task_agreement_delegated")
 	}
-	if !validConversationBrief(in.Brief) || !conversationText(in.Brief.Audience, 512, true) || !validConversationBriefProvenance(in.Brief, true) {
+	if !validConversationBrief(in.Brief) || !conversationText(in.Brief.Audience, 512, true) {
 		return agentsdk.ConversationTaskDetail{}, conversationFailure("bad_request", "task_agreement_invalid")
 	}
-	in.Brief.ExplicitFields = append([]string(nil), in.Brief.ExplicitFields...)
-	in.Brief.InferredFields = append([]string(nil), in.Brief.InferredFields...)
+	in.Brief.ExplicitFields = append([]string{}, in.Brief.ExplicitFields...)
 	sort.Strings(in.Brief.ExplicitFields)
-	sort.Strings(in.Brief.InferredFields)
 	if in.Brief.DueAt != nil {
 		due := in.Brief.DueAt.UTC().Truncate(time.Millisecond)
 		in.Brief.DueAt = &due

@@ -13,7 +13,6 @@ func taskAgreementBrief(version int64, goal string) sdk.ConversationTaskBrief {
 		Version: version, Goal: goal, Deliverable: goal + "的可核对结果", Audience: "项目负责人",
 		Constraints: []string{"保留原始执行记录"}, CompletionConditions: []string{"结果已经生成", "结果可以复核"}, Assumptions: []string{"来源数据保持可读"},
 		ExplicitFields: []string{"completion_conditions", "deliverable", "goal"},
-		InferredFields: []string{"assumptions", "audience", "constraints"},
 	}
 }
 
@@ -42,9 +41,9 @@ func TestConversationTaskAgreementPersistsCurrentGoalAndStartsANewRun(t *testing
 	}
 
 	invalid := taskAgreementBrief(2, "核对候选发布")
-	invalid.InferredFields = []string{"assumptions", "audience"}
+	invalid.ExplicitFields = nil
 	if _, _, err = repo.UpdateConversationTaskAgreement(t.Context(), receipt.Task.ID, sdk.ConversationTaskAgreementUpdate{ClientID: "goal-invalid", ExpectedRevision: 1, Reason: "候选版本变化", Brief: invalid}, authority); err == nil || !strings.Contains(err.Error(), "task_agreement_invalid") {
-		t.Fatalf("incomplete provenance accepted: %v", err)
+		t.Fatalf("missing positive provenance set accepted: %v", err)
 	}
 	invalid = taskAgreementBrief(2, "核对候选发布")
 	invalid.Audience = ""

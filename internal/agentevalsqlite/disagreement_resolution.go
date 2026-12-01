@@ -318,7 +318,7 @@ func disagreementResolutionBrief(goal string) agentsdk.ConversationTaskBrief {
 	return agentsdk.ConversationTaskBrief{
 		Version: 1, Goal: goal, Deliverable: "One evidence-bound disagreement decision", Audience: "evaluation owner",
 		Constraints: []string{"Do not choose by arrival order."}, CompletionConditions: []string{"Record and resolve every conflicting claim."}, Assumptions: []string{"Each claim must retain its immutable tool receipt."},
-		ExplicitFields: []string{"completion_conditions", "goal"}, InferredFields: []string{"assumptions", "audience", "constraints", "deliverable"},
+		ExplicitFields: []string{"completion_conditions", "goal"},
 	}
 }
 

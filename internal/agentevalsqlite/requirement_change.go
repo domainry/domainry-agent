@@ -410,7 +410,7 @@ func requirementChangeBrief(goal string, evidence []string) agentsdk.Conversatio
 	return agentsdk.ConversationTaskBrief{
 		Version: 1, Goal: goal, Deliverable: "A result under the current requirement revision", Audience: "evaluation owner",
 		Constraints: []string{"Use only the current agreement."}, CompletionConditions: []string{"Return a revision-bound result."}, Assumptions: assumptions,
-		ExplicitFields: []string{"completion_conditions", "goal"}, InferredFields: []string{"assumptions", "audience", "constraints", "deliverable"},
+		ExplicitFields: []string{"completion_conditions", "goal"},
 	}
 }
 

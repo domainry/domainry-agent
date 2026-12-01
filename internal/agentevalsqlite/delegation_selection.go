@@ -225,7 +225,7 @@ func delegationSelectionBrief(goal string) agentsdk.ConversationTaskBrief {
 	return agentsdk.ConversationTaskBrief{
 		Version: 1, Goal: goal, Deliverable: "An isolated delegated result", Audience: "evaluation owner",
 		Constraints: []string{"Use only the admitted source."}, CompletionConditions: []string{"Return the requested result."}, Assumptions: []string{"The admitted source remains current."},
-		ExplicitFields: []string{"completion_conditions", "goal"}, InferredFields: []string{"assumptions", "audience", "constraints", "deliverable"},
+		ExplicitFields: []string{"completion_conditions", "goal"},
 	}
 }
 

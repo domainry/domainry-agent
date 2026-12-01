@@ -89,10 +89,8 @@ func normalizeConversationTaskGoal(task *agentsdk.ConversationTask) {
 }
 
 func canonicalConversationTaskBrief(value agentsdk.ConversationTaskBrief) agentsdk.ConversationTaskBrief {
-	value.ExplicitFields = append([]string(nil), value.ExplicitFields...)
-	value.InferredFields = append([]string(nil), value.InferredFields...)
+	value.ExplicitFields = append([]string{}, value.ExplicitFields...)
 	sort.Strings(value.ExplicitFields)
-	sort.Strings(value.InferredFields)
 	if value.DueAt != nil {
 		due := value.DueAt.UTC().Truncate(time.Millisecond)
 		value.DueAt = &due

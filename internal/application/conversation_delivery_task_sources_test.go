@@ -79,7 +79,6 @@ func TestTaskDeliveryReceiptsSeparateControlsFromCurrentExecutionAndSources(t *t
 			if key == "task_update" {
 				brief.Version = 2
 				brief.ExplicitFields = []string{"goal"}
-				brief.InferredFields = []string{"assumptions", "audience", "completion_conditions", "constraints", "deliverable"}
 				task.Brief, task.AgreementRevision = &brief, 2
 			}
 			view := sdk.ConversationTaskDetail{ConversationTaskSummary: sdk.ConversationTaskSummary{ID: task.ID, Goal: task.Goal, Brief: task.Brief, AgreementRevision: task.AgreementRevision, GoalProgress: task.GoalProgress, SourceConversationID: task.SourceConversationID, SourceRunID: task.SourceRunID, ExecutionRunID: task.ExecutionRunID, Status: task.Status, CreatedAt: now, Progress: sdk.ConversationTaskProgress{RunStatus: "completed", Attempt: 1, Steps: 1}, Result: &sdk.ConversationTaskResult{MessageID: "answer", Preview: "Original answer", Bytes: 15, Complete: true}, CompletionEventID: task.CompletionEventID}, Input: task.Input}

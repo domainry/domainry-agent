@@ -68,23 +68,16 @@ func validStoredConversationTaskBrief(brief sdk.ConversationTaskBrief) bool {
 			}
 		}
 	}
-	allowed := map[string]bool{"goal": true, "deliverable": true, "audience": true, "constraints": true, "completion_conditions": true, "assumptions": true, "due_at": true}
-	seen := map[string]bool{}
-	for _, fields := range [][]string{brief.ExplicitFields, brief.InferredFields} {
-		for _, field := range fields {
-			if !allowed[field] || seen[field] {
-				return false
-			}
-			seen[field] = true
-		}
+	if brief.ExplicitFields == nil {
+		return false
 	}
-	for _, field := range []string{"goal", "deliverable", "audience", "constraints", "completion_conditions", "assumptions"} {
-		if !seen[field] {
+	allowed := map[string]bool{"goal": true, "deliverable": true, "audience": true, "constraints": true, "completion_conditions": true, "assumptions": true}
+	seen := map[string]bool{}
+	for _, field := range brief.ExplicitFields {
+		if !allowed[field] || seen[field] {
 			return false
 		}
-	}
-	if brief.DueAt != nil && !seen["due_at"] {
-		return false
+		seen[field] = true
 	}
 	raw, err := marshalDurableJSON(brief)
 	return err == nil && len(raw) <= 8192

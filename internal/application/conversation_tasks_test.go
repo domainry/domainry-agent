@@ -99,8 +99,8 @@ func TestPrepareConversationTaskFreezesGoalScopeAuthorizationAndBudget(t *testin
 	if task.SourceConversationID != "conversation" || task.SourceRunID != "run" || task.Goal != "核对发布" || task.Input != "build 42" || task.Budget != budget || len(task.ToolScope) != 2 {
 		t.Fatalf("task fields were not frozen: %+v", task)
 	}
-	if task.Brief == nil || task.Brief.Version != 1 || task.AgreementRevision != 1 || task.Brief.DueAt != nil || len(task.Brief.ExplicitFields) != 0 || len(task.Brief.InferredFields) != 6 {
-		t.Fatalf("legacy task did not materialize an auditable inferred agreement: %+v", task.Brief)
+	if task.Brief == nil || task.Brief.Version != 1 || task.AgreementRevision != 1 || task.Brief.DueAt != nil || task.Brief.ExplicitFields == nil || len(task.Brief.ExplicitFields) != 0 {
+		t.Fatalf("default task did not materialize a fail-closed inferred agreement: %+v", task.Brief)
 	}
 	for index, key := range []string{"time_now", "calculate"} {
 		scope := task.ToolScope[index]
@@ -110,14 +110,14 @@ func TestPrepareConversationTaskFreezesGoalScopeAuthorizationAndBudget(t *testin
 	}
 }
 
-func TestPrepareConversationTaskKeepsExplicitAndInferredAgreementFields(t *testing.T) {
+func TestPrepareConversationTaskKeepsExplicitAgreementFieldsAndInfersTheRemainder(t *testing.T) {
 	host := &conversationTaskCatalogHost{definitions: taskDefinitions(t, "task_start")}
 	s := &ConversationService{options: ConversationOptions{ToolHost: host, MaxInputBytes: 16 * 1024, MaxSteps: 12, MaxToolCalls: 8, MaxOutputBytes: 8192, RunTimeout: 5 * time.Minute}}
 	budget := agentsdk.ConversationTaskBudget{MaxSteps: 3, MaxToolCalls: 2, MaxOutputBytes: 1024, TimeoutSeconds: 30}
 	brief := agentsdk.ConversationTaskBrief{
 		Version: 1, Goal: "核对发布", Deliverable: "发布核对报告", Audience: "项目负责人",
 		Constraints: []string{"只使用现有记录"}, CompletionConditions: []string{"报告可复核"}, Assumptions: []string{},
-		ExplicitFields: []string{"goal", "deliverable", "completion_conditions"}, InferredFields: []string{"audience", "constraints", "assumptions"},
+		ExplicitFields: []string{"goal", "deliverable", "completion_conditions"},
 	}
 	start := agentsdk.ConversationTaskStart{Goal: brief.Goal, Input: "build 42", Budget: budget, Brief: &brief}
 	raw, err := json.Marshal(start)
@@ -127,17 +127,17 @@ func TestPrepareConversationTaskKeepsExplicitAndInferredAgreementFields(t *testi
 	request := taskStartRequest(t, nil, budget)
 	request.Call.Arguments = string(raw)
 	task, err := s.prepareConversationTask(t.Context(), request)
-	if err != nil || task.Brief == nil || len(task.Brief.ExplicitFields) != 3 || len(task.Brief.InferredFields) != 3 || task.Brief.DueAt != nil {
+	if err != nil || task.Brief == nil || len(task.Brief.ExplicitFields) != 3 || task.Brief.DueAt != nil {
 		t.Fatalf("prepared agreement=%+v err=%v", task.Brief, err)
 	}
 
 	invalid := brief
-	invalid.InferredFields = []string{"audience", "constraints"}
+	invalid.ExplicitFields = nil
 	start.Brief = &invalid
 	raw, _ = json.Marshal(start)
 	request.Call.Arguments = string(raw)
 	if _, err = s.prepareConversationTask(t.Context(), request); err == nil || !strings.Contains(err.Error(), "task_brief_invalid") {
-		t.Fatalf("incomplete provenance accepted: %v", err)
+		t.Fatalf("missing positive provenance set accepted: %v", err)
 	}
 	invalid = brief
 	invalid.Audience = ""
