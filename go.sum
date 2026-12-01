@@ -13,6 +13,8 @@ github.com/domainry/domainry-agent-sdk v0.1.75 h1:tiXQbF2y5hRjWRtSilwL33b6bmf54C
 github.com/domainry/domainry-agent-sdk v0.1.75/go.mod h1:u/LzTaGxilQ4PG9tpdhI76Tjvc8woLLyvCQWwGlzgM4=
 github.com/domainry/domainry-agent-sdk v0.1.77 h1:l48urfJNt1EeoLUdIS6DJslVwUMjAeDqPD8f8hVHGVU=
 github.com/domainry/domainry-agent-sdk v0.1.77/go.mod h1:u/LzTaGxilQ4PG9tpdhI76Tjvc8woLLyvCQWwGlzgM4=
+github.com/domainry/domainry-agent-sdk v0.1.78 h1:iNmE6APtwAB0ktDyuNhOJabxiQ11R8BytQhLJuP5HPg=
+github.com/domainry/domainry-agent-sdk v0.1.78/go.mod h1:u/LzTaGxilQ4PG9tpdhI76Tjvc8woLLyvCQWwGlzgM4=
 github.com/domainry/domainry-connector-sdk v0.1.25 h1:rHcy68tLo1QaqqEOE377ReNuQwujJCf36UdvvVLVDp4=
 github.com/domainry/domainry-connector-sdk v0.1.25/go.mod h1:u3QMI5PqDxkZBQunhzODrLD93ap8ZDEbnBNF98GxnNU=
 github.com/domainry/domainry-foundation v0.2.38 h1:o2ITHEviGN6AlCl/QjKqAiiI8LpnaiplGzIJq77kC6I=

@@ -32,11 +32,8 @@ func (s *ConversationStore) validatePeerMutation(ctx context.Context, tx *sql.Tx
 	if !found || in.IdempotencyKey == "" || in.IdempotencyKey != call.IdempotencyKey || conversationHash(in.Call) != conversationHash(call.Call) || conversationHash(in.Definition) != conversationHash(call.Definition) {
 		return conversationError("conflict", "tool_input_conflict")
 	}
-	known := false
-	for _, d := range agentsdk.ConversationCollaborationTools() {
-		known = known || d.Effect == "write" && conversationHash(d) == conversationHash(call.Definition)
-	}
-	if !known {
+	identity, known := agentsdk.ConversationCollaborationToolPermissionIdentity(call.Definition)
+	if !known || identity.Effect != "write" {
 		return conversationError("forbidden", "tool_access_denied")
 	}
 	if !agentsdk.ConversationPeerCommunication(call.Call) && !row.Run.WriteScope.Allows(call.Call.Name) {
