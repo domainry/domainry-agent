@@ -76,7 +76,7 @@ func interactiveConversationTerminalContract(input agentsdk.ConversationStepRequ
 	}
 	answerDefinition, err := interactiveTerminalDefinition(
 		interactiveAnswerTerminalTool,
-		"Finish this interactive run with a direct user-facing answer. Put prose and citations in message. Structured fields are machine outputs: copy requested source values exactly, without labels, explanations, citations, or surrounding text. This terminal control call performs no business effect.",
+		"Finish this interactive run with a direct user-facing answer. The message must stand alone as the complete answer and state every requested user-visible result; structured fields supplement it and never replace requested content. Put prose and citations in message. Structured fields are machine outputs: copy requested source values exactly, without labels, explanations, citations, or surrounding text. This terminal control call performs no business effect.",
 		answerSchema,
 	)
 	if err != nil {

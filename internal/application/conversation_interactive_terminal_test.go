@@ -121,7 +121,7 @@ func TestInteractiveAnswerTerminalSeparatesMachineValuesFromProse(t *testing.T) 
 		t.Fatal(err)
 	}
 	description := contract.definitions[0].Description
-	for _, fragment := range []string{"Structured fields are machine outputs", "without labels, explanations, citations"} {
+	for _, fragment := range []string{"complete answer", "never replace requested content", "Structured fields are machine outputs", "without labels, explanations, citations"} {
 		if !strings.Contains(description, fragment) {
 			t.Fatalf("answer terminal omitted %q: %s", fragment, description)
 		}
