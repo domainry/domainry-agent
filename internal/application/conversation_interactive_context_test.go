@@ -17,7 +17,7 @@ func TestInteractiveConversationContextSeparatesProtocolDataAndAuthority(t *test
 			Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user", RoleKey: "workspace_admin"},
 		},
 		Candidates: []agentsdk.RouteCandidate{{
-			RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", ObjectKey: "quota_account",
+			RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", Version: "v2", ObjectKey: "quota_account",
 			ReadableFields: []string{"account", "limit"},
 			InputSchema: map[string]any{
 				"type": "object", "properties": map[string]any{"amount": map[string]any{"type": "integer"}},
@@ -53,7 +53,7 @@ func TestInteractiveConversationContextSeparatesProtocolDataAndAuthority(t *test
 		t.Fatalf("protocol source uses an invalid manifest timestamp: %s", protocol.UpdatedAt)
 	}
 	data, err := sources[1].ReadConversationContext(t.Context(), sourceRequest)
-	if err != nil || !strings.Contains(data.Content, `"record_id":"account-one"`) || !strings.Contains(data.Content, `"target_key":"quota.topup"`) || !strings.Contains(data.Content, `"object_key":"quota_account"`) || !strings.Contains(data.Content, `"readable_fields":["account","limit"]`) || !strings.Contains(data.Content, `"input_schema":{"additionalProperties":false`) || !strings.Contains(data.Content, `"amount":{"type":"integer"}`) || !strings.Contains(data.Content, `"interactive_output_contract"`) || !strings.Contains(data.Content, "approved") || strings.Contains(data.Content, `"interactive_output_schema"`) || strings.Contains(data.Content, "workspace_admin") {
+	if err != nil || !strings.Contains(data.Content, `"record_id":"account-one"`) || !strings.Contains(data.Content, `"target_key":"quota.topup"`) || !strings.Contains(data.Content, `"target_version":"v2"`) || strings.Contains(data.Content, `"version":"v2"`) || !strings.Contains(data.Content, `"object_key":"quota_account"`) || !strings.Contains(data.Content, `"readable_fields":["account","limit"]`) || !strings.Contains(data.Content, `"input_schema":{"additionalProperties":false`) || !strings.Contains(data.Content, `"amount":{"type":"integer"}`) || !strings.Contains(data.Content, `"interactive_output_contract"`) || !strings.Contains(data.Content, "approved") || strings.Contains(data.Content, `"interactive_output_schema"`) || strings.Contains(data.Content, "workspace_admin") {
 		t.Fatalf("data=%#v err=%v", data, err)
 	}
 	if data.UpdatedAt != protocol.UpdatedAt {

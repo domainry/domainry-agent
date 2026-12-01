@@ -29,21 +29,47 @@ type interactiveConversationReferencePayload struct {
 }
 
 type interactiveConversationContextProjection struct {
-	ContractVersion           string                    `json:"contract_version"`
-	ContextRevision           string                    `json:"context_revision"`
-	EntrypointKey             string                    `json:"entrypoint_key"`
-	AgentKey                  string                    `json:"agent_key"`
-	RouteKey                  string                    `json:"route_key"`
-	ObjectKey                 string                    `json:"object_key,omitempty"`
-	RecordID                  string                    `json:"record_id,omitempty"`
-	SelectedRecordIDs         []string                  `json:"selected_record_ids,omitempty"`
-	Locale                    string                    `json:"locale,omitempty"`
-	Timezone                  string                    `json:"timezone,omitempty"`
-	AllowedTaskKeys           []string                  `json:"allowed_task_keys,omitempty"`
-	AllowedWorkflowKeys       []string                  `json:"allowed_workflow_keys,omitempty"`
-	AvailableOperations       []string                  `json:"available_operation_ids,omitempty"`
-	RouteCandidates           []agentsdk.RouteCandidate `json:"route_candidates,omitempty"`
-	InteractiveOutputContract string                    `json:"interactive_output_contract,omitempty"`
+	ContractVersion           string                                `json:"contract_version"`
+	ContextRevision           string                                `json:"context_revision"`
+	EntrypointKey             string                                `json:"entrypoint_key"`
+	AgentKey                  string                                `json:"agent_key"`
+	RouteKey                  string                                `json:"route_key"`
+	ObjectKey                 string                                `json:"object_key,omitempty"`
+	RecordID                  string                                `json:"record_id,omitempty"`
+	SelectedRecordIDs         []string                              `json:"selected_record_ids,omitempty"`
+	Locale                    string                                `json:"locale,omitempty"`
+	Timezone                  string                                `json:"timezone,omitempty"`
+	AllowedTaskKeys           []string                              `json:"allowed_task_keys,omitempty"`
+	AllowedWorkflowKeys       []string                              `json:"allowed_workflow_keys,omitempty"`
+	AvailableOperations       []string                              `json:"available_operation_ids,omitempty"`
+	RouteCandidates           []interactiveRouteCandidateProjection `json:"route_candidates,omitempty"`
+	InteractiveOutputContract string                                `json:"interactive_output_contract,omitempty"`
+}
+
+// The model-facing candidate uses the same target_version field as the route
+// result it must return. The SDK's internal candidate field is named Version;
+// exposing that wire name here made models copy "version" into a RouteResult,
+// which strict decoding correctly rejected after the model had otherwise
+// selected and populated the authorized route.
+type interactiveRouteCandidateProjection struct {
+	RouteType      string         `json:"route_type"`
+	TargetKey      string         `json:"target_key"`
+	TargetVersion  string         `json:"target_version,omitempty"`
+	ObjectKey      string         `json:"object_key,omitempty"`
+	ReadableFields []string       `json:"readable_fields,omitempty"`
+	InputSchema    map[string]any `json:"input_schema,omitempty"`
+}
+
+func interactiveRouteCandidateProjections(candidates []agentsdk.RouteCandidate) []interactiveRouteCandidateProjection {
+	result := make([]interactiveRouteCandidateProjection, 0, len(candidates))
+	for _, candidate := range candidates {
+		result = append(result, interactiveRouteCandidateProjection{
+			RouteType: candidate.RouteType, TargetKey: candidate.TargetKey, TargetVersion: candidate.Version,
+			ObjectKey: candidate.ObjectKey, ReadableFields: append([]string(nil), candidate.ReadableFields...),
+			InputSchema: cloneTaskMap(candidate.InputSchema),
+		})
+	}
+	return result
 }
 
 func interactiveConversationReference(request agentsdk.InteractiveRequest) (agentsdk.ConversationReference, error) {
@@ -99,7 +125,7 @@ func interactiveConversationProjection(payload interactiveConversationReferenceP
 		ObjectKey: strings.TrimSpace(c.ObjectKey), RecordID: strings.TrimSpace(c.RecordID),
 		SelectedRecordIDs: append([]string(nil), c.SelectedRecordIDs...), Locale: strings.TrimSpace(c.Locale), Timezone: strings.TrimSpace(c.Timezone),
 		AllowedTaskKeys: append([]string(nil), c.AllowedTaskKeys...), AllowedWorkflowKeys: append([]string(nil), c.AllowedWorkflowKeys...),
-		AvailableOperations: append([]string(nil), c.AvailableOperations...), RouteCandidates: append([]agentsdk.RouteCandidate(nil), payload.Candidates...),
+		AvailableOperations: append([]string(nil), c.AvailableOperations...), RouteCandidates: interactiveRouteCandidateProjections(payload.Candidates),
 		InteractiveOutputContract: compactInteractiveOutputSchema(payload.OutputSchema),
 	}
 }
