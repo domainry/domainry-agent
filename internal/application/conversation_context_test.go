@@ -286,6 +286,17 @@ func TestConversationSummaryModelStepsStayInReservedRange(t *testing.T) {
 	}
 }
 
+func TestConversationExecutionContinuationHeadroomIsBounded(t *testing.T) {
+	for _, test := range []struct {
+		limit int
+		want  int
+	}{{4096, 2048}, {32768, 4096}, {65536, 8192}, {262144, 8192}} {
+		if got := conversationExecutionContinuationHeadroom(test.limit); got != test.want {
+			t.Fatalf("continuation headroom for %d=%d, want %d", test.limit, got, test.want)
+		}
+	}
+}
+
 func TestConversationSummaryFormatRejectsLegacyStructuredState(t *testing.T) {
 	if conversationSummaryFormatVersion != 4 {
 		t.Fatalf("unexpected summary format version %d", conversationSummaryFormatVersion)

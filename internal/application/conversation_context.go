@@ -87,6 +87,13 @@ func conversationHistoryByteLimit(messages, budget int, toolEnabled bool) int {
 	return budget * 7 / 10
 }
 
+func conversationExecutionContinuationHeadroom(contextLimit int) int {
+	// A tool-capable turn must leave room for the model's typed call, one current
+	// result/preview and the following decision. Without this reserve, a first
+	// step can fit exactly while its authorized result makes step two impossible.
+	return min(8*1024, max(2*1024, contextLimit/8))
+}
+
 func conversationDigest(v any) string {
 	raw, _ := json.Marshal(v)
 	hash := sha256.Sum256(raw)
@@ -240,8 +247,9 @@ func (s *ConversationService) buildConversationContext(ctx context.Context, clai
 			return agentsdk.ConversationModelRequest{}, err
 		}
 		// Historical compaction must reserve room for the actual tool catalog,
-		// model identity and step framing, not just the text message array.
-		replyBudget -= framing + 256
+		// model identity, step framing and one tool continuation, not just the
+		// text message array.
+		replyBudget -= framing + conversationExecutionContinuationHeadroom(contextLimit) + 256
 		if replyBudget < 1024 {
 			return agentsdk.ConversationModelRequest{}, conversationFailure("rate_limited", "execution_context_exceeded")
 		}
