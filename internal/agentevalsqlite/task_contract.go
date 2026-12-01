@@ -8,6 +8,7 @@ import (
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/agenteval"
 	agentapplication "github.com/domainry/domainry-agent/internal/application"
 	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
@@ -418,6 +419,27 @@ func waitForTask(ctx context.Context, environment *Environment, taskID string, a
 		case <-ctx.Done():
 			return agentsdk.ConversationTask{}, ctx.Err()
 		case <-deadline.C:
+			conversationID := last.ExecutionConversationID
+			if conversationID == "" {
+				conversationID = last.SourceConversationID
+			}
+			if conversationID != "" && last.ExecutionRunID != "" {
+				if run, err := environment.Repository.Run(ctx, conversationID, last.ExecutionRunID, authority); err == nil {
+					toolState, resultStatus, resultCode := "", "", ""
+					stepNumber := 0
+					if len(run.Steps) > 0 {
+						stepNumber = run.Steps[0].Number
+					}
+					claim := persistence.ConversationClaim{Authority: authority, Run: run}
+					if tools, toolsErr := environment.Repository.ExecutionTools(ctx, claim, stepNumber); toolsErr == nil && len(tools) > 0 {
+						toolState = tools[0].State
+						if tools[0].Result != nil {
+							resultStatus, resultCode = tools[0].Result.Status, tools[0].Result.ErrorCode
+						}
+					}
+					return agentsdk.ConversationTask{}, fmt.Errorf("task contract run timed out in task status %s, run status %s, error %s, tool %s/%s/%s, step %+v", last.Status, run.Status, run.ErrorCode, toolState, resultStatus, resultCode, run.Steps)
+				}
+			}
 			return agentsdk.ConversationTask{}, fmt.Errorf("task contract run timed out in status %s", last.Status)
 		case <-ticker.C:
 		}

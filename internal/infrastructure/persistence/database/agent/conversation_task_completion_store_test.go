@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -42,7 +41,13 @@ func runningAssessedTask(t *testing.T, repo *ConversationStore, suffix string, b
 
 func applyTaskCompletion(t *testing.T, repo *ConversationStore, claim persistence.ConversationClaim, step int, submit sdk.ConversationTaskCompletionSubmit) sdk.ConversationToolResult {
 	t.Helper()
-	definition := sdk.ConversationTaskCompletionSubmitTool()
+	if claim.Run.BackgroundTask == nil {
+		t.Fatal("assessed completion test run has no task scope")
+	}
+	definition, err := sdk.ConversationTaskCompletionSubmitToolForData(claim.Run.BackgroundTask.CompletionDataSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
 	arguments, _ := marshalDurableJSON(submit)
 	input := executionStoreInput()
 	input.IdempotencyKey = fmt.Sprintf("completion-step-%d", step)
@@ -123,21 +128,21 @@ func TestProgramCompletionCannotBeOverriddenByAgentOrUserReview(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
 	brief := sdk.DefaultConversationTaskBrief("verify structured result")
-	brief.CompletionConditions = []string{"Structured result has a string status.", "Summary is useful."}
-	brief.VerificationRules = []sdk.ConversationCompletionRule{{Condition: 0, Kind: "data", Schema: json.RawMessage(`{"type":"object","properties":{"status":{"type":"string"}},"required":["status"]}`)}}
+	brief.CompletionConditions = []string{"The status receipt proves the operation completed.", "Summary is useful."}
+	brief.VerificationRules = []sdk.ConversationCompletionRule{{Condition: 0, Kind: "receipt", Tool: "read_status", MinReceipts: 1}}
 	a, claim, task := runningAssessedTask(t, repo, "program", brief)
-	submit := sdk.ConversationTaskCompletionSubmit{ClientID: "completion-program", ExpectedRevision: 0, AgreementRevision: 1, Summary: "Structured result checked", Data: json.RawMessage(`{"status":false}`), Conditions: []sdk.ConversationConditionAssessment{{Condition: 0, Verdict: "met", Basis: "Agent claim", Receipts: []sdk.ConversationResultReference{}}, {Condition: 1, Verdict: "met", Basis: "Summary checked", Receipts: []sdk.ConversationResultReference{}}}, Artifacts: []sdk.ConversationArtifactReference{}}
+	submit := sdk.ConversationTaskCompletionSubmit{ClientID: "completion-program", ExpectedRevision: 0, AgreementRevision: 1, Summary: "Structured result checked", Conditions: []sdk.ConversationConditionAssessment{{Condition: 0, Verdict: "met", Basis: "Agent claim without the required receipt", Receipts: []sdk.ConversationResultReference{}}, {Condition: 1, Verdict: "met", Basis: "Summary checked", Receipts: []sdk.ConversationResultReference{}}}, Artifacts: []sdk.ConversationArtifactReference{}}
 	applyTaskCompletion(t, repo, claim, 0, submit)
 	if err := repo.Finish(t.Context(), claim, sdk.ConversationModelResult{Content: "Done"}, ""); err != nil {
 		t.Fatal(err)
 	}
 	waiting, err := repo.ConversationTask(t.Context(), task.ID, a)
-	if err != nil || waiting.Status != sdk.ConversationTaskStatusAwaitingReview || waiting.Completion == nil || waiting.Completion.Verification.Checks[0].Method != "program" || waiting.Completion.Verification.Checks[0].Verdict != "unmet" || waiting.Completion.Verification.Checks[1].Method != "agent" {
+	if err != nil || waiting.Status != sdk.ConversationTaskStatusAwaitingReview || waiting.Completion == nil || waiting.Completion.Verification.Checks[0].Method != "program" || waiting.Completion.Verification.Checks[0].Verdict != "unknown" || waiting.Completion.Verification.Checks[1].Method != "agent" {
 		t.Fatalf("program verification=%+v err=%v", waiting.Completion, err)
 	}
 	review := sdk.ConversationTaskCompletionReviewRequest{ClientID: "program-review", ExpectedRevision: waiting.Completion.Revision, Reason: "User reviewed every condition", Review: sdk.ConversationDeliveryReview{DeliveryDigest: waiting.Completion.Verification.DeliveryDigest, Conditions: []sdk.ConversationConditionAssessment{{Condition: 0, Verdict: "met", Basis: "User claim cannot replace program check", Receipts: []sdk.ConversationResultReference{}}, {Condition: 1, Verdict: "met", Basis: "Useful summary", Receipts: []sdk.ConversationResultReference{}}}}}
 	reviewed, replay, err := repo.ReviewConversationTaskCompletion(t.Context(), task.ID, review, a)
-	if err != nil || replay || reviewed.Status != sdk.ConversationTaskStatusAwaitingReview || reviewed.Completion == nil || reviewed.Completion.Revision != 2 || reviewed.Completion.Verification.Ready || reviewed.Completion.Verification.Checks[0].Verdict != "unmet" || reviewed.CompletedAt != nil {
+	if err != nil || replay || reviewed.Status != sdk.ConversationTaskStatusAwaitingReview || reviewed.Completion == nil || reviewed.Completion.Revision != 2 || reviewed.Completion.Verification.Ready || reviewed.Completion.Verification.Checks[0].Verdict != "unknown" || reviewed.CompletedAt != nil {
 		t.Fatalf("reviewed task=%+v replay=%v err=%v", reviewed, replay, err)
 	}
 	replayed, replay, err := repo.ReviewConversationTaskCompletion(t.Context(), task.ID, review, a)

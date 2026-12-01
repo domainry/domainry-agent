@@ -27,7 +27,11 @@ func TestScheduledConversationTaskAcceptanceIsIdempotentOwnerScopedAndUsesExisti
 		Authority: authority, ConversationID: conversation.ID,
 		Input: agentsdk.ConversationTaskStart{Goal: "整理本周待办", Input: `{"status":"open"}`, AllowedTools: []string{}, Budget: budget}, AllowedActions: []string{},
 	}
-	prepared := agentsdk.ConversationTask{Goal: request.Input.Goal, Input: request.Input.Input, Budget: budget, SourceConversationID: conversation.ID, ToolScope: []agentsdk.ConversationTaskToolScope{}}
+	completionDataSchema := json.RawMessage(`{"type":"object","properties":{"open_count":{"type":"integer","minimum":0}},"required":["open_count"],"additionalProperties":false}`)
+	brief := agentsdk.DefaultConversationTaskBrief(request.Input.Goal)
+	brief.VerificationRules = []agentsdk.ConversationCompletionRule{{Condition: 0, Kind: "data", Schema: completionDataSchema}}
+	request.Input.Brief = &brief
+	prepared := agentsdk.ConversationTask{Goal: request.Input.Goal, Input: request.Input.Input, Brief: &brief, CompletionMode: agentsdk.ConversationTaskCompletionModeAssessed, Budget: budget, SourceConversationID: conversation.ID, ToolScope: []agentsdk.ConversationTaskToolScope{}}
 	first, err := repo.AcceptScheduledConversationTask(t.Context(), request, prepared)
 	if err != nil || first.Replay || first.Task.ID == "" || first.Task.Status != agentsdk.ConversationTaskStatusQueued || first.Task.SourceRunID != "" {
 		t.Fatalf("first receipt=%+v err=%v", first, err)
@@ -54,8 +58,13 @@ func TestScheduledConversationTaskAcceptanceIsIdempotentOwnerScopedAndUsesExisti
 		t.Fatal("cross-owner scheduled acceptance succeeded")
 	}
 	launch, launched, err := repo.LaunchConversationTask(t.Context(), authority.RuntimeID)
-	if err != nil || !launched || launch.Task.ID != first.Task.ID || launch.Run.BackgroundTask == nil || launch.Run.BackgroundTask.TaskID != first.Task.ID {
+	var frozenSchema map[string]any
+	if err != nil || !launched || launch.Task.ID != first.Task.ID || launch.Run.BackgroundTask == nil || launch.Run.BackgroundTask.TaskID != first.Task.ID || json.Unmarshal(launch.Run.BackgroundTask.CompletionDataSchema, &frozenSchema) != nil || frozenSchema["additionalProperties"] != false {
 		t.Fatalf("scheduled launch=%+v launched=%v err=%v", launch, launched, err)
+	}
+	properties, _ := frozenSchema["properties"].(map[string]any)
+	if _, exists := properties["open_count"]; !exists {
+		t.Fatalf("scheduled completion schema lost declared field: %s", launch.Run.BackgroundTask.CompletionDataSchema)
 	}
 	claim, found, err := repo.Claim(t.Context(), authority.RuntimeID, "scheduled-worker", time.Minute)
 	if err != nil || !found || claim.Run.ID != launch.Run.ID {

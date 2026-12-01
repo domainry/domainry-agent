@@ -10,6 +10,62 @@ import (
 	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
+func TestTaskCompletionDataSchemaMatchesProgramRules(t *testing.T) {
+	first := json.RawMessage(`{"type":"object","properties":{"total":{"type":"number"}},"required":["total"]}`)
+	second := json.RawMessage(`{"type":"object","properties":{"currency":{"const":"USD"}},"required":["currency"]}`)
+	brief := sdk.ConversationTaskBrief{CompletionConditions: []string{"total", "receipt", "currency"}, VerificationRules: []sdk.ConversationCompletionRule{
+		{Condition: 0, Kind: "data", Schema: first},
+		{Condition: 1, Kind: "receipt", Tool: "read_total"},
+		{Condition: 2, Kind: "data", Schema: second},
+	}}
+	raw, err := TaskCompletionDataSchema(brief)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiled, err := CompileSchema(raw)
+	if err != nil || ValidateJSON(compiled, []byte(`{"total":3,"currency":"USD"}`)) != nil || ValidateJSON(compiled, []byte(`{"total":3,"currency":"USD","extra":true}`)) == nil {
+		t.Fatalf("combined schema is not the closed union: %s err=%v", raw, err)
+	}
+	brief.VerificationRules = brief.VerificationRules[:2]
+	raw, err = TaskCompletionDataSchema(brief)
+	compiled, compileErr := CompileSchema(raw)
+	if err != nil || compileErr != nil || ValidateJSON(compiled, []byte(`{"total":3}`)) != nil || ValidateJSON(compiled, []byte(`{"total":3,"extra":true}`)) == nil {
+		t.Fatalf("single schema=%s err=%v", raw, err)
+	}
+	brief.VerificationRules = brief.VerificationRules[1:]
+	raw, err = TaskCompletionDataSchema(brief)
+	if err != nil || raw != nil {
+		t.Fatalf("receipt-only schema=%s err=%v", raw, err)
+	}
+}
+
+func TestCompletionDataSchemaRejectsModelFacingAnyHoles(t *testing.T) {
+	for _, raw := range []string{
+		`{}`,
+		`true`,
+		`{"$ref":"#/$defs/value","$defs":{"value":{"type":"string"}}}`,
+		`{"type":"array"}`,
+		`{"type":"object"}`,
+		`{"type":"object","properties":{"value":{}}}`,
+		`{"type":"object","properties":{"value":{"type":"string"}},"required":["missing"]}`,
+		`{"type":["string","null"]}`,
+	} {
+		brief := sdk.ConversationTaskBrief{CompletionConditions: []string{"typed"}, VerificationRules: []sdk.ConversationCompletionRule{{Condition: 0, Kind: "data", Schema: json.RawMessage(raw)}}}
+		if ValidateCompletionRules(brief) == nil {
+			t.Fatalf("unconstrained model schema accepted: %s", raw)
+		}
+	}
+	valid := sdk.ConversationTaskBrief{CompletionConditions: []string{"typed"}, VerificationRules: []sdk.ConversationCompletionRule{{Condition: 0, Kind: "data", Schema: json.RawMessage(`{"type":"object","properties":{"values":{"type":"array","items":{"type":"integer"}}},"required":["values"]}`)}}}
+	if err := ValidateCompletionRules(valid); err != nil {
+		t.Fatalf("concrete schema rejected: %v", err)
+	}
+	valid.CompletionConditions = append(valid.CompletionConditions, "second")
+	valid.VerificationRules = append(valid.VerificationRules, sdk.ConversationCompletionRule{Condition: 1, Kind: "data", Schema: json.RawMessage(`{"type":"object","properties":{"status":{"type":"string"}},"required":["status"],"additionalProperties":false}`)})
+	if _, err := TaskCompletionDataSchema(valid); err == nil {
+		t.Fatal("multiple individually closed partial data rules were accepted")
+	}
+}
+
 func TestCompletionChecksUseDataAndActualReceiptSemantics(t *testing.T) {
 	ref := sdk.ConversationResultReference{ConversationID: "c", RunID: "r", Step: 0, CallID: "write", SHA256: strings.Repeat("a", 64)}
 	brief := sdk.ConversationTaskBrief{CompletionConditions: []string{"Positive total", "Operation actually completed"}, VerificationRules: []sdk.ConversationCompletionRule{

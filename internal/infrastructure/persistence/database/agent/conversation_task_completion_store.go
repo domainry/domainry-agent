@@ -108,7 +108,16 @@ func (s *ConversationStore) insertTaskCompletion(ctx context.Context, tx *sql.Tx
 
 func (s *ConversationStore) ApplyConversationTaskCompletionTool(ctx context.Context, in sdk.ConversationToolRequest, prepared sdk.ConversationTaskCompletionRecord) (sdk.ConversationToolResult, error) {
 	definition := sdk.ConversationTaskCompletionSubmitTool()
-	return s.applyLocalTool(ctx, in, []sdk.ConversationToolDefinition{definition}, func(tx *sql.Tx, claim persistence.ConversationClaim, call persistence.ConversationToolExecution) (sdk.ConversationToolResult, error) {
+	return s.applyRunBoundLocalTool(ctx, in, func(run sdk.ConversationRun) ([]sdk.ConversationToolDefinition, error) {
+		if run.BackgroundTask == nil {
+			return nil, conversationError("conflict", "task_completion_run_invalid")
+		}
+		expected, err := sdk.ConversationTaskCompletionSubmitToolForData(run.BackgroundTask.CompletionDataSchema)
+		if err != nil {
+			return nil, conversationError("conflict", "task_completion_schema_invalid")
+		}
+		return []sdk.ConversationToolDefinition{expected}, nil
+	}, func(tx *sql.Tx, claim persistence.ConversationClaim, call persistence.ConversationToolExecution) (sdk.ConversationToolResult, error) {
 		var submit sdk.ConversationTaskCompletionSubmit
 		if call.Call.Name != definition.Key || unmarshalDurableJSON([]byte(call.Call.Arguments), &submit) != nil || !personalMemoryKey(submit.ClientID) {
 			return sdk.ConversationToolResult{}, conversationError("bad_request", "task_completion_invalid")

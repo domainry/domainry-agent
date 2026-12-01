@@ -3,12 +3,27 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
 )
+
+// conversationTaskCompletionSubmitDefinition binds the generic internal tool
+// to the exact data contract frozen on this run. Without a program data rule,
+// the model must not submit an unconstrained data value.
+func conversationTaskCompletionSubmitDefinition(schema json.RawMessage) (agentsdk.ConversationToolDefinition, error) {
+	definition, err := agentsdk.ConversationTaskCompletionSubmitToolForData(schema)
+	if err != nil {
+		return agentsdk.ConversationToolDefinition{}, err
+	}
+	if _, err = compileConversationSchema(definition.InputSchema); err != nil {
+		return agentsdk.ConversationToolDefinition{}, fmt.Errorf("completion_submit data schema is invalid: %w", err)
+	}
+	return definition, nil
+}
 
 func (s *ConversationService) prepareConversationTaskCompletion(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationTaskCompletionRecord, error) {
 	var submit agentsdk.ConversationTaskCompletionSubmit
@@ -21,6 +36,19 @@ func (s *ConversationService) prepareConversationTaskCompletion(ctx context.Cont
 	run, err := s.repo.Run(ctx, in.ConversationID, in.RunID, in.Authority)
 	if err != nil || run.BackgroundTask == nil || run.BackgroundTask.TaskID == "" {
 		return agentsdk.ConversationTaskCompletionRecord{}, conversationFailure("conflict", "task_completion_run_invalid")
+	}
+	if len(run.BackgroundTask.CompletionDataSchema) == 0 {
+		if len(submit.Data) != 0 {
+			return agentsdk.ConversationTaskCompletionRecord{}, conversationFailure("bad_request", "task_completion_data_invalid")
+		}
+	} else {
+		dataSchema, schemaErr := compileConversationSchema(run.BackgroundTask.CompletionDataSchema)
+		if schemaErr != nil {
+			return agentsdk.ConversationTaskCompletionRecord{}, conversationFailure("conflict", "task_completion_schema_invalid")
+		}
+		if len(submit.Data) == 0 || validateToolJSON(dataSchema, submit.Data) != nil {
+			return agentsdk.ConversationTaskCompletionRecord{}, conversationFailure("bad_request", "task_completion_data_invalid")
+		}
 	}
 	task, err := s.conversationTaskRecord(ctx, run.BackgroundTask.TaskID, in.Authority)
 	if err != nil {

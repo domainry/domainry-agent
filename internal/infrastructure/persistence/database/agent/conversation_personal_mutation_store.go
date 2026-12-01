@@ -27,6 +27,12 @@ func agentPersonalToolDefinitions() []agentsdk.ConversationToolDefinition {
 }
 
 func (s *ConversationStore) applyLocalTool(ctx context.Context, in agentsdk.ConversationToolRequest, definitions []agentsdk.ConversationToolDefinition, apply func(*sql.Tx, persistence.ConversationClaim, persistence.ConversationToolExecution) (agentsdk.ConversationToolResult, error)) (agentsdk.ConversationToolResult, error) {
+	return s.applyRunBoundLocalTool(ctx, in, func(agentsdk.ConversationRun) ([]agentsdk.ConversationToolDefinition, error) {
+		return definitions, nil
+	}, apply)
+}
+
+func (s *ConversationStore) applyRunBoundLocalTool(ctx context.Context, in agentsdk.ConversationToolRequest, definitions func(agentsdk.ConversationRun) ([]agentsdk.ConversationToolDefinition, error), apply func(*sql.Tx, persistence.ConversationClaim, persistence.ConversationToolExecution) (agentsdk.ConversationToolResult, error)) (agentsdk.ConversationToolResult, error) {
 	var result agentsdk.ConversationToolResult
 	if err := conversationAuthority(in.Authority); err != nil {
 		return result, err
@@ -46,8 +52,12 @@ func (s *ConversationStore) applyLocalTool(ctx context.Context, in agentsdk.Conv
 		if !found || in.IdempotencyKey == "" || in.IdempotencyKey != call.IdempotencyKey || conversationHash(in.Call) != conversationHash(call.Call) || conversationHash(in.Definition) != conversationHash(call.Definition) {
 			return conversationError("conflict", "tool_input_conflict")
 		}
+		knownDefinitions, err := definitions(row.Run)
+		if err != nil {
+			return err
+		}
 		known := false
-		for _, definition := range definitions {
+		for _, definition := range knownDefinitions {
 			if definition.Effect == "write" && conversationHash(definition) == conversationHash(call.Definition) {
 				known = true
 			}

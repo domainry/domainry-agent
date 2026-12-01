@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"github.com/domainry/domainry-tools-sdk/timeutil"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -13,6 +12,7 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	persistence "github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/capability"
+	"github.com/domainry/domainry-tools-sdk/timeutil"
 )
 
 type PersonalConversationHost struct {
@@ -73,19 +73,38 @@ func (h *PersonalConversationHost) AuthorizeConversationTool(ctx context.Context
 	}
 	// The supplied definition is trusted only after matching source registration.
 	known := false
-	for _, definition := range append(agentPersonalConversationTools(), agentsdk.ArtifactConversationTools()...) {
-		if conversationDigest(in.Definition) == conversationDigest(definition) {
-			known = true
-			break
+	var run agentsdk.ConversationRun
+	runLoaded := false
+	if in.Definition.Key != "completion_submit" {
+		for _, definition := range append(agentPersonalConversationTools(), agentsdk.ArtifactConversationTools()...) {
+			if conversationDigest(in.Definition) == conversationDigest(definition) {
+				known = true
+				break
+			}
 		}
 	}
-	if !known || !in.Authority.Known {
+	if !in.Authority.Known {
 		return agentsdk.ConversationToolAuthorization{}, nil
 	}
 	if in.ConversationID != "" {
 		if _, err := h.repo.Get(ctx, in.ConversationID, in.Authority); err != nil {
 			return agentsdk.ConversationToolAuthorization{}, err
 		}
+	}
+	if in.Definition.Key == "completion_submit" && in.ConversationID != "" && in.RunID != "" {
+		var runErr error
+		run, runErr = h.repo.Run(ctx, in.ConversationID, in.RunID, in.Authority)
+		if runErr != nil {
+			return agentsdk.ConversationToolAuthorization{}, runErr
+		}
+		runLoaded = true
+		if run.BackgroundTask != nil {
+			expected, definitionErr := conversationTaskCompletionSubmitDefinition(run.BackgroundTask.CompletionDataSchema)
+			known = definitionErr == nil && conversationDigest(in.Definition) == conversationDigest(expected)
+		}
+	}
+	if !known {
+		return agentsdk.ConversationToolAuthorization{}, nil
 	}
 	auth, err := h.authorizer.AuthorizeConversationTool(ctx, in)
 	if err == nil && auth.Granted && (in.Definition.Key == "artifact_edit" || in.Definition.Key == "artifact_export") {
@@ -104,9 +123,11 @@ func (h *PersonalConversationHost) AuthorizeConversationTool(ctx context.Context
 	if in.RunID == "" || in.ConversationID == "" {
 		return auth, nil
 	}
-	run, err := h.repo.Run(ctx, in.ConversationID, in.RunID, in.Authority)
-	if err != nil {
-		return auth, err
+	if !runLoaded {
+		run, err = h.repo.Run(ctx, in.ConversationID, in.RunID, in.Authority)
+		if err != nil {
+			return auth, err
+		}
 	}
 	if run.WriteScope.Allows(in.Definition.Key) {
 		auth.ConfirmationRequired = false

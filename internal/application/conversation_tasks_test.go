@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +20,21 @@ type conversationTaskCatalogHost struct {
 }
 
 type idleConversationTaskRepository struct{ calls atomic.Int32 }
+
+type completionSchemaAuthorizationRepository struct {
+	persistence.ConversationRepository
+	persistence.ConversationTaskReadRepository
+	persistence.ConversationTaskCompletionRepository
+	run agentsdk.ConversationRun
+}
+
+func (r completionSchemaAuthorizationRepository) Get(_ context.Context, id string, _ agentsdk.ConversationAuthority) (agentsdk.Conversation, error) {
+	return agentsdk.Conversation{ID: id}, nil
+}
+
+func (r completionSchemaAuthorizationRepository) Run(context.Context, string, string, agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error) {
+	return r.run, nil
+}
 
 func (r *idleConversationTaskRepository) LaunchConversationTask(context.Context, string) (persistence.ConversationTaskLaunch, bool, error) {
 	r.calls.Add(1)
@@ -178,8 +194,9 @@ func TestConversationTaskRunCatalogAndBudgetsStayFrozen(t *testing.T) {
 		}
 	}
 	budget := agentsdk.ConversationTaskBudget{MaxSteps: 3, MaxToolCalls: 2, MaxOutputBytes: 1024, TimeoutSeconds: 15}
+	completionDataSchema := json.RawMessage(`{"type":"object","properties":{"status":{"const":"ready"}},"required":["status"],"additionalProperties":false}`)
 	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{BackgroundTask: &agentsdk.ConversationTaskExecution{
-		TaskID: "task", CompletionMode: agentsdk.ConversationTaskCompletionModeAssessed, Budget: budget, ToolScope: []agentsdk.ConversationTaskToolScope{{Key: selected.Key, Version: selected.Version, ActionKey: selected.ActionKey, DefinitionHash: conversationDigest(selected)}},
+		TaskID: "task", CompletionMode: agentsdk.ConversationTaskCompletionModeAssessed, CompletionDataSchema: completionDataSchema, Budget: budget, ToolScope: []agentsdk.ConversationTaskToolScope{{Key: selected.Key, Version: selected.Version, ActionKey: selected.ActionKey, DefinitionHash: conversationDigest(selected)}},
 	}}}
 	visible, compiled, err := s.executionCatalogForRun(t.Context(), claim)
 	if err != nil || len(visible) != 3 || visible[0].Key != "time_now" || visible[1].Key != "completion_submit" || visible[2].Key != "plan_update" || len(compiled) != 3 {
@@ -187,6 +204,14 @@ func TestConversationTaskRunCatalogAndBudgetsStayFrozen(t *testing.T) {
 	}
 	if len(checked) != 1 || checked[0] != "time_now" {
 		t.Fatalf("task inspected tools outside its frozen scope: %v", checked)
+	}
+	var completionInput struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	var gotCompletionData, wantCompletionData any
+	if json.Unmarshal(visible[1].InputSchema, &completionInput) != nil || json.Unmarshal(completionInput.Properties["data"], &gotCompletionData) != nil || json.Unmarshal(completionDataSchema, &wantCompletionData) != nil || !reflect.DeepEqual(gotCompletionData, wantCompletionData) || !containsString(completionInput.Required, "data") {
+		t.Fatalf("completion_submit was not specialized: %s", visible[1].InputSchema)
 	}
 	steps, calls, output, timeout := s.conversationRunLimits(claim)
 	if steps != 3 || calls != 2 || output != 1024 || timeout != 15*time.Second {
@@ -199,6 +224,55 @@ func TestConversationTaskRunCatalogAndBudgetsStayFrozen(t *testing.T) {
 	}
 	if _, _, err = s.executionCatalogForRun(t.Context(), claim); err == nil {
 		t.Fatal("changed tool contract was accepted by the background run")
+	}
+}
+
+func TestCompletionSubmitDefinitionEliminatesUnconstrainedData(t *testing.T) {
+	definition, err := conversationTaskCompletionSubmitDefinition(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+		Required   []string                   `json:"required"`
+	}
+	if json.Unmarshal(definition.InputSchema, &input) != nil {
+		t.Fatal("invalid specialized completion schema")
+	}
+	if _, exists := input.Properties["data"]; exists || containsString(input.Required, "data") {
+		t.Fatalf("unconstrained data remains exposed: %s", definition.InputSchema)
+	}
+	if _, err = conversationTaskCompletionSubmitDefinition(json.RawMessage(`{"type":"unknown"}`)); err == nil {
+		t.Fatal("invalid completion data schema was accepted")
+	}
+}
+
+func TestPersonalHostAcceptsOnlyRunBoundCompletionSchema(t *testing.T) {
+	dataSchema := json.RawMessage(`{"type":"object","properties":{"status":{"const":"ready"}},"required":["status"],"additionalProperties":false}`)
+	definition, err := conversationTaskCompletionSubmitDefinition(dataSchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := completionSchemaAuthorizationRepository{run: agentsdk.ConversationRun{
+		ID: "run", ConversationID: "conversation", WriteScope: &agentsdk.ConversationWriteScope{BackgroundTasks: true},
+		BackgroundTask: &agentsdk.ConversationTaskExecution{TaskID: "task", CompletionDataSchema: dataSchema},
+	}}
+	host := &PersonalConversationHost{repo: repo, tasks: &ConversationService{}, authorizer: &conversationTaskCatalogHost{}}
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	request := agentsdk.ConversationToolRequest{Authority: authority, ConversationID: "conversation", RunID: "run", Definition: definition}
+	authorization, err := host.AuthorizeConversationTool(t.Context(), request)
+	if err != nil || !authorization.Granted || authorization.ConfirmationRequired {
+		t.Fatalf("run-bound definition denied: %+v %v", authorization, err)
+	}
+	request.Definition = agentsdk.ConversationTaskCompletionSubmitTool()
+	if authorization, err = host.AuthorizeConversationTool(t.Context(), request); err != nil || authorization.Granted {
+		t.Fatalf("generic completion definition accepted: %+v %v", authorization, err)
+	}
+	request.Definition = definition
+	request.Definition.InputSchema = append(json.RawMessage(nil), definition.InputSchema...)
+	request.Definition.InputSchema[0] = '['
+	if authorization, err = host.AuthorizeConversationTool(t.Context(), request); err != nil || authorization.Granted {
+		t.Fatalf("tampered completion definition accepted: %+v %v", authorization, err)
 	}
 }
 

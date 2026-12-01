@@ -1045,7 +1045,24 @@ func (s *ConversationService) executionCatalogForRun(ctx context.Context, claim 
 	}
 	if claim.Run.BackgroundTask.CompletionMode == agentsdk.ConversationTaskCompletionModeAssessed && claim.Run.BackgroundTask.DelegationID == "" && claim.Run.BackgroundTask.FollowUp == nil {
 		if tool, exists := catalog["completion_submit"]; exists {
-			allowed["completion_submit"] = agentsdk.ConversationTaskToolScope{Key: tool.definition.Key, Version: tool.definition.Version, ActionKey: tool.definition.ActionKey, DefinitionHash: conversationDigest(tool.definition)}
+			if conversationDigest(tool.definition) != conversationDigest(agentsdk.ConversationTaskCompletionSubmitTool()) {
+				return nil, nil, conversationFailure("conflict", "tool_changed")
+			}
+			definition, definitionErr := conversationTaskCompletionSubmitDefinition(claim.Run.BackgroundTask.CompletionDataSchema)
+			if definitionErr != nil {
+				return nil, nil, conversationFailure("conflict", "task_completion_schema_invalid")
+			}
+			compiled, compileErr := compileConversationTools([]agentsdk.ConversationToolDefinition{definition})
+			if compileErr != nil {
+				return nil, nil, conversationFailure("conflict", "task_completion_schema_invalid")
+			}
+			catalog[definition.Key] = compiled[definition.Key]
+			for index := range definitions {
+				if definitions[index].Key == definition.Key {
+					definitions[index] = definition
+				}
+			}
+			allowed[definition.Key] = agentsdk.ConversationTaskToolScope{Key: definition.Key, Version: definition.Version, ActionKey: definition.ActionKey, DefinitionHash: conversationDigest(definition)}
 		}
 	}
 	filteredDefinitions := make([]agentsdk.ConversationToolDefinition, 0, len(allowed))

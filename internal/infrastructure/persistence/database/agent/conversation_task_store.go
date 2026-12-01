@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"sort"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/execution"
 	"github.com/domainry/domainry-orm/query"
 )
 
@@ -707,6 +709,13 @@ func (s *ConversationStore) LaunchConversationTask(ctx context.Context, runtimeI
 					}
 				}
 				messageText := agentsdk.ConversationTaskPrompt(task)
+				var completionDataSchema json.RawMessage
+				if task.CompletionMode == agentsdk.ConversationTaskCompletionModeAssessed && task.DelegationID == "" && task.FollowUp == nil {
+					completionDataSchema, err = execution.TaskCompletionDataSchema(*task.Brief)
+					if err != nil {
+						return conversationError("conflict", "task_completion_schema_invalid")
+					}
+				}
 				now := time.Now().UTC().Truncate(time.Millisecond)
 				planVersion := int64(0)
 				if task.Plan != nil {
@@ -721,7 +730,7 @@ func (s *ConversationStore) LaunchConversationTask(ctx context.Context, runtimeI
 					WriteScope: &agentsdk.ConversationWriteScope{BackgroundTasks: true},
 					BackgroundTask: &agentsdk.ConversationTaskExecution{
 						TaskID: task.ID, Model: task.Model, BriefVersion: task.Brief.Version, AgreementRevision: max(1, task.AgreementRevision),
-						Lifecycle:   task.Lifecycle,
+						Lifecycle: task.Lifecycle, CompletionDataSchema: completionDataSchema,
 						PlanVersion: planVersion, CompletionMode: task.CompletionMode,
 						ToolScope: append([]agentsdk.ConversationTaskToolScope(nil), task.ToolScope...), Budget: task.Budget, FollowUp: task.FollowUp,
 					}, CreatedAt: now, UpdatedAt: now,
