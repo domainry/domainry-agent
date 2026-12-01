@@ -270,6 +270,13 @@ func (s *ConversationService) buildConversationContext(ctx context.Context, clai
 		if summary.ID != "" {
 			if executionLinks {
 				messages = append(messages, agentsdk.ConversationModelMessage{Role: "system", Content: "Stored history locator (data; use history_search/read to recover original messages and their run IDs):\n" + conversationJSONText(map[string]any{"conversation_id": c.ID, "summary_id": summary.ID, "summarized_through_seq": summary.ThroughSeq})})
+				archived, archivedErr := s.conversationArchivedExecutionLinkMessage(ctx, summary, claim.Authority)
+				if archivedErr != nil {
+					return agentsdk.ConversationModelRequest{}, archivedErr
+				}
+				if archived.Content != "" {
+					messages = append(messages, archived)
+				}
 			}
 			messages = appendConversationSummaryContext(messages, summary, stateRecords)
 		}
@@ -427,7 +434,16 @@ func (s *ConversationService) buildConversationContext(ctx context.Context, clai
 		if executionLinks {
 			compactedMessages = append(compactedMessages, agentsdk.ConversationModelMessage{Role: "system", Content: "Stored history locator (data; use history_search/read to recover original messages and their run IDs):\n" + conversationJSONText(map[string]any{"conversation_id": c.ID, "summary_id": nextID, "summarized_through_seq": history[end-1].Seq})})
 		}
-		nextSummary := agentsdk.ConversationSummary{ID: nextID, Content: content}
+		nextSummary := agentsdk.ConversationSummary{ID: nextID, ConversationID: c.ID, ThroughSeq: history[end-1].Seq, Content: content, Sources: summarySources}
+		if executionLinks {
+			archived, archivedErr := s.conversationArchivedExecutionLinkMessage(ctx, nextSummary, claim.Authority)
+			if archivedErr != nil {
+				return agentsdk.ConversationModelRequest{}, archivedErr
+			}
+			if archived.Content != "" {
+				compactedMessages = append(compactedMessages, archived)
+			}
+		}
 		compactedMessages = appendConversationSummaryContext(compactedMessages, nextSummary, nextState)
 		compactedMessages = appendConversationHistoryMessages(compactedMessages, history[end:], executionLinks)
 		afterBytes := conversationContextSize(compactedMessages)

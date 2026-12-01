@@ -26,6 +26,42 @@ const (
 	conversationRunStepKindTool  = "tool_call"
 )
 
+func storedInteractiveTerminalDefinition(definition agentsdk.ConversationToolDefinition) bool {
+	return (definition.Key == "domainry_interactive_answer" || strings.HasPrefix(definition.Key, "domainry_interactive_route_")) &&
+		definition.ActionKey == "agent.interactive.terminal" && definition.Version == "1" &&
+		definition.Effect == "read" && definition.Idempotency == "natural"
+}
+
+func storedInteractiveTerminalCatalog(definitions []agentsdk.ConversationToolDefinition) bool {
+	if len(definitions) == 0 {
+		return false
+	}
+	for _, definition := range definitions {
+		if !storedInteractiveTerminalDefinition(definition) {
+			return false
+		}
+	}
+	return true
+}
+
+func storedStepHasInteractiveTerminal(step persistence.ConversationExecutionStep) bool {
+	if step.Result == nil || step.Result.FinishReason != "tool_calls" {
+		return false
+	}
+	terminal := map[string]bool{}
+	for _, definition := range step.Input.Tools {
+		if storedInteractiveTerminalDefinition(definition) {
+			terminal[definition.Key] = true
+		}
+	}
+	for _, call := range step.Result.Message.ToolCalls {
+		if terminal[call.Name] {
+			return true
+		}
+	}
+	return false
+}
+
 func conversationStepContextValidationIssue(input *agentsdk.ConversationStepRequest) string {
 	if input.ContextWindow != nil {
 		window := input.ContextWindow
@@ -230,7 +266,8 @@ func (s *ConversationStore) ExecutionStep(ctx context.Context, claim persistence
 			}
 			correction := input.OutputCorrection
 			if correction != nil {
-				if previous.Result.FinishReason != "stop" || previous.Input.OutputCorrection != nil || correction.Kind != agentsdk.ConversationOutputCorrectionInteractiveContract || correction.Attempt != 1 || correction.PreviousStep != number-1 || len(input.Tools) != 0 {
+				previousCorrectable := previous.Result.FinishReason == "stop" || storedStepHasInteractiveTerminal(previous)
+				if !previousCorrectable || previous.Input.OutputCorrection != nil || correction.Kind != agentsdk.ConversationOutputCorrectionInteractiveContract || correction.Attempt != 1 || correction.PreviousStep != number-1 || !storedInteractiveTerminalCatalog(input.Tools) {
 					return conversationError("conflict", "output_correction_invalid")
 				}
 			} else {

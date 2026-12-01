@@ -36,6 +36,19 @@ func interruptConversationTools(calls []agentsdk.ConversationToolView) {
 // The run projection and its event are written in the same transaction. A
 // reconnect can start at LastEventSeq without losing in-progress tool text.
 func projectConversationExecutionEvent(run *agentsdk.ConversationRun, kind string, data map[string]any) error {
+	if kind == "interactive.terminal.selected" {
+		var event struct {
+			Step    int    `json:"step"`
+			Attempt int    `json:"attempt"`
+			Tool    string `json:"tool"`
+			Route   bool   `json:"route"`
+		}
+		raw, err := marshalDurableJSON(data)
+		if err != nil || unmarshalDurableJSON(raw, &event) != nil || event.Step < 0 || event.Step >= 256 || event.Attempt != run.Attempt || !executionText(event.Tool, 64, true) {
+			return conversationError("bad_request", "interactive_terminal_event_invalid")
+		}
+		return nil
+	}
 	if kind == "run.planning.started" || kind == "run.planning.completed" || kind == "run.planning.failed" {
 		var event struct {
 			Attempt   int       `json:"attempt"`

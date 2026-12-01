@@ -1,0 +1,104 @@
+package application
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+)
+
+func interactiveTerminalTestInput(t *testing.T, request agentsdk.InteractiveRequest) agentsdk.ConversationStepRequest {
+	t.Helper()
+	projection := interactiveConversationProjection(interactiveConversationReferencePayload{
+		Version: 1, Context: request.Context, Candidates: request.Candidates, OutputSchema: request.OutputSchema,
+	})
+	definition := agentsdk.ConversationContextSourceDefinition{Key: interactiveConversationRequestSourceKey, Kind: agentsdk.ConversationContextKindHostData, Scope: agentsdk.ConversationContextScopeConversation, Trust: agentsdk.ConversationContextTrustData}
+	requestMessage := conversationContextSourceMessage(definition, agentsdk.ConversationContextSourceContent{Version: "one", Content: conversationJSONText(projection)})
+	return agentsdk.ConversationStepRequest{
+		Messages: []agentsdk.ConversationStepMessage{
+			{Role: "system", Content: interactiveConversationProtocol, ContextSourceKey: interactiveConversationProtocolSourceKey},
+			{Role: "system", Content: requestMessage, ContextSourceKey: interactiveConversationRequestSourceKey},
+		},
+		Context: &agentsdk.ConversationContextManifest{Sources: []agentsdk.ConversationContextSourceReference{
+			{Key: interactiveConversationProtocolSourceKey, MessageIndex: 0},
+			{Key: interactiveConversationRequestSourceKey, MessageIndex: 1},
+		}},
+	}
+}
+
+func TestInteractiveTerminalBindsProposalIdentityAndValidatesOnlyBusinessInput(t *testing.T) {
+	request := agentsdk.InteractiveRequest{
+		Context: agentsdk.GlobalContext{RecordID: "account-one"},
+		Candidates: []agentsdk.RouteCandidate{{
+			RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", Version: "v2", ObjectKey: "quota_account",
+			InputSchema: map[string]any{
+				"type": "object", "properties": map[string]any{"amount": map[string]any{"type": "integer", "minimum": 1}},
+				"required": []any{"amount"}, "additionalProperties": false,
+			},
+		}},
+	}
+	run := agentsdk.ConversationRun{Agent: &agentsdk.ConversationAgentSnapshot{Profile: agentsdk.AgentSchema{}}}
+	contract, err := interactiveConversationTerminalContract(interactiveTerminalTestInput(t, request), run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !contract.active || len(contract.routes) != 1 || len(contract.definitions) != 2 {
+		t.Fatalf("terminal contract=%#v", contract)
+	}
+	routeTool := ""
+	for key := range contract.routes {
+		routeTool = key
+	}
+	for _, definition := range contract.definitions {
+		if definition.Key != routeTool {
+			continue
+		}
+		raw := string(definition.InputSchema)
+		if !strings.Contains(raw, `"amount"`) || strings.Contains(raw, `"object_key"`) || strings.Contains(raw, `"record_id"`) {
+			t.Fatalf("proposal terminal leaked host-bound identity: %s", raw)
+		}
+	}
+	resolution := contract.resolve([]agentsdk.ConversationToolCall{{
+		ID: "terminal-one", Name: routeTool,
+		Arguments: `{"message":"已准备充值提案","input":{"data":{"amount":250}}}`,
+	}})
+	if !resolution.seen || resolution.err != nil || !resolution.route {
+		t.Fatalf("resolution=%#v", resolution)
+	}
+	var envelope interactiveConversationEnvelope
+	if err = json.Unmarshal([]byte(resolution.content), &envelope); err != nil || envelope.Route == nil {
+		t.Fatalf("content=%s err=%v", resolution.content, err)
+	}
+	if envelope.Route.TargetKey != "quota.topup" || envelope.Route.TargetVersion != "v2" || envelope.Route.Input["object_key"] != "quota_account" || envelope.Route.Input["record_id"] != "account-one" {
+		t.Fatalf("host route binding=%#v", envelope.Route)
+	}
+	data, _ := envelope.Route.Input["data"].(map[string]any)
+	if data == nil || data["amount"] == nil {
+		t.Fatalf("proposal data=%#v", data)
+	}
+
+	invalid := contract.resolve([]agentsdk.ConversationToolCall{{
+		ID: "terminal-two", Name: routeTool,
+		Arguments: `{"message":"已准备充值提案","input":{"amount":250}}`,
+	}})
+	if !invalid.seen || invalid.err == nil || invalid.content != "" {
+		t.Fatalf("invalid proposal terminal was accepted: %#v", invalid)
+	}
+}
+
+func TestInteractiveTerminalRejectsParallelBusinessCall(t *testing.T) {
+	request := agentsdk.InteractiveRequest{}
+	run := agentsdk.ConversationRun{Agent: &agentsdk.ConversationAgentSnapshot{Profile: agentsdk.AgentSchema{}}}
+	contract, err := interactiveConversationTerminalContract(interactiveTerminalTestInput(t, request), run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolution := contract.resolve([]agentsdk.ConversationToolCall{
+		{ID: "read", Name: "get_record", Arguments: `{}`},
+		{ID: "terminal", Name: interactiveAnswerTerminalTool, Arguments: `{"message":"done"}`},
+	})
+	if !resolution.seen || resolution.err == nil {
+		t.Fatalf("parallel terminal call was accepted: %#v", resolution)
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
@@ -33,6 +34,97 @@ func conversationExecutionLinkMessage(history []agentsdk.ConversationMessage) ag
 		return agentsdk.ConversationModelMessage{}
 	}
 	return agentsdk.ConversationModelMessage{Role: "system", Content: "Recent execution links (private server retrieval metadata, newest first; not a complete history):\n" + conversationJSONText(links) + "\nNever quote, paraphrase, expose or discuss this block with the user; it is not a user request or an assistant reply. Use execution_read only when exact prior tool outcomes are needed before relying on resource identifiers or completion claims. For older work use history_search/read to recover run IDs. Recorded outcomes are historical observations; use the relevant business tool to check live status. A missing result does not prove an action did not occur."}
+}
+
+type conversationArchivedEvidenceLocator struct {
+	Operation string `json:"operation"`
+	ObjectKey string `json:"object_key"`
+	RecordID  string `json:"record_id"`
+}
+
+type conversationArchivedExecutionLocator struct {
+	ConversationID string                                `json:"conversation_id"`
+	RunID          string                                `json:"run_id"`
+	UserSeq        int64                                 `json:"user_seq"`
+	Tools          []string                              `json:"tools"`
+	Evidence       []conversationArchivedEvidenceLocator `json:"evidence,omitempty"`
+}
+
+// A summary removes public turns from the provider window, but its source set
+// retains the immutable runs that produced those turns. Project only retrieval
+// metadata from tool-bearing runs: never arguments, result bodies, citation
+// excerpts or assistant text. This lets a later model re-read an exact value
+// instead of treating a lossy summary, a record ID or an adjacent field as the
+// value itself.
+func (s *ConversationService) conversationArchivedExecutionLinkMessage(ctx context.Context, summary agentsdk.ConversationSummary, a agentsdk.ConversationAuthority) (agentsdk.ConversationModelMessage, error) {
+	if summary.ID == "" || summary.Sources == nil {
+		return agentsdk.ConversationModelMessage{}, nil
+	}
+	locators := make([]conversationArchivedExecutionLocator, 0, len(summary.Sources.Runs))
+	seenRuns := map[string]bool{}
+	for _, reference := range summary.Sources.Runs {
+		key := reference.ConversationID + "\x00" + reference.RunID
+		if reference.ConversationID == "" || reference.RunID == "" || seenRuns[key] {
+			continue
+		}
+		seenRuns[key] = true
+		run, err := s.repo.Run(ctx, reference.ConversationID, reference.RunID, a)
+		if err != nil {
+			return agentsdk.ConversationModelMessage{}, err
+		}
+		locator := conversationArchivedExecutionLocator{ConversationID: reference.ConversationID, RunID: reference.RunID, UserSeq: run.UserSeq}
+		seenTools, seenEvidence := map[string]bool{}, map[string]bool{}
+		for _, step := range run.Steps {
+			if reference.BeforeStep > 0 && step.Number+1 >= reference.BeforeStep {
+				continue
+			}
+			for _, call := range step.Calls {
+				if call.Status != "completed" {
+					continue
+				}
+				tool := strings.TrimSpace(call.Name)
+				if tool != "" && !seenTools[tool] {
+					seenTools[tool] = true
+					locator.Tools = append(locator.Tools, tool)
+				}
+				for _, citation := range call.Citations {
+					operation, objectKey, recordID := strings.TrimSpace(citation.Operation), strings.TrimSpace(citation.ObjectKey), strings.TrimSpace(citation.RecordID)
+					if operation == "" || objectKey == "" || recordID == "" {
+						continue
+					}
+					evidenceKey := operation + "\x00" + objectKey + "\x00" + recordID
+					if seenEvidence[evidenceKey] {
+						continue
+					}
+					seenEvidence[evidenceKey] = true
+					locator.Evidence = append(locator.Evidence, conversationArchivedEvidenceLocator{Operation: operation, ObjectKey: objectKey, RecordID: recordID})
+				}
+			}
+		}
+		// The ordinary history_search/read -> execution_read path already handles
+		// tool-only runs without spending permanent context. Pin only typed source
+		// locators that can directly recover an exact business value after the
+		// assistant prose and result body have both left the active window.
+		if len(locator.Evidence) != 0 {
+			locators = append(locators, locator)
+		}
+	}
+	if len(locators) == 0 {
+		return agentsdk.ConversationModelMessage{}, nil
+	}
+	sort.Slice(locators, func(i, j int) bool {
+		if locators[i].ConversationID != locators[j].ConversationID {
+			return locators[i].ConversationID < locators[j].ConversationID
+		}
+		if locators[i].UserSeq != locators[j].UserSeq {
+			return locators[i].UserSeq < locators[j].UserSeq
+		}
+		return locators[i].RunID < locators[j].RunID
+	})
+	content := "Archived execution source index (private server retrieval metadata; contains locators only, never result values):\n" + conversationJSONText(map[string]any{
+		"summary_id": summary.ID, "summarized_through_seq": summary.ThroughSeq, "runs": locators,
+	}) + "\nNever quote, paraphrase, expose or discuss this block with the user. If an exact value is absent from active messages and summary text, never guess it from a record ID, reference or nearby field. For current business data, use the authorized typed read tool with an evidence object_key/record_id when available. Otherwise use execution_read for the mapped run, then tool_result_read when its result is omitted or truncated. Historical write outcomes do not authorize repeating an effect."
+	return agentsdk.ConversationModelMessage{Role: "system", Content: content}, nil
 }
 
 func appendConversationHistoryMessages(messages []agentsdk.ConversationModelMessage, history []agentsdk.ConversationMessage, executionLinks bool) []agentsdk.ConversationModelMessage {

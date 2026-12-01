@@ -72,8 +72,26 @@ func interactiveConversationRouteResponse(input agentsdk.ConversationStepRequest
 }
 
 func interactiveConversationOutputContract(input agentsdk.ConversationStepRequest, run agentsdk.ConversationRun) (*jsonschema.Schema, json.RawMessage, bool, error) {
-	if input.Context == nil {
+	projection, active, err := interactiveConversationRequestProjection(input)
+	if !active {
 		return nil, nil, false, nil
+	}
+	if err != nil || run.Agent == nil {
+		return nil, nil, true, errInteractiveConversationOutputInvalid
+	}
+	if projection.InteractiveOutputContract != compactInteractiveOutputSchema(run.Agent.Profile.InteractiveOutputSchema) {
+		return nil, nil, true, errInteractiveConversationOutputInvalid
+	}
+	if run.Agent.Profile.InteractiveOutputSchema == nil {
+		return nil, nil, false, nil
+	}
+	compiled, raw, err := compileInteractiveConversationOutputSchema(run.Agent.Profile.InteractiveOutputSchema)
+	return compiled, raw, true, err
+}
+
+func interactiveConversationRequestProjection(input agentsdk.ConversationStepRequest) (interactiveConversationContextProjection, bool, error) {
+	if input.Context == nil {
+		return interactiveConversationContextProjection{}, false, nil
 	}
 	active, requestMessage := false, ""
 	for _, source := range input.Context.Sources {
@@ -88,30 +106,26 @@ func interactiveConversationOutputContract(input agentsdk.ConversationStepReques
 		}
 	}
 	if !active {
-		return nil, nil, false, nil
+		return interactiveConversationContextProjection{}, false, nil
 	}
-	if requestMessage == "" || run.Agent == nil {
-		return nil, nil, true, errInteractiveConversationOutputInvalid
+	if requestMessage == "" {
+		return interactiveConversationContextProjection{}, true, errInteractiveConversationOutputInvalid
 	}
 	newline := strings.IndexByte(requestMessage, '\n')
 	if newline < 0 || newline+1 >= len(requestMessage) {
-		return nil, nil, true, errInteractiveConversationOutputInvalid
+		return interactiveConversationContextProjection{}, true, errInteractiveConversationOutputInvalid
 	}
 	var sourceEnvelope struct {
 		Content json.RawMessage `json:"content"`
 	}
 	if json.Unmarshal([]byte(requestMessage[newline+1:]), &sourceEnvelope) != nil || len(sourceEnvelope.Content) == 0 {
-		return nil, nil, true, errInteractiveConversationOutputInvalid
+		return interactiveConversationContextProjection{}, true, errInteractiveConversationOutputInvalid
 	}
 	var projection interactiveConversationContextProjection
-	if json.Unmarshal(sourceEnvelope.Content, &projection) != nil || projection.InteractiveOutputContract != compactInteractiveOutputSchema(run.Agent.Profile.InteractiveOutputSchema) {
-		return nil, nil, true, errInteractiveConversationOutputInvalid
+	if json.Unmarshal(sourceEnvelope.Content, &projection) != nil {
+		return interactiveConversationContextProjection{}, true, errInteractiveConversationOutputInvalid
 	}
-	if run.Agent.Profile.InteractiveOutputSchema == nil {
-		return nil, nil, false, nil
-	}
-	compiled, raw, err := compileInteractiveConversationOutputSchema(run.Agent.Profile.InteractiveOutputSchema)
-	return compiled, raw, true, err
+	return projection, true, nil
 }
 
 func interactiveConversationOutputCorrectionUsed(messages []agentsdk.ConversationStepMessage) bool {
@@ -123,7 +137,7 @@ func interactiveConversationOutputCorrectionUsed(messages []agentsdk.Conversatio
 	return false
 }
 
-func interactiveConversationOutputCorrection(schema json.RawMessage) agentsdk.ConversationStepMessage {
+func interactiveConversationOutputCorrection() agentsdk.ConversationStepMessage {
 	return agentsdk.ConversationStepMessage{Role: "system", Content: interactiveConversationOutputCorrectionPrefix +
-		" The previous final response did not match the server-owned interactive JSON contract. Return exactly one corrected JSON object and no Markdown. For a direct answer, structured must match the unchanged JSON Schema below. Correct only JSON syntax, field structure, types, enum values and declared limits. Preserve facts and canonical source values already read exactly; do not translate or paraphrase machine fields. Do not call tools, add facts, repeat an action, or change routes. JSON Schema:\n" + string(schema)}
+		" The previous response did not complete the server-owned interactive terminal protocol. No business operation was performed. Call exactly one available domainry_interactive_answer or domainry_interactive_route_* terminal tool now. Obey that tool's JSON Schema. Do not call business tools, add facts, repeat an action or switch to a different route."}
 }

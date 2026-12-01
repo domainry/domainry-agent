@@ -46,30 +46,37 @@ func (model *interactiveOutputContractModel) StreamConversationStep(_ context.Co
 	number := model.calls
 	model.mu.Unlock()
 	content := `{"message":"已批准","structured":{"answer_value":"已批准"}}`
+	finishReason := "stop"
+	var toolCalls []agentsdk.ConversationToolCall
 	switch number {
 	case 1:
-		found := false
+		foundBusiness, foundTerminal := false, false
 		for _, tool := range request.Tools {
-			found = found || tool.Key == "create_item"
+			foundBusiness = foundBusiness || tool.Key == "create_item"
+			foundTerminal = foundTerminal || tool.Key == "domainry_interactive_answer"
 		}
-		if !found {
+		if !foundBusiness || !foundTerminal {
 			return agentsdk.ConversationStepResult{}, model.fail("initial authorized tool catalog missing: %#v", request.Tools)
 		}
 	case 2:
-		if len(request.Tools) != 0 {
-			return agentsdk.ConversationStepResult{}, model.fail("format-only correction retained tools: %#v", request.Tools)
+		if len(request.Tools) != 1 || request.Tools[0].Key != "domainry_interactive_answer" || !strings.Contains(string(request.Tools[0].InputSchema), `"approved"`) {
+			return agentsdk.ConversationStepResult{}, model.fail("terminal correction tools=%#v", request.Tools)
 		}
-		if len(request.Messages) == 0 || request.Messages[len(request.Messages)-1].Role != "system" || !strings.Contains(request.Messages[len(request.Messages)-1].Content, "HOST INTERACTIVE OUTPUT CORRECTION:") || !strings.Contains(request.Messages[len(request.Messages)-1].Content, `"approved"`) {
+		if len(request.Messages) == 0 || request.Messages[len(request.Messages)-1].Role != "system" || !strings.Contains(request.Messages[len(request.Messages)-1].Content, "HOST INTERACTIVE OUTPUT CORRECTION:") {
 			return agentsdk.ConversationStepResult{}, model.fail("server-owned output correction missing: %#v", request.Messages)
 		}
-		content = `{"message":"已批准","structured":{"answer_value":"approved"}}`
+		content = ""
+		finishReason = "tool_calls"
+		toolCalls = []agentsdk.ConversationToolCall{{ID: "terminal-answer", Name: "domainry_interactive_answer", Arguments: `{"message":"已批准","structured":{"answer_value":"approved"}}`}}
 	default:
 		return agentsdk.ConversationStepResult{}, model.fail("interactive output correction was not bounded: call=%d", number)
 	}
-	if err := emit(agentsdk.ConversationModelEvent{Type: "text.delta", Delta: content}); err != nil {
-		return agentsdk.ConversationStepResult{}, err
+	if content != "" {
+		if err := emit(agentsdk.ConversationModelEvent{Type: "text.delta", Delta: content}); err != nil {
+			return agentsdk.ConversationStepResult{}, err
+		}
 	}
-	return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: content}, FinishReason: "stop", Model: "interactive-contract", Usage: map[string]any{"total_tokens": 5}}, nil
+	return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: content, ToolCalls: toolCalls}, FinishReason: finishReason, Model: "interactive-contract", Usage: map[string]any{"total_tokens": 5}}, nil
 }
 
 func TestInteractiveConversationRepairsOneStructuredOutputViolationWithoutTools(t *testing.T) {
@@ -141,14 +148,26 @@ func TestInteractiveConversationRouteDoesNotRequireAnswerCitation(t *testing.T) 
 		ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 3, MaxToolCalls: 2, MaxOutputBytes: 4096, TimeoutSeconds: 10},
 	}
 	model := &executionModel{}
-	model.step = func(number int, _ agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
+	model.step = func(number int, request agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
 		if number == 1 {
 			return model.callResult(`{"title":"inspect route evidence"}`), nil
 		}
-		content := `{"message":"提交异步审查任务。","route":{"route_type":"agent_task","target_key":"vendor.review","target_version":"v01","input":{"record_id":"vendor-318"},"reason":"用户要求异步审查"}}`
+		terminal := ""
+		for _, definition := range request.Tools {
+			if strings.HasPrefix(definition.Key, "domainry_interactive_route_") && strings.Contains(definition.Description, `vendor.review`) {
+				terminal = definition.Key
+				break
+			}
+		}
+		if terminal == "" {
+			return agentsdk.ConversationStepResult{}, fmt.Errorf("route terminal missing: %#v", request.Tools)
+		}
 		return agentsdk.ConversationStepResult{
-			Message:      agentsdk.ConversationStepMessage{Role: "assistant", Content: content},
-			FinishReason: "stop", Model: "tool-model", Usage: map[string]any{"total_tokens": 5},
+			Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{
+				ID: "route-terminal", Name: terminal,
+				Arguments: `{"message":"提交异步审查任务。","reason":"用户要求异步审查","input":{"record_id":"vendor-318"}}`,
+			}}},
+			FinishReason: "tool_calls", Model: "tool-model", Usage: map[string]any{"total_tokens": 5},
 		}, nil
 	}
 	host := &executionHost{allowed: true, citations: []toolsdk.Citation{{
@@ -176,7 +195,10 @@ func TestInteractiveConversationRouteDoesNotRequireAnswerCitation(t *testing.T) 
 			AllowedTaskKeys: []string{"vendor.review"},
 			Principal:       agentsdk.PrincipalReference{WorkspaceID: authority.WorkspaceID, UserID: authority.UserID, RoleKey: authority.RoleKey},
 		},
-		Candidates:   []agentsdk.RouteCandidate{{RouteType: agentsdk.AgentRouteTask, TargetKey: "vendor.review", Version: "v01"}},
+		Candidates: []agentsdk.RouteCandidate{{
+			RouteType: agentsdk.AgentRouteTask, TargetKey: "vendor.review", Version: "v01",
+			InputSchema: map[string]any{"type": "object", "properties": map[string]any{"record_id": map[string]any{"type": "string"}}, "required": []any{"record_id"}, "additionalProperties": false},
+		}},
 		OutputSchema: schema, Deadline: time.Now().Add(5 * time.Second),
 	})
 	if err != nil {

@@ -178,7 +178,7 @@ func TestConversationExecutionFreezesEachStepAndNeverReplaysCompletedWrites(t *t
 	}
 }
 
-func TestConversationExecutionPersistsExactlyOneToolFreeOutputCorrection(t *testing.T) {
+func TestConversationExecutionPersistsExactlyOneTerminalOnlyOutputCorrection(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
 	ctx, authority := t.Context(), conversationTestAuthority()
@@ -208,7 +208,11 @@ func TestConversationExecutionPersistsExactlyOneToolFreeOutputCorrection(t *test
 	withTools := correction
 	_, _, err = repo.ExecutionStep(ctx, claim, 1, &withTools)
 	requireConversationCode(t, err, "output_correction_invalid")
-	correction.Tools = nil
+	correction.Tools = []agentsdk.ConversationToolDefinition{{
+		Key: "domainry_interactive_answer", Version: "1", Description: "Submit answer",
+		InputSchema: json.RawMessage(`{"type":"object"}`), OutputSchema: json.RawMessage(`{"type":"object"}`),
+		ActionKey: "agent.interactive.terminal", Effect: "read", Idempotency: "natural", MaxOutputBytes: 1024, TimeoutMillis: 1000,
+	}}
 	if _, _, err = repo.ExecutionStep(ctx, claim, 1, &correction); err != nil {
 		t.Fatal(err)
 	}

@@ -39,10 +39,10 @@ func TestInteractiveConversationContextSeparatesProtocolDataAndAuthority(t *test
 		t.Fatalf("sources=%#v", sources)
 	}
 	protocol, err := sources[0].ReadConversationContext(t.Context(), sourceRequest)
-	if err != nil || !strings.Contains(protocol.Content, "one JSON object") ||
-		!strings.Contains(protocol.Content, "discover only missing facts") ||
+	if err != nil || !strings.Contains(protocol.Content, "terminal tool") ||
+		!strings.Contains(protocol.Content, "never copy or invent") ||
 		!strings.Contains(protocol.Content, "not a business record") ||
-		!strings.Contains(protocol.Content, "still read required current records") ||
+		!strings.Contains(protocol.Content, "business read tools before the terminal") ||
 		strings.Contains(protocol.Content, "account-one") {
 		t.Fatalf("protocol=%#v err=%v", protocol, err)
 	}

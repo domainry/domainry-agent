@@ -1,11 +1,22 @@
 package application
 
 import (
+	"context"
 	"strings"
 	"testing"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
 )
+
+type archivedExecutionLinkRepository struct {
+	persistence.ConversationRepository
+	runs map[string]agentsdk.ConversationRun
+}
+
+func (r *archivedExecutionLinkRepository) Run(_ context.Context, conversationID, runID string, _ agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error) {
+	return r.runs[conversationID+"\x00"+runID], nil
+}
 
 func TestExecutionLinksAreLeadingPrivateSystemMetadata(t *testing.T) {
 	history := []agentsdk.ConversationMessage{
@@ -37,5 +48,41 @@ func TestExecutionLinksAreOmittedWithoutHistoricalAssistantRun(t *testing.T) {
 	messages := appendConversationHistoryMessages(nil, history, true)
 	if len(messages) != 1 || messages[0].Role != "user" {
 		t.Fatalf("empty execution metadata was injected: %#v", messages)
+	}
+}
+
+func TestArchivedExecutionLinksRecoverExactFactsWithoutCopyingValues(t *testing.T) {
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	secret := "verification-code-never-copy"
+	repo := &archivedExecutionLinkRepository{runs: map[string]agentsdk.ConversationRun{
+		"conversation-1\x00run-source": {
+			ID: "run-source", ConversationID: "conversation-1", UserSeq: 1,
+			Steps: []agentsdk.ConversationStepView{{Number: 0, Calls: []agentsdk.ConversationToolView{{
+				Name: "get_record", Status: "completed", Arguments: `{"record_id":"` + secret + `"}`,
+				Citations: []agentsdk.ConversationCitation{{Operation: "get_record", ObjectKey: "deployment", RecordID: "record-42", Excerpt: secret}},
+			}}}},
+		},
+		"conversation-1\x00run-filler": {ID: "run-filler", ConversationID: "conversation-1", UserSeq: 3},
+	}}
+	service := &ConversationService{repo: repo}
+	message, err := service.conversationArchivedExecutionLinkMessage(t.Context(), agentsdk.ConversationSummary{
+		ID: "summary-1", ThroughSeq: 4,
+		Sources: &agentsdk.ConversationSources{Version: 1, Runs: []agentsdk.ConversationRunReference{
+			{ConversationID: "conversation-1", RunID: "run-filler"},
+			{ConversationID: "conversation-1", RunID: "run-source"},
+		}},
+	}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, required := range []string{`"run_id":"run-source"`, `"user_seq":1`, `"tools":["get_record"]`, `"object_key":"deployment"`, `"record_id":"record-42"`, "never guess", "tool_result_read"} {
+		if !strings.Contains(message.Content, required) {
+			t.Fatalf("archived locator missing %q: %s", required, message.Content)
+		}
+	}
+	for _, forbidden := range []string{secret, `"run_id":"run-filler"`, `"arguments"`, `"excerpt"`} {
+		if strings.Contains(message.Content, forbidden) {
+			t.Fatalf("archived locator leaked %q: %s", forbidden, message.Content)
+		}
 	}
 }

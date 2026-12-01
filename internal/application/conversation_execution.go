@@ -321,6 +321,14 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 					return agentsdk.ConversationModelResult{}, err
 				}
 			}
+			terminal, terminalErr := interactiveConversationTerminalContract(agentsdk.ConversationStepRequest{Messages: messages, Context: currentContext}, claim.Run)
+			if terminalErr != nil {
+				return agentsdk.ConversationModelResult{}, conversationFailure("unavailable", "interactive_output_schema_invalid")
+			}
+			definitions, err = mergeInteractiveTerminalDefinitions(definitions, terminal)
+			if err != nil {
+				return agentsdk.ConversationModelResult{}, err
+			}
 			maxOutputTokens := maxOutputBytes
 			if limiter, ok := model.(agentsdk.ConversationModelOutputLimiter); ok && limiter.ConversationModelMaxOutputTokens() > 0 {
 				maxOutputTokens = limiter.ConversationModelMaxOutputTokens()
@@ -472,16 +480,16 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 				messages = conversationMessagesWithRunPlanControl(messages, continuation)
 				continue
 			}
-			outputSchema, outputSchemaJSON, contractActive, contractErr := interactiveConversationOutputContract(step.Input, currentRun)
+			_, _, contractActive, contractErr := interactiveConversationOutputContract(step.Input, currentRun)
 			if contractErr != nil {
 				return agentsdk.ConversationModelResult{}, conversationFailure("unavailable", "interactive_output_schema_invalid")
 			}
-			if contractActive && validateInteractiveConversationOutput(result.Message.Content, outputSchema) != nil {
+			if contractActive {
 				if interactiveConversationOutputCorrectionUsed(step.Input.Messages) || number+1 >= maxSteps {
 					return agentsdk.ConversationModelResult{}, conversationFailure("unavailable", "interactive_output_invalid")
 				}
 				usage["interactive_output_recovery_attempts"] = 1
-				messages = append(append([]agentsdk.ConversationStepMessage(nil), step.Input.Messages...), result.Message, interactiveConversationOutputCorrection(outputSchemaJSON))
+				messages = append(append([]agentsdk.ConversationStepMessage(nil), step.Input.Messages...), result.Message, interactiveConversationOutputCorrection())
 				continue
 			}
 			if err = s.finishConversationRunPlanForModelStop(ctx, claim); err != nil {
@@ -505,6 +513,48 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 			return agentsdk.ConversationModelResult{Content: result.Message.Content, Model: result.Model, Usage: usage}, nil
 		}
 		messages = append(append([]agentsdk.ConversationStepMessage(nil), step.Input.Messages...), result.Message)
+		terminal, terminalErr := interactiveConversationTerminalContract(step.Input, claim.Run)
+		if terminalErr != nil {
+			return agentsdk.ConversationModelResult{}, conversationFailure("unavailable", "interactive_output_schema_invalid")
+		}
+		resolution := terminal.resolve(result.Message.ToolCalls)
+		if resolution.seen {
+			currentRun, runErr := s.repo.Run(ctx, claim.Run.ConversationID, claim.Run.ID, claim.Authority)
+			if runErr != nil {
+				return agentsdk.ConversationModelResult{}, runErr
+			}
+			if continuation, pending := conversationRunPlanContinuationMessage(currentRun.Plan); pending {
+				messages = append(messages, interactiveTerminalFailureMessages(result.Message.ToolCalls, errors.New("run plan is incomplete"))...)
+				messages = conversationMessagesWithRunPlanControl(messages, continuation)
+				continue
+			}
+			if resolution.err != nil {
+				if interactiveConversationOutputCorrectionUsed(step.Input.Messages) || number+1 >= maxSteps {
+					return agentsdk.ConversationModelResult{}, conversationFailure("unavailable", "interactive_output_invalid")
+				}
+				usage["interactive_output_recovery_attempts"] = 1
+				messages = append(messages, interactiveTerminalFailureMessages(result.Message.ToolCalls, resolution.err)...)
+				messages = append(messages, interactiveConversationOutputCorrection())
+				continue
+			}
+			if !resolution.route {
+				if citationErr := requireConversationAnswerCitation(currentRun, resolution.content); citationErr != nil {
+					return agentsdk.ConversationModelResult{}, citationErr
+				}
+			}
+			if err = s.finishConversationRunPlanForModelStop(ctx, claim); err != nil {
+				return agentsdk.ConversationModelResult{}, err
+			}
+			if err = s.repo.AppendEvent(ctx, claim, "interactive.terminal.selected", map[string]any{
+				"step": number, "attempt": claim.Run.Attempt, "tool": resolution.tool, "route": resolution.route,
+			}); err != nil {
+				return agentsdk.ConversationModelResult{}, err
+			}
+			if err = s.repo.AppendDelta(ctx, claim, 0, resolution.content); err != nil {
+				return agentsdk.ConversationModelResult{}, err
+			}
+			return agentsdk.ConversationModelResult{Content: resolution.content, Model: result.Model, Usage: usage}, nil
+		}
 		for _, call := range result.Message.ToolCalls {
 			canonical, decodeErr := jsonschema.UnmarshalJSON(bytes.NewReader([]byte(call.Arguments)))
 			if decodeErr != nil {
@@ -643,7 +693,17 @@ func (s *ConversationService) reauthorizeExecutionInputs(ctx context.Context, cl
 	if err != nil {
 		return err
 	}
+	terminal, err := interactiveConversationTerminalContract(step.Input, claim.Run)
+	if err != nil {
+		return conversationFailure("unavailable", "interactive_output_schema_invalid")
+	}
 	for _, definition := range step.Input.Tools {
+		if expected, exists := terminal.compiled[definition.Key]; exists {
+			if conversationDigest(expected.definition) != conversationDigest(definition) {
+				return conversationFailure("conflict", "tool_changed")
+			}
+			continue
+		}
 		live, exists := current[definition.Key]
 		if !exists {
 			return conversationFailure("forbidden", "tool_access_denied")
@@ -667,6 +727,23 @@ func (s *ConversationService) reauthorizeExecutionInputs(ctx context.Context, cl
 			if record.ParentCallID == "" {
 				byID[record.Call.ID] = record
 			}
+		}
+		previousTerminal, terminalErr := interactiveConversationTerminalContract(previous.Input, claim.Run)
+		if terminalErr != nil {
+			return conversationFailure("unavailable", "interactive_output_schema_invalid")
+		}
+		terminalStep := false
+		for _, call := range previous.Result.Message.ToolCalls {
+			if _, exists := previousTerminal.compiled[call.Name]; exists {
+				terminalStep = true
+				break
+			}
+		}
+		if terminalStep {
+			// A terminal call ends the run or receives a synthetic correction. If
+			// it was mixed with business calls, the whole batch was rejected before
+			// execution, so no tool receipt may exist for any call in this step.
+			continue
 		}
 		for _, call := range previous.Result.Message.ToolCalls {
 			record, exists := byID[call.ID]
