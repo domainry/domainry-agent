@@ -16,6 +16,9 @@ func TestConversationExecutionSystemRequiresTrustedBusinessSchema(t *testing.T) 
 		"prior business_catalog fields",
 		"missing object, field, search, filter, or relation schema",
 		"never guess",
+		"record_id is an opaque host ID from trusted context or a tool result",
+		"never a user-facing reference, code, or name",
+		"without it use query_records",
 	} {
 		if !strings.Contains(conversationExecutionSystem, required) {
 			t.Fatalf("execution system is missing trusted business-schema rule %q", required)
