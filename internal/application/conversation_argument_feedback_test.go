@@ -52,3 +52,39 @@ func TestArgumentFeedbackBoundsManyErrorsAndRejectsInvalidJSON(t *testing.T) {
 		t.Fatal("invalid JSON feedback echoed input")
 	}
 }
+
+func TestAgentRejectsOpenBusinessFilterValuesBeforeToolDispatch(t *testing.T) {
+	definitions := append(agentsdk.BusinessConversationTools(), agentsdk.BusinessRelationConversationTools()...)
+	catalog, err := compileConversationTools(definitions)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		key     string
+		valid   string
+		invalid string
+	}{
+		{
+			key:     "query_records",
+			valid:   `{"object_key":"account","filters":[{"field":"amount","operator":"gte","value":10.5}]}`,
+			invalid: `{"object_key":"account","filters":[{"field":"amount","operator":"gte","value":{"untyped":10.5}}]}`,
+		},
+		{
+			key:     "query_related_records",
+			valid:   `{"object_key":"account","record_id":"account-1","relation_key":"forward:owner","filters":[{"field":"owner","operator":"is_null","value":null}]}`,
+			invalid: `{"object_key":"account","record_id":"account-1","relation_key":"forward:owner","filters":[{"field":"owner","operator":"is_null","value":"null"}]}`,
+		},
+	}
+	for _, test := range tests {
+		tool := catalog[test.key]
+		if tool.definition.Version != "2" {
+			t.Fatalf("%s version=%s, want 2", test.key, tool.definition.Version)
+		}
+		if err := validateToolJSON(tool.input, []byte(test.valid)); err != nil {
+			t.Errorf("%s rejected typed filter: %v", test.key, err)
+		}
+		if err := validateToolJSON(tool.input, []byte(test.invalid)); err == nil {
+			t.Errorf("%s accepted open or mismatched filter value", test.key)
+		}
+	}
+}
