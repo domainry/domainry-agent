@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"strings"
 	"sync"
@@ -226,6 +228,29 @@ func TestConversationSummaryPolicyUsesBroadMemoryAndFocusedAuxiliaryState(t *tes
 		if strings.Contains(conversationSummarySystem, forbidden) || strings.Contains(conversationMemorySystem, forbidden) {
 			t.Fatalf("compaction policy leaked benchmark-specific guidance %q", forbidden)
 		}
+	}
+}
+
+func TestConversationSummaryHistoryKeepsOnlyOpaqueReferenceIdentity(t *testing.T) {
+	payload := []byte(`{"private_value":"AURORA-731","input_schema":{"type":"object"}}`)
+	history := conversationSummaryHistory([]agentsdk.ConversationMessage{{
+		ID: "message-one", RunID: "run-one", Seq: 4, Role: "user", Content: "remember the authorized handoff",
+		References: []agentsdk.ConversationReference{{Kind: interactiveConversationReferenceKind, Payload: payload}},
+	}})
+	if len(history) != 1 {
+		t.Fatalf("summary history=%#v", history)
+	}
+	references, ok := history[0]["references"].([]conversationSummaryReference)
+	if !ok || len(references) != 1 {
+		t.Fatalf("summary references=%#v", history[0]["references"])
+	}
+	digest := sha256.Sum256(payload)
+	if references[0].Kind != interactiveConversationReferenceKind || references[0].PayloadBytes != len(payload) || references[0].PayloadSHA256 != hex.EncodeToString(digest[:]) {
+		t.Fatalf("summary reference identity=%#v", references[0])
+	}
+	encoded := conversationJSONText(history)
+	if strings.Contains(encoded, "AURORA-731") || strings.Contains(encoded, "input_schema") || strings.Contains(encoded, "private_value") {
+		t.Fatalf("opaque reference payload reached summary model input: %s", encoded)
 	}
 }
 

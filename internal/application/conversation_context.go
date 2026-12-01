@@ -39,6 +39,12 @@ type conversationSummaryCallResult struct {
 	err    error
 }
 
+type conversationSummaryReference struct {
+	Kind          string `json:"kind"`
+	PayloadBytes  int    `json:"payload_bytes"`
+	PayloadSHA256 string `json:"payload_sha256"`
+}
+
 // The semantic memory and source-backed state projection are derived from the
 // same frozen history prefix and do not depend on each other's output. Run both
 // model calls concurrently, but always wait for both calls to reach a terminal
@@ -117,8 +123,25 @@ func conversationContextSize(messages []agentsdk.ConversationModelMessage) int {
 	return size
 }
 
+func conversationSummaryReferences(references []agentsdk.ConversationReference) []conversationSummaryReference {
+	if len(references) == 0 {
+		return nil
+	}
+	result := make([]conversationSummaryReference, 0, len(references))
+	for _, reference := range references {
+		digest := sha256.Sum256(reference.Payload)
+		result = append(result, conversationSummaryReference{
+			Kind: strings.TrimSpace(reference.Kind), PayloadBytes: len(reference.Payload), PayloadSHA256: hex.EncodeToString(digest[:]),
+		})
+	}
+	return result
+}
+
 // The summary model needs dialogue and recoverable locators, not repeated
-// persistence/attempt metadata. Full original messages remain in the journal.
+// persistence/attempt metadata or opaque host payloads. Reference payloads can
+// contain private records, routing contracts and JSON Schemas; their immutable
+// kind/size/hash identities are sufficient for summary provenance. Full
+// original messages and payloads remain in the authorized journal.
 func conversationSummaryHistory(history []agentsdk.ConversationMessage) []map[string]any {
 	out := make([]map[string]any, 0, len(history))
 	for _, message := range history {
@@ -127,7 +150,7 @@ func conversationSummaryHistory(history []agentsdk.ConversationMessage) []map[st
 			item["content_blocks"] = message.ContentBlocks
 		}
 		if len(message.References) != 0 {
-			item["references"] = message.References
+			item["references"] = conversationSummaryReferences(message.References)
 		}
 		if message.Generation != nil && message.Generation.Status != "completed" {
 			item["incomplete_generation"] = message.Generation.Status
