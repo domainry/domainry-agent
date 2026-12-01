@@ -123,6 +123,7 @@ type ConversationService struct {
 	runWaiters          conversationRunWaiters
 	lifecycleExtensions []conversationLifecycleBinding
 	lifecycleManifest   *agentsdk.ConversationLifecycleManifest
+	collaborationTools  []agentsdk.ConversationToolDefinition
 	catalogCacheMu      sync.Mutex
 	catalogCache        map[string]conversationCatalogCacheEntry
 }
@@ -388,6 +389,11 @@ func NewConversationService(repo agentpersistence.ConversationRepository, model 
 		}
 	}
 	if _, ok := repo.(agentpersistence.ConversationCollaborationRepository); ok && s.options.ToolHost != nil && s.options.PersonalAuthorizer != nil {
+		collaborationTools, err := conversationCollaborationToolsForOptions(s.options)
+		if err != nil {
+			return nil, fmt.Errorf("invalid conversation collaboration task limits: %w", err)
+		}
+		s.collaborationTools = collaborationTools
 		s.options.ToolHost = &collaborationToolHost{ConversationToolHost: s.options.ToolHost, service: s}
 	}
 	if err := s.configureProfile(); err != nil {

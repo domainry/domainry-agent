@@ -7,6 +7,7 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
 	"strings"
+	"time"
 )
 
 type collaborationToolHost struct {
@@ -14,6 +15,18 @@ type collaborationToolHost struct {
 	service *ConversationService
 }
 
+func conversationCollaborationToolsForOptions(options ConversationOptions) ([]agentsdk.ConversationToolDefinition, error) {
+	return agentsdk.ConversationCollaborationToolsForTaskBudget(agentsdk.ConversationTaskBudget{
+		MaxSteps:       min(32, options.MaxSteps),
+		MaxToolCalls:   min(32, options.MaxToolCalls),
+		MaxOutputBytes: min(65536, options.MaxOutputBytes),
+		TimeoutSeconds: min(1800, int(options.RunTimeout/time.Second)),
+	})
+}
+
+// collaborationTool is the stable SDK protocol identity used by source and
+// delivery auditing. Model execution uses collaborationToolHost.collaborationTool
+// below so its frozen definition also carries the deployment's real limits.
 func collaborationTool(key string) (agentsdk.ConversationToolDefinition, bool) {
 	for _, definition := range agentsdk.ConversationCollaborationTools() {
 		if definition.Key == key {
@@ -23,12 +36,46 @@ func collaborationTool(key string) (agentsdk.ConversationToolDefinition, bool) {
 	return agentsdk.ConversationToolDefinition{}, false
 }
 
+func (h *collaborationToolHost) collaborationTools() []agentsdk.ConversationToolDefinition {
+	definitions := agentsdk.ConversationCollaborationTools()
+	if h.service != nil && len(h.service.collaborationTools) > 0 {
+		definitions = h.service.collaborationTools
+	}
+	out := make([]agentsdk.ConversationToolDefinition, len(definitions))
+	for i, definition := range definitions {
+		out[i] = definition
+		out[i].InputSchema = append(json.RawMessage(nil), definition.InputSchema...)
+		out[i].OutputSchema = append(json.RawMessage(nil), definition.OutputSchema...)
+	}
+	return out
+}
+
+func (s *ConversationService) trustedCollaborationTool(key string) (agentsdk.ConversationToolDefinition, bool) {
+	definitions := agentsdk.ConversationCollaborationTools()
+	if s != nil && len(s.collaborationTools) > 0 {
+		definitions = s.collaborationTools
+	}
+	for _, definition := range definitions {
+		if definition.Key == key {
+			return definition, true
+		}
+	}
+	return agentsdk.ConversationToolDefinition{}, false
+}
+
+func (h *collaborationToolHost) collaborationTool(key string) (agentsdk.ConversationToolDefinition, bool) {
+	if h.service == nil {
+		return collaborationTool(key)
+	}
+	return h.service.trustedCollaborationTool(key)
+}
+
 func (h *collaborationToolHost) ConversationTools(ctx context.Context, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
 	out, err := h.ConversationToolHost.ConversationTools(ctx, a)
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range agentsdk.ConversationCollaborationTools() {
+	for _, d := range h.collaborationTools() {
 		auth, err := h.AuthorizeConversationTool(ctx, agentsdk.ConversationToolRequest{Authority: a, Definition: d})
 		if err != nil {
 			return nil, err
@@ -41,7 +88,7 @@ func (h *collaborationToolHost) ConversationTools(ctx context.Context, a agentsd
 }
 
 func (h *collaborationToolHost) AuthorizeConversationTool(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
-	definition, peer := collaborationTool(in.Definition.Key)
+	definition, peer := h.collaborationTool(in.Definition.Key)
 	if !peer {
 		return h.ConversationToolHost.AuthorizeConversationTool(ctx, in)
 	}
@@ -76,7 +123,7 @@ func (h *collaborationToolHost) AuthorizeConversationTool(ctx context.Context, i
 }
 
 func (h *collaborationToolHost) InvokeConversationTool(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
-	if _, peer := collaborationTool(in.Definition.Key); !peer {
+	if _, peer := h.collaborationTool(in.Definition.Key); !peer {
 		return h.ConversationToolHost.InvokeConversationTool(ctx, in)
 	}
 	ctx = context.WithValue(ctx, conversationPeerRequestKey{}, conversationPeerRequest{ConversationID: in.ConversationID, RunID: in.RunID, ToolRequest: &in})
@@ -251,14 +298,14 @@ func (h *collaborationToolHost) InvokeConversationTool(ctx context.Context, in a
 }
 
 func (h *collaborationToolHost) ReconcileConversationTool(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
-	if _, peer := collaborationTool(in.Definition.Key); !peer {
+	if _, peer := h.collaborationTool(in.Definition.Key); !peer {
 		return h.ConversationToolHost.ReconcileConversationTool(ctx, in)
 	}
 	return h.InvokeConversationTool(ctx, in)
 }
 
 func (h *collaborationToolHost) AuthorizeConversationToolResult(ctx context.Context, in agentsdk.ConversationToolRequest, result agentsdk.ConversationToolResult) error {
-	if _, peer := collaborationTool(in.Definition.Key); peer {
+	if _, peer := h.collaborationTool(in.Definition.Key); peer {
 		// A model consumer cannot use this route to turn a private source into
 		// shared context. Public user reads retain their separate owner checks.
 		record := persistence.ConversationToolExecution{Step: in.Step, Call: in.Call, Definition: in.Definition, Result: &result}

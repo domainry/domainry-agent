@@ -22,7 +22,7 @@ func (audit *conversationSourceAudit) deliveryCollaborationSource(ctx context.Co
 	default:
 		return false, nil
 	}
-	definition, ok := collaborationTool(record.Call.Name)
+	definition, ok := audit.s.trustedCollaborationTool(record.Call.Name)
 	if !ok || conversationDigest(definition) != conversationDigest(record.Definition) || record.Result.Status != "completed" || record.Result.ErrorCode != "" {
 		return false, conversationFailure("conflict", "source_reference_invalid")
 	}
