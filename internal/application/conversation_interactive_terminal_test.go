@@ -109,3 +109,38 @@ func TestInteractiveTerminalRejectsParallelBusinessCall(t *testing.T) {
 		t.Fatalf("parallel terminal call was accepted: %#v", resolution)
 	}
 }
+
+func TestInteractiveTerminalRouteToolsExposeDistinctLifecycleSemantics(t *testing.T) {
+	request := agentsdk.InteractiveRequest{
+		Candidates: []agentsdk.RouteCandidate{
+			{RouteType: agentsdk.AgentRouteTask, TargetKey: "vendor.review", Version: "v1", InputSchema: map[string]any{"type": "object"}},
+			{RouteType: agentsdk.AgentRouteWorkflow, TargetKey: "vendor.onboard", Version: "v2", InputSchema: map[string]any{"type": "object"}},
+			{RouteType: agentsdk.AgentRouteProposal, TargetKey: "vendor.submit", ObjectKey: "vendor", InputSchema: map[string]any{"type": "object"}},
+		},
+	}
+	run := agentsdk.ConversationRun{Agent: &agentsdk.ConversationAgentSnapshot{Profile: agentsdk.AgentSchema{}}}
+	contract, err := interactiveTerminalTestContract(t, request, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions := map[string]string{}
+	for _, definition := range contract.definitions {
+		definitions[definition.Key] = definition.Description
+	}
+	checks := map[string][]string{
+		"domainry_interactive_route_task_000":     {"durable asynchronous agent task", "never replace it with a direct proposal"},
+		"domainry_interactive_route_workflow_001": {"published workflow", "not an agent task"},
+		"domainry_interactive_route_proposal_002": {"draft proposal", "does not start an agent task"},
+	}
+	for key, fragments := range checks {
+		description, ok := definitions[key]
+		if !ok {
+			t.Fatalf("missing semantic route tool %q: %#v", key, definitions)
+		}
+		for _, fragment := range fragments {
+			if !strings.Contains(description, fragment) {
+				t.Fatalf("route tool %q omitted %q: %s", key, fragment, description)
+			}
+		}
+	}
+}

@@ -226,6 +226,64 @@ func TestConversationExecutionPersistsExactlyOneTerminalOnlyOutputCorrection(t *
 	requireConversationCode(t, err, "output_correction_invalid")
 }
 
+func TestConversationExecutionKeepsTerminalResultSeparateFromModelText(t *testing.T) {
+	store, _ := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	ctx, authority := t.Context(), conversationTestAuthority()
+	conversation, err := repo.Create(ctx, agentsdk.ConversationCreate{ClientID: "terminal-result-message"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := repo.Enqueue(ctx, conversation.ID, agentsdk.ConversationSend{ClientMessageID: "terminal-result-message", Message: "Check and answer"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, found, err := repo.Claim(ctx, authority.RuntimeID, "terminal-result-worker", time.Minute)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	input := executionStoreInput()
+	input.Tools = []agentsdk.ConversationToolDefinition{{
+		Key: "domainry_interactive_answer", Version: "1", Description: "Submit answer",
+		InputSchema: json.RawMessage(`{"type":"object"}`), OutputSchema: json.RawMessage(`{"type":"object"}`),
+		ActionKey: "agent.interactive.terminal", Effect: "read", Idempotency: "natural", MaxOutputBytes: 1024, TimeoutMillis: 1000,
+	}}
+	if _, _, err = repo.ExecutionStep(ctx, claim, 0, &input); err != nil {
+		t.Fatal(err)
+	}
+	modelText := "I checked the authorized catalog and will now return the result."
+	if err = repo.CompleteExecutionStep(ctx, claim, 0, agentsdk.ConversationStepResult{
+		FinishReason: "tool_calls",
+		Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: modelText, ToolCalls: []agentsdk.ConversationToolCall{{
+			ID: "terminal", Name: "domainry_interactive_answer", Arguments: `{"message":"Access denied"}`,
+		}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	terminalResult := `{"message":"Access denied","structured":{"access_decision":"denied"}}`
+	if err = repo.AppendDelta(ctx, claim, 0, terminalResult); err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.Finish(ctx, claim, agentsdk.ConversationModelResult{Content: terminalResult}, ""); err != nil {
+		t.Fatal(err)
+	}
+	completed, err := repo.Run(ctx, conversation.ID, run.ID, authority)
+	if err != nil || completed.Status != "completed" || completed.AssistantMessageID == "" {
+		t.Fatalf("terminal result did not complete the run: %+v err=%v", completed, err)
+	}
+	messages, err := repo.Messages(ctx, conversation.ID, agentsdk.ConversationMessageQuery{}, authority)
+	if err != nil || len(messages.Items) != 3 {
+		t.Fatalf("terminal history=%+v err=%v", messages.Items, err)
+	}
+	modelMessage, terminalMessage := messages.Items[1], messages.Items[2]
+	if modelMessage.Content != modelText || modelMessage.Generation == nil || modelMessage.Generation.Step != 0 || modelMessage.Generation.Status != "completed" {
+		t.Fatalf("model text was not preserved: %+v", modelMessage)
+	}
+	if terminalMessage.ID == modelMessage.ID || terminalMessage.ID != completed.AssistantMessageID || terminalMessage.Content != terminalResult || terminalMessage.Generation == nil || terminalMessage.Generation.Step != -1 || terminalMessage.Generation.Status != "completed" {
+		t.Fatalf("terminal result did not receive an independent identity: %+v", terminalMessage)
+	}
+}
+
 func TestConversationExecutionRejectsChangedResultsAndDeletesRecords(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)

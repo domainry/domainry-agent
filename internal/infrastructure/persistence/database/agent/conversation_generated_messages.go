@@ -20,6 +20,19 @@ func conversationMessageGeneration(run agentsdk.ConversationRun, step int) agent
 	return agentsdk.ConversationMessageGeneration{Step: step, RunAttempt: run.Attempt, ModelAttempt: modelAttempt, Status: "generating"}
 }
 
+// A plain model answer is already represented by its final execution step.
+// Host-resolved output, including an interactive terminal tool result, is a
+// distinct response and must not rewrite any text the model already exposed.
+func conversationResultMessageStep(run agentsdk.ConversationRun, content string) int {
+	if len(run.Steps) != 0 {
+		last := run.Steps[len(run.Steps)-1]
+		if last.Text == content {
+			return last.Number
+		}
+	}
+	return -1
+}
+
 func (s *ConversationStore) generatedMessagesOwnTail(ctx context.Context, tx *sql.Tx, row conversationRunRow) (bool, error) {
 	predicate := query.And(conversationItemScope(row.Authority, row.Run.ConversationID, conversationItemMessage), query.GreaterThan("seq", max(row.Run.UserSeq, row.Run.LastInputSeq)))
 	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns("payload_json").Where(predicate).Build()
@@ -150,9 +163,12 @@ func (s *ConversationStore) recordGeneratedMessageEvent(ctx context.Context, tx 
 		}
 	case "message.delta":
 		if len(row.Run.Steps) != 0 {
-			return nil // the final execution response already owns its step message
+			last := row.Run.Steps[len(row.Run.Steps)-1]
+			if strings.HasPrefix(last.Text, row.Run.DraftText) {
+				return nil // this draft is already retained by the final step message
+			}
 		}
-		generation, content = conversationMessageGeneration(row.Run, -1), row.Run.DraftText
+		generation, content = conversationMessageGeneration(row.Run, conversationResultMessageStep(row.Run, row.Run.DraftText)), row.Run.DraftText
 	case "model.attempt.failed":
 		if event.Step < -1 {
 			return nil // internal plans and summaries are not public responses

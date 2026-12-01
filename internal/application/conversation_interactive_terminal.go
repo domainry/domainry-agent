@@ -26,6 +26,26 @@ type interactiveTerminalContract struct {
 	routes      map[string]interactiveTerminalRouteBinding
 }
 
+func interactiveTerminalRouteDefinition(candidate agentsdk.RouteCandidate, index int) (string, string) {
+	identity := fmt.Sprintf("%q", candidate.TargetKey)
+	if candidate.Version != "" {
+		identity += fmt.Sprintf(" at version %q", candidate.Version)
+	}
+	switch candidate.RouteType {
+	case agentsdk.AgentRouteTask:
+		return fmt.Sprintf("domainry_interactive_route_task_%03d", index),
+			"Start authorized durable asynchronous agent task " + identity + ". Use this when the user asks to start, run, launch, or hand off this task, process, or review. The task owns its multi-step execution, retries, cancellation, and any later approval proposal; never replace it with a direct proposal. The host binds route identity; provide only the typed input."
+	case agentsdk.AgentRouteWorkflow:
+		return fmt.Sprintf("domainry_interactive_route_workflow_%03d", index),
+			"Start authorized published workflow " + identity + ". Use this when the user asks to start or run this workflow. This is not an agent task or a one-action proposal. The host binds route identity; provide only the typed input."
+	case agentsdk.AgentRouteProposal:
+		return fmt.Sprintf("domainry_interactive_route_proposal_%03d", index),
+			"Create an authorized draft proposal for the single governed business action " + identity + ". This does not start an agent task or workflow and does not execute or approve the action. Use it only for a direct action proposal; when the user asks to start or run a matching task, choose agent_task instead. The host binds route identity; provide only the typed input."
+	default:
+		return "", ""
+	}
+}
+
 // interactiveConversationTerminalContract turns the frozen, server-only
 // reference payload into model-native tools. The model sees each route schema
 // exactly once in the tool catalog; the model-facing context carries only a
@@ -106,8 +126,10 @@ func interactiveConversationTerminalContract(input agentsdk.ConversationStepRequ
 			},
 			"required": []any{"message", "input"}, "additionalProperties": false,
 		}
-		name := fmt.Sprintf("domainry_interactive_route_%03d", index)
-		description := fmt.Sprintf("Finish by selecting authorized %s route %q at version %q. The host binds route identity; provide only the typed input.", candidate.RouteType, candidate.TargetKey, candidate.Version)
+		name, description := interactiveTerminalRouteDefinition(candidate, index)
+		if name == "" || description == "" {
+			return interactiveTerminalContract{}, errInteractiveConversationOutputInvalid
+		}
 		definition, definitionErr := interactiveTerminalDefinition(name, description, terminalSchema)
 		if definitionErr != nil {
 			return interactiveTerminalContract{}, definitionErr

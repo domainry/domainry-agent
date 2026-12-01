@@ -504,9 +504,10 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 					return agentsdk.ConversationModelResult{}, citationErr
 				}
 			}
-			// Each generation's deltas already own a stable durable message.
-			// The finish transaction reuses the terminal generation's identity;
-			// earlier model responses remain separate messages.
+			// Each generation's deltas already own a stable durable message. The
+			// finish transaction reuses that identity only when the model text is
+			// the final response; host-resolved terminal output gets its own durable
+			// identity so it cannot rewrite text the user already observed.
 			if err = s.repo.AppendDelta(ctx, claim, 0, result.Message.Content); err != nil {
 				return agentsdk.ConversationModelResult{}, err
 			}

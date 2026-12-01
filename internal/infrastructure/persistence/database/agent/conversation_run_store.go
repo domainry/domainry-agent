@@ -423,10 +423,7 @@ func (s *ConversationStore) Finish(ctx context.Context, claim agentpersistence.C
 				return conversationError("conflict", "draft_mismatch")
 			}
 			v.Run.Status = "completed"
-			step := -1
-			if len(v.Run.Steps) != 0 {
-				step = v.Run.Steps[len(v.Run.Steps)-1].Number
-			}
+			step := conversationResultMessageStep(v.Run, result.Content)
 			generation := conversationMessageGeneration(v.Run, step)
 			generation.Status = "completed"
 			m, messageErr := s.generatedMessage(ctx, tx, &v, generation, result.Content)
