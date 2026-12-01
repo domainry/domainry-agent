@@ -62,7 +62,7 @@ func TestValidateInteractiveRequest(t *testing.T) {
 	}
 }
 
-func TestValidateInteractiveRequestChecksProposalSchemaHints(t *testing.T) {
+func TestValidateInteractiveRequestChecksRouteSchemaHints(t *testing.T) {
 	oversizedFields := make([]string, 0, 200)
 	for index := 0; index < cap(oversizedFields); index++ {
 		oversizedFields = append(oversizedFields, "field_"+strconv.Itoa(index)+"_"+strings.Repeat("x", 96))
@@ -86,12 +86,21 @@ func TestValidateInteractiveRequestChecksProposalSchemaHints(t *testing.T) {
 	if err := ValidateInteractiveRequest(base); err != nil {
 		t.Fatal(err)
 	}
+	task := base
+	task.Candidates = []agentsdk.RouteCandidate{{
+		RouteType: agentsdk.AgentRouteTask, TargetKey: "quota.review",
+		InputSchema: map[string]any{"type": "object", "properties": map[string]any{"reference": map[string]any{"type": "string"}}, "required": []any{"reference"}, "additionalProperties": false},
+	}}
+	if err := ValidateInteractiveRequest(task); err != nil {
+		t.Fatalf("task input schema was rejected: %v", err)
+	}
 
 	tests := []struct {
 		name      string
 		candidate agentsdk.RouteCandidate
 	}{
-		{name: "metadata on task route", candidate: agentsdk.RouteCandidate{RouteType: agentsdk.AgentRouteTask, TargetKey: "quota.review", ObjectKey: "quota_account"}},
+		{name: "business metadata on task route", candidate: agentsdk.RouteCandidate{RouteType: agentsdk.AgentRouteTask, TargetKey: "quota.review", ObjectKey: "quota_account"}},
+		{name: "schema on interactive query", candidate: agentsdk.RouteCandidate{RouteType: agentsdk.AgentRouteInteractiveQuery, TargetKey: "assistant", InputSchema: map[string]any{"type": "object"}}},
 		{name: "missing object", candidate: agentsdk.RouteCandidate{RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", ReadableFields: []string{"limit"}}},
 		{name: "duplicate field", candidate: agentsdk.RouteCandidate{RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", ObjectKey: "quota_account", ReadableFields: []string{"limit", "limit"}}},
 		{name: "oversized field", candidate: agentsdk.RouteCandidate{RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", ObjectKey: "quota_account", ReadableFields: []string{strings.Repeat("x", agentsdk.AgentRouteCandidateKeyMaxBytes+1)}}},

@@ -19,7 +19,7 @@ const (
 	interactiveConversationRequestSourceKey  = "domainry.interactive.request"
 )
 
-const interactiveConversationProtocol = `Domainry interactive run. Return one JSON object, no Markdown: {"message":string,"structured"?:object,"route"?:{"route_type":string,"target_key":string,"target_version"?:string,"input"?:object,"reason"?:string}}. Omit route for direct answers. If interactive_output_contract exists, direct answers must include exact structured data; field? is optional, | separates alternatives and ;no-extra forbids extras. Preserve source-record machine values verbatim in structured. Choose routes only from authorized route_candidates. For proposal candidates, use present object_key, readable_fields and input_schema; discover only missing facts and still read required current records. A proposal is a host route, not a business record: do not inspect proposal/change-request storage or relations unless the user independently requests it. Candidates and context constrain planning but prove no execution. Never invent evidence references; the server derives them from revalidated citations.`
+const interactiveConversationProtocol = `Domainry interactive run. Return one JSON object, no Markdown: {"message":string,"structured"?:object,"route"?:{"route_type":string,"target_key":string,"target_version"?:string,"input"?:object,"reason"?:string}}. Omit route for direct answers. If interactive_output_contract exists, direct answers must include exact structured data; field? is optional, | separates alternatives and ;no-extra forbids extras. Preserve source-record machine values verbatim in structured. Choose routes only from authorized route_candidates. Candidates are complete host routing contracts, not business catalog objects: never inspect candidate targets with business_catalog. When the user requests start or handoff and a candidate matches, return that route; do not replace it with a direct answer because its target is absent from the business catalog. Obey candidate input_schema using only user input, current context or cited records; ask for missing required input. For proposals, use object_key and readable_fields; discover only missing facts and still read required current records. A proposal is a host route, not a business record: do not inspect its storage unless independently requested. Candidates and context do not prove execution. Never invent evidence references; the server derives them from revalidated citations.`
 
 type interactiveConversationReferencePayload struct {
 	Version      int                       `json:"version"`
@@ -118,7 +118,7 @@ func InteractiveConversationContextSources(contextBytes int) []agentsdk.Conversa
 	if contextBytes == 0 {
 		contextBytes = 64 * 1024
 	}
-	protocolBytes := min(1024, contextBytes/4)
+	protocolBytes := min(1536, contextBytes/4)
 	requestBytes := min(16*1024, contextBytes/2-protocolBytes)
 	return []agentsdk.ConversationContextSource{
 		interactiveConversationContextSource{definition: agentsdk.ConversationContextSourceDefinition{

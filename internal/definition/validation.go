@@ -355,42 +355,43 @@ func validateInteractiveRouteCandidate(candidate agentsdk.RouteCandidate) error 
 	if strings.TrimSpace(candidate.TargetKey) == "" {
 		return fmt.Errorf("Agent route candidate target is required")
 	}
-	hasSchemaHints := candidate.ObjectKey != "" || len(candidate.ReadableFields) != 0 || candidate.InputSchema != nil
-	if candidate.RouteType != agentsdk.AgentRouteProposal {
-		if hasSchemaHints {
-			return fmt.Errorf("only Agent proposal route candidates may publish schema hints")
-		}
-		return nil
+	if candidate.RouteType != agentsdk.AgentRouteProposal && (candidate.ObjectKey != "" || len(candidate.ReadableFields) != 0) {
+		return fmt.Errorf("only Agent proposal route candidates may publish business object hints")
+	}
+	if candidate.RouteType == agentsdk.AgentRouteInteractiveQuery && candidate.InputSchema != nil {
+		return fmt.Errorf("interactive query route candidates may not publish input schemas")
 	}
 
-	objectKey := strings.TrimSpace(candidate.ObjectKey)
-	if candidate.ObjectKey != objectKey || len([]byte(objectKey)) > agentsdk.AgentRouteCandidateKeyMaxBytes {
-		return fmt.Errorf("Agent proposal route candidate object key is invalid")
-	}
-	if (len(candidate.ReadableFields) != 0 || candidate.InputSchema != nil) && objectKey == "" {
-		return fmt.Errorf("Agent proposal route candidate schema hints require an object key")
-	}
-	seenFields := make(map[string]struct{}, len(candidate.ReadableFields))
-	for _, raw := range candidate.ReadableFields {
-		field := strings.TrimSpace(raw)
-		if raw != field || field == "" || len([]byte(field)) > agentsdk.AgentRouteCandidateKeyMaxBytes {
-			return fmt.Errorf("Agent proposal route candidate readable field is invalid")
+	if candidate.RouteType == agentsdk.AgentRouteProposal {
+		objectKey := strings.TrimSpace(candidate.ObjectKey)
+		if candidate.ObjectKey != objectKey || len([]byte(objectKey)) > agentsdk.AgentRouteCandidateKeyMaxBytes {
+			return fmt.Errorf("Agent proposal route candidate object key is invalid")
 		}
-		if _, found := seenFields[field]; found {
-			return fmt.Errorf("Agent proposal route candidate readable field %q is duplicated", field)
+		if (len(candidate.ReadableFields) != 0 || candidate.InputSchema != nil) && objectKey == "" {
+			return fmt.Errorf("Agent proposal route candidate schema hints require an object key")
 		}
-		seenFields[field] = struct{}{}
+		seenFields := make(map[string]struct{}, len(candidate.ReadableFields))
+		for _, raw := range candidate.ReadableFields {
+			field := strings.TrimSpace(raw)
+			if raw != field || field == "" || len([]byte(field)) > agentsdk.AgentRouteCandidateKeyMaxBytes {
+				return fmt.Errorf("Agent proposal route candidate readable field is invalid")
+			}
+			if _, found := seenFields[field]; found {
+				return fmt.Errorf("Agent proposal route candidate readable field %q is duplicated", field)
+			}
+			seenFields[field] = struct{}{}
+		}
 	}
 	if candidate.InputSchema != nil {
 		if err := validateAgentObjectSchema(candidate.InputSchema); err != nil {
-			return fmt.Errorf("Agent proposal route candidate input schema: %w", err)
+			return fmt.Errorf("Agent route candidate input schema: %w", err)
 		}
 		raw, err := json.Marshal(candidate.InputSchema)
 		if err != nil || len(raw) > agentsdk.AgentRouteCandidateMaxBytes {
-			return fmt.Errorf("Agent proposal route candidate input schema is invalid or exceeds 16 KiB")
+			return fmt.Errorf("Agent route candidate input schema is invalid or exceeds 16 KiB")
 		}
 		if _, err = execution.CompileSchema(raw); err != nil {
-			return fmt.Errorf("Agent proposal route candidate input schema is invalid: %w", err)
+			return fmt.Errorf("Agent route candidate input schema is invalid: %w", err)
 		}
 	}
 	raw, err := json.Marshal(candidate)
