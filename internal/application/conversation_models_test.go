@@ -39,12 +39,23 @@ func TestConversationModelSelectionFreezesCapabilitiesAndRejectsRegistryChanges(
 		t.Fatalf("selection was not frozen: %+v %v", selection, err)
 	}
 	ctx, err := service.selectConversationTaskModel(t.Context(), selection)
-	if err != nil || service.conversationContextLimit(ctx) != 64000 || service.conversationModel(ctx) != model {
+	if err != nil || service.conversationContextLimit(ctx) != 100000 || service.conversationModel(ctx) != model {
 		t.Fatalf("selection was not applied: %v", err)
 	}
 	model.capabilities.ContextTokenLimit = 128000
 	if _, err = service.selectConversationTaskModel(t.Context(), selection); conversationModelFailureCode(err, "") != "model_changed" {
 		t.Fatalf("changed capabilities were accepted: %v", err)
+	}
+}
+
+func TestConversationContextLimitDoesNotCompareTokensDirectlyToBytes(t *testing.T) {
+	model := &capabilityTestModel{
+		identity:     agentsdk.ConversationModelIdentity{Provider: "fixture", Protocol: "chat_completions", Model: "compact", Fingerprint: "v1"},
+		capabilities: agentsdk.ConversationModelCapabilities{ContextTokenLimit: 4096},
+	}
+	service := &ConversationService{model: model, options: ConversationOptions{ContextBytes: 100000}}
+	if got := service.conversationContextLimit(t.Context()); got != 32768 {
+		t.Fatalf("context byte limit=%d, want token envelope 32768", got)
 	}
 }
 

@@ -142,7 +142,14 @@ func (s *ConversationService) conversationContextLimit(ctx context.Context) int 
 	limit := s.options.ContextBytes
 	descriptor, err := s.currentConversationModelDescriptor(ctx)
 	if err == nil && descriptor.Capabilities.ContextTokenLimit > 0 {
-		limit = min(limit, descriptor.Capabilities.ContextTokenLimit)
+		// ContextBytes bounds the exact serialized provider request. A model's
+		// ContextTokenLimit is a token count and cannot be compared to bytes
+		// directly. Until a provider exposes an exact tokenizer, retain the host's
+		// conservative eight-byte envelope per configured token.
+		tokenBytes := descriptor.Capabilities.ContextTokenLimit * 8
+		if tokenBytes > 0 {
+			limit = min(limit, tokenBytes)
+		}
 	}
 	if lifecycle, ok := ctx.Value(conversationLifecycleContextLimitKey{}).(int); ok && lifecycle > 0 {
 		limit = min(limit, lifecycle)
