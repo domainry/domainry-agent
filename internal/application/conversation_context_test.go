@@ -297,6 +297,19 @@ func TestConversationExecutionContinuationHeadroomIsBounded(t *testing.T) {
 	}
 }
 
+func TestConversationCompactionSourceBytesCoversReplacementAndBudgetOverflow(t *testing.T) {
+	const summaryBytes = 4096
+	if got := conversationCompactionSourceBytes(summaryBytes, 50_936, 44_700, 49_000, 45_875); got != 12_380 {
+		t.Fatalf("reply overflow source bytes=%d, want 12380", got)
+	}
+	if got := conversationCompactionSourceBytes(summaryBytes, 44_000, 50_000, 49_000, 45_875); got != 9_269 {
+		t.Fatalf("history overflow source bytes=%d, want 9269", got)
+	}
+	if got := conversationCompactionSourceBytes(summaryBytes, 44_000, 50_000, 40_000, 45_875); got != summaryBytes+2048 {
+		t.Fatalf("bounded source bytes=%d, want %d", got, summaryBytes+2048)
+	}
+}
+
 func TestConversationSummaryFormatRejectsLegacyStructuredState(t *testing.T) {
 	if conversationSummaryFormatVersion != 4 {
 		t.Fatalf("unexpected summary format version %d", conversationSummaryFormatVersion)

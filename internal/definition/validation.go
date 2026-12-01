@@ -184,6 +184,9 @@ func ValidateAgentDefinition(agent agentsdk.AgentSchema) error {
 			return fmt.Errorf("Agent interactive output schema is invalid: %w", err)
 		}
 	}
+	if _, err := execution.InteractiveEvidenceBindings(agent.Config); err != nil {
+		return fmt.Errorf("Agent interactive evidence config: %w", err)
+	}
 	return validateAgentExecutionLimits(agent.ExecutionLimits)
 }
 

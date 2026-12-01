@@ -87,6 +87,16 @@ func conversationHistoryByteLimit(messages, budget int, toolEnabled bool) int {
 	return budget * 7 / 10
 }
 
+// A summary replaces the selected source prefix with a bounded memory/state
+// envelope. Select enough source bytes to cover both that replacement and the
+// amount by which the current request exceeds either context budget. Otherwise
+// a small variation in model-authored summary length can leave the first
+// compaction a few bytes over budget and trigger another pair of summary calls.
+func conversationCompactionSourceBytes(summaryBytes, size, replyBudget, historySize, historyLimit int) int {
+	overflow := max(0, size-replyBudget, historySize-historyLimit)
+	return summaryBytes + 2048 + overflow
+}
+
 func conversationExecutionContinuationHeadroom(contextLimit int) int {
 	// A tool-capable turn must leave room for the model's typed call, one current
 	// result/preview and the following decision. Without this reserve, a first
@@ -382,7 +392,8 @@ func (s *ConversationService) buildConversationContext(ctx context.Context, clai
 		// the removed text. Widen the prefix across complete old turns until there
 		// is enough source material to produce a real reduction; the current user
 		// request remains outside the candidate range.
-		minimumReductionSource := s.options.SummaryBytes + 2048
+		historyLimit := conversationHistoryByteLimit(len(history), historyBudget, s.options.ToolHost != nil)
+		minimumReductionSource := conversationCompactionSourceBytes(s.options.SummaryBytes, size, replyBudget, historySize, historyLimit)
 		prefixBytes := func(limit int) int {
 			boundary := 0
 			for i := 0; i < limit; i++ {

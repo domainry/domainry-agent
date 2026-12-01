@@ -529,6 +529,9 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 				messages = conversationMessagesWithRunPlanControl(messages, continuation)
 				continue
 			}
+			if resolution.err == nil && !resolution.route {
+				resolution.content, resolution.err = s.deriveInteractiveAnswerEvidence(ctx, claim, step.Number, currentRun, resolution.content)
+			}
 			if resolution.err != nil {
 				if interactiveConversationOutputCorrectionUsed(step.Input.Messages) || number+1 >= maxSteps {
 					return agentsdk.ConversationModelResult{}, conversationFailure("unavailable", "interactive_output_invalid")

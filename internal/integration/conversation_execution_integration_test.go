@@ -141,6 +141,8 @@ type executionHost struct {
 	invokes, reconciles, authorizes int
 	keys                            []string
 	citations                       []toolsdk.Citation
+	content                         json.RawMessage
+	outputSchema                    json.RawMessage
 	allowed                         bool
 	uncertain                       bool
 	idempotency                     string
@@ -159,7 +161,11 @@ func (h *executionHost) ConversationTools(context.Context, agentsdk.Conversation
 	if strategy == "" {
 		strategy = "key"
 	}
-	definition := agentsdk.ConversationToolDefinition{Key: "create_item", Version: "1", Description: "Create a personal item", InputSchema: json.RawMessage(`{"type":"object","properties":{"title":{"type":"string","minLength":1}},"required":["title"],"additionalProperties":false}`), OutputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}`), ActionKey: "items.create", Effect: "write", Idempotency: strategy, MaxOutputBytes: 1024, TimeoutMillis: 1000}
+	outputSchema := h.outputSchema
+	if len(outputSchema) == 0 {
+		outputSchema = json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}`)
+	}
+	definition := agentsdk.ConversationToolDefinition{Key: "create_item", Version: "1", Description: "Create a personal item", InputSchema: json.RawMessage(`{"type":"object","properties":{"title":{"type":"string","minLength":1}},"required":["title"],"additionalProperties":false}`), OutputSchema: append(json.RawMessage(nil), outputSchema...), ActionKey: "items.create", Effect: "write", Idempotency: strategy, MaxOutputBytes: 1024, TimeoutMillis: 1000}
 	if h.progress {
 		definition.ExecutionPlan = []toolsdk.ProgressStep{{Key: "lookup", Label: "查询记录", Detail: "等待查询"}}
 	}
@@ -192,7 +198,11 @@ func (h *executionHost) InvokeConversationTool(ctx context.Context, request agen
 	if h.uncertain {
 		return agentsdk.ConversationToolResult{}, fmt.Errorf("connection lost after effect")
 	}
-	return agentsdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"id":"created-id"}`), ResourceID: "created-id", Citations: append([]toolsdk.Citation(nil), h.citations...)}, nil
+	content := h.content
+	if len(content) == 0 {
+		content = json.RawMessage(`{"id":"created-id"}`)
+	}
+	return agentsdk.ConversationToolResult{Status: "completed", Content: append(json.RawMessage(nil), content...), ResourceID: "created-id", Citations: append([]toolsdk.Citation(nil), h.citations...)}, nil
 }
 
 func TestConversationExecutionRejectsACompletedResultWithAnIncompletePlan(t *testing.T) {

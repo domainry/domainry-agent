@@ -2,6 +2,7 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -221,5 +222,97 @@ func TestInteractiveConversationRouteDoesNotRequireAnswerCitation(t *testing.T) 
 	host.mu.Unlock()
 	if invokes != 1 {
 		t.Fatalf("route evidence tool calls=%d", invokes)
+	}
+}
+
+func TestInteractiveConversationDerivesEvidenceFromThePersistedCitedRecord(t *testing.T) {
+	schema := map[string]any{
+		"type": "object", "properties": map[string]any{
+			"answer_value": map[string]any{"const": "approved"},
+			"evidence_ref": map[string]any{"type": "string", "minLength": 1},
+		},
+		"required": []any{"answer_value", "evidence_ref"}, "additionalProperties": false,
+	}
+	profile := agentsdk.AgentSchema{
+		Key: "evidence-agent", Version: "1", Name: "Evidence Agent", Instructions: "Read and answer through the interactive protocol.",
+		Tools: []string{"create_item"}, InteractiveOutputSchema: schema,
+		ExecutionLimits: agentsdk.AgentExecutionLimits{MaxSteps: 3, MaxToolCalls: 2, MaxOutputBytes: 4096, TimeoutSeconds: 10},
+		Config: map[string]any{"interactive_evidence_bindings": map[string]any{
+			"version": 1,
+			"bindings": []any{map[string]any{
+				"target_field": "evidence_ref", "object_key": "change_request",
+				"parts": []any{map[string]any{"field": "reference"}, map[string]any{"literal": "audit"}, map[string]any{"field": "evidence_id"}},
+			}},
+		}},
+	}
+	citation := toolsdk.Citation{ID: "business-change-204", Source: "business", Operation: "query_records", ObjectKey: "change_request", RecordID: "record-internal-204"}
+	evidence := agentsdk.ConversationBusinessEvidence{
+		Version: 1, Source: "business", Operation: "query_records", Input: json.RawMessage(`{"object_key":"change_request"}`),
+	}
+	evidence.Data, _ = json.Marshal(agentsdk.ConversationBusinessRecordPage{
+		ObjectKey: "change_request",
+		Items: []agentsdk.ConversationBusinessRecord{{ID: citation.RecordID, Data: map[string]json.RawMessage{
+			"reference": json.RawMessage(`"CHG-204"`), "evidence_id": json.RawMessage(`"audit-204"`),
+		}}},
+	})
+	evidenceContent, _ := json.Marshal(evidence)
+	host := &executionHost{allowed: true, citations: []toolsdk.Citation{citation}, content: evidenceContent, outputSchema: json.RawMessage(`{"type":"object"}`)}
+	model := &executionModel{}
+	model.step = func(number int, request agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
+		if number == 1 {
+			return model.callResult(`{"title":"read change"}`), nil
+		}
+		terminal := ""
+		for _, definition := range request.Tools {
+			if definition.Key == "domainry_interactive_answer" {
+				terminal = definition.Key
+				break
+			}
+		}
+		if terminal == "" {
+			return agentsdk.ConversationStepResult{}, fmt.Errorf("answer terminal missing")
+		}
+		return agentsdk.ConversationStepResult{
+			Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{
+				ID: "answer-terminal", Name: terminal,
+				Arguments: `{"message":"变更单已批准。[[cite:business-change-204]]","structured":{"answer_value":"approved","evidence_ref":"change_request:record-internal-204:audit:audit-204"}}`,
+			}}},
+			FinishReason: "tool_calls", Model: "tool-model", Usage: map[string]any{"total_tokens": 5},
+		}, nil
+	}
+	repository := conversationRepository(t)
+	service, err := conversationassembly.NewService(repository, model, conversationAuthority().RuntimeID, application.ConversationOptions{
+		ToolHost: host, AgentDefinitions: []agentsdk.AgentSchema{profile},
+		ContextSources: application.InteractiveConversationContextSources(64 << 10), Poll: 5 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	runner := application.NewConversationInteractiveRunner(conversationAuthority().RuntimeID)
+	if err = runner.Bind(service); err != nil {
+		t.Fatal(err)
+	}
+	authority := conversationAuthority()
+	result, err := runner.Run(t.Context(), agentsdk.InteractiveRequest{
+		SessionID: "interactive-derived-evidence", IdempotencyKey: "derived-evidence-request", Message: "读取变更单审批状态",
+		Context: agentsdk.GlobalContext{
+			ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "context-one",
+			EntrypointKey: "assistant.global", AgentKey: profile.Key, RouteKey: "change.detail",
+			Principal: agentsdk.PrincipalReference{WorkspaceID: authority.WorkspaceID, UserID: authority.UserID, RoleKey: authority.RoleKey},
+		},
+		OutputSchema: schema, Deadline: time.Now().Add(5 * time.Second),
+	})
+	if err != nil {
+		model.mu.Lock()
+		calls := model.calls
+		model.mu.Unlock()
+		host.mu.Lock()
+		invokes := host.invokes
+		host.mu.Unlock()
+		t.Fatalf("derived evidence run failed: result=%#v err=%v model_calls=%d tool_invokes=%d", result, err, calls, invokes)
+	}
+	if result.Structured["evidence_ref"] != "change_request:CHG-204:audit:audit-204" {
+		t.Fatalf("model-owned evidence reference was not replaced: %#v", result.Structured)
 	}
 }
