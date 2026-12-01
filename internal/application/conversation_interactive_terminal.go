@@ -2,12 +2,14 @@ package application
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
 const interactiveAnswerTerminalTool = "domainry_interactive_answer"
@@ -24,16 +26,19 @@ type interactiveTerminalContract struct {
 	routes      map[string]interactiveTerminalRouteBinding
 }
 
-// interactiveConversationTerminalContract turns the host-owned interactive
-// contract into model-native tools. The model chooses a terminal capability and
-// supplies only its typed arguments; route identity is never copied from model
-// text. The same frozen host projection is rebuilt on recovery.
-func interactiveConversationTerminalContract(input agentsdk.ConversationStepRequest, run agentsdk.ConversationRun) (interactiveTerminalContract, error) {
+// interactiveConversationTerminalContract turns the frozen, server-only
+// reference payload into model-native tools. The model sees each route schema
+// exactly once in the tool catalog; the model-facing context carries only a
+// digest that binds it to this payload. Route identity is never copied from
+// model text. Recovery rereads the immutable user-message reference.
+func interactiveConversationTerminalContract(input agentsdk.ConversationStepRequest, run agentsdk.ConversationRun, payload interactiveConversationReferencePayload) (interactiveTerminalContract, error) {
 	projection, active, err := interactiveConversationRequestProjection(input)
 	if !active {
 		return interactiveTerminalContract{}, nil
 	}
-	if err != nil || run.Agent == nil || projection.InteractiveOutputContract != compactInteractiveOutputSchema(run.Agent.Profile.InteractiveOutputSchema) {
+	if err != nil || run.Agent == nil ||
+		projection.InteractiveOutputContract != compactInteractiveOutputSchema(run.Agent.Profile.InteractiveOutputSchema) ||
+		projection.RouteContractSHA256 != interactiveRouteContractDigest(payload.Candidates) {
 		return interactiveTerminalContract{}, errInteractiveConversationOutputInvalid
 	}
 	contract := interactiveTerminalContract{active: true, routes: map[string]interactiveTerminalRouteBinding{}}
@@ -59,19 +64,19 @@ func interactiveConversationTerminalContract(input agentsdk.ConversationStepRequ
 	}
 	contract.definitions = append(contract.definitions, answerDefinition)
 
-	for index, projected := range projection.RouteCandidates {
-		if projected.RouteType == agentsdk.AgentRouteInteractiveQuery {
+	for index, source := range payload.Candidates {
+		if source.RouteType == agentsdk.AgentRouteInteractiveQuery {
 			// Conversation business reads execute through their ordinary typed tools;
 			// an untyped legacy query route would weaken this terminal boundary.
 			continue
 		}
-		if projected.RouteType != agentsdk.AgentRouteTask && projected.RouteType != agentsdk.AgentRouteWorkflow && projected.RouteType != agentsdk.AgentRouteProposal {
+		if source.RouteType != agentsdk.AgentRouteTask && source.RouteType != agentsdk.AgentRouteWorkflow && source.RouteType != agentsdk.AgentRouteProposal {
 			return interactiveTerminalContract{}, errInteractiveConversationOutputInvalid
 		}
 		candidate := agentsdk.RouteCandidate{
-			RouteType: projected.RouteType, TargetKey: projected.TargetKey, Version: projected.TargetVersion,
-			ObjectKey: projected.ObjectKey, ReadableFields: append([]string(nil), projected.ReadableFields...),
-			InputSchema: cloneTaskMap(projected.InputSchema),
+			RouteType: strings.TrimSpace(source.RouteType), TargetKey: strings.TrimSpace(source.TargetKey), Version: strings.TrimSpace(source.Version),
+			ObjectKey: strings.TrimSpace(source.ObjectKey), ReadableFields: append([]string(nil), source.ReadableFields...),
+			InputSchema: cloneTaskMap(source.InputSchema),
 		}
 		businessInput := cloneTaskMap(candidate.InputSchema)
 		if businessInput == nil {
@@ -116,6 +121,25 @@ func interactiveConversationTerminalContract(input agentsdk.ConversationStepRequ
 	}
 	contract.compiled = compiled
 	return contract, nil
+}
+
+func (s *ConversationService) interactiveConversationTerminalContract(ctx context.Context, claim persistence.ConversationClaim, input agentsdk.ConversationStepRequest, step int) (interactiveTerminalContract, error) {
+	_, active, projectionErr := interactiveConversationRequestProjection(input)
+	if !active {
+		return interactiveTerminalContract{}, nil
+	}
+	if projectionErr != nil {
+		return interactiveTerminalContract{}, projectionErr
+	}
+	request, err := s.conversationContextSourceRequest(ctx, claim, "step", step)
+	if err != nil {
+		return interactiveTerminalContract{}, err
+	}
+	payload, err := interactiveConversationReferencePayloadFor(request)
+	if err != nil {
+		return interactiveTerminalContract{}, err
+	}
+	return interactiveConversationTerminalContract(input, claim.Run, payload)
 }
 
 func interactiveTerminalDefinition(key, description string, schema map[string]any) (agentsdk.ConversationToolDefinition, error) {

@@ -321,7 +321,7 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 					return agentsdk.ConversationModelResult{}, err
 				}
 			}
-			terminal, terminalErr := interactiveConversationTerminalContract(agentsdk.ConversationStepRequest{Messages: messages, Context: currentContext}, claim.Run)
+			terminal, terminalErr := s.interactiveConversationTerminalContract(ctx, claim, agentsdk.ConversationStepRequest{Messages: messages, Context: currentContext}, number)
 			if terminalErr != nil {
 				return agentsdk.ConversationModelResult{}, conversationFailure("unavailable", "interactive_output_schema_invalid")
 			}
@@ -513,7 +513,7 @@ func (s *ConversationService) generateConversationExecution(ctx context.Context,
 			return agentsdk.ConversationModelResult{Content: result.Message.Content, Model: result.Model, Usage: usage}, nil
 		}
 		messages = append(append([]agentsdk.ConversationStepMessage(nil), step.Input.Messages...), result.Message)
-		terminal, terminalErr := interactiveConversationTerminalContract(step.Input, claim.Run)
+		terminal, terminalErr := s.interactiveConversationTerminalContract(ctx, claim, step.Input, step.Number)
 		if terminalErr != nil {
 			return agentsdk.ConversationModelResult{}, conversationFailure("unavailable", "interactive_output_schema_invalid")
 		}
@@ -693,7 +693,7 @@ func (s *ConversationService) reauthorizeExecutionInputs(ctx context.Context, cl
 	if err != nil {
 		return err
 	}
-	terminal, err := interactiveConversationTerminalContract(step.Input, claim.Run)
+	terminal, err := s.interactiveConversationTerminalContract(ctx, claim, step.Input, step.Number)
 	if err != nil {
 		return conversationFailure("unavailable", "interactive_output_schema_invalid")
 	}
@@ -728,7 +728,7 @@ func (s *ConversationService) reauthorizeExecutionInputs(ctx context.Context, cl
 				byID[record.Call.ID] = record
 			}
 		}
-		previousTerminal, terminalErr := interactiveConversationTerminalContract(previous.Input, claim.Run)
+		previousTerminal, terminalErr := s.interactiveConversationTerminalContract(ctx, claim, previous.Input, previous.Number)
 		if terminalErr != nil {
 			return conversationFailure("unavailable", "interactive_output_schema_invalid")
 		}

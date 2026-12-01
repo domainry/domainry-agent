@@ -27,6 +27,13 @@ func interactiveTerminalTestInput(t *testing.T, request agentsdk.InteractiveRequ
 	}
 }
 
+func interactiveTerminalTestContract(t *testing.T, request agentsdk.InteractiveRequest, run agentsdk.ConversationRun) (interactiveTerminalContract, error) {
+	t.Helper()
+	return interactiveConversationTerminalContract(interactiveTerminalTestInput(t, request), run, interactiveConversationReferencePayload{
+		Version: 1, Context: request.Context, Candidates: request.Candidates, OutputSchema: request.OutputSchema,
+	})
+}
+
 func TestInteractiveTerminalBindsProposalIdentityAndValidatesOnlyBusinessInput(t *testing.T) {
 	request := agentsdk.InteractiveRequest{
 		Context: agentsdk.GlobalContext{RecordID: "account-one"},
@@ -39,7 +46,7 @@ func TestInteractiveTerminalBindsProposalIdentityAndValidatesOnlyBusinessInput(t
 		}},
 	}
 	run := agentsdk.ConversationRun{Agent: &agentsdk.ConversationAgentSnapshot{Profile: agentsdk.AgentSchema{}}}
-	contract, err := interactiveConversationTerminalContract(interactiveTerminalTestInput(t, request), run)
+	contract, err := interactiveTerminalTestContract(t, request, run)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +97,7 @@ func TestInteractiveTerminalBindsProposalIdentityAndValidatesOnlyBusinessInput(t
 func TestInteractiveTerminalRejectsParallelBusinessCall(t *testing.T) {
 	request := agentsdk.InteractiveRequest{}
 	run := agentsdk.ConversationRun{Agent: &agentsdk.ConversationAgentSnapshot{Profile: agentsdk.AgentSchema{}}}
-	contract, err := interactiveConversationTerminalContract(interactiveTerminalTestInput(t, request), run)
+	contract, err := interactiveTerminalTestContract(t, request, run)
 	if err != nil {
 		t.Fatal(err)
 	}
