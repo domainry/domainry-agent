@@ -43,9 +43,12 @@ func TestExecutionHistoryBatchPreservesCallsAndChecksCurrentLease(t *testing.T) 
 	if err := repo.FinishExecutionTool(t.Context(), claim, 0, call.ID, result); err != nil {
 		t.Fatal(err)
 	}
-	steps, tools, err := repo.ExecutionHistory(t.Context(), claim, 1)
+	steps, tools, terminalSteps, err := repo.ExecutionHistory(t.Context(), claim, 1)
 	if err != nil || len(steps) != 1 || len(tools) != 1 || steps[0].Result == nil || steps[0].Result.Message.ToolCalls[0].ID != call.ID || tools[0].State != "completed" || tools[0].Result == nil || string(tools[0].Result.Content) != string(result.Content) {
 		t.Fatalf("batch lost evidence: steps=%+v tools=%+v err=%v", steps, tools, err)
+	}
+	if len(terminalSteps) != 0 {
+		t.Fatalf("ordinary tool step marked terminal: %v", terminalSteps)
 	}
 	if len(steps[0].Input.Messages) != 0 {
 		t.Fatal("history unnecessarily decoded the growing input transcript")
@@ -85,19 +88,57 @@ func TestExecutionHistoryBatchPreservesCallsAndChecksCurrentLease(t *testing.T) 
 	if err != nil || string(encoded) != string(savedTool) {
 		t.Fatal("opaque receipt changed on history read", err)
 	}
-	empty, emptyTools, err := repo.ExecutionHistory(t.Context(), claim, 0)
-	if err != nil || len(empty) != 0 || len(emptyTools) != 0 {
+	empty, emptyTools, emptyTerminals, err := repo.ExecutionHistory(t.Context(), claim, 0)
+	if err != nil || len(empty) != 0 || len(emptyTools) != 0 || len(emptyTerminals) != 0 {
 		t.Fatal("history ignored upper bound", err)
 	}
 	foreign := claim
 	foreign.Authority.UserID = "another-user"
-	if _, _, err := repo.ExecutionHistory(t.Context(), foreign, 1); err == nil {
+	if _, _, _, err := repo.ExecutionHistory(t.Context(), foreign, 1); err == nil {
 		t.Fatal("history crossed owner")
 	}
 	stale := claim
 	stale.Fence++
-	if _, _, err := repo.ExecutionHistory(t.Context(), stale, 1); err == nil {
+	if _, _, _, err := repo.ExecutionHistory(t.Context(), stale, 1); err == nil {
 		t.Fatal("history accepted stale worker lease")
+	}
+}
+
+func TestExecutionHistoryMarksTerminalCorrectionWithoutLoadingFrozenInput(t *testing.T) {
+	store, _ := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	authority := conversationTestAuthority()
+	conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "history-terminal", Title: "Terminal recovery"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "history-terminal", Message: "Read status"}, authority); err != nil {
+		t.Fatal(err)
+	}
+	claim, found, err := repo.Claim(t.Context(), authority.RuntimeID, "history-terminal-worker", time.Minute)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	input := executionStoreInput()
+	input.Messages = append(input.Messages, agentsdk.ConversationStepMessage{Role: "system", Content: strings.Repeat("large-frozen-context", 4096)})
+	input.Tools = []agentsdk.ConversationToolDefinition{{
+		Key: "domainry_interactive_answer", Version: "1", Description: "Submit answer",
+		InputSchema: json.RawMessage(`{"type":"object"}`), OutputSchema: json.RawMessage(`{"type":"object"}`),
+		ActionKey: "agent.interactive.terminal", Effect: "read", Idempotency: "natural", MaxOutputBytes: 1024, TimeoutMillis: 1000,
+	}}
+	if _, found, err = repo.ExecutionStep(t.Context(), claim, 0, &input); err != nil || !found {
+		t.Fatal(err)
+	}
+	call := agentsdk.ConversationToolCall{ID: "terminal", Name: "domainry_interactive_answer", Arguments: `{"message":"720","structured":{"answer_value":"720"}}`}
+	if err = repo.CompleteExecutionStep(t.Context(), claim, 0, agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{call}}, FinishReason: "tool_calls"}); err != nil {
+		t.Fatal(err)
+	}
+	steps, tools, terminalSteps, err := repo.ExecutionHistory(t.Context(), claim, 1)
+	if err != nil || len(steps) != 1 || len(tools) != 0 || len(terminalSteps) != 1 || terminalSteps[0] != 0 {
+		t.Fatalf("terminal recovery marker missing: steps=%+v tools=%+v terminals=%v err=%v", steps, tools, terminalSteps, err)
+	}
+	if len(steps[0].Input.Messages) != 0 || len(steps[0].Input.Tools) != 0 {
+		t.Fatalf("terminal marker reloaded frozen input: %+v", steps[0].Input)
 	}
 }
 

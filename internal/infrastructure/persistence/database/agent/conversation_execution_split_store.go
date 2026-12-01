@@ -15,16 +15,17 @@ import (
 // The mutable header is deliberately independent of the immutable request.
 // Updating a result never serializes or writes the transcript/catalog again.
 type executionStepHeader struct {
-	Number           int                         `json:"number"`
-	Result           *sdk.ConversationStepResult `json:"result,omitempty"`
-	InputHash        string                      `json:"input_hash"`
-	ToolsHash        string                      `json:"tools_hash"`
-	MaxOutputBytes   int                         `json:"max_output_bytes"`
-	MaxArgumentBytes int                         `json:"max_argument_bytes"`
-	MaxToolCalls     int                         `json:"max_tool_calls"`
-	MaxParallelTools int                         `json:"max_parallel_tools"`
-	CreatedAt        time.Time                   `json:"created_at"`
-	UpdatedAt        time.Time                   `json:"updated_at"`
+	Number              int                         `json:"number"`
+	Result              *sdk.ConversationStepResult `json:"result,omitempty"`
+	InteractiveTerminal bool                        `json:"interactive_terminal"`
+	InputHash           string                      `json:"input_hash"`
+	ToolsHash           string                      `json:"tools_hash"`
+	MaxOutputBytes      int                         `json:"max_output_bytes"`
+	MaxArgumentBytes    int                         `json:"max_argument_bytes"`
+	MaxToolCalls        int                         `json:"max_tool_calls"`
+	MaxParallelTools    int                         `json:"max_parallel_tools"`
+	CreatedAt           time.Time                   `json:"created_at"`
+	UpdatedAt           time.Time                   `json:"updated_at"`
 }
 
 // Registered context messages retain their ORIGINAL indexes and hashes.
@@ -141,6 +142,7 @@ func (s *ConversationStore) writeSplitExecutionStep(ctx context.Context, tx *sql
 		header = saved
 	}
 	header.Result, header.UpdatedAt = step.Result, step.UpdatedAt
+	header.InteractiveTerminal = storedStepHasInteractiveTerminal(step)
 	raw, err := marshalDurableJSON(header)
 	if err != nil || len(raw) > 4*1024*1024 {
 		return conversationError("bad_request", "execution_payload_invalid")

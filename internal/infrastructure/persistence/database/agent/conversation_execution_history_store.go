@@ -11,12 +11,13 @@ import (
 // ExecutionHistory validates the current owner/lease/fence once. Both queries
 // read hot result/receipt rows directly; neither joins input snapshots/catalogs
 // nor asks the database to parse any JSON.
-func (s *ConversationStore) ExecutionHistory(ctx context.Context, claim persistence.ConversationClaim, before int) ([]persistence.ConversationExecutionStep, []persistence.ConversationToolExecution, error) {
+func (s *ConversationStore) ExecutionHistory(ctx context.Context, claim persistence.ConversationClaim, before int) ([]persistence.ConversationExecutionStep, []persistence.ConversationToolExecution, []int, error) {
 	if before < 0 || before > 256 {
-		return nil, nil, conversationError("bad_request", "step_invalid")
+		return nil, nil, nil, conversationError("bad_request", "step_invalid")
 	}
 	steps := []persistence.ConversationExecutionStep{}
 	tools := []persistence.ConversationToolExecution{}
+	terminalSteps := []int{}
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
 		if _, err := s.claimed(ctx, tx, claim); err != nil {
 			return err
@@ -47,6 +48,9 @@ func (s *ConversationStore) ExecutionHistory(ctx context.Context, claim persiste
 							return conversationError("conflict", "step_input_conflict")
 						}
 						steps = append(steps, persistence.ConversationExecutionStep{Number: number, Result: value.Result, CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt})
+						if value.InteractiveTerminal {
+							terminalSteps = append(terminalSteps, number)
+						}
 					} else {
 						var value persistence.ConversationToolExecution
 						if err := unmarshalDurableJSON(raw, &value); err != nil {
@@ -67,9 +71,9 @@ func (s *ConversationStore) ExecutionHistory(ctx context.Context, claim persiste
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return steps, tools, nil
+	return steps, tools, terminalSteps, nil
 }
 
 func (s *ConversationStore) executionHistoryStatement(claim persistence.ConversationClaim, before int, table string) (string, []any, error) {

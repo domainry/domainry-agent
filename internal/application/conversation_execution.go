@@ -716,7 +716,7 @@ func (s *ConversationService) reauthorizeExecutionInputs(ctx context.Context, cl
 			return conversationFailure("conflict", "tool_changed")
 		}
 	}
-	history, historyTools, err := s.executionHistory(ctx, claim, step.Number)
+	history, historyTools, terminalSteps, err := s.executionHistory(ctx, claim, step.Number)
 	if err != nil {
 		return err
 	}
@@ -732,18 +732,7 @@ func (s *ConversationService) reauthorizeExecutionInputs(ctx context.Context, cl
 				byID[record.Call.ID] = record
 			}
 		}
-		previousTerminal, terminalErr := s.interactiveConversationTerminalContract(ctx, claim, previous.Input, previous.Number)
-		if terminalErr != nil {
-			return conversationFailure("unavailable", "interactive_output_schema_invalid")
-		}
-		terminalStep := false
-		for _, call := range previous.Result.Message.ToolCalls {
-			if _, exists := previousTerminal.compiled[call.Name]; exists {
-				terminalStep = true
-				break
-			}
-		}
-		if terminalStep {
+		if terminalSteps[number] {
 			// A terminal call ends the run or receives a synthetic correction. If
 			// it was mixed with business calls, the whole batch was rejected before
 			// execution, so no tool receipt may exist for any call in this step.
