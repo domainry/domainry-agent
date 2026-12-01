@@ -10,6 +10,19 @@ import (
 	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
+func TestConversationExecutionSystemRequiresTrustedBusinessSchema(t *testing.T) {
+	for _, required := range []string{
+		"Before the first query_records, get_record or query_related_records call",
+		"unless the exact object key and every requested, search, filter, relation and returned field are already present",
+		"trusted host context or a prior business_catalog result",
+		"Never guess object keys or readable, searchable, filterable, relation or returned fields",
+	} {
+		if !strings.Contains(conversationExecutionSystem, required) {
+			t.Fatalf("execution system is missing trusted business-schema rule %q", required)
+		}
+	}
+}
+
 type executionToolSourceGraph struct {
 	publisherRoleSourceGraph
 	persistence.ConversationExecutionSharingRepository
