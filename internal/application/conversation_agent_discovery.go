@@ -421,6 +421,29 @@ func preferAgentCandidate(a, b agentsdk.ConversationAgentCandidate, currency str
 	return preferAgentCandidateWithStrategy(a, b, currency, conversationDelegationStrategy{MinimumReviewedDeliveries: 3, PreferCost: true, PreferCoordination: true, PreferDuration: true})
 }
 
+func rankConversationAgentDirectory(directory []agentsdk.ConversationAgent, ranked []agentsdk.ConversationAgentCandidate) ([]agentsdk.ConversationAgent, error) {
+	byID := make(map[string]agentsdk.ConversationAgent, len(directory))
+	for _, item := range directory {
+		if item.ID == "" {
+			return nil, conversationFailure("unavailable", "agent_discovery_unavailable")
+		}
+		if _, exists := byID[item.ID]; exists {
+			return nil, conversationFailure("unavailable", "agent_discovery_unavailable")
+		}
+		byID[item.ID] = item
+	}
+	items := make([]agentsdk.ConversationAgent, 0, len(ranked))
+	for _, candidate := range ranked {
+		item, exists := byID[candidate.AgentID]
+		if !exists {
+			return nil, conversationFailure("unavailable", "agent_discovery_unavailable")
+		}
+		items = append(items, item)
+		delete(byID, candidate.AgentID)
+	}
+	return items, nil
+}
+
 func preferAgentCandidateWithStrategy(a, b agentsdk.ConversationAgentCandidate, currency string, strategy conversationDelegationStrategy) bool {
 	rank := func(s string) int {
 		switch s {

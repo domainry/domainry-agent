@@ -120,6 +120,9 @@ func (s *ConversationService) ConversationAgents(ctx context.Context, a agentsdk
 		return page, err
 	}
 	match, err := s.matchConversationAgentDirectory(ctx, page, agentsdk.ConversationAgentMatchRequest{}, a)
+	if err == nil {
+		page.Items, err = rankConversationAgentDirectory(page.Items, match.Items)
+	}
 	page.Availability = match.Items
 	return page, err
 }

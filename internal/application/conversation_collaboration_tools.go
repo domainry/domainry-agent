@@ -153,35 +153,29 @@ func (h *collaborationToolHost) InvokeConversationTool(ctx context.Context, in a
 				if len(match.Items) > 16 {
 					match.Items = match.Items[:16]
 					directory.Complete = false
-					visible := map[string]bool{}
-					for _, item := range match.Items {
-						visible[item.AgentID] = true
-					}
-					items := []agentsdk.ConversationAgent{}
-					for _, item := range directory.Items {
-						if visible[item.ID] {
-							items = append(items, item)
+				}
+				if err == nil {
+					directory.Items, err = rankConversationAgentDirectory(directory.Items, match.Items)
+				}
+				if err == nil {
+					for index := range directory.Items {
+						directory.Items[index].Instructions = ""
+						directory.Items[index].Description = truncateConversationText(directory.Items[index].Description, 512)
+						if len(directory.Items[index].Tools) > 32 {
+							directory.Items[index].Tools = directory.Items[index].Tools[:32]
+							directory.Complete = false
 						}
 					}
-					directory.Items = items
+					directory.Tools = nil
+					directory.Definitions = nil
+					directory.Availability = match.Items
+					result = struct {
+						agentsdk.ConversationAgentPage
+						RecommendedAgentID string `json:"recommended_agent_id,omitempty"`
+						Basis              string `json:"basis"`
+						HistoryComplete    bool   `json:"history_complete"`
+					}{directory, match.RecommendedAgentID, match.Basis, match.HistoryComplete}
 				}
-				for index := range directory.Items {
-					directory.Items[index].Instructions = ""
-					directory.Items[index].Description = truncateConversationText(directory.Items[index].Description, 512)
-					if len(directory.Items[index].Tools) > 32 {
-						directory.Items[index].Tools = directory.Items[index].Tools[:32]
-						directory.Complete = false
-					}
-				}
-				directory.Tools = nil
-				directory.Definitions = nil
-				directory.Availability = match.Items
-				result = struct {
-					agentsdk.ConversationAgentPage
-					RecommendedAgentID string `json:"recommended_agent_id,omitempty"`
-					Basis              string `json:"basis"`
-					HistoryComplete    bool   `json:"history_complete"`
-				}{directory, match.RecommendedAgentID, match.Basis, match.HistoryComplete}
 			}
 		}
 

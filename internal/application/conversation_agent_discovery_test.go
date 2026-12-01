@@ -228,6 +228,57 @@ func TestPeerDiscoveryModelDirectoryIsBoundedAndExplicitlyPartial(t *testing.T) 
 	if page.Complete || len(page.Items) != 16 || len(page.Availability) != 16 {
 		t.Fatalf("incomplete directory hidden %+v", page)
 	}
+	for index := range page.Items {
+		if page.Items[index].ID != page.Availability[index].AgentID {
+			t.Fatalf("directory item %d=%q does not match ranked availability %q", index, page.Items[index].ID, page.Availability[index].AgentID)
+		}
+	}
+}
+
+func TestPeerDiscoveryModelDirectoryFollowsRankedAvailability(t *testing.T) {
+	s, _, _, a := discoveryFixture()
+	assertRanked := func(surface string, page sdk.ConversationAgentPage) {
+		t.Helper()
+		if len(page.Items) != len(page.Availability) || len(page.Items) == 0 {
+			t.Fatalf("%s directory and availability differ: items=%d availability=%d", surface, len(page.Items), len(page.Availability))
+		}
+		for index := range page.Items {
+			if page.Items[index].ID != page.Availability[index].AgentID {
+				t.Fatalf("%s directory item %d=%q does not match ranked availability %q", surface, index, page.Items[index].ID, page.Availability[index].AgentID)
+			}
+		}
+	}
+	servicePage, err := s.ConversationAgents(t.Context(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertRanked("service", servicePage)
+
+	host := collaborationToolHost{service: s}
+	var definition sdk.ConversationToolDefinition
+	for _, candidate := range sdk.ConversationCollaborationTools() {
+		if candidate.Key == "agent_list" {
+			definition = candidate
+			break
+		}
+	}
+	result, err := host.InvokeConversationTool(t.Context(), sdk.ConversationToolRequest{
+		Authority:      a,
+		ConversationID: "source",
+		Definition:     definition,
+		Call:           sdk.ConversationToolCall{Name: "agent_list", Arguments: `{"requirements":{"tools":["calculate"]}}`},
+	})
+	if err != nil || result.Status != "completed" {
+		t.Fatalf("agent_list failed: status=%q err=%v", result.Status, err)
+	}
+	var page sdk.ConversationAgentPage
+	if err = json.Unmarshal(result.Content, &page); err != nil {
+		t.Fatal(err)
+	}
+	assertRanked("tool", page)
+	if page.Items[0].ID != "ready" {
+		t.Fatalf("ranked ready agent was not first: %q", page.Items[0].ID)
+	}
 }
 
 func TestPeerDiscoveryToolSchemaAcceptsRequirementsAndRejectsAuthority(t *testing.T) {
