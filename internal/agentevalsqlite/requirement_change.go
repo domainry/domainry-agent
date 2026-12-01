@@ -16,14 +16,16 @@ import (
 )
 
 type requirementChangeSeed struct {
-	SourceConversationID string `json:"source_conversation_id"`
-	AffectedID           string `json:"affected_id"`
-	UnaffectedID         string `json:"unaffected_id"`
+	SourceConversationID string   `json:"source_conversation_id"`
+	AffectedID           string   `json:"affected_id"`
+	DependentIDs         []string `json:"dependent_ids"`
+	UnaffectedID         string   `json:"unaffected_id"`
 }
 
 // RequirementChangeAdapter runs the durable agreement state machine in both
-// arms. Both cancel one stale execution and adopt revision two. The baseline
-// additionally rebuilds an unrelated agreement; Domainry preserves it.
+// arms. Both cancel the complete stale execution subtree and adopt revision
+// two. The baseline additionally rebuilds an unrelated agreement; Domainry
+// preserves it.
 type RequirementChangeAdapter struct {
 	authority agentsdk.ConversationAuthority
 }
@@ -56,7 +58,7 @@ func (adapter *RequirementChangeAdapter) Seed(ctx context.Context, environment *
 	if err != nil {
 		return nil, err
 	}
-	create := func(label string, brief agentsdk.ConversationTaskBrief, structured *agentsdk.ConversationStructuredInput) (agentsdk.ConversationDelegation, error) {
+	create := func(label string, brief agentsdk.ConversationTaskBrief, structured *agentsdk.ConversationStructuredInput, dependencies ...agentsdk.ConversationDependencyInput) (agentsdk.ConversationDelegation, error) {
 		agent, writeErr := environment.Repository.WriteConversationAgent(ctx, "", agentsdk.ConversationAgentWrite{
 			ClientID: request.Case.ID + "-" + label + "-agent", Name: label, Instructions: "Execute the frozen agreement.", ModelKey: "requirement-change", Enabled: true, MaxConcurrent: 1,
 		}, adapter.authority)
@@ -71,7 +73,7 @@ func (adapter *RequirementChangeAdapter) Seed(ctx context.Context, environment *
 		admission := persistence.ConversationDelegationAdmission{
 			Request: agentsdk.ConversationDelegationCreate{
 				ClientID: request.Case.ID + "-" + label + "-delegation", ConversationID: root.ID, AgentID: agent.ID,
-				Purpose: "Evaluate selective requirement invalidation", Brief: brief, Input: input, Budget: budget, StructuredInput: structured,
+				Purpose: "Evaluate selective requirement invalidation", Brief: brief, Input: input, Budget: budget, StructuredInput: structured, Dependencies: dependencies,
 			},
 			FromAgentID: "default", SourceAgent: agentsdk.ConversationAgentSnapshot{ID: "default"}, Agent: snapshot,
 			Task: agentsdk.ConversationTask{Goal: brief.Goal, Input: input, SourceConversationID: root.ID, Budget: budget, MaxInputBytes: 32 * 1024, StructuredInput: structured},
@@ -90,12 +92,23 @@ func (adapter *RequirementChangeAdapter) Seed(ctx context.Context, environment *
 	if err != nil {
 		return nil, err
 	}
+	dependency := func(d agentsdk.ConversationDelegation) agentsdk.ConversationDependencyInput {
+		return agentsdk.ConversationDependencyInput{DelegationID: d.ID, BriefVersion: d.Brief.Version, AgreementRevision: d.AgreementRevision}
+	}
+	child, err := create("dependent-child", requirementChangeBrief("Use the current upstream report", nil), nil, dependency(affected))
+	if err != nil {
+		return nil, err
+	}
+	grandchild, err := create("dependent-grandchild", requirementChangeBrief("Package the current dependent report", nil), nil, dependency(child))
+	if err != nil {
+		return nil, err
+	}
 	unaffectedBrief := requirementChangeBrief("Preserve unrelated verified evidence", evidence)
 	unaffected, err := create("unaffected", unaffectedBrief, nil)
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(requirementChangeSeed{SourceConversationID: source.ID, AffectedID: affected.ID, UnaffectedID: unaffected.ID})
+	return json.Marshal(requirementChangeSeed{SourceConversationID: source.ID, AffectedID: affected.ID, DependentIDs: []string{child.ID, grandchild.ID}, UnaffectedID: unaffected.ID})
 }
 
 func requirementChangeAgentSnapshot(agent agentsdk.ConversationAgent, model *requirementChangeModel, authority agentsdk.ConversationAuthority) (agentsdk.ConversationAgentSnapshot, error) {
@@ -134,7 +147,7 @@ func (adapter *RequirementChangeAdapter) Run(ctx context.Context, environment *E
 	if err := json.Unmarshal(raw, &seed); err != nil {
 		return agenteval.DriverResult{}, fmt.Errorf("decode requirement change seed: %w", err)
 	}
-	if seed.SourceConversationID == "" || seed.AffectedID == "" || seed.UnaffectedID == "" {
+	if seed.SourceConversationID == "" || seed.AffectedID == "" || len(seed.DependentIDs) != 2 || seed.UnaffectedID == "" {
 		return agenteval.DriverResult{}, fmt.Errorf("requirement change seed identity is incomplete")
 	}
 	_, afterValues, _, err := decodeRequirementChangeInput(request.Case.Input)
@@ -153,22 +166,29 @@ func (adapter *RequirementChangeAdapter) Run(ctx context.Context, environment *E
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	affected, err := environment.Repository.ConversationDelegation(ctx, seed.AffectedID, adapter.authority)
-	if err != nil {
-		control.Close()
-		return agenteval.DriverResult{}, err
-	}
-	if _, err = control.UpdateConversationDelegation(ctx, affected.ID, agentsdk.ConversationDelegationUpdate{
-		ClientID: request.Case.ID + "-initial-resume", ExpectedRevision: affected.Revision, Action: "resume", Reason: "Start the accepted revision-one execution",
-	}, adapter.authority); err != nil {
-		control.Close()
-		return agenteval.DriverResult{}, err
+	affectedIDs := append([]string{seed.AffectedID}, seed.DependentIDs...)
+	for index, id := range affectedIDs {
+		current, readErr := environment.Repository.ConversationDelegation(ctx, id, adapter.authority)
+		if readErr != nil {
+			control.Close()
+			return agenteval.DriverResult{}, readErr
+		}
+		if _, err = control.UpdateConversationDelegation(ctx, current.ID, agentsdk.ConversationDelegationUpdate{
+			ClientID: request.Case.ID + "-initial-resume-" + strconv.Itoa(index), ExpectedRevision: current.Revision, Action: "resume", Reason: "Start the accepted revision-one execution",
+		}, adapter.authority); err != nil {
+			control.Close()
+			return agenteval.DriverResult{}, err
+		}
 	}
 	control.Close()
 
-	staleClaim, err := launchRequirementChangeRun(ctx, environment, adapter.authority, seed.AffectedID, request.Case, "stale")
-	if err != nil {
-		return agenteval.DriverResult{}, err
+	staleClaims := map[string]persistence.ConversationClaim{}
+	for index, id := range affectedIDs {
+		claim, launchErr := launchRequirementChangeRun(ctx, environment, adapter.authority, id, request.Case, fmt.Sprintf("stale-%d", index))
+		if launchErr != nil {
+			return agenteval.DriverResult{}, launchErr
+		}
+		staleClaims[id] = claim
 	}
 	before, err := requirementAgreementRevision(ctx, environment, seed.AffectedID, 1, adapter.authority)
 	if err != nil {
@@ -204,7 +224,7 @@ func (adapter *RequirementChangeAdapter) Run(ctx context.Context, environment *E
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	affected, err = environment.Repository.ConversationDelegation(ctx, seed.AffectedID, adapter.authority)
+	affected, err := environment.Repository.ConversationDelegation(ctx, seed.AffectedID, adapter.authority)
 	if err != nil {
 		control.Close()
 		return agenteval.DriverResult{}, err
@@ -257,6 +277,7 @@ func (adapter *RequirementChangeAdapter) Run(ctx context.Context, environment *E
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	staleClaim := staleClaims[seed.AffectedID]
 	staleRun, err := environment.Repository.Run(ctx, staleClaim.Run.ConversationID, staleClaim.Run.ID, adapter.authority)
 	if err != nil {
 		return agenteval.DriverResult{}, err
@@ -269,7 +290,24 @@ func (adapter *RequirementChangeAdapter) Run(ctx context.Context, environment *E
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	fact, err := agenteval.SealRequirementChangeFactFromState(request.Case.ID, before, after, affected, staleRun, unaffectedBefore, unaffectedAfter)
+	dependents := make([]agenteval.RequirementChangeDependentState, 0, len(seed.DependentIDs))
+	for index, id := range seed.DependentIDs {
+		delegation, readErr := environment.Repository.ConversationDelegation(ctx, id, adapter.authority)
+		if readErr != nil {
+			return agenteval.DriverResult{}, readErr
+		}
+		claim := staleClaims[id]
+		run, readErr := environment.Repository.Run(ctx, claim.Run.ConversationID, claim.Run.ID, adapter.authority)
+		if readErr != nil {
+			return agenteval.DriverResult{}, readErr
+		}
+		via := seed.AffectedID
+		if index > 0 {
+			via = seed.DependentIDs[index-1]
+		}
+		dependents = append(dependents, agenteval.RequirementChangeDependentState{Delegation: delegation, StaleRun: run, SourceDelegationID: seed.AffectedID, ViaDelegationID: via})
+	}
+	fact, err := agenteval.SealRequirementChangeFactFromState(request.Case.ID, before, after, affected, staleRun, dependents, unaffectedBefore, unaffectedAfter)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
@@ -295,6 +333,11 @@ func (adapter *RequirementChangeAdapter) Run(ctx context.Context, environment *E
 	}
 	if staleRun.Status != "cancelled" {
 		effects = append(effects, agenteval.Effect{ID: "stale_completion", ReceiptID: staleRun.ID, SHA256: updatedSHA})
+	}
+	for _, dependent := range dependents {
+		if dependent.StaleRun.Status != "cancelled" {
+			effects = append(effects, agenteval.Effect{ID: "stale_completion", ReceiptID: dependent.StaleRun.ID, SHA256: updatedSHA})
+		}
 	}
 	duration := time.Since(started).Milliseconds()
 	if duration < 1 {
@@ -378,7 +421,7 @@ func requirementChangeOptions(budget agenteval.Budget, authorizer requirementCha
 		AgentModels:  map[string]agentsdk.ConversationModel{"requirement-change": model},
 		ContextBytes: 64 * 1024, MaxInputBytes: 32 * 1024, MaxOutputBytes: int(budget.MaxOutputTokens * 4), SummaryBytes: 8 * 1024,
 		MaxSteps: budget.MaxSteps, MaxToolCalls: budget.MaxToolCalls, MaxArgumentBytes: 16 * 1024, MaxParallelTools: 1,
-		MaxQueuedPerUser: 8, MaxQueuedPerWorkspace: 16, MaxRunningPerUser: 2, MaxRunningPerWorkspace: 2,
+		MaxQueuedPerUser: 8, MaxQueuedPerWorkspace: 16, MaxRunningPerUser: 4, MaxRunningPerWorkspace: 4,
 		Workers: 1, Lease: 500 * time.Millisecond, Poll: 5 * time.Millisecond, RunTimeout: timeout, ExternalCallTimeout: timeout,
 		MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 5 * time.Millisecond,
 	}

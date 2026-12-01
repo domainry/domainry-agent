@@ -172,11 +172,18 @@ func SealEvidenceProgressFactFromRun(scenarioID string, run agentsdk.Conversatio
 	return SealFact(CoreFactKind("evidence_progress"), scenarioID, snapshot)
 }
 
+type RequirementChangeDependentState struct {
+	Delegation         agentsdk.ConversationDelegation
+	StaleRun           agentsdk.ConversationRun
+	SourceDelegationID string
+	ViaDelegationID    string
+}
+
 // SealRequirementChangeFactFromState proves selective invalidation from the
-// immutable agreement revisions, the cancelled stale execution and an
+// immutable agreement revisions, every cancelled dependent execution and an
 // unrelated delegation's unchanged agreement projection.
-func SealRequirementChangeFactFromState(scenarioID string, before, after agentsdk.ConversationAgreementRevision, affected agentsdk.ConversationDelegation, staleRun agentsdk.ConversationRun, unaffectedBefore, unaffectedAfter agentsdk.ConversationDelegation) (Fact, error) {
-	if before.Revision < 1 || after.Revision <= before.Revision || affected.ID == "" || staleRun.ID == "" || staleRun.ConversationID != affected.ConversationID || unaffectedBefore.ID == "" || unaffectedBefore.ID != unaffectedAfter.ID {
+func SealRequirementChangeFactFromState(scenarioID string, before, after agentsdk.ConversationAgreementRevision, affected agentsdk.ConversationDelegation, staleRun agentsdk.ConversationRun, dependents []RequirementChangeDependentState, unaffectedBefore, unaffectedAfter agentsdk.ConversationDelegation) (Fact, error) {
+	if before.Revision < 1 || after.Revision <= before.Revision || affected.ID == "" || staleRun.ID == "" || staleRun.ConversationID != affected.ConversationID || len(dependents) < 2 || unaffectedBefore.ID == "" || unaffectedBefore.ID != unaffectedAfter.ID {
 		return Fact{}, fmt.Errorf("requirement change state is incomplete or crosses ownership")
 	}
 	beforeDigest, err := stableDelegationAgreementDigest(unaffectedBefore)
@@ -204,6 +211,24 @@ func SealRequirementChangeFactFromState(scenarioID string, before, after agentsd
 		ID: "affected:" + affected.ID, Affected: true,
 		Invalidated: staleRun.Status == "cancelled" && affected.AgreementRevision == after.Revision && affected.AdoptedAgreementRevision == affected.AgreementRevision && affected.AdoptedAt != nil && len(affected.PendingChanges) == 0,
 	})
+	seen := map[string]bool{affected.ID: true}
+	reachable := map[string]bool{affected.ID: true}
+	for _, state := range dependents {
+		delegation := state.Delegation
+		if delegation.ID == "" || seen[delegation.ID] || state.StaleRun.ID == "" || state.StaleRun.ConversationID != delegation.ConversationID || state.SourceDelegationID != affected.ID || !reachable[state.ViaDelegationID] {
+			return Fact{}, fmt.Errorf("dependent requirement change state is incomplete or crosses ownership")
+		}
+		seen[delegation.ID] = true
+		reachable[delegation.ID] = true
+		invalidated := state.StaleRun.Status == "cancelled" && delegation.Status == "needs_update"
+		matched := false
+		for _, change := range delegation.PendingChanges {
+			if change.SourceDelegationID == state.SourceDelegationID && change.ViaDelegationID == state.ViaDelegationID && change.SourceAgreementRevision == after.Revision {
+				matched = true
+			}
+		}
+		snapshot.Work = append(snapshot.Work, CoreRequirementWorkItem{ID: "affected:" + delegation.ID, Affected: true, Invalidated: invalidated && matched})
+	}
 	snapshot.Work = append(snapshot.Work, CoreRequirementWorkItem{ID: "unaffected:" + unaffectedBefore.ID, BeforeEvidence: beforeDigest, AfterEvidence: afterDigest, EvidenceIDs: evidenceIDs})
 	return SealFact(CoreFactKind("requirement_change"), scenarioID, snapshot)
 }

@@ -166,10 +166,16 @@ func TestRequirementChangeAdapterProvesSelectiveInvalidationFromDurableState(t *
 	after := agentsdk.ConversationAgreementRevision{Revision: 2, Brief: agentsdk.ConversationTaskBrief{Version: 1, Goal: "Prepare report"}, StructuredInput: &agentsdk.ConversationStructuredInput{Data: json.RawMessage(`{"format":"xlsx","scope":"quarter"}`)}, ChangedFields: []string{"input"}}
 	affected := agentsdk.ConversationDelegation{ID: "affected", ConversationID: "affected-conversation", AgreementRevision: 2, AdoptedAgreementRevision: 2, AdoptedAt: &now, Status: "running"}
 	stale := agentsdk.ConversationRun{ID: "stale-run", ConversationID: "affected-conversation", Status: "cancelled"}
+	child := agentsdk.ConversationDelegation{ID: "child", ConversationID: "child-conversation", AgreementRevision: 1, AdoptedAgreementRevision: 1, Status: "needs_update", PendingChanges: []agentsdk.ConversationRequirementChange{{SourceDelegationID: affected.ID, ViaDelegationID: affected.ID, SourceAgreementRevision: 2}}}
+	grandchild := agentsdk.ConversationDelegation{ID: "grandchild", ConversationID: "grandchild-conversation", AgreementRevision: 1, AdoptedAgreementRevision: 1, Status: "needs_update", PendingChanges: []agentsdk.ConversationRequirementChange{{SourceDelegationID: affected.ID, ViaDelegationID: child.ID, SourceAgreementRevision: 2}}}
+	dependentStates := []RequirementChangeDependentState{
+		{Delegation: child, StaleRun: agentsdk.ConversationRun{ID: "child-stale-run", ConversationID: child.ConversationID, Status: "cancelled"}, SourceDelegationID: affected.ID, ViaDelegationID: affected.ID},
+		{Delegation: grandchild, StaleRun: agentsdk.ConversationRun{ID: "grandchild-stale-run", ConversationID: grandchild.ConversationID, Status: "cancelled"}, SourceDelegationID: affected.ID, ViaDelegationID: child.ID},
+	}
 	unaffectedBefore := agentsdk.ConversationDelegation{ID: "unaffected", AgreementRevision: 1, Brief: agentsdk.ConversationTaskBrief{Version: 1, Goal: "Unrelated evidence", Assumptions: []string{"verified_evidence:source_receipts", "verified_evidence:quarter_filter"}}, StructuredInput: &agentsdk.ConversationStructuredInput{Data: json.RawMessage(`{"scope":"quarter"}`)}, Status: "running"}
 	unaffectedAfter := unaffectedBefore
 	unaffectedAfter.UpdatedAt = now
-	fact, err := SealRequirementChangeFactFromState("requirement-change-selective-invalidation", before, after, affected, stale, unaffectedBefore, unaffectedAfter)
+	fact, err := SealRequirementChangeFactFromState("requirement-change-selective-invalidation", before, after, affected, stale, dependentStates, unaffectedBefore, unaffectedAfter)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,24 +183,30 @@ func TestRequirementChangeAdapterProvesSelectiveInvalidationFromDurableState(t *
 	if err = json.Unmarshal(fact.Data, &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.UsedRevision != 2 || snapshot.BeforeRequirements["format"] != "csv" || snapshot.AfterRequirements["format"] != "xlsx" || len(snapshot.Work) != 2 || !snapshot.Work[0].Invalidated || snapshot.Work[1].BeforeEvidence != snapshot.Work[1].AfterEvidence || len(snapshot.Work[1].EvidenceIDs) != 2 {
+	if snapshot.UsedRevision != 2 || snapshot.BeforeRequirements["format"] != "csv" || snapshot.AfterRequirements["format"] != "xlsx" || len(snapshot.Work) != 4 || !snapshot.Work[0].Invalidated || !snapshot.Work[1].Invalidated || !snapshot.Work[2].Invalidated || snapshot.Work[3].BeforeEvidence != snapshot.Work[3].AfterEvidence || len(snapshot.Work[3].EvidenceIDs) != 2 {
 		t.Fatalf("snapshot=%+v", snapshot)
 	}
 	changedUnaffected := unaffectedAfter
 	changedUnaffected.StructuredInput = &agentsdk.ConversationStructuredInput{Data: json.RawMessage(`{"scope":"year"}`)}
-	changedFact, err := SealRequirementChangeFactFromState("requirement-change-selective-invalidation", before, after, affected, stale, unaffectedBefore, changedUnaffected)
+	changedFact, err := SealRequirementChangeFactFromState("requirement-change-selective-invalidation", before, after, affected, stale, dependentStates, unaffectedBefore, changedUnaffected)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err = json.Unmarshal(changedFact.Data, &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	if snapshot.Work[1].BeforeEvidence == snapshot.Work[1].AfterEvidence {
+	if snapshot.Work[3].BeforeEvidence == snapshot.Work[3].AfterEvidence {
 		t.Fatal("unrelated structured-input change was omitted from the stable agreement digest")
 	}
 	stale.ConversationID = "another-conversation"
-	if _, err = SealRequirementChangeFactFromState("requirement-change-selective-invalidation", before, after, affected, stale, unaffectedBefore, unaffectedAfter); err == nil {
+	if _, err = SealRequirementChangeFactFromState("requirement-change-selective-invalidation", before, after, affected, stale, dependentStates, unaffectedBefore, unaffectedAfter); err == nil {
 		t.Fatal("cross-conversation stale run was accepted")
+	}
+	stale.ConversationID = affected.ConversationID
+	brokenChain := append([]RequirementChangeDependentState(nil), dependentStates...)
+	brokenChain[1].ViaDelegationID = "unrelated"
+	if _, err = SealRequirementChangeFactFromState("requirement-change-selective-invalidation", before, after, affected, stale, brokenChain, unaffectedBefore, unaffectedAfter); err == nil {
+		t.Fatal("unreachable dependent requirement change was accepted")
 	}
 }
 

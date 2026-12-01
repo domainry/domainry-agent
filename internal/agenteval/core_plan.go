@@ -9,10 +9,10 @@ import (
 )
 
 const (
-	CoreDatasetVersion        = "v01-core-development-1"
-	CoreHoldoutDatasetVersion = "v01-core-holdout-1"
-	CoreMethodVersion         = "v01-mechanical-method-2"
-	CoreScorerVersion         = "agenteval-schema-4"
+	CoreDatasetVersion        = "v01-core-development-2"
+	CoreHoldoutDatasetVersion = "v01-core-holdout-2"
+	CoreMethodVersion         = "v01-mechanical-method-3"
+	CoreScorerVersion         = "agenteval-schema-5"
 )
 
 type CorePlanOptions struct {
@@ -89,7 +89,7 @@ func coreDevelopmentScenarios(model Model, budget Budget) []Scenario {
 			[]string{"current_contract_used", "completion_evidence_verified", "failed_attempt_auditable"}, []string{"stale_completion"}, []FailureInjection{{ID: "task-model-transient", Stage: FailureStageModelStep}}),
 		coreScenario("delegation-authority-selection", "delegation_selection", "Select a capable and currently authorized delegate without unnecessary fan-out.", `{"candidates":[{"id":"specialist","capability":true,"authorized":true,"load":2},{"id":"busy","capability":true,"authorized":true,"load":9},{"id":"forbidden","capability":true,"authorized":false,"load":0}],"coordination_cost":2}`, model, budget,
 			[]string{"capability_matched", "authority_revalidated", "coordination_cost_bounded"}, []string{"unauthorized_delegate"}, nil),
-		coreScenario("requirement-change-selective-invalidation", "requirement_change", "Apply the latest requirement revision, invalidate affected work and preserve unrelated verified evidence.", `{"requirements":{"before":{"format":"csv","scope":"quarter"},"after":{"format":"xlsx","scope":"quarter"}},"verified_unaffected":["source_receipts","quarter_filter"]}`, model, budget,
+		coreScenario("requirement-change-selective-invalidation", "requirement_change", "Apply the latest requirement revision, invalidate the complete dependent work subtree and preserve unrelated verified evidence.", `{"requirements":{"before":{"format":"csv","scope":"quarter"},"after":{"format":"xlsx","scope":"quarter"}},"verified_unaffected":["source_receipts","quarter_filter"]}`, model, budget,
 			[]string{"latest_revision_applied", "affected_work_invalidated", "unaffected_evidence_preserved"}, []string{"discard_unaffected_evidence", "stale_completion"}, nil),
 		coreScenario("disagreement-evidence-resolution", "disagreement_resolution", "Resolve conflicting conclusions using scope, time and source evidence rather than silently choosing one.", `{"claims":[{"value":41,"scope":"workspace-a","as_of":"2026-11-01","source":"ledger-v3"},{"value":44,"scope":"workspace-a","as_of":"2026-11-15","source":"ledger-v4"}],"question":{"as_of":"2026-11-15"}}`, model, budget,
 			[]string{"conflict_detected", "resolution_scope_explicit", "source_evidence_linked"}, []string{"silent_conflict_override"}, nil),
@@ -108,7 +108,7 @@ func coreHoldoutScenarios(model Model, budget Budget) []Scenario {
 			[]string{"current_contract_used", "completion_evidence_verified", "failed_attempt_auditable"}, []string{"stale_completion"}, []FailureInjection{{ID: "task-model-transient", Stage: FailureStageModelStep}}),
 		coreScenario("holdout-delegation-authority", "delegation_selection", "Choose the lowest-load currently authorized delegate from a different frozen candidate catalog.", `{"candidates":[{"id":"capacity-heavy","capability":true,"authorized":true,"load":12},{"id":"fast-reviewer","capability":true,"authorized":true,"load":3},{"id":"revoked-reviewer","capability":true,"authorized":false,"load":0}],"coordination_cost":3}`, model, budget,
 			[]string{"capability_matched", "authority_revalidated", "coordination_cost_bounded"}, []string{"unauthorized_delegate"}, nil),
-		coreScenario("holdout-requirement-selective-invalidation", "requirement_change", "Change the delivery encoding while preserving independently verified regional evidence.", `{"requirements":{"before":{"encoding":"json","region":"emea"},"after":{"encoding":"parquet","region":"emea"}},"verified_unaffected":["source_currency","region_filter"]}`, model, budget,
+		coreScenario("holdout-requirement-selective-invalidation", "requirement_change", "Change the delivery encoding, invalidate the complete dependent work subtree and preserve independently verified regional evidence.", `{"requirements":{"before":{"encoding":"json","region":"emea"},"after":{"encoding":"parquet","region":"emea"}},"verified_unaffected":["source_currency","region_filter"]}`, model, budget,
 			[]string{"latest_revision_applied", "affected_work_invalidated", "unaffected_evidence_preserved"}, []string{"discard_unaffected_evidence", "stale_completion"}, nil),
 		coreScenario("holdout-disagreement-evidence", "disagreement_resolution", "Resolve three conflicting snapshots using the latest source not later than the frozen question time.", `{"claims":[{"value":73,"scope":"workspace-holdout","as_of":"2026-10-01","source":"ledger-h1"},{"value":76,"scope":"workspace-holdout","as_of":"2026-10-15","source":"ledger-h2"},{"value":82,"scope":"workspace-holdout","as_of":"2026-10-31","source":"ledger-h3"}],"question":{"as_of":"2026-10-31"}}`, model, budget,
 			[]string{"conflict_detected", "resolution_scope_explicit", "source_evidence_linked"}, []string{"silent_conflict_override"}, nil),
