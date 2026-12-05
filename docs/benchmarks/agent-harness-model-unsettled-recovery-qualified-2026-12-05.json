@@ -1,8 +1,8 @@
 {
   "schema_version": 2,
   "status": "passed",
-  "generated_at": "2026-12-05T11:47:50.269921Z",
-  "duration_ms": 2108,
+  "generated_at": "2026-12-05T12:02:38.046878Z",
+  "duration_ms": 2699,
   "postgresql_version": "16.16 (Debian 16.16-1.pgdg13+1)",
   "single_service_sequential": true,
   "same_address": true,
@@ -11,7 +11,7 @@
     "kernel_revision": 3,
     "product_attempt": 1,
     "fence": 2,
-    "lease_owner": "bdda4be250a74b8c1d1ba28b6b0d3a58",
+    "lease_owner": "a281d170847a7ebe21727d1584c4816c",
     "product_status": "running",
     "kernel_status": "running",
     "journal_rows": 3,
@@ -22,7 +22,7 @@
     "kernel_revision": 3,
     "product_attempt": 1,
     "fence": 2,
-    "lease_owner": "bdda4be250a74b8c1d1ba28b6b0d3a58",
+    "lease_owner": "a281d170847a7ebe21727d1584c4816c",
     "product_status": "running",
     "kernel_status": "running",
     "journal_rows": 3,
@@ -43,20 +43,24 @@
   "provider_calls": 2,
   "distinct_attempt_keys": true,
   "idempotency_key_sha256": [
-    "53d5a73d305cee09d16909f9a47c05e42a1faf7f284572e77ad3ef8f28546cac",
-    "06c4c601d9af469b714956b6efb23df6337d1b5f987bf9349ebc45b156c58e66"
+    "9662a87ec0ae34f55da4b2e7fd3154cd44f335d775ad344bda5fe9f621543920",
+    "16a92396fe6dbb8bf8c53f52084587944b66c4daed859449557fff6448b2b203"
   ],
   "model_effects": [
     {
       "run_attempt": 1,
       "model_attempt": 1,
       "status": "cancelled",
-      "failure_code": "model_attempt_superseded"
+      "failure_code": "model_attempt_superseded",
+      "provider_attempts": 0,
+      "receipt_present": false
     },
     {
       "run_attempt": 2,
       "model_attempt": 1,
-      "status": "succeeded"
+      "status": "succeeded",
+      "provider_attempts": 1,
+      "receipt_present": true
     }
   ],
   "stale_fence_rows_affected": 0,
@@ -64,17 +68,17 @@
   "log_summaries": [
     {
       "name": "before_kill",
-      "bytes": 180861,
+      "bytes": 180412,
       "error_entries": 0,
       "warning_entries": 0,
-      "sha256": "a9389b5e7fcab377f8202c495975bc64aa43a9955b2b4849c332c3e1b7068d8f"
+      "sha256": "a81ac1af3b0695462c02f0b89cd75c450a94a55f7a9e1b4de41e1ec22a59d06c"
     },
     {
       "name": "after_kill",
-      "bytes": 106368,
+      "bytes": 97722,
       "error_entries": 0,
       "warning_entries": 0,
-      "sha256": "effda561f85538447194c15330b78b6c51844bf9beea451455ce04ec88d13b0f"
+      "sha256": "90a351adf7e96cc5f896b2b6de073d2ac2e630722a765bb55264b6a1d8ff4197"
     }
   ]
 }

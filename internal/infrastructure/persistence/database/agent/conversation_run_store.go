@@ -37,6 +37,7 @@ type conversationRunRow struct {
 	ModelRunAttempt          int
 	ModelStep                int
 	ModelAttempt             int
+	ModelProviderCalls       int
 }
 
 type conversationRunDurablePayload struct {
@@ -292,6 +293,9 @@ func (s *ConversationStore) Run(ctx context.Context, id, runID string, a agentsd
 		return v.Run, err
 	}
 	err = s.projectConversationRunAudit(ctx, &v.Run, a)
+	if err == nil {
+		v.Run.Metrics.ModelCalls = v.ModelProviderCalls
+	}
 	return v.Run, err
 }
 func (s *ConversationStore) saveRun(ctx context.Context, tx *sql.Tx, v, old conversationRunRow) error {

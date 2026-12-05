@@ -202,6 +202,9 @@ type modelEffectAuthorizationWire struct {
 	Granted                  bool           `json:"granted"`
 	DescriptorDigest         harness.Digest `json:"descriptor_digest"`
 	ProviderCacheScopeSHA256 harness.Digest `json:"provider_cache_scope_sha256"`
+	FailureClass             string         `json:"failure_class,omitempty"`
+	FailureCode              string         `json:"failure_code,omitempty"`
+	Retryable                bool           `json:"retryable,omitempty"`
 }
 
 type modelResultWire struct {
@@ -449,6 +452,9 @@ func (handler *modelEffectHandler) Prepare(ctx context.Context, effect harness.E
 	}
 	authorizationValue, err := handler.host.AuthorizeConversationModelEffect(ctx, request)
 	if err != nil {
+		if denial, ok := modelEffectAuthorizationDenial(err); ok {
+			return handler.prepareDenied(effect, request, denial)
+		}
 		return harness.PreparedEffect{}, classifyModelEffectError("authorize Model Effect", err)
 	}
 	if !authorizationValue.Valid() || request.ProviderCache == nil {
@@ -472,14 +478,34 @@ func (handler *modelEffectHandler) Prepare(ctx context.Context, effect harness.E
 	return harnessports.NewPreparedEffect(effect, handler.descriptor, authorization, plan)
 }
 
+func (handler *modelEffectHandler) prepareDenied(effect harness.EffectRequest, request ModelEffectRequest, denial modelEffectAuthorizationWire) (harness.PreparedEffect, error) {
+	denial.DescriptorDigest = handler.modelDigest
+	authorization, err := harness.FreezeInputSnapshot(modelEffectAuthorizationContract, 1, denial)
+	if err != nil {
+		return harness.PreparedEffect{}, fmt.Errorf("%w: freeze denied authorization: %w", ErrModelEffectInvalid, err)
+	}
+	plan, err := freezeModelEffectRequest(modelEffectPlanContract, request)
+	if err != nil {
+		return harness.PreparedEffect{}, fmt.Errorf("%w: freeze denied plan: %w", ErrModelEffectInvalid, err)
+	}
+	return harnessports.NewPreparedEffect(effect, handler.descriptor, authorization, plan)
+}
+
 func (handler *modelEffectHandler) Execute(ctx context.Context, prepared harness.PreparedEffect) (harnessports.EffectResult, error) {
 	return handler.invoke(ctx, prepared)
 }
 
 func (handler *modelEffectHandler) invoke(ctx context.Context, prepared harness.PreparedEffect) (harnessports.EffectResult, error) {
-	request, err := handler.decodePlan(prepared)
+	request, preparedAuthorization, err := handler.decodePlan(prepared)
 	if err != nil {
 		return harnessports.EffectResult{}, err
+	}
+	if !preparedAuthorization.Granted {
+		cause, causeErr := preparedAuthorization.denialError()
+		if causeErr != nil {
+			return harnessports.EffectResult{}, causeErr
+		}
+		return compileModelEffectFailure("settle denied Model Effect", request.Mode, 1, &modelInvocationNotStartedError{cause: cause})
 	}
 	authorization, err := handler.host.AuthorizeConversationModelEffect(ctx, request)
 	if err != nil {
@@ -612,25 +638,69 @@ func (handler *modelEffectHandler) decodeRequest(effect harness.EffectRequest) (
 	return request, nil
 }
 
-func (handler *modelEffectHandler) decodePlan(prepared harness.PreparedEffect) (ModelEffectRequest, error) {
+func (handler *modelEffectHandler) decodePlan(prepared harness.PreparedEffect) (ModelEffectRequest, modelEffectAuthorizationWire, error) {
 	if !handler.descriptor.Accepts(prepared) || prepared.Authorization().Contract() != modelEffectAuthorizationContract || prepared.Authorization().Version() != 1 || prepared.Plan().Contract() != modelEffectPlanContract || prepared.Plan().Version() != 1 {
-		return ModelEffectRequest{}, ErrModelEffectInvalid
+		return ModelEffectRequest{}, modelEffectAuthorizationWire{}, ErrModelEffectInvalid
 	}
 	var authorization modelEffectAuthorizationWire
 	if err := json.Unmarshal(prepared.Authorization().Payload(), &authorization); err != nil {
-		return ModelEffectRequest{}, fmt.Errorf("%w: decode authorization: %w", ErrModelEffectInvalid, err)
+		return ModelEffectRequest{}, modelEffectAuthorizationWire{}, fmt.Errorf("%w: decode authorization: %w", ErrModelEffectInvalid, err)
 	}
-	if !authorization.Granted || authorization.DescriptorDigest != handler.modelDigest || !authorization.ProviderCacheScopeSHA256.Valid() {
-		return ModelEffectRequest{}, ErrModelEffectInvalid
+	if authorization.DescriptorDigest != handler.modelDigest {
+		return ModelEffectRequest{}, modelEffectAuthorizationWire{}, ErrModelEffectInvalid
 	}
 	request, err := decodeModelEffectRequest(prepared.Plan())
 	if err != nil {
-		return ModelEffectRequest{}, fmt.Errorf("%w: decode plan: %w", ErrModelEffectInvalid, err)
+		return ModelEffectRequest{}, modelEffectAuthorizationWire{}, fmt.Errorf("%w: decode plan: %w", ErrModelEffectInvalid, err)
 	}
-	if !handler.accepts(request) || request.ProviderCache == nil || !request.ProviderCache.Valid() || request.ProviderCache.ProviderNamespaceSHA256 != authorization.ProviderCacheScopeSHA256 {
-		return ModelEffectRequest{}, ErrModelEffectInvalid
+	if !handler.accepts(request) || request.ProviderCache == nil {
+		return ModelEffectRequest{}, modelEffectAuthorizationWire{}, ErrModelEffectInvalid
 	}
-	return request, nil
+	if authorization.Granted {
+		if authorization.FailureClass != "" || authorization.FailureCode != "" || authorization.Retryable || !authorization.ProviderCacheScopeSHA256.Valid() || !request.ProviderCache.Valid() || request.ProviderCache.ProviderNamespaceSHA256 != authorization.ProviderCacheScopeSHA256 {
+			return ModelEffectRequest{}, modelEffectAuthorizationWire{}, ErrModelEffectInvalid
+		}
+		return request, authorization, nil
+	}
+	if authorization.ProviderCacheScopeSHA256 != "" || !request.ProviderCache.Pending() {
+		return ModelEffectRequest{}, modelEffectAuthorizationWire{}, ErrModelEffectInvalid
+	}
+	if _, err = authorization.denialError(); err != nil {
+		return ModelEffectRequest{}, modelEffectAuthorizationWire{}, err
+	}
+	return request, authorization, nil
+}
+
+func modelEffectAuthorizationDenial(cause error) (modelEffectAuthorizationWire, bool) {
+	var coded *agentsdk.Error
+	if !errors.As(cause, &coded) {
+		return modelEffectAuthorizationWire{}, false
+	}
+	code := strings.TrimPrefix(strings.TrimSpace(coded.Code), "agent.conversation.")
+	if !validModelEffectAuthorizationFailure(coded.Class, code) {
+		return modelEffectAuthorizationWire{}, false
+	}
+	return modelEffectAuthorizationWire{FailureClass: string(coded.Class), FailureCode: code, Retryable: coded.Retryable}, true
+}
+
+func (authorization modelEffectAuthorizationWire) denialError() (*agentsdk.Error, error) {
+	class := agentsdk.ErrorClass(strings.TrimSpace(authorization.FailureClass))
+	code := strings.TrimSpace(authorization.FailureCode)
+	if authorization.Granted || !validModelEffectAuthorizationFailure(class, code) {
+		return nil, ErrModelEffectInvalid
+	}
+	return &agentsdk.Error{Class: class, Code: "agent.conversation." + code, Retryable: authorization.Retryable}, nil
+}
+
+func validModelEffectAuthorizationFailure(class agentsdk.ErrorClass, code string) bool {
+	switch code {
+	case "execution_access_denied", "collaboration_access_denied":
+		return class == agentsdk.ErrorClassForbidden
+	case "execution_authorization_unavailable", "collaboration_authorization_unavailable":
+		return class == agentsdk.ErrorClassUnavailable
+	default:
+		return false
+	}
 }
 
 func (handler *modelEffectHandler) accepts(request ModelEffectRequest) bool {

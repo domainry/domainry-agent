@@ -293,10 +293,12 @@ type recoveryDrillDurableState struct {
 }
 
 type recoveryDrillModelEffectState struct {
-	RunAttempt   int64  `json:"run_attempt"`
-	ModelAttempt int64  `json:"model_attempt"`
-	Status       string `json:"status"`
-	FailureCode  string `json:"failure_code,omitempty"`
+	RunAttempt       int64  `json:"run_attempt"`
+	ModelAttempt     int64  `json:"model_attempt"`
+	Status           string `json:"status"`
+	FailureCode      string `json:"failure_code,omitempty"`
+	ProviderAttempts int64  `json:"provider_attempts"`
+	ReceiptPresent   bool   `json:"receipt_present"`
 }
 
 type recoveryDrillLogSummary struct {
@@ -349,6 +351,25 @@ type recoverySettledModelEvidence struct {
 	StaleFenceRowsAffected   int64                           `json:"stale_fence_rows_affected"`
 	ConversationMessageCount int                             `json:"conversation_message_count"`
 	Logs                     []recoveryDrillLogSummary       `json:"log_summaries"`
+}
+
+type recoveryRevokedModelEvidence struct {
+	SchemaVersion           int                             `json:"schema_version"`
+	Status                  string                          `json:"status"`
+	GeneratedAt             time.Time                       `json:"generated_at"`
+	DurationMilliseconds    int64                           `json:"duration_ms"`
+	PostgreSQLVersion       string                          `json:"postgresql_version"`
+	SingleServiceSequential bool                            `json:"single_service_sequential"`
+	SameAddress             bool                            `json:"same_address"`
+	SameDatabaseSchema      bool                            `json:"same_database_schema"`
+	BeforeKill              recoveryDrillDurableState       `json:"before_kill"`
+	AfterKill               recoveryDrillDurableState       `json:"after_kill"`
+	AfterRecovery           recoveryDrillDurableState       `json:"after_recovery"`
+	TerminalErrorCode       string                          `json:"terminal_error_code"`
+	ProviderCalls           int                             `json:"provider_calls"`
+	ModelEffects            []recoveryDrillModelEffectState `json:"model_effects"`
+	StaleFenceRowsAffected  int64                           `json:"stale_fence_rows_affected"`
+	Logs                    []recoveryDrillLogSummary       `json:"log_summaries"`
 }
 
 type recoveryWriteDrillEvidence struct {
@@ -547,7 +568,7 @@ func readRecoveryDrillDurableState(ctx context.Context, database *sql.DB, schema
 
 func readRecoveryDrillModelEffects(ctx context.Context, database *sql.DB, schema, runID string) (states []recoveryDrillModelEffectState, returnErr error) {
 	effects := qualifiedRecoveryDrillTable(schema, "_agent_run_effects")
-	rows, err := database.QueryContext(ctx, "SELECT operation_run_attempt,operation_attempt,status,failure_code FROM "+effects+" WHERE run_namespace='conversation' AND run_id=$1 AND effect_kind='model' ORDER BY operation_run_attempt,operation_attempt", runID)
+	rows, err := database.QueryContext(ctx, "SELECT operation_run_attempt,operation_attempt,status,failure_code,usage_model_attempts,result_json IS NOT NULL FROM "+effects+" WHERE run_namespace='conversation' AND run_id=$1 AND effect_kind='model' ORDER BY operation_run_attempt,operation_attempt", runID)
 	if err != nil {
 		return nil, fmt.Errorf("read recovery drill Model Effects: %w", err)
 	}
@@ -559,7 +580,7 @@ func readRecoveryDrillModelEffects(ctx context.Context, database *sql.DB, schema
 	for rows.Next() {
 		var state recoveryDrillModelEffectState
 		var failureCode sql.NullString
-		if err = rows.Scan(&state.RunAttempt, &state.ModelAttempt, &state.Status, &failureCode); err != nil {
+		if err = rows.Scan(&state.RunAttempt, &state.ModelAttempt, &state.Status, &failureCode, &state.ProviderAttempts, &state.ReceiptPresent); err != nil {
 			return nil, fmt.Errorf("scan recovery drill Model Effect: %w", err)
 		}
 		state.FailureCode = failureCode.String
@@ -646,6 +667,30 @@ func waitForRecoveryDrillTerminal(ctx context.Context, service agentsdk.Conversa
 		select {
 		case <-ctx.Done():
 			return agentsdk.ConversationRun{}, fmt.Errorf("wait for recovery drill Run terminal state: %w", ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func waitForRecoveryDrillDurableTerminal(ctx context.Context, database *sql.DB, schema, runID string) (recoveryDrillDurableState, string, error) {
+	ticker := time.NewTicker(50 * time.Millisecond)
+	defer ticker.Stop()
+	runs := qualifiedRecoveryDrillTable(schema, "_agent_runs")
+	for {
+		state, err := readRecoveryDrillDurableState(ctx, database, schema, runID)
+		if err != nil {
+			return recoveryDrillDurableState{}, "", err
+		}
+		if state.ProductStatus == "completed" || state.ProductStatus == "failed" || state.ProductStatus == "cancelled" {
+			var code string
+			if err = database.QueryRowContext(ctx, "SELECT conversation_error_code FROM "+runs+" WHERE run_kind='conversation' AND run_id=$1", runID).Scan(&code); err != nil {
+				return recoveryDrillDurableState{}, "", fmt.Errorf("read recovery drill terminal error code: %w", err)
+			}
+			return state, code, nil
+		}
+		select {
+		case <-ctx.Done():
+			return recoveryDrillDurableState{}, "", fmt.Errorf("wait for recovery drill durable terminal state: %w", ctx.Err())
 		case <-ticker.C:
 		}
 	}
@@ -823,7 +868,7 @@ func TestStandaloneAgentStartsNewModelAttemptAfterSIGKILLBeforeSettlement(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(modelEffects) != 2 || modelEffects[0].RunAttempt != beforeKill.ProductAttempt || modelEffects[0].Status != "cancelled" || modelEffects[0].FailureCode != "model_attempt_superseded" || modelEffects[1].RunAttempt != finalState.ProductAttempt || modelEffects[1].Status != "succeeded" || modelEffects[1].FailureCode != "" {
+	if len(modelEffects) != 2 || modelEffects[0].RunAttempt != beforeKill.ProductAttempt || modelEffects[0].Status != "cancelled" || modelEffects[0].FailureCode != "model_attempt_superseded" || modelEffects[0].ProviderAttempts != 0 || modelEffects[0].ReceiptPresent || modelEffects[1].RunAttempt != finalState.ProductAttempt || modelEffects[1].Status != "succeeded" || modelEffects[1].FailureCode != "" || modelEffects[1].ProviderAttempts != 1 || !modelEffects[1].ReceiptPresent {
 		t.Fatalf("Model Effect recovery states are invalid: %+v", modelEffects)
 	}
 	stale, err := postgresql.Database().ExecContext(t.Context(), "UPDATE "+runs+" SET updated_at=updated_at WHERE run_kind='conversation' AND run_id=$1 AND lease_owner=$2 AND fencing_token=$3", run.ID, beforeKill.LeaseOwner, beforeKill.Fence)
@@ -1106,7 +1151,7 @@ func TestStandaloneAgentRestoresSettledModelReceiptAfterSIGKILL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(modelEffects) != 1 || modelEffects[0].RunAttempt != beforeKill.ProductAttempt || modelEffects[0].Status != "succeeded" || modelEffects[0].FailureCode != "" {
+	if len(modelEffects) != 1 || modelEffects[0].RunAttempt != beforeKill.ProductAttempt || modelEffects[0].Status != "succeeded" || modelEffects[0].FailureCode != "" || modelEffects[0].ProviderAttempts != 1 || !modelEffects[0].ReceiptPresent {
 		t.Fatalf("settled Model Effect recovery state is invalid: %+v", modelEffects)
 	}
 	stale, err := postgresql.Database().ExecContext(t.Context(), "UPDATE "+runs+" SET updated_at=updated_at WHERE run_kind='conversation' AND run_id=$1 AND lease_owner=$2 AND fencing_token=$3", run.ID, beforeKill.LeaseOwner, beforeKill.Fence)
@@ -1159,6 +1204,195 @@ func TestStandaloneAgentRestoresSettledModelReceiptAfterSIGKILL(t *testing.T) {
 		ConversationMessageCount: len(messages.Items), Logs: []recoveryDrillLogSummary{beforeLog, afterLog},
 	}
 	if err = writeRecoveryDrillEvidence(os.Getenv("DOMAINRY_SETTLED_MODEL_RECOVERY_EVIDENCE_PATH"), evidence); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStandaloneAgentRecoveryPersistsRevokedZeroProviderAttempt(t *testing.T) {
+	startedAt := time.Now().UTC()
+	postgresql := databasetest.OpenPostgreSQL(t)
+	identity := configureIdentityFixture(t)
+	modelState := newRecoveryDrillModel()
+	modelServer := httptest.NewServer(modelState)
+	defer modelServer.Close()
+	providerReleased := false
+	defer func() {
+		if !providerReleased {
+			close(modelState.releaseFirst)
+		}
+	}()
+
+	projectRoot, binary := buildRecoveryDrillAgent(t)
+	address := recoveryDrillAddress(t)
+	baseURL := "http://" + address
+	environment := recoveryDrillAgentEnvironment(postgresql, os.Getenv("IDENTITY_ENDPOINT"), os.Getenv("IDENTITY_ISSUER"), modelServer.URL)
+
+	first, err := startRecoveryDrillAgentProcess(binary, projectRoot, address, environment, filepath.Join(t.TempDir(), "agent-before-revoked-recovery.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstCleanup := true
+	t.Cleanup(func() {
+		if firstCleanup {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if cleanupErr := first.kill(ctx); cleanupErr != nil {
+				t.Errorf("cleanup first revoked recovery drill Agent: %v", cleanupErr)
+			}
+		}
+	})
+	readyCtx, cancelReady := context.WithTimeout(t.Context(), recoveryProcessTimeout)
+	err = first.waitReady(readyCtx, baseURL, "recovery-agent-key")
+	cancelReady()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	binding, err := agentmodule.NewSaaSFactory(agentmodule.SaaSOptions{BaseURL: baseURL, APIKey: "recovery-agent-key", Timeout: 5 * time.Second}).OpenSaaS(t.Context(), agentsdk.ApplicationRef{RuntimeID: "runtime"}, executableRuntime("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := binding.(agentsdk.ConversationBinding).Conversations()
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "member"}
+	conversation, err := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "revoked-process-recovery"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.Send(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "revoked-process-recovery-send", Message: "deny recovery before provider"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-modelState.firstEntered:
+	case <-time.After(recoveryProcessTimeout):
+		t.Fatal("revoked recovery drill Model call did not start")
+	}
+	beforeKill, err := readRecoveryDrillDurableState(t.Context(), postgresql.Database(), postgresql.Schema(), run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if beforeKill.ExecutingEffect != 1 || beforeKill.SettledEffect != 0 || beforeKill.ProductAttempt != 1 {
+		t.Fatalf("revoked recovery drill did not reach executing Model Effect: %+v", beforeKill)
+	}
+
+	killCtx, cancelKill := context.WithTimeout(t.Context(), 5*time.Second)
+	err = first.kill(killCtx)
+	cancelKill()
+	firstCleanup = false
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterKill, err := readRecoveryDrillDurableState(t.Context(), postgresql.Database(), postgresql.Schema(), run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterKill != beforeKill {
+		t.Fatalf("SIGKILL changed revoked recovery boundary: before=%+v after=%+v", beforeKill, afterKill)
+	}
+
+	runs := qualifiedRecoveryDrillTable(postgresql.Schema(), "_agent_runs")
+	if _, err = postgresql.Database().ExecContext(t.Context(), "UPDATE "+runs+" SET lease_expires_at=1 WHERE run_kind='conversation' AND run_id=$1", run.ID); err != nil {
+		t.Fatalf("expire revoked recovery lease as one set operation: %v", err)
+	}
+	identity.revoked.Store(true)
+
+	second, err := startRecoveryDrillAgentProcess(binary, projectRoot, address, environment, filepath.Join(t.TempDir(), "agent-after-revoked-recovery.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondCleanup := true
+	t.Cleanup(func() {
+		if secondCleanup {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if cleanupErr := second.stop(ctx); cleanupErr != nil {
+				t.Errorf("cleanup second revoked recovery drill Agent: %v", cleanupErr)
+			}
+		}
+	})
+	readyCtx, cancelReady = context.WithTimeout(t.Context(), recoveryProcessTimeout)
+	err = second.waitReady(readyCtx, baseURL, "recovery-agent-key")
+	cancelReady()
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminalCtx, cancelTerminal := context.WithTimeout(t.Context(), recoveryProcessTimeout)
+	finalState, terminalCode, err := waitForRecoveryDrillDurableTerminal(terminalCtx, postgresql.Database(), postgresql.Schema(), run.ID)
+	cancelTerminal()
+	if err != nil {
+		logBytes, logErr := recoveryDrillLogTail(second.logPath, recoveryProcessDiagnosticBytes)
+		t.Fatalf("%v; log_error=%v\n%s", err, logErr, logBytes)
+	}
+	if finalState.ProductStatus != "failed" || finalState.KernelStatus != "failed" || finalState.ProductAttempt != 2 || finalState.Fence <= beforeKill.Fence || finalState.LeaseOwner != "" || finalState.ExecutingEffect != 0 || finalState.SettledEffect != 2 || terminalCode != "execution_access_denied" {
+		t.Fatalf("revoked recovery durable state is invalid: before=%+v final=%+v code=%q", beforeKill, finalState, terminalCode)
+	}
+	keys := modelState.idempotencyKeys()
+	if len(keys) != 1 || keys[0] == "" {
+		t.Fatalf("revoked recovery reached Provider again: %q", keys)
+	}
+	if serveErr := modelState.serveError(); serveErr != nil {
+		t.Fatalf("revoked recovery drill Model server failed: %v", serveErr)
+	}
+	modelEffects, err := readRecoveryDrillModelEffects(t.Context(), postgresql.Database(), postgresql.Schema(), run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(modelEffects) != 2 || modelEffects[0].RunAttempt != 1 || modelEffects[0].Status != "cancelled" || modelEffects[0].FailureCode != "model_attempt_superseded" || modelEffects[0].ProviderAttempts != 0 || modelEffects[0].ReceiptPresent || modelEffects[1].RunAttempt != 2 || modelEffects[1].Status != "failed" || modelEffects[1].FailureCode != "model_access_denied" || modelEffects[1].ProviderAttempts != 0 || !modelEffects[1].ReceiptPresent {
+		t.Fatalf("revoked recovery Model Effect states are invalid: %+v", modelEffects)
+	}
+	stale, err := postgresql.Database().ExecContext(t.Context(), "UPDATE "+runs+" SET updated_at=updated_at WHERE run_kind='conversation' AND run_id=$1 AND lease_owner=$2 AND fencing_token=$3", run.ID, beforeKill.LeaseOwner, beforeKill.Fence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	affected, err := stale.RowsAffected()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if affected != 0 {
+		t.Fatalf("old killed owner/fence still authorized %d revoked recovery row(s)", affected)
+	}
+
+	identity.revoked.Store(false)
+	public, err := service.Run(t.Context(), conversation.ID, run.ID, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if public.Status != "failed" || public.ErrorCode != "execution_access_denied" || public.Attempt != 2 || public.Metrics.ModelCalls != 0 || len(public.ModelAttempts) != 2 || public.ModelAttempts[1].ErrorCode != "execution_access_denied" {
+		t.Fatalf("revoked recovery public receipt is invalid: %+v", public)
+	}
+	if err = binding.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stopCtx, cancelStop := context.WithTimeout(t.Context(), recoveryProcessTimeout)
+	err = second.stop(stopCtx)
+	cancelStop()
+	secondCleanup = false
+	if err != nil {
+		t.Fatal(err)
+	}
+	providerReleased = true
+	close(modelState.releaseFirst)
+
+	beforeLog, err := summarizeRecoveryDrillLog("before_kill", first.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterLog, err := summarizeRecoveryDrillLog("after_kill", second.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var postgresqlVersion string
+	if err = postgresql.Database().QueryRowContext(t.Context(), "SHOW server_version").Scan(&postgresqlVersion); err != nil {
+		t.Fatalf("read revoked recovery PostgreSQL version: %v", err)
+	}
+	evidence := recoveryRevokedModelEvidence{
+		SchemaVersion: 1, Status: "passed", GeneratedAt: time.Now().UTC(), DurationMilliseconds: time.Since(startedAt).Milliseconds(),
+		PostgreSQLVersion: postgresqlVersion, SingleServiceSequential: true, SameAddress: true, SameDatabaseSchema: true,
+		BeforeKill: beforeKill, AfterKill: afterKill, AfterRecovery: finalState, TerminalErrorCode: terminalCode,
+		ProviderCalls: len(keys), ModelEffects: modelEffects, StaleFenceRowsAffected: affected,
+		Logs: []recoveryDrillLogSummary{beforeLog, afterLog},
+	}
+	if err = writeRecoveryDrillEvidence(os.Getenv("DOMAINRY_REVOKED_MODEL_RECOVERY_EVIDENCE_PATH"), evidence); err != nil {
 		t.Fatal(err)
 	}
 }

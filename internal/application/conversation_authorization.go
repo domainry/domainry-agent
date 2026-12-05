@@ -77,6 +77,10 @@ func (s *ConversationService) authorizeConversationClaim(ctx context.Context, cl
 }
 
 func (s *ConversationService) resolveConversationClaimAuthorization(ctx context.Context, claim persistence.ConversationClaim, stage string) (agentsdk.ConversationExecutionAuthorization, error) {
+	authorization, err := s.resolveConversationExecutionAuthorization(ctx, claim.Run.ConversationID, claim.Run.ID, stage, claim.Authority)
+	if err != nil {
+		return agentsdk.ConversationExecutionAuthorization{}, err
+	}
 	if _, err := s.selectConversationAgent(ctx, claim.Run.Agent, claim.Authority); err != nil {
 		return agentsdk.ConversationExecutionAuthorization{}, err
 	}
@@ -99,5 +103,5 @@ func (s *ConversationService) resolveConversationClaimAuthorization(ctx context.
 			return agentsdk.ConversationExecutionAuthorization{}, conversationFailure("conflict", "delegation_superseded")
 		}
 	}
-	return s.resolveConversationExecutionAuthorization(ctx, claim.Run.ConversationID, claim.Run.ID, stage, claim.Authority)
+	return authorization, nil
 }

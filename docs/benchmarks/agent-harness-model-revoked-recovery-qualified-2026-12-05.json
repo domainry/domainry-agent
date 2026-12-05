@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "generated_at": "2026-12-05T12:02:41.990188Z",
+  "duration_ms": 1979,
+  "postgresql_version": "16.16 (Debian 16.16-1.pgdg13+1)",
+  "single_service_sequential": true,
+  "same_address": true,
+  "same_database_schema": true,
+  "before_kill": {
+    "kernel_revision": 3,
+    "product_attempt": 1,
+    "fence": 2,
+    "lease_owner": "cb2f0c47a5be13c1b726ed47d03948c8",
+    "product_status": "running",
+    "kernel_status": "running",
+    "journal_rows": 3,
+    "executing_effects": 1,
+    "settled_effects": 0
+  },
+  "after_kill": {
+    "kernel_revision": 3,
+    "product_attempt": 1,
+    "fence": 2,
+    "lease_owner": "cb2f0c47a5be13c1b726ed47d03948c8",
+    "product_status": "running",
+    "kernel_status": "running",
+    "journal_rows": 3,
+    "executing_effects": 1,
+    "settled_effects": 0
+  },
+  "after_recovery": {
+    "kernel_revision": 8,
+    "product_attempt": 2,
+    "fence": 3,
+    "lease_owner": "",
+    "product_status": "failed",
+    "kernel_status": "failed",
+    "journal_rows": 8,
+    "executing_effects": 0,
+    "settled_effects": 2
+  },
+  "terminal_error_code": "execution_access_denied",
+  "provider_calls": 1,
+  "model_effects": [
+    {
+      "run_attempt": 1,
+      "model_attempt": 1,
+      "status": "cancelled",
+      "failure_code": "model_attempt_superseded",
+      "provider_attempts": 0,
+      "receipt_present": false
+    },
+    {
+      "run_attempt": 2,
+      "model_attempt": 1,
+      "status": "failed",
+      "failure_code": "model_access_denied",
+      "provider_attempts": 0,
+      "receipt_present": true
+    }
+  ],
+  "stale_fence_rows_affected": 0,
+  "log_summaries": [
+    {
+      "name": "before_kill",
+      "bytes": 175997,
+      "error_entries": 0,
+      "warning_entries": 0,
+      "sha256": "1b7dc8e6dd9b926afaebddf9a448e6bf79bf261867294b7a59aa37bd75212c2a"
+    },
+    {
+      "name": "after_kill",
+      "bytes": 74456,
+      "error_entries": 2,
+      "warning_entries": 0,
+      "sha256": "e51884523427d8f0fbcda134cc63a77fa866bdb2813adf9bbcdced5d521d714c"
+    }
+  ]
+}

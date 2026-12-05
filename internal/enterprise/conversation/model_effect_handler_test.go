@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -405,6 +406,37 @@ func TestModelEffectReauthorizationFailureProducesDurableZeroAttemptReceipt(t *t
 	details, err := DecodeModelEffectFailure(receipt)
 	if err != nil || details.ErrorCode != "execution_access_denied" {
 		t.Fatalf("reauthorization receipt details=%+v err=%v", details, err)
+	}
+}
+
+func TestModelEffectPreparationAuthorizationFailureProducesDurableZeroAttemptReceipt(t *testing.T) {
+	want := &agentsdk.Error{Class: agentsdk.ErrorClassForbidden, Code: "agent.conversation.execution_access_denied"}
+	host := &modelEffectHostFixture{authorizationFailure: want}
+	effect, handler := modelEffectFixture(t, host)
+	prepared, err := handler.Prepare(t.Context(), effect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, executeErr := handler.Execute(t.Context(), prepared)
+	var denied *agentsdk.Error
+	if !errors.As(executeErr, &denied) || denied.Class != want.Class || denied.Code != want.Code || host.authorizations != 1 || host.invocations != 0 || !result.Valid() || result.Usage() == nil || result.Usage().ModelAttempts() != 0 {
+		t.Fatalf("preparation denial result=%+v authorizations=%d invocations=%d err=%v", result, host.authorizations, host.invocations, executeErr)
+	}
+	receipt, err := result.DurableReceipt()
+	if err != nil {
+		t.Fatal(err)
+	}
+	details, err := DecodeModelEffectFailure(receipt)
+	if err != nil || details.ErrorCode != "execution_access_denied" {
+		t.Fatalf("preparation denial receipt details=%+v err=%v", details, err)
+	}
+}
+
+func TestModelEffectPreparationDoesNotPersistUnclassifiedAuthorizationErrors(t *testing.T) {
+	host := &modelEffectHostFixture{authorizationFailure: errors.New("identity transport returned private diagnostics")}
+	effect, handler := modelEffectFixture(t, host)
+	if _, err := handler.Prepare(t.Context(), effect); err == nil || !strings.Contains(err.Error(), "identity transport returned private diagnostics") {
+		t.Fatalf("unclassified authorization error=%v", err)
 	}
 }
 

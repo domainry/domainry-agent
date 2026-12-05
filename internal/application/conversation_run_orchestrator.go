@@ -166,7 +166,7 @@ func (admission *conversationRunAdmission) Admit(parent context.Context, claim p
 	if err == nil && claim.Run.Plan != nil && len(claim.Run.Plan.Steps) > 0 && claim.Run.Plan.Steps[0].Binding.Kind == "model" {
 		err = admission.plans.appendConversationRunProgress(result.ctx, claim, "model", "", "", "", agentsdk.ConversationRunProgressStarted, "")
 	}
-	if err == nil {
+	if err == nil && !recoveringModelEffect {
 		result.ctx, err = admission.sourceContext.delegationRunSourceContext(result.ctx, claim.Run, claim.Authority)
 	}
 	var found bool

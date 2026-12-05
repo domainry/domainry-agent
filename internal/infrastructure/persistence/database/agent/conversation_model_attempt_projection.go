@@ -91,6 +91,7 @@ func (s *ConversationStore) hydrateConversationModelAttempts(ctx context.Context
 		return fmt.Errorf("hydrate Conversation Model attempts: invalid store or row")
 	}
 	row.Run.ModelAttempts = nil
+	row.ModelProviderCalls = 0
 	predicate := query.And(
 		query.Equal("run_namespace", enterpriseconversation.RunNamespace),
 		query.Equal("scope_key", conversationRunScopeKey(row.Authority, row.Run.ConversationID)),
@@ -102,7 +103,7 @@ func (s *ConversationStore) hydrateConversationModelAttempts(ctx context.Context
 	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), harnessRunEffectTable).Columns(
 		"operation_kind", "operation_run_attempt", "operation_step", "operation_attempt", "attempt_number",
 		"status", "failure_class", "failure_code", "result_json", "usage_json",
-		"usage_present", "usage_input_tokens", "usage_output_tokens", "usage_cache_read_tokens", "usage_cache_write_tokens",
+		"usage_present", "usage_model_attempts", "usage_input_tokens", "usage_output_tokens", "usage_cache_read_tokens", "usage_cache_write_tokens",
 		"usage_cost_micros", "usage_tool_calls", "usage_cost_units", "usage_duration_milliseconds",
 		"prepared_at", "started_at", "settled_at",
 	).Where(predicate).OrderBy(query.Ascending("prepared_at"), query.Ascending("operation_attempt")).Build()
@@ -126,10 +127,14 @@ func (s *ConversationStore) hydrateConversationModelAttempts(ctx context.Context
 	seen := make(map[attemptCoordinate]bool)
 	latestAttempts := make(map[[2]int]int)
 	for rows.Next() {
-		attempt, kernelAttempt, scanErr := scanConversationModelAttemptProjection(rows)
+		attempt, kernelAttempt, providerAttempts, scanErr := scanConversationModelAttemptProjection(rows)
 		if scanErr != nil {
 			return scanErr
 		}
+		if providerAttempts > int64(^uint(0)>>1)-int64(row.ModelProviderCalls) {
+			return fmt.Errorf("Conversation Model Provider call count overflow")
+		}
+		row.ModelProviderCalls += int(providerAttempts)
 		key := attemptCoordinate{runAttempt: attempt.RunAttempt, step: attempt.Step, number: attempt.Number}
 		if seen[key] {
 			return fmt.Errorf("duplicate Conversation Model attempt projection for run %q coordinate (%d,%d,%d)", row.Run.ID, key.runAttempt, key.step, key.number)
@@ -181,26 +186,26 @@ func (s *ConversationStore) hydrateConversationModelAttempts(ctx context.Context
 	return nil
 }
 
-func scanConversationModelAttemptProjection(scanner interface{ Scan(...any) error }) (agentsdk.ConversationModelAttempt, int64, error) {
+func scanConversationModelAttemptProjection(scanner interface{ Scan(...any) error }) (agentsdk.ConversationModelAttempt, int64, int64, error) {
 	var operationKind, status string
 	var runAttempt, step, attemptNumber, kernelAttempt, preparedAt, startedAt, settledAt int64
 	var failureClass, failureCode sql.NullString
 	var resultJSON, usageJSON []byte
 	var usagePresent bool
-	var usageInputTokens, usageOutputTokens, usageCacheReadTokens, usageCacheWriteTokens int64
+	var usageModelAttempts, usageInputTokens, usageOutputTokens, usageCacheReadTokens, usageCacheWriteTokens int64
 	var usageCostMicros, usageToolCalls, usageCostUnits, usageDurationMilliseconds int64
 	if err := scanner.Scan(
 		&operationKind, &runAttempt, &step, &attemptNumber, &kernelAttempt,
 		&status, &failureClass, &failureCode, &resultJSON, &usageJSON,
-		&usagePresent, &usageInputTokens, &usageOutputTokens, &usageCacheReadTokens, &usageCacheWriteTokens,
+		&usagePresent, &usageModelAttempts, &usageInputTokens, &usageOutputTokens, &usageCacheReadTokens, &usageCacheWriteTokens,
 		&usageCostMicros, &usageToolCalls, &usageCostUnits, &usageDurationMilliseconds,
 		&preparedAt, &startedAt, &settledAt,
 	); err != nil {
-		return agentsdk.ConversationModelAttempt{}, 0, fmt.Errorf("scan Conversation Model attempt projection: %w", err)
+		return agentsdk.ConversationModelAttempt{}, 0, 0, fmt.Errorf("scan Conversation Model attempt projection: %w", err)
 	}
 	if operationKind != enterpriseconversation.ModelEffectModeReply && operationKind != enterpriseconversation.ModelEffectModeSummary && operationKind != enterpriseconversation.ModelEffectModeExecution ||
 		runAttempt <= 0 || step < -4096 || step > 4096 || attemptNumber <= 0 || kernelAttempt <= 0 || preparedAt <= 0 {
-		return agentsdk.ConversationModelAttempt{}, 0, fmt.Errorf("Conversation Model attempt physical projection is invalid")
+		return agentsdk.ConversationModelAttempt{}, 0, 0, fmt.Errorf("Conversation Model attempt physical projection is invalid")
 	}
 	started := startedAt
 	if started <= 0 {
@@ -211,7 +216,7 @@ func scanConversationModelAttemptProjection(scanner interface{ Scan(...any) erro
 	}
 	effectState, validEffectState := harness.ParseEffectStateProjection(status)
 	if !validEffectState {
-		return agentsdk.ConversationModelAttempt{}, 0, fmt.Errorf("Conversation Model Effect state %q is invalid", status)
+		return agentsdk.ConversationModelAttempt{}, 0, 0, fmt.Errorf("Conversation Model Effect state %q is invalid", status)
 	}
 	finished := false
 	switch effectState {
@@ -221,42 +226,43 @@ func scanConversationModelAttemptProjection(scanner interface{ Scan(...any) erro
 	case harness.EffectStateFailed, harness.EffectStateCancelled:
 		attempt.Status, attempt.ErrorCode, finished = "failed", failureCode.String, true
 	default:
-		return agentsdk.ConversationModelAttempt{}, 0, fmt.Errorf("Conversation Model Effect state %q is invalid", status)
+		return agentsdk.ConversationModelAttempt{}, 0, 0, fmt.Errorf("Conversation Model Effect state %q is invalid", status)
 	}
 	if finished {
 		if settledAt <= 0 {
-			return agentsdk.ConversationModelAttempt{}, 0, fmt.Errorf("Conversation Model attempt settlement time is unavailable")
+			return agentsdk.ConversationModelAttempt{}, 0, 0, fmt.Errorf("Conversation Model attempt settlement time is unavailable")
 		}
 		completed := time.UnixMilli(settledAt)
 		attempt.CompletedAt = &completed
 	}
 	usage, err := decodeConversationModelEffectUsage(usageJSON, usagePresent, harness.EffectUsageSpec{
-		InputTokens: usageInputTokens, OutputTokens: usageOutputTokens,
+		ModelAttempts: usageModelAttempts,
+		InputTokens:   usageInputTokens, OutputTokens: usageOutputTokens,
 		CacheReadTokens: usageCacheReadTokens, CacheWriteTokens: usageCacheWriteTokens,
 		CostMicros: usageCostMicros, ToolCalls: usageToolCalls, CostUnits: usageCostUnits,
 		DurationMilliseconds: usageDurationMilliseconds,
 	})
 	if err != nil {
-		return agentsdk.ConversationModelAttempt{}, 0, err
+		return agentsdk.ConversationModelAttempt{}, 0, 0, err
 	}
 	attempt.Usage = usage
 	if len(resultJSON) != 0 {
 		var result harness.InputSnapshot
 		if err = json.Unmarshal(resultJSON, &result); err != nil {
-			return agentsdk.ConversationModelAttempt{}, 0, fmt.Errorf("decode Conversation Model Effect result snapshot: %w", err)
+			return agentsdk.ConversationModelAttempt{}, 0, 0, fmt.Errorf("decode Conversation Model Effect result snapshot: %w", err)
 		}
 		receipt, receiptErr := harness.NewEffectReceipt(harness.EffectReceiptSpec{Result: result})
 		if receiptErr != nil {
-			return agentsdk.ConversationModelAttempt{}, 0, fmt.Errorf("restore Conversation Model Effect receipt: %w", receiptErr)
+			return agentsdk.ConversationModelAttempt{}, 0, 0, fmt.Errorf("restore Conversation Model Effect receipt: %w", receiptErr)
 		}
 		if len(usageJSON) != 0 {
 			var usageValue harness.EffectUsage
 			if err = json.Unmarshal(usageJSON, &usageValue); err != nil {
-				return agentsdk.ConversationModelAttempt{}, 0, fmt.Errorf("decode Conversation Model Effect usage snapshot: %w", err)
+				return agentsdk.ConversationModelAttempt{}, 0, 0, fmt.Errorf("decode Conversation Model Effect usage snapshot: %w", err)
 			}
 			receipt, receiptErr = harness.NewEffectReceipt(harness.EffectReceiptSpec{Result: result, Usage: &usageValue})
 			if receiptErr != nil {
-				return agentsdk.ConversationModelAttempt{}, 0, fmt.Errorf("restore Conversation Model Effect receipt with usage: %w", receiptErr)
+				return agentsdk.ConversationModelAttempt{}, 0, 0, fmt.Errorf("restore Conversation Model Effect receipt with usage: %w", receiptErr)
 			}
 		}
 		if effectState == harness.EffectStateFailed && receipt.Result().Contract() == execution.EffectResourceAdmissionReceiptContract {
@@ -264,7 +270,7 @@ func scanConversationModelAttemptProjection(scanner interface{ Scan(...any) erro
 		} else if effectState == harness.EffectStateFailed || effectState == harness.EffectStateCancelled {
 			details, decodeErr := enterpriseconversation.DecodeModelEffectFailure(receipt)
 			if decodeErr != nil {
-				return agentsdk.ConversationModelAttempt{}, 0, fmt.Errorf("decode Conversation Model failure receipt: %w", decodeErr)
+				return agentsdk.ConversationModelAttempt{}, 0, 0, fmt.Errorf("decode Conversation Model failure receipt: %w", decodeErr)
 			}
 			attempt.ErrorCode, attempt.Usage = details.ErrorCode, details.Usage
 		} else if effectState == harness.EffectStateSucceeded {
@@ -272,10 +278,10 @@ func scanConversationModelAttemptProjection(scanner interface{ Scan(...any) erro
 				Outcome: harness.EffectOutcomeSucceeded, Receipt: receipt.Result(), Usage: receipt.Usage(),
 			})
 			if resultErr != nil {
-				return agentsdk.ConversationModelAttempt{}, 0, fmt.Errorf("restore successful Conversation Model Effect result: %w", resultErr)
+				return agentsdk.ConversationModelAttempt{}, 0, 0, fmt.Errorf("restore successful Conversation Model Effect result: %w", resultErr)
 			}
 			if _, decodeErr := enterpriseconversation.DecodeModelEffectResult(result); decodeErr != nil {
-				return agentsdk.ConversationModelAttempt{}, 0, fmt.Errorf("decode successful Conversation Model Effect receipt: %w", decodeErr)
+				return agentsdk.ConversationModelAttempt{}, 0, 0, fmt.Errorf("decode successful Conversation Model Effect receipt: %w", decodeErr)
 			}
 		}
 	} else if effectState == harness.EffectStateCancelled && failureClass.Valid && failureCode.Valid {
@@ -286,12 +292,12 @@ func scanConversationModelAttemptProjection(scanner interface{ Scan(...any) erro
 		// Effects and Handler-produced failures still require their typed receipt.
 		attempt.ErrorCode = failureCode.String
 	} else if finished {
-		return agentsdk.ConversationModelAttempt{}, 0, fmt.Errorf("settled Conversation Model Effect receipt is unavailable")
+		return agentsdk.ConversationModelAttempt{}, 0, 0, fmt.Errorf("settled Conversation Model Effect receipt is unavailable")
 	}
 	if attempt.Status == "completed" && (failureClass.Valid || failureCode.Valid) || attempt.Status == "failed" && (!failureClass.Valid || !failureCode.Valid) {
-		return agentsdk.ConversationModelAttempt{}, 0, fmt.Errorf("Conversation Model Effect failure physical projection drift")
+		return agentsdk.ConversationModelAttempt{}, 0, 0, fmt.Errorf("Conversation Model Effect failure physical projection drift")
 	}
-	return attempt, kernelAttempt, nil
+	return attempt, kernelAttempt, usageModelAttempts, nil
 }
 
 func decodeConversationModelEffectUsage(raw []byte, present bool, projection harness.EffectUsageSpec) (map[string]any, error) {

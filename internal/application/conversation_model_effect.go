@@ -87,24 +87,31 @@ func recoveringConversationModelEffectFromState(state harness.State, runAttempt 
 	if runAttempt < 1 {
 		return false, fmt.Errorf("Conversation Model Effect recovery Run attempt is invalid")
 	}
-	found := false
+	current, superseded := 0, 0
 	for _, effect := range state.Effects() {
-		if effect.Kind() != harness.EffectKindModel || effect.State() != harness.EffectStatePrepared && effect.State() != harness.EffectStateExecuting && effect.State() != harness.EffectStateUncertain {
+		if effect.Kind() != harness.EffectKindModel {
 			continue
 		}
 		operation := effect.Request().Operation
 		if operation == nil || operation.Scope() != "conversation.model" {
 			return false, fmt.Errorf("Conversation Model Effect %q recovery coordinate is invalid", effect.ID())
 		}
-		if int(operation.RunAttempt()) != runAttempt || step != nil && int(operation.Step()) != *step {
+		if step != nil && int(operation.Step()) != *step {
 			continue
 		}
-		if found {
-			return false, fmt.Errorf("Conversation Model Effect recovery coordinate is ambiguous")
+		if int(operation.RunAttempt()) == runAttempt && (effect.State() == harness.EffectStatePrepared || effect.State() == harness.EffectStateExecuting || effect.State() == harness.EffectStateUncertain) {
+			current++
+			continue
 		}
-		found = true
+		failure := effect.Failure()
+		if int(operation.RunAttempt()) == runAttempt-1 && effect.State() == harness.EffectStateCancelled && failure != nil && failure.Code() == "model_attempt_superseded" {
+			superseded++
+		}
 	}
-	return found, nil
+	if current > 1 || current == 0 && superseded > 1 {
+		return false, fmt.Errorf("Conversation Model Effect recovery coordinate is ambiguous")
+	}
+	return current == 1 || superseded == 1, nil
 }
 
 func (host conversationModelEffectHost) AuthorizeConversationModelEffect(ctx context.Context, request enterpriseconversation.ModelEffectRequest) (enterpriseconversation.ModelEffectAuthorization, error) {
@@ -124,6 +131,10 @@ func (host conversationModelEffectHost) AuthorizeConversationModelEffect(ctx con
 		}
 	}
 	authorization, err := service.resolveConversationClaimAuthorization(ctx, claim, stage)
+	if err != nil {
+		return enterpriseconversation.ModelEffectAuthorization{}, err
+	}
+	ctx, err = service.delegationRunSourceContext(ctx, claim.Run, claim.Authority)
 	if err != nil {
 		return enterpriseconversation.ModelEffectAuthorization{}, err
 	}
@@ -150,20 +161,27 @@ func (host conversationModelEffectHost) InvokeConversationModelEffect(ctx contex
 	if service == nil {
 		return enterpriseconversation.ModelEffectResult{}, fmt.Errorf("invoke Conversation Model Effect: service is nil")
 	}
-	invocation, err := service.admitConversationModelInvocation(ctx, request)
+	claim, err := service.modelEffectClaim(ctx, request.Scope)
+	if err != nil {
+		return enterpriseconversation.ModelEffectResult{}, err
+	}
+	ctx, err = service.delegationRunSourceContext(ctx, claim.Run, claim.Authority)
+	if err != nil {
+		return enterpriseconversation.ModelEffectResult{}, err
+	}
+	invocation, err := service.admitConversationModelInvocation(ctx, claim, request)
 	if err != nil {
 		return enterpriseconversation.ModelEffectResult{}, err
 	}
 	return invocation.invoke(ctx, service)
 }
 
-func (s *conversationModelUseCases) admitConversationModelInvocation(ctx context.Context, request enterpriseconversation.ModelEffectRequest) (conversationModelInvocation, error) {
+func (s *conversationModelUseCases) admitConversationModelInvocation(ctx context.Context, claim agentpersistence.ConversationClaim, request enterpriseconversation.ModelEffectRequest) (conversationModelInvocation, error) {
 	if s == nil {
 		return conversationModelInvocation{}, fmt.Errorf("admit Conversation Model invocation: service is nil")
 	}
-	claim, err := s.modelEffectClaim(ctx, request.Scope)
-	if err != nil {
-		return conversationModelInvocation{}, err
+	if claim.Run.ID != request.Scope.RunID || claim.Run.ConversationID != request.Scope.ConversationID || claim.Run.Attempt != request.Scope.RunAttempt || claim.Authority != request.Scope.Authority {
+		return conversationModelInvocation{}, enterpriseconversation.ErrModelEffectInvalid
 	}
 	model, err := s.modelForEffectControl(request.Control)
 	if err != nil {

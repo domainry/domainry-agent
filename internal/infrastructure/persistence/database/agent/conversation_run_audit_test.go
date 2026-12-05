@@ -74,7 +74,9 @@ func TestConversationRunDetailProjectsBoundedAuditMetricsUsageAndDurations(t *te
 	if detail.StartedAt == nil || detail.CompletedAt == nil || detail.DurationMilliseconds < 1 || detail.QueueDurationMilliseconds < 1 || !detail.AuditComplete {
 		t.Fatalf("timing detail=%+v", detail)
 	}
-	if detail.Metrics.Steps != 1 || detail.Metrics.ModelCalls != 1 || detail.Metrics.ToolCalls != 1 || detail.Metrics.ToolAttempts != 1 || detail.Metrics.AuthorizationChecks != 1 {
+	// This projection-only fixture never creates a physical Model Effect. A
+	// logical step-attempt event must not be reported as Provider I/O.
+	if detail.Metrics.Steps != 1 || detail.Metrics.ModelCalls != 0 || detail.Metrics.ToolCalls != 1 || detail.Metrics.ToolAttempts != 1 || detail.Metrics.AuthorizationChecks != 1 {
 		t.Fatalf("metrics=%+v", detail.Metrics)
 	}
 	if detail.Metrics.ContextCompactions != 2 || detail.Metrics.HistoryCompactions != 1 || detail.Metrics.CompactedMessages != 2 || detail.Metrics.CompactedResults != 1 || detail.Metrics.CompactedIntervals != 1 || len(detail.Compactions) != 2 || detail.Compactions[0].Kind != "history_summary" || detail.Compactions[0].BeforeBytes != 62000 || detail.Compactions[1].Kind != "execution_context" || detail.Compactions[1].AfterBytes != 49000 {
@@ -138,7 +140,9 @@ func TestOrdinaryConversationProjectsSafeInitialContextAndCacheUsage(t *testing.
 	if err != nil || detail.Context == nil || detail.Context.Window == nil || detail.Context.Window.InputBytes != 4096 || len(detail.Context.Sources) != 1 || detail.Context.Sources[0].Version != "rules-v3" {
 		t.Fatal("safe initial context projection is missing", detail.Context, err)
 	}
-	if detail.Metrics.ModelCalls != 1 || detail.Metrics.PeakContextBytes != 4096 || detail.Metrics.ContextLimitBytes != 65536 || detail.Metrics.CacheReadInputTokens != 600 || detail.Context.CacheReadInputTokens != 600 {
+	// Finish is a repository projection helper and this fixture deliberately has
+	// no Model Effect receipt, so confirmed Provider calls remain zero.
+	if detail.Metrics.ModelCalls != 0 || detail.Metrics.PeakContextBytes != 4096 || detail.Metrics.ContextLimitBytes != 65536 || detail.Metrics.CacheReadInputTokens != 600 || detail.Context.CacheReadInputTokens != 600 {
 		t.Fatal("ordinary context metrics are incomplete", detail.Metrics, detail.Context)
 	}
 	events, err := repo.Events(t.Context(), conversation.ID, run.ID, 0, 100, authority)

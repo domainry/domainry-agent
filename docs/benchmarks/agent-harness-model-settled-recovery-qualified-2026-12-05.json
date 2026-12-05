@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "status": "passed",
-  "generated_at": "2026-12-05T11:47:52.325148Z",
-  "duration_ms": 1991,
+  "generated_at": "2026-12-05T12:02:39.958663Z",
+  "duration_ms": 1853,
   "postgresql_version": "16.16 (Debian 16.16-1.pgdg13+1)",
   "single_service_sequential": true,
   "same_address": true,
@@ -11,7 +11,7 @@
     "kernel_revision": 4,
     "product_attempt": 1,
     "fence": 2,
-    "lease_owner": "78a890afad3a635a1c8b0ffbb49671fe",
+    "lease_owner": "747431a3a72c2ca81ac78f269ed60b2d",
     "product_status": "running",
     "kernel_status": "running",
     "journal_rows": 4,
@@ -22,7 +22,7 @@
     "kernel_revision": 4,
     "product_attempt": 1,
     "fence": 2,
-    "lease_owner": "78a890afad3a635a1c8b0ffbb49671fe",
+    "lease_owner": "747431a3a72c2ca81ac78f269ed60b2d",
     "product_status": "running",
     "kernel_status": "running",
     "journal_rows": 4,
@@ -44,12 +44,14 @@
   "terminal_after_kill": false,
   "provider_calls": 1,
   "reused_settled_receipt": true,
-  "idempotency_key_sha256": "8063a2542ef06fc42c29fd17970c013b7a29405f226158c18bdebb0ea8fe11c4",
+  "idempotency_key_sha256": "2289ad9ea55ccff44f665357da15fc3df103152ea68c393bea3e24189fbad290",
   "model_effects": [
     {
       "run_attempt": 1,
       "model_attempt": 1,
-      "status": "succeeded"
+      "status": "succeeded",
+      "provider_attempts": 1,
+      "receipt_present": true
     }
   ],
   "stale_fence_rows_affected": 0,
@@ -57,17 +59,17 @@
   "log_summaries": [
     {
       "name": "before_kill",
-      "bytes": 186101,
+      "bytes": 187237,
       "error_entries": 0,
       "warning_entries": 0,
-      "sha256": "7b7316f227fe5d1910b3dde711a049571d94f5c78a02ce6ff5b4fdd10eb7c8c0"
+      "sha256": "51712d4b84e938b032d99cf45ae7c0b09a50237497de438852344cc8b1493a25"
     },
     {
       "name": "after_kill",
-      "bytes": 66480,
+      "bytes": 63499,
       "error_entries": 0,
       "warning_entries": 0,
-      "sha256": "9d4fc324130bc5616baa1f5cfeae961930d6ea9d857dd2f3aa03c838bc1347b6"
+      "sha256": "c7af69040924a0c0fb1a912c011ef6204d2a24a1c89731893f490ccead488cce"
     }
   ]
 }

@@ -215,8 +215,11 @@ func TestConversationExecutionAuthorizationRechecksRecoveryAndResume(t *testing.
 		t.Fatal(err)
 	}
 	final := waitConversation(t, service, c.ID, run.ID)
-	if final.Status != "failed" || final.ErrorCode != "execution_access_denied" || calls.Load() != 1 {
+	if final.Status != "failed" || final.ErrorCode != "execution_access_denied" || final.Attempt != 2 || calls.Load() != 1 || final.Metrics.ModelCalls != 0 {
 		t.Fatalf("recovery reused old grant: %+v", final)
+	}
+	if len(final.ModelAttempts) != 2 || final.ModelAttempts[0].RunAttempt != 1 || final.ModelAttempts[0].ErrorCode != "model_attempt_superseded" || final.ModelAttempts[1].RunAttempt != 2 || final.ModelAttempts[1].Status != "failed" || final.ModelAttempts[1].ErrorCode != "execution_access_denied" {
+		t.Fatalf("recovery authorization failure was not durably receipted: %+v", final.ModelAttempts)
 	}
 	if _, err = service.Resume(t.Context(), c.ID, run.ID, a); err == nil {
 		t.Fatal("resume admitted revoked owner")
@@ -232,7 +235,7 @@ func TestConversationExecutionAuthorizationRechecksRecoveryAndResume(t *testing.
 		t.Fatal(err)
 	}
 	final = waitConversation(t, service, c.ID, run.ID)
-	if final.Status != "completed" || calls.Load() != 2 {
+	if final.Status != "completed" || final.Attempt != 3 || calls.Load() != 2 || final.Metrics.ModelCalls != 1 {
 		t.Fatalf("authorized recovery failed: %+v", final)
 	}
 }
