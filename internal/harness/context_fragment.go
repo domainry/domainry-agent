@@ -192,8 +192,13 @@ func (fragment ContextFragment) Origin() ContextOrigin  { return fragment.origin
 func (fragment ContextFragment) ScopeDigest() Digest    { return fragment.scopeDigest }
 func (fragment ContextFragment) ExpiresAt() int64       { return fragment.expiresAt }
 func (fragment ContextFragment) Payload() InputSnapshot { return fragment.payload }
-func (fragment ContextFragment) LineageDigest() Digest  { return fragment.lineageDigest }
-func (fragment ContextFragment) Digest() Digest         { return fragment.digest }
+
+// PayloadJSON returns the canonical immutable payload as a read-only string.
+// It avoids the byte-copying Payload accessor when a transport immediately
+// needs textual JSON; callers cannot mutate the sealed snapshot through it.
+func (fragment ContextFragment) PayloadJSON() string   { return string(fragment.payload.payload) }
+func (fragment ContextFragment) LineageDigest() Digest { return fragment.lineageDigest }
+func (fragment ContextFragment) Digest() Digest        { return fragment.digest }
 func (fragment ContextFragment) Parents() []ContextParent {
 	return append([]ContextParent(nil), fragment.parents...)
 }

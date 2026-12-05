@@ -13,9 +13,36 @@ import (
 	"testing"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 const conversationImagePNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+
+func TestConversationProviderContextProjectionStripsVerifiedManifest(t *testing.T) {
+	cases := []struct {
+		name, role, content string
+		allowTool           bool
+	}{
+		{name: "principal", role: "user", content: providerPrincipalContext("principal-value")},
+		{name: "data", role: agentharness.ContextDataRole, content: providerDataContext(t, "data-value")},
+		{name: "control", role: agentharness.ContextControlRole, content: providerControlContext(t, "control-value")},
+		{name: "tool", role: "tool", content: providerToolContext(t, map[string]any{"context_type": "tool_result", "content": "tool-value"}), allowTool: true},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			projection, err := newConversationProviderContextProjection(test.role, test.content, test.allowTool)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(projection.content, `"_context"`) || strings.Contains(projection.content, `"scope_digest"`) || strings.Contains(projection.content, `"payload_digest"`) || len(projection.content) >= len(test.content) {
+				t.Fatalf("Provider projection retained internal manifest: before=%d after=%d content=%s", len(test.content), len(projection.content), projection.content)
+			}
+			if projection.role != "user" && projection.role != "tool" {
+				t.Fatalf("internal role leaked to Provider: %q", projection.role)
+			}
+		})
+	}
+}
 
 func TestConversationImageInputUsesNativeProtocolBlocksWithoutLeakingReferences(t *testing.T) {
 	data, err := base64.StdEncoding.DecodeString(conversationImagePNG)

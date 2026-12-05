@@ -195,7 +195,7 @@ func TestConversationModelRejectsUnboundInternalDataRole(t *testing.T) {
 		}
 	}
 	control := providerControlContext(t, "retry the exact server-owned contract")
-	if err = validateConversationControlContext(agentharness.ContextControlRole, control); err != nil {
+	if _, err = newConversationProviderContextProjection(agentharness.ContextControlRole, control, false); err != nil {
 		t.Fatalf("valid code control was rejected: %v", err)
 	}
 	if role, roleErr := conversationProviderRole(agentharness.ContextControlRole, false); roleErr != nil || role != "user" {
@@ -220,7 +220,15 @@ func TestConversationModelUsesStatelessRolesWithoutBusinessTools(t *testing.T) {
 		}
 		var messages []agentsdk.ConversationModelMessage
 		_ = json.Unmarshal(payload["messages"], &messages)
-		if !reflect.DeepEqual(messages, input.Messages) {
+		expected := append([]agentsdk.ConversationModelMessage(nil), input.Messages...)
+		for index := range expected {
+			projection, projectionErr := newConversationProviderContextProjection(expected[index].Role, expected[index].Content, false)
+			if projectionErr != nil {
+				t.Fatal(projectionErr)
+			}
+			expected[index].Role, expected[index].Content = projection.role, projection.content
+		}
+		if !reflect.DeepEqual(messages, expected) {
 			t.Errorf("lost roles: %+v", messages)
 		}
 		_, _ = w.Write([]byte(`{"model":"model-1","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"answer"}}],"usage":{"prompt_tokens":42}}`))

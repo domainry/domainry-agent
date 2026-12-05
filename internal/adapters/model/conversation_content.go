@@ -25,49 +25,51 @@ func conversationProviderRole(role string, allowTool bool) (string, error) {
 	return "", fmt.Errorf("unsupported conversation message role %q", role)
 }
 
-func validateConversationPrincipalContext(role, content string) error {
-	if role != "user" {
-		return nil
-	}
-	fragment, err := agentharness.DecodeContextDataFragment([]byte(content))
-	if err != nil || fragment.Kind() != agentharness.ContextKindInput || fragment.Trust() != agentharness.ContextTrustUntrustedData || fragment.Origin().Class != agentharness.ContextOriginPrincipalInput {
-		return fmt.Errorf("invalid conversation principal context")
-	}
-	return nil
+// conversationProviderContextProjection is the transport value of one
+// validated internal message. Durable Context envelopes retain their complete
+// trust, scope, origin and lineage manifest; the Provider only receives the
+// canonical payload after this adapter has verified that manifest. Provider
+// models neither authorize nor verify host metadata, so sending the manifest
+// would only expose control-plane facts and repeatedly charge input tokens.
+type conversationProviderContextProjection struct {
+	role    string
+	content string
 }
 
-func validateConversationDataContext(role, content string) error {
-	if role != agentharness.ContextDataRole {
-		return nil
-	}
-	if _, err := agentharness.DecodeContextDataFragment([]byte(content)); err != nil {
-		return fmt.Errorf("invalid conversation data context: %w", err)
-	}
-	return nil
-}
-
-func validateConversationControlContext(role, content string) error {
-	if role != agentharness.ContextControlRole {
-		return nil
-	}
-	if _, err := agentharness.DecodeContextPolicyFragment([]byte(content)); err != nil {
-		return fmt.Errorf("invalid conversation control context: %w", err)
-	}
-	return nil
-}
-
-func validateConversationToolContext(role, content string) error {
-	if role != "tool" {
-		return nil
-	}
-	fragment, err := agentharness.DecodeContextDataFragment([]byte(content))
+func newConversationProviderContextProjection(role, content string, allowTool bool) (conversationProviderContextProjection, error) {
+	providerRole, err := conversationProviderRole(role, allowTool)
 	if err != nil {
-		return fmt.Errorf("invalid conversation tool context: %w", err)
+		return conversationProviderContextProjection{}, err
 	}
-	if fragment.Origin().Class != agentharness.ContextOriginToolOutput && fragment.Origin().Class != agentharness.ContextOriginSanitizedError {
-		return fmt.Errorf("invalid conversation tool context origin")
+	var fragment agentharness.ContextFragment
+	switch role {
+	case "user":
+		fragment, err = agentharness.DecodeContextDataFragment([]byte(content))
+		if err != nil || fragment.Kind() != agentharness.ContextKindInput || fragment.Trust() != agentharness.ContextTrustUntrustedData || fragment.Origin().Class != agentharness.ContextOriginPrincipalInput {
+			return conversationProviderContextProjection{}, fmt.Errorf("invalid conversation principal context")
+		}
+	case agentharness.ContextDataRole:
+		fragment, err = agentharness.DecodeContextDataFragment([]byte(content))
+		if err != nil {
+			return conversationProviderContextProjection{}, fmt.Errorf("invalid conversation data context: %w", err)
+		}
+	case agentharness.ContextControlRole:
+		fragment, err = agentharness.DecodeContextPolicyFragment([]byte(content))
+		if err != nil {
+			return conversationProviderContextProjection{}, fmt.Errorf("invalid conversation control context: %w", err)
+		}
+	case "tool":
+		fragment, err = agentharness.DecodeContextDataFragment([]byte(content))
+		if err != nil {
+			return conversationProviderContextProjection{}, fmt.Errorf("invalid conversation tool context: %w", err)
+		}
+		if fragment.Origin().Class != agentharness.ContextOriginToolOutput && fragment.Origin().Class != agentharness.ContextOriginSanitizedError {
+			return conversationProviderContextProjection{}, fmt.Errorf("invalid conversation tool context origin")
+		}
+	default:
+		return conversationProviderContextProjection{role: providerRole, content: content}, nil
 	}
-	return nil
+	return conversationProviderContextProjection{role: providerRole, content: fragment.PayloadJSON()}, nil
 }
 
 func conversationMessagesContentBlocks(content any) ([]any, error) {
@@ -75,7 +77,10 @@ func conversationMessagesContentBlocks(content any) ([]any, error) {
 	case string:
 		return []any{map[string]any{"type": "text", "text": value}}, nil
 	case []any:
-		return append([]any(nil), value...), nil
+		// Provider payload assembly owns this slice. Returning it directly lets
+		// adjacent user messages grow one block collection instead of copying the
+		// complete prefix for every message.
+		return value, nil
 	default:
 		return nil, fmt.Errorf("unsupported Messages content projection %T", content)
 	}

@@ -1,3 +1,5 @@
+//go:build !race
+
 package model
 
 import (
@@ -18,6 +20,14 @@ func BenchmarkConversationProviderProjection(b *testing.B) {
 		for _, messageCount := range []int{1, 10, 100} {
 			b.Run(fmt.Sprintf("%s/messages_%03d", protocol, messageCount), func(b *testing.B) {
 				model, request := benchmarkConversationProjectionFixture(messageCount, protocol)
+				removed := 0
+				for _, message := range request.Messages {
+					projection, err := newConversationProviderContextProjection(message.Role, message.Content, false)
+					if err != nil {
+						b.Fatal(err)
+					}
+					removed += len(message.Content) - len(projection.content)
+				}
 				b.ReportAllocs()
 				b.ResetTimer()
 				for iteration := 0; iteration < b.N; iteration++ {
@@ -31,6 +41,8 @@ func BenchmarkConversationProviderProjection(b *testing.B) {
 					}
 				}
 				b.ReportMetric(float64(messageCount), "messages/op")
+				b.ReportMetric(float64(removed), "manifest_bytes_removed/op")
+				b.ReportMetric(float64(len(benchmarkConversationProviderPayload)), "wire_bytes/op")
 			})
 		}
 	}

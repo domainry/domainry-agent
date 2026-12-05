@@ -206,6 +206,11 @@ func (m *ConversationModel) conversationPayloadForSizing(in agentsdk.Conversatio
 	return m.conversationPayloadMode(in, in.Purpose == "reply", true)
 }
 
+type conversationProviderMessage struct {
+	Role    string `json:"role"`
+	Content any    `json:"content"`
+}
+
 func (m *ConversationModel) conversationPayloadMode(in agentsdk.ConversationModelRequest, stream, sizing bool) (map[string]any, error) {
 	if in.MaxOutputBytes < 1 || len(in.Messages) == 0 || (in.Purpose != "reply" && in.Purpose != "summary" && in.Purpose != "memory") {
 		return nil, fmt.Errorf("invalid conversation model request")
@@ -216,20 +221,25 @@ func (m *ConversationModel) conversationPayloadMode(in agentsdk.ConversationMode
 		validateContent = validateModelContentForSizing
 		encodeContent = encodeModelContentForSizing
 	}
-	for _, message := range in.Messages {
-		if err := validateConversationPrincipalContext(message.Role, message.Content); err != nil {
-			return nil, fmt.Errorf("invalid conversation message: %w", err)
+	projectedMessages := make([]agentsdk.ConversationModelMessage, len(in.Messages))
+	for index, message := range in.Messages {
+		projection, projectionErr := newConversationProviderContextProjection(message.Role, message.Content, false)
+		if projectionErr != nil {
+			return nil, fmt.Errorf("invalid conversation message: %w", projectionErr)
 		}
-		if err := validateConversationDataContext(message.Role, message.Content); err != nil {
-			return nil, fmt.Errorf("invalid conversation message: %w", err)
+		projectedContent := projection.content
+		// Attachment blocks bind their text block to the complete frozen
+		// principal content. Keep that uncommon multimodal representation intact;
+		// ordinary text-only context takes the compact payload path.
+		if len(message.ContentBlocks) != 0 {
+			projectedContent = message.Content
 		}
-		if err := validateConversationControlContext(message.Role, message.Content); err != nil {
-			return nil, fmt.Errorf("invalid conversation message: %w", err)
-		}
-		providerRole, roleErr := conversationProviderRole(message.Role, false)
-		if roleErr != nil || validateContent(providerRole, message.Content, message.ContentBlocks, m.config.ImageInput) != nil {
+		if validateContent(projection.role, projectedContent, message.ContentBlocks, m.config.ImageInput) != nil {
 			return nil, fmt.Errorf("invalid conversation message")
 		}
+		projectedMessages[index] = message
+		projectedMessages[index].Role = projection.role
+		projectedMessages[index].Content = projectedContent
 	}
 	if (in.ModelIdentity.Fingerprint != "" && in.ModelIdentity != m.ConversationModelIdentity()) || !m.compatibleCapabilities(in.ModelCapabilities) || !m.supportsReasoningEffort(in.ReasoningEffort) {
 		return nil, &agentsdk.Error{Class: "conflict", Code: "agent.conversation.model_changed"}
@@ -238,13 +248,9 @@ func (m *ConversationModel) conversationPayloadMode(in agentsdk.ConversationMode
 	m.applyReasoning(payload, in.ReasoningEffort)
 	switch m.config.Protocol {
 	case ConversationProtocolChat:
-		messages := make([]any, 0, len(in.Messages))
-		for _, message := range in.Messages {
-			providerRole, err := conversationProviderRole(message.Role, false)
-			if err != nil {
-				return nil, err
-			}
-			messages = append(messages, map[string]any{"role": providerRole, "content": encodeContent(m.config.Protocol, message.Content, message.ContentBlocks)})
+		messages := make([]conversationProviderMessage, 0, len(projectedMessages))
+		for _, message := range projectedMessages {
+			messages = append(messages, conversationProviderMessage{Role: message.Role, Content: encodeContent(m.config.Protocol, message.Content, message.ContentBlocks)})
 		}
 		payload["messages"] = messages
 		tokenKey := "max_tokens"
@@ -256,23 +262,19 @@ func (m *ConversationModel) conversationPayloadMode(in agentsdk.ConversationMode
 			payload["stream_options"] = map[string]any{"include_usage": true}
 		}
 	case ConversationProtocolMessages:
-		messages := []any{}
+		messages := make([]conversationProviderMessage, 0, len(projectedMessages))
 		system := []string{}
-		for _, message := range in.Messages {
-			providerRole, err := conversationProviderRole(message.Role, false)
-			if err != nil {
-				return nil, err
-			}
-			if providerRole == "system" {
+		for _, message := range projectedMessages {
+			if message.Role == "system" {
 				if len(messages) > 0 {
 					return nil, fmt.Errorf("Messages protocol requires leading system instructions")
 				}
 				system = append(system, message.Content)
 			} else {
 				content := encodeContent(m.config.Protocol, message.Content, message.ContentBlocks)
-				if len(messages) > 0 && messages[len(messages)-1].(map[string]any)["role"] == providerRole {
-					last := messages[len(messages)-1].(map[string]any)
-					previousBlocks, blockErr := conversationMessagesContentBlocks(last["content"])
+				if len(messages) > 0 && messages[len(messages)-1].Role == message.Role {
+					last := &messages[len(messages)-1]
+					previousBlocks, blockErr := conversationMessagesContentBlocks(last.Content)
 					if blockErr != nil {
 						return nil, blockErr
 					}
@@ -280,9 +282,9 @@ func (m *ConversationModel) conversationPayloadMode(in agentsdk.ConversationMode
 					if blockErr != nil {
 						return nil, blockErr
 					}
-					last["content"] = append(previousBlocks, currentBlocks...)
+					last.Content = append(previousBlocks, currentBlocks...)
 				} else {
-					messages = append(messages, map[string]any{"role": providerRole, "content": content})
+					messages = append(messages, conversationProviderMessage{Role: message.Role, Content: content})
 				}
 			}
 		}
@@ -295,13 +297,9 @@ func (m *ConversationModel) conversationPayloadMode(in agentsdk.ConversationMode
 			payload["system"] = strings.Join(system, "\n\n")
 		}
 	case ConversationProtocolResponses:
-		messages := make([]any, 0, len(in.Messages))
-		for _, message := range in.Messages {
-			providerRole, err := conversationProviderRole(message.Role, false)
-			if err != nil {
-				return nil, err
-			}
-			messages = append(messages, map[string]any{"role": providerRole, "content": encodeContent(m.config.Protocol, message.Content, message.ContentBlocks)})
+		messages := make([]conversationProviderMessage, 0, len(projectedMessages))
+		for _, message := range projectedMessages {
+			messages = append(messages, conversationProviderMessage{Role: message.Role, Content: encodeContent(m.config.Protocol, message.Content, message.ContentBlocks)})
 		}
 		payload["input"] = messages
 		payload["max_output_tokens"] = m.config.MaxOutputTokens
