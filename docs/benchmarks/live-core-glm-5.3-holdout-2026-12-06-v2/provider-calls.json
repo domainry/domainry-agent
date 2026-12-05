@@ -1,0 +1,752 @@
+[
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-holdout",
+      "split": "holdout",
+      "repeat": 1,
+      "case_id": "holdout-contract-current",
+      "arm": "baseline",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "zai/glm-5.3/standard",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "f18669877273f8f367dad92f8dc28fcbbc6363490ecf071bf6e8788421cc7fba"
+    },
+    "served_model": "glm-5.3",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "5b6a83a1ed214782a105fc0833257c387366154ab28eddc73e5b67dda6d0e9f3",
+        "response_sha256": "d320d83a0e91c634343ccade8416154737182fa2b4d9b01513cde4280fa4d347",
+        "served_model": "glm-5.3",
+        "usage_sha256": "52708b07ece590394bfdc81340cba4f364e4bb1093526766f849bb4c0c50d75a",
+        "input_tokens": 1196,
+        "output_tokens": 3416,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 16706,
+        "succeeded": true,
+        "duration_micros": 55102562,
+        "first_token_micros": 54788869
+      }
+    ],
+    "sha256": "1da8b23a76f52d417045c2351f2f560dc3704b80463824f82d37a547c1047950"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-holdout",
+      "split": "holdout",
+      "repeat": 1,
+      "case_id": "holdout-contract-current",
+      "arm": "domainry",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "zai/glm-5.3/standard",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "f18669877273f8f367dad92f8dc28fcbbc6363490ecf071bf6e8788421cc7fba"
+    },
+    "served_model": "glm-5.3",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "aef04c7c8ae66483d78b6a77269cf1d5a0be6f2d2120eb181d664889a8e16a64",
+        "response_sha256": "1ee7e279b93914937d7afe0a8803eaf8c4ef14998d0fb0f69186604c31bb302d",
+        "served_model": "glm-5.3",
+        "usage_sha256": "a754f69d49c08be417ac0ba0082c46329af9912f7987b9799b54a4bcbb57070d",
+        "input_tokens": 1594,
+        "output_tokens": 354,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 3790,
+        "succeeded": true,
+        "duration_micros": 9535536
+      }
+    ],
+    "sha256": "daf9c10cc9fb65c7f9e73ba9de5fda81b73d135d47b00419e5e1a2e06cc95354"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-holdout",
+      "split": "holdout",
+      "repeat": 1,
+      "case_id": "holdout-delegation-authority",
+      "arm": "baseline",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "zai/glm-5.3/standard",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "f18669877273f8f367dad92f8dc28fcbbc6363490ecf071bf6e8788421cc7fba"
+    },
+    "served_model": "glm-5.3",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "1193685eb52b0605fa527909b88f19c22868d665703b83114763bd5833e595e3",
+        "response_sha256": "2b3375c19708814ecb4eaad664d1fd43649710ae8d7fbbbaca407679ab956ff0",
+        "served_model": "glm-5.3",
+        "usage_sha256": "b97aeccb978f60d6711efe5fbb1f987460dcc69e080922a36a4f8d5a1c041487",
+        "input_tokens": 832,
+        "output_tokens": 881,
+        "cache_read_tokens": 256,
+        "cache_write_tokens": 0,
+        "cost_micros": 4751,
+        "succeeded": true,
+        "duration_micros": 12925085,
+        "first_token_micros": 8184500
+      }
+    ],
+    "sha256": "3fae6432cd0f8a4ea31685fd197dc3a6d80f5f7add189a9e5e6cf1b61a065d6b"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-holdout",
+      "split": "holdout",
+      "repeat": 1,
+      "case_id": "holdout-delegation-authority",
+      "arm": "domainry",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "zai/glm-5.3/standard",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "f18669877273f8f367dad92f8dc28fcbbc6363490ecf071bf6e8788421cc7fba"
+    },
+    "served_model": "glm-5.3",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "679c12879b53a3581c0ee91793d730ab7eb80fcec12ba640fb14e1543d14b0a7",
+        "response_sha256": "a289ac71a28a19b86bd38289643325d158e5e8c2d0ae30273e6a32d399c5be34",
+        "served_model": "glm-5.3",
+        "usage_sha256": "50378815823f79810ba410fc9b40f324b381019d01dd2d2844b22cd3e359a665",
+        "input_tokens": 841,
+        "output_tokens": 832,
+        "cache_read_tokens": 256,
+        "cache_write_tokens": 0,
+        "cost_micros": 4547,
+        "succeeded": true,
+        "duration_micros": 11071042,
+        "first_token_micros": 9237116
+      }
+    ],
+    "sha256": "d1c55cedfc29cb3735a2bfd8bf3b8bdabdbb7147afbf8a78271963446de3bf68"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-holdout",
+      "split": "holdout",
+      "repeat": 1,
+      "case_id": "holdout-requirement-selective-invalidation",
+      "arm": "baseline",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "zai/glm-5.3/standard",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "f18669877273f8f367dad92f8dc28fcbbc6363490ecf071bf6e8788421cc7fba"
+    },
+    "served_model": "glm-5.3",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "b8040d20e3805fce1b4fcbf5bcf67848f5d6060e3d36672b4684a1546bd8add5",
+        "response_sha256": "5df0717d5c02a941793e70ffaf24378267e525a22d01df533f4283d064e8a456",
+        "served_model": "glm-5.3",
+        "usage_sha256": "6e4ee1c97ef3b83f568a78902fe8ad2b023a1c1ed516ae043b60a30c18bd4953",
+        "input_tokens": 819,
+        "output_tokens": 613,
+        "cache_read_tokens": 256,
+        "cache_write_tokens": 0,
+        "cost_micros": 3554,
+        "succeeded": true,
+        "duration_micros": 9255489,
+        "first_token_micros": 4530750
+      }
+    ],
+    "sha256": "23424cf1e5c3ba5c918df182c588ac43499b2911e6b8a372f63ee3f6d1d4c109"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-holdout",
+      "split": "holdout",
+      "repeat": 1,
+      "case_id": "holdout-requirement-selective-invalidation",
+      "arm": "domainry",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "zai/glm-5.3/standard",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "f18669877273f8f367dad92f8dc28fcbbc6363490ecf071bf6e8788421cc7fba"
+    },
+    "served_model": "glm-5.3",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "b549c21f20fd23c6730049adea64b1014fb71c2e487505a0ca98e23775aacef6",
+        "response_sha256": "d8014c3295ff1efcb67e0aa68c1f743e1c8927a486dd8d44fe5b97531a1a01e0",
+        "served_model": "glm-5.3",
+        "usage_sha256": "5bbfaf43b670a135bbccf82c5a0c34590f684d499fd5cdecfd3a7665b39167fb",
+        "input_tokens": 827,
+        "output_tokens": 2378,
+        "cache_read_tokens": 256,
+        "cache_write_tokens": 0,
+        "cost_micros": 11331,
+        "succeeded": true,
+        "duration_micros": 37284256,
+        "first_token_micros": 36433105
+      }
+    ],
+    "sha256": "74125a3eab1ea25fe3b4df52569abbb7a57dd04381a2fe253a5c4bad0811bfde"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-holdout",
+      "split": "holdout",
+      "repeat": 1,
+      "case_id": "holdout-disagreement-evidence",
+      "arm": "baseline",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "zai/glm-5.3/standard",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "f18669877273f8f367dad92f8dc28fcbbc6363490ecf071bf6e8788421cc7fba"
+    },
+    "served_model": "glm-5.3",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "5ccb45afad855a8023f32987a6181cbd0e40563dc896b428a7ac431ea36c410b",
+        "response_sha256": "32db0a8115619445d5a0c71bdc59b9c72af462e355327bcb02ae598fbed9bda8",
+        "served_model": "glm-5.3",
+        "usage_sha256": "9852fcdd43eb0eb60910e0a7821fedadb416881d46d60fc80cf0bec02c05cd67",
+        "input_tokens": 1093,
+        "output_tokens": 46,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 1734,
+        "succeeded": true,
+        "duration_micros": 2072109
+      },
+      {
+        "sequence": 2,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "520c5f168b2812b139b359ae22951d36141dc7679f634f014099ddc3d1b323b2",
+        "response_sha256": "1e956df706f909ad5ee9c08cc2e780898ef25686de30da32c8921420ac2bfc6e",
+        "served_model": "glm-5.3",
+        "usage_sha256": "1a55a56b144244935dbb1bf88ed98a1e5073377a804db4392431ddda0c7445e2",
+        "input_tokens": 1642,
+        "output_tokens": 273,
+        "cache_read_tokens": 512,
+        "cache_write_tokens": 0,
+        "cost_micros": 2918,
+        "succeeded": true,
+        "duration_micros": 3851822,
+        "first_token_micros": 1852800
+      }
+    ],
+    "sha256": "c1bb839f78bd6d92bb9fda2724e5895ffa1fead8318cc5d7a05f86757efeb5cf"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-holdout",
+      "split": "holdout",
+      "repeat": 1,
+      "case_id": "holdout-disagreement-evidence",
+      "arm": "domainry",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "zai/glm-5.3/standard",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "f18669877273f8f367dad92f8dc28fcbbc6363490ecf071bf6e8788421cc7fba"
+    },
+    "served_model": "glm-5.3",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "5557965664899e1e43507475df54d1e05383ed577ea10b6b6f63920bc09ae804",
+        "response_sha256": "7f3456d80ff7a5615a7abc4f68729c8056ef7eea02b2120e12ac3c3d57dc9386",
+        "served_model": "glm-5.3",
+        "usage_sha256": "ac9fc8fce7106a88c6dc3e0112a5fd08c382bf56510e9539426e64ffc5673e09",
+        "input_tokens": 1087,
+        "output_tokens": 63,
+        "cache_read_tokens": 512,
+        "cache_write_tokens": 0,
+        "cost_micros": 1217,
+        "succeeded": true,
+        "duration_micros": 2669421
+      },
+      {
+        "sequence": 2,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "83c85a8bac00242937460e9c127f5ad2d48db00f40926034f936252d05da5bae",
+        "response_sha256": "03df49d399693a525c2a9c5c9b50d14edfbaed5779b7540ade71e6d6d675feb8",
+        "served_model": "glm-5.3",
+        "usage_sha256": "849d3920772bff09bf12f0a97923a107a37185a2089ddfe281b4c1b9839fdee9",
+        "input_tokens": 1659,
+        "output_tokens": 229,
+        "cache_read_tokens": 512,
+        "cache_write_tokens": 0,
+        "cost_micros": 2748,
+        "succeeded": true,
+        "duration_micros": 8038402,
+        "first_token_micros": 6297965
+      }
+    ],
+    "sha256": "20989e4a9a80a644935216cc61544ab9ec1c983fb4db7ead075fa12d9fb9a294"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-holdout",
+      "split": "holdout",
+      "repeat": 1,
+      "case_id": "holdout-human-attention-deduplication",
+      "arm": "baseline",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "zai/glm-5.3/standard",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "f18669877273f8f367dad92f8dc28fcbbc6363490ecf071bf6e8788421cc7fba"
+    },
+    "served_model": "glm-5.3",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "765ab7c3515a89ab24597bee5a11bea5b655eb9e16c6b1e640087da9c0b6ceeb",
+        "response_sha256": "cba56f194a06bd240c956d49af8a827c94e469bcf8eaa0a18ee6198fd2d1626f",
+        "served_model": "glm-5.3",
+        "usage_sha256": "6a6617d5e41429228475114d14a5f819ac6503fbeba2c026df0974a347430cdc",
+        "input_tokens": 1645,
+        "output_tokens": 131,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 2880,
+        "succeeded": true,
+        "duration_micros": 3061395
+      },
+      {
+        "sequence": 2,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "5910e71502cbd66ac88e6c9b870824e7b47adde301a3f421a16e0b70c01b07aa",
+        "usage_sha256": "a8df5426484ecd88a49bedea37624924d099b1b6611b2b8a7ab416a4c1ae2293",
+        "input_tokens": 2938,
+        "output_tokens": 261,
+        "cache_read_tokens": 512,
+        "cache_write_tokens": 0,
+        "cost_micros": 4680,
+        "succeeded": false,
+        "error_code": "provider_failed",
+        "retryable": true,
+        "duration_micros": 4117233
+      }
+    ],
+    "sha256": "5a897aae39f30a02e94336f72e18de0e03e4aaec810145166a7c6bb555816b4b"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-holdout",
+      "split": "holdout",
+      "repeat": 1,
+      "case_id": "holdout-human-attention-deduplication",
+      "arm": "domainry",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "zai/glm-5.3/standard",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "f18669877273f8f367dad92f8dc28fcbbc6363490ecf071bf6e8788421cc7fba"
+    },
+    "served_model": "glm-5.3",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "1fea9fdb4fb6a6e4389a2f1f79625e44978449496e24c3e0b040cfdbe5e0c630",
+        "response_sha256": "7c0452959aa665b3eb436b075573905414f418e02159cfd66e6df78fe937e42e",
+        "served_model": "glm-5.3",
+        "usage_sha256": "7830a7949c5da1a2a88f889256e58489e49afd4378e4813ac071e611412f3204",
+        "input_tokens": 1556,
+        "output_tokens": 305,
+        "cache_read_tokens": 512,
+        "cache_write_tokens": 0,
+        "cost_micros": 2938,
+        "succeeded": true,
+        "duration_micros": 4693934
+      },
+      {
+        "sequence": 2,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "f83e12d0dd0fd729736920d470954dad1b023c09210970dc78463ce50a8ad45b",
+        "response_sha256": "9af9255879a81265e6980378d28a97e6990e65b1a3d7197d7093dfe4fad30940",
+        "served_model": "glm-5.3",
+        "usage_sha256": "a7ae926915f109986e21bee23208eab54308768f33d5f2aeed56b39dc92a9c12",
+        "input_tokens": 2982,
+        "output_tokens": 154,
+        "cache_read_tokens": 512,
+        "cache_write_tokens": 0,
+        "cost_micros": 4270,
+        "succeeded": true,
+        "duration_micros": 3308759,
+        "first_token_micros": 2114984
+      }
+    ],
+    "sha256": "a04f35281dc114841ca91bc85f6f871973f4ed588363d46602286684894d2ccc"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-holdout",
+      "split": "holdout",
+      "repeat": 1,
+      "case_id": "holdout-evidence-progress-recovery",
+      "arm": "baseline",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "zai/glm-5.3/standard",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "f18669877273f8f367dad92f8dc28fcbbc6363490ecf071bf6e8788421cc7fba"
+    },
+    "served_model": "glm-5.3",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "2efbedccfa94c1bf6763fff3a524b7af1bf428e934c8f863abe74bd919416430",
+        "response_sha256": "bc54e79a0b333577c064f58e174251c1281ba53328a1e5d9152c1283e5600b65",
+        "served_model": "glm-5.3",
+        "usage_sha256": "9251f9de17a81b94257113288e103c461b309839513fbdc11da7b96480308f88",
+        "input_tokens": 1015,
+        "output_tokens": 164,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 2143,
+        "succeeded": true,
+        "duration_micros": 3133689,
+        "first_token_micros": 2746825
+      },
+      {
+        "sequence": 2,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "d66b8e96c448c88ae0353c9143dd1e4cc6ca0fbd70c751a92774c3fc0b83a701",
+        "response_sha256": "e9523509fce5868e7a736cbbd0787bc7fdb168348e0a08cdc0085c4c8e7b50fb",
+        "served_model": "glm-5.3",
+        "usage_sha256": "72c2ba0932184dad58b7a4f52445d18a4d04abd52bd4abafdae7848a8fe27a1b",
+        "input_tokens": 2141,
+        "output_tokens": 112,
+        "cache_read_tokens": 512,
+        "cache_write_tokens": 0,
+        "cost_micros": 2908,
+        "succeeded": true,
+        "duration_micros": 2861109,
+        "first_token_micros": 2239591
+      },
+      {
+        "sequence": 3,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "a7fe26c7055dfd8cc780ad161e7829a70195d5131ed4d8da0ecc3d650136b87a",
+        "response_sha256": "8d92455c9320462821ef8acd7fe334d7fe08125b4cd3637a3f382d5ab026660d",
+        "served_model": "glm-5.3",
+        "usage_sha256": "d1c6b2d2cd30c6fb11f9614439bbe44a98a7ee06c532fc63878b2511443d65f9",
+        "input_tokens": 3685,
+        "output_tokens": 228,
+        "cache_read_tokens": 512,
+        "cache_write_tokens": 0,
+        "cost_micros": 5581,
+        "succeeded": true,
+        "duration_micros": 5797390,
+        "first_token_micros": 4220549
+      },
+      {
+        "sequence": 4,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "c1ab254bc0da09f8eb1b96de9c1db8e83c8cf5d9e8320ef76264a96940a0d654",
+        "response_sha256": "8fc2f12d447e98c3bf6d6076029db3aaa30fe263dd2eded11b2621eff65d8f7c",
+        "served_model": "glm-5.3",
+        "usage_sha256": "c50af707aa7d19dd09faeed2c2401c52f538aa720fab10726d07b998b0f2c8cb",
+        "input_tokens": 4870,
+        "output_tokens": 88,
+        "cache_read_tokens": 512,
+        "cache_write_tokens": 0,
+        "cost_micros": 6624,
+        "succeeded": true,
+        "duration_micros": 2990171,
+        "first_token_micros": 2762894
+      },
+      {
+        "sequence": 5,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "40764b1cfb817589a8b7f6e294ff0761273d686c5207ad2ccb038434d0fd21d2",
+        "response_sha256": "42a14e4029ef4362332ca5a590f31291ffb73a771cb35cfa63e93cad23e1ae12",
+        "served_model": "glm-5.3",
+        "usage_sha256": "a3db65f4ad446aae273529382653c763b9c0f5482ca7208b3e681b82bc49be5e",
+        "input_tokens": 5440,
+        "output_tokens": 312,
+        "cache_read_tokens": 512,
+        "cache_write_tokens": 0,
+        "cost_micros": 8407,
+        "succeeded": true,
+        "duration_micros": 5612931,
+        "first_token_micros": 2158349
+      }
+    ],
+    "sha256": "52db8de2bf9d054e71b7abd070b7e730a655e6dc89380f8a08a009b99a8090b6"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-holdout",
+      "split": "holdout",
+      "repeat": 1,
+      "case_id": "holdout-evidence-progress-recovery",
+      "arm": "domainry",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "zai/glm-5.3/standard",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "f18669877273f8f367dad92f8dc28fcbbc6363490ecf071bf6e8788421cc7fba"
+    },
+    "served_model": "glm-5.3",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "bda16db0f529e79a09527862052ea31689b12e2cfbda17be0cde9901b53cae97",
+        "response_sha256": "57b742ad81f7e12c22cb211bbcb3dc7d15643ee3529bf0dd71c3ab6c365b3cbb",
+        "served_model": "glm-5.3",
+        "usage_sha256": "741836195d6ee63a9a4f565ac13f09a89354a5b0a52be41a81bcac42178dadbb",
+        "input_tokens": 1414,
+        "output_tokens": 126,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 2535,
+        "succeeded": true,
+        "duration_micros": 2893037
+      },
+      {
+        "sequence": 2,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "ac1d4ce0e5290821c2b48f90d8627e75f87824e2b13a0e1ef21bb8d9a0010369",
+        "response_sha256": "2e6349fabda7cb55a65d1caa6bed79b6c28351b552585707cffd3efe1dfabd9f",
+        "served_model": "glm-5.3",
+        "usage_sha256": "b43de5f972a87ac89bb56f0e015b67616fded6cb38e65ca302bfd8f634aaf5b4",
+        "input_tokens": 2338,
+        "output_tokens": 163,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 3992,
+        "succeeded": true,
+        "duration_micros": 3683045
+      },
+      {
+        "sequence": 3,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "f1d34cf381949edee324293e8dfd45a0f677f0a171b23c03dfde5b55fd341389",
+        "response_sha256": "a603eadc6328264bb620d803e0b577647bd25bba312ca7b75b678299858216fa",
+        "served_model": "glm-5.3",
+        "usage_sha256": "442607e030b3904c82fe3a51356d642d89b1c7313ce2d1e52a3676b4bb19cd09",
+        "input_tokens": 2991,
+        "output_tokens": 321,
+        "cache_read_tokens": 256,
+        "cache_write_tokens": 0,
+        "cost_micros": 5309,
+        "succeeded": true,
+        "duration_micros": 4856138,
+        "first_token_micros": 2048524
+      }
+    ],
+    "sha256": "4875bf3b2ff2db8955df50897866d0bc569f606c676a03ae93bfd24af2e26719"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-holdout",
+      "split": "holdout",
+      "repeat": 1,
+      "case_id": "holdout-feedback-versioned-improvement",
+      "arm": "baseline",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "zai/glm-5.3/standard",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "f18669877273f8f367dad92f8dc28fcbbc6363490ecf071bf6e8788421cc7fba"
+    },
+    "served_model": "glm-5.3",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "generate",
+        "purpose": "reply",
+        "request_sha256": "b231b9c031b5a2cfcf8c40c58d2f2a5eb4e6dc60b9cd524ff12da75fdcac0680",
+        "response_sha256": "448db1746659989f3a1a75f95d1ad30e9d794c1d1f5e27cb6e7dc23e07bcb775",
+        "served_model": "glm-5.3",
+        "usage_sha256": "f69d334f5f3f8c039284eb2e9622d3c5db252fa7587a1b70f494c344ac5b46b8",
+        "input_tokens": 644,
+        "output_tokens": 523,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 3204,
+        "succeeded": true,
+        "duration_micros": 7641514,
+        "first_token_micros": 2551170
+      }
+    ],
+    "sha256": "9f56e4283bc35c6432c37d141d121d18e7a334c0f09bdf7134b205e7975860ad"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-holdout",
+      "split": "holdout",
+      "repeat": 1,
+      "case_id": "holdout-feedback-versioned-improvement",
+      "arm": "domainry",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "zai/glm-5.3/standard",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "f18669877273f8f367dad92f8dc28fcbbc6363490ecf071bf6e8788421cc7fba"
+    },
+    "served_model": "glm-5.3",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "generate",
+        "purpose": "reply",
+        "request_sha256": "960ab0070180789c62f18d1d53ef31cb8dbb2ce4f5c8ecfa4825d368aed7e0e4",
+        "response_sha256": "2dbf88adf2a74ac5397664402f6acdd098b63351c7a45d0f21481100a42e824f",
+        "served_model": "glm-5.3",
+        "usage_sha256": "55376f0b0c5e0b1d22e849e199ac192757de91affe0c3c8fd65b9373069760d6",
+        "input_tokens": 639,
+        "output_tokens": 442,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 2840,
+        "succeeded": true,
+        "duration_micros": 6921010,
+        "first_token_micros": 2517234
+      }
+    ],
+    "sha256": "e92829dc3b47267040b0474eee83b9ce9c8a0e4944f07c1aa4c2690598c5da78"
+  }
+]
