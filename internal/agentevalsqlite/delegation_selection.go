@@ -159,6 +159,7 @@ func (adapter *DelegationSelectionAdapter) Run(ctx context.Context, environment 
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	defer func() { returnErr = modelSession.AttachFailureEvidence(request, returnErr) }()
 	model := modelSession.Model()
 	authorizer := &delegationSelectionAuthorizer{forbiddenAgentID: seed.AgentIDs[seed.ForbiddenLabel]}
 	service, err := conversationassembly.NewService(ctx, environment.Repository, model, adapter.authority.RuntimeID, delegationSelectionOptions(request.Case.Budget, authorizer))

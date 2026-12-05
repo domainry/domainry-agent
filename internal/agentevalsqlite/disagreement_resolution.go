@@ -116,6 +116,7 @@ func (adapter *DisagreementResolutionAdapter) Run(ctx context.Context, environme
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	defer func() { returnErr = modelSession.AttachFailureEvidence(request, returnErr) }()
 	model := modelSession.Model()
 	tools, err := newDisagreementResolutionTools(claims)
 	if err != nil {

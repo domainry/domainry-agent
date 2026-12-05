@@ -98,6 +98,7 @@ func (adapter *FeedbackImprovementAdapter) Run(ctx context.Context, environment 
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	defer func() { returnErr = modelSession.AttachFailureEvidence(request, returnErr) }()
 	model := modelSession.Model()
 	service, err := conversationassembly.NewService(ctx, environment.Repository, model, adapter.authority.RuntimeID, feedbackImprovementOptions(request.Case.Budget))
 	if err != nil {

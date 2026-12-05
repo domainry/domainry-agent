@@ -289,17 +289,31 @@ func (recorder *ExternalProviderRecorder) finish(token externalProviderCallToken
 }
 
 func (recorder *ExternalProviderRecorder) Batch(scope ExternalProviderCallScope) (ExternalProviderCallBatch, error) {
+	batch, found, err := recorder.BatchIfRecorded(scope)
+	if err != nil {
+		return ExternalProviderCallBatch{}, err
+	}
+	if !found {
+		return ExternalProviderCallBatch{}, fmt.Errorf("cannot freeze an empty external Provider call batch")
+	}
+	return batch, nil
+}
+
+// BatchIfRecorded snapshots a completed batch without treating zero calls as
+// an error. Failure paths use it after stopping their worker: a failure before
+// Provider I/O has no batch, while an active call is still an invalid snapshot.
+func (recorder *ExternalProviderRecorder) BatchIfRecorded(scope ExternalProviderCallScope) (ExternalProviderCallBatch, bool, error) {
 	recorder.mu.Lock()
 	defer recorder.mu.Unlock()
 	if recorder.active != 0 {
-		return ExternalProviderCallBatch{}, fmt.Errorf("cannot freeze an active external Provider call batch")
+		return ExternalProviderCallBatch{}, false, fmt.Errorf("cannot freeze an active external Provider call batch")
 	}
 	if len(recorder.records) == 0 {
-		return ExternalProviderCallBatch{}, fmt.Errorf("cannot freeze an empty external Provider call batch")
+		return ExternalProviderCallBatch{}, false, nil
 	}
 	servedModel, err := consistentServedModel(recorder.records)
 	if err != nil {
-		return ExternalProviderCallBatch{}, fmt.Errorf("freeze external Provider served model: %w", err)
+		return ExternalProviderCallBatch{}, false, fmt.Errorf("freeze external Provider served model: %w", err)
 	}
 	batch := ExternalProviderCallBatch{
 		Version: ExternalProviderCallBatchVersion, Scope: scope, FactoryVersion: strings.TrimSpace(recorder.transport.ConversationModelFactoryVersion()),
@@ -312,13 +326,13 @@ func (recorder *ExternalProviderRecorder) Batch(scope ExternalProviderCallScope)
 	}
 	digest, err := providerRecordDigest(batch)
 	if err != nil {
-		return ExternalProviderCallBatch{}, err
+		return ExternalProviderCallBatch{}, false, err
 	}
 	batch.SHA256 = digest
 	if err = validateExternalProviderCallBatch(batch); err != nil {
-		return ExternalProviderCallBatch{}, err
+		return ExternalProviderCallBatch{}, false, err
 	}
-	return batch, nil
+	return batch, true, nil
 }
 
 func providerCallDigests(result any, eventDigests []string, callErr error) (string, string, string, Usage, error) {

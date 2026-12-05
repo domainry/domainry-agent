@@ -2,6 +2,7 @@ package agentevalsqlite
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
@@ -107,6 +108,30 @@ func (session *EvaluationModelSession) Model() agentsdk.ConversationModel {
 
 func (session *EvaluationModelSession) External() bool {
 	return session != nil && session.recorder != nil
+}
+
+// AttachFailureEvidence must run after the workflow worker has stopped. It
+// keeps the original error chain and attaches only a complete, redacted batch
+// when Provider calls actually occurred; it never manufactures Run usage.
+func (session *EvaluationModelSession) AttachFailureEvidence(request agenteval.RunRequest, cause error) error {
+	if cause == nil || session == nil || session.recorder == nil {
+		return cause
+	}
+	batch, found, err := session.recorder.BatchIfRecorded(agenteval.ExternalProviderCallScope{
+		SuiteID: request.SuiteID, Split: request.Split, Repeat: request.Repeat, CaseID: request.Case.ID, Arm: request.Arm.Arm,
+		Workload: agenteval.ProviderWorkloadExecution,
+	})
+	if err != nil {
+		return errors.Join(cause, fmt.Errorf("snapshot interrupted external Provider calls for case %s arm %s: %w", request.Case.ID, request.Arm.Arm, err))
+	}
+	if !found {
+		return cause
+	}
+	failure, err := agenteval.NewInterruptedRunProviderCallError(cause, batch)
+	if err != nil {
+		return errors.Join(cause, fmt.Errorf("attach interrupted external Provider calls for case %s arm %s: %w", request.Case.ID, request.Arm.Arm, err))
+	}
+	return failure
 }
 
 func (session *EvaluationModelSession) Observe(trajectory agentsdk.ConversationTrajectory, run agentsdk.ConversationRun, request agenteval.RunRequest) (agenteval.ExecutionEvidence, agenteval.Usage, *agenteval.ExternalProviderCallBatch, error) {

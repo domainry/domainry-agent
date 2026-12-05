@@ -86,6 +86,7 @@ func (adapter *EvidenceProgressAdapter) Run(ctx context.Context, environment *En
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	defer func() { returnErr = modelSession.AttachFailureEvidence(request, returnErr) }()
 	model := modelSession.Model()
 	options := evidenceProgressOptions(request, tools)
 	// The failure-injecting ToolHost deliberately wraps invocation only. Current

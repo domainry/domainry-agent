@@ -158,7 +158,7 @@ func requirementChangeAgentSnapshot(agent agentsdk.ConversationAgent, model agen
 	return snapshot, nil
 }
 
-func (adapter *RequirementChangeAdapter) Run(ctx context.Context, environment *Environment, request agenteval.RunRequest, raw json.RawMessage) (agenteval.DriverResult, error) {
+func (adapter *RequirementChangeAdapter) Run(ctx context.Context, environment *Environment, request agenteval.RunRequest, raw json.RawMessage) (_ agenteval.DriverResult, returnErr error) {
 	started := time.Now()
 	var seed requirementChangeSeed
 	if err := json.Unmarshal(raw, &seed); err != nil {
@@ -183,6 +183,7 @@ func (adapter *RequirementChangeAdapter) Run(ctx context.Context, environment *E
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	defer func() { returnErr = modelSession.AttachFailureEvidence(request, returnErr) }()
 	model := modelSession.Model()
 	// The control service must compile the exact same Handler manifest as the
 	// executable service. It intentionally omits only the owned execution

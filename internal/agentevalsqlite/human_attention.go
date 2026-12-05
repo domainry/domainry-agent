@@ -87,6 +87,7 @@ func (adapter *HumanAttentionAdapter) Run(ctx context.Context, environment *Envi
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	defer func() { returnErr = modelSession.AttachFailureEvidence(request, returnErr) }()
 	model := modelSession.Model()
 	host, err := newHumanAttentionHost(adapter.authority)
 	if err != nil {

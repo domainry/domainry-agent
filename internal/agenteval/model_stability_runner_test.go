@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -14,9 +15,11 @@ import (
 )
 
 type recordingStabilityDriverFactory struct {
-	repeats       []int
-	failRepeat    int
-	driftEndpoint int
+	repeats             []int
+	failRepeat          int
+	driftEndpoint       int
+	failExecutionRepeat int
+	failExecutionError  error
 }
 
 func (factory *recordingStabilityDriverFactory) NewStabilityDriver(_ context.Context, repeat int) (Driver, error) {
@@ -64,6 +67,13 @@ func (factory *recordingStabilityDriverFactory) NewStabilityDriver(_ context.Con
 		}
 		batch.SHA256 = externalProviderBatchDigest(batch)
 		result.Run.Execution.ProviderRecordSHA256 = batch.SHA256
+		if repeat == factory.failExecutionRepeat {
+			failure, failureErr := NewInterruptedRunProviderCallError(factory.failExecutionError, batch)
+			if failureErr != nil {
+				return DriverResult{}, failureErr
+			}
+			return DriverResult{}, failure
+		}
 		result.ProviderCallBatch = &batch
 		return result, nil
 	}), nil
@@ -200,6 +210,39 @@ func TestModelStabilityRunnerRejectsMixedModelPlanBeforeDriverCreation(t *testin
 	}
 	if len(factory.repeats) != 0 {
 		t.Fatalf("Driver was created before mixed-model rejection: %v", factory.repeats)
+	}
+}
+
+func TestModelStabilityRunnerPreservesInterruptedProviderCallsWithoutForgingRun(t *testing.T) {
+	plan := passingPlan()
+	for index := range plan.Cases {
+		plan.Cases[index].Mode = ModeIsolatedEffect
+	}
+	cause := errors.New("injected Driver timeout")
+	factory := &recordingStabilityDriverFactory{failExecutionRepeat: 1, failExecutionError: cause}
+	runner, err := NewModelStabilityRunner(factory, fixtureChecker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution, runErr := runner.Run(t.Context(), plan, 5)
+	if !errors.Is(runErr, cause) || execution.CompletedRepeats != 0 || execution.Suite.ID != "" || len(execution.ProviderCalls) != 0 {
+		t.Fatalf("execution=%+v err=%v", execution, runErr)
+	}
+	if len(execution.InterruptedProviderCalls) != 1 || execution.InterruptedProviderCalls[0].Scope.Repeat != 1 || execution.InterruptedProviderCalls[0].Scope.CaseID != plan.Cases[0].ID {
+		t.Fatalf("interrupted calls=%+v", execution.InterruptedProviderCalls)
+	}
+	failure, err := NewModelStabilityFailureEvidence(execution, 5, "", runErr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(failure.InterruptedProviderCalls) != 1 || failure.InterruptedProviderCalls[0].SHA256 != execution.InterruptedProviderCalls[0].SHA256 {
+		t.Fatalf("failure evidence=%+v", failure)
+	}
+	tampered := execution
+	tampered.InterruptedProviderCalls = cloneExternalProviderCallBatches(execution.InterruptedProviderCalls)
+	tampered.InterruptedProviderCalls[0].Scope.Repeat = 2
+	if _, err = NewModelStabilityFailureEvidence(tampered, 5, "", runErr); err == nil || !strings.Contains(err.Error(), "Provider evidence") {
+		t.Fatalf("mismatched interrupted Provider evidence was accepted: %v", err)
 	}
 }
 

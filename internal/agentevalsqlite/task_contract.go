@@ -121,6 +121,7 @@ func (adapter *TaskContractAdapter) Run(ctx context.Context, environment *Enviro
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	defer func() { returnErr = modelSession.AttachFailureEvidence(request, returnErr) }()
 	model, err := agenteval.NewFailureInjectingModel(modelSession.Model(), injector)
 	if err != nil {
 		return agenteval.DriverResult{}, err

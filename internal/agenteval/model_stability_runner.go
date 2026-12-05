@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 )
 
@@ -29,11 +30,12 @@ func (fn StabilityDriverFactoryFunc) NewStabilityDriver(ctx context.Context, rep
 // quality/cost evidence; ModelStability binds every independently isolated
 // repeat, including the first one.
 type ModelStabilityExecution struct {
-	PlanIdentity     ModelStabilityPlanIdentity
-	Suite            Suite
-	ProviderCalls    []ExternalProviderCallBatch
-	ModelStability   ModelStabilityEvidence
-	CompletedRepeats int
+	PlanIdentity             ModelStabilityPlanIdentity
+	Suite                    Suite
+	ProviderCalls            []ExternalProviderCallBatch
+	InterruptedProviderCalls []ExternalProviderCallBatch
+	ModelStability           ModelStabilityEvidence
+	CompletedRepeats         int
 }
 
 type ModelStabilityRunError struct {
@@ -101,6 +103,7 @@ func (runner *ModelStabilityRunner) Run(ctx context.Context, plan Plan, repeats 
 	var endpointSHA256 string
 	repeatedRuns := make([]ModelStabilityRun, 0, len(plan.Cases)*len(plan.Arms)*repeats)
 	for repeat := 1; repeat <= repeats; repeat++ {
+		execution.InterruptedProviderCalls = nil
 		if err := ctx.Err(); err != nil {
 			return execution, modelStabilityRunFailure(repeat, "canceled", err)
 		}
@@ -112,9 +115,20 @@ func (runner *ModelStabilityRunner) Run(ctx context.Context, plan Plan, repeats 
 			return execution, modelStabilityRunFailure(repeat, "driver_creation", fmt.Errorf("Driver is nil"))
 		}
 		providerCalls := make([]ExternalProviderCallBatch, 0, len(plan.Cases)*len(plan.Arms))
-		suite, err := execute(ctx, plan, repeat, driver, runner.checker, &providerCalls)
+		suite, runErr := execute(ctx, plan, repeat, driver, runner.checker, &providerCalls)
+		if runErr != nil {
+			if failedBatch, found := interruptedRunProviderCallBatch(runErr); found {
+				providerCalls = append(providerCalls, failedBatch)
+			}
+			execution.InterruptedProviderCalls, err = modelStabilityInterruptedProviderCalls(execution.PlanIdentity, repeat, providerCalls)
+			if err != nil {
+				return execution, modelStabilityRunFailure(repeat, "failure_evidence", errors.Join(runErr, err))
+			}
+			return execution, modelStabilityRunFailure(repeat, "execution", runErr)
+		}
+		execution.InterruptedProviderCalls, err = modelStabilityInterruptedProviderCalls(execution.PlanIdentity, repeat, providerCalls)
 		if err != nil {
-			return execution, modelStabilityRunFailure(repeat, "execution", err)
+			return execution, modelStabilityRunFailure(repeat, "failure_evidence", err)
 		}
 		currentContract, err := modelStabilityContractSHA256(suite)
 		if err != nil {
@@ -145,6 +159,7 @@ func (runner *ModelStabilityRunner) Run(ctx context.Context, plan Plan, repeats 
 			execution.ProviderCalls = cloneExternalProviderCallBatches(providerCalls)
 		}
 		execution.CompletedRepeats = repeat
+		execution.InterruptedProviderCalls = nil
 	}
 
 	evidence, err := runner.evaluator.Build(execution.Suite, endpointSHA256, repeatedRuns)
@@ -153,6 +168,39 @@ func (runner *ModelStabilityRunner) Run(ctx context.Context, plan Plan, repeats 
 	}
 	execution.ModelStability = evidence
 	return execution, nil
+}
+
+func modelStabilityInterruptedProviderCalls(identity ModelStabilityPlanIdentity, repeat int, batches []ExternalProviderCallBatch) ([]ExternalProviderCallBatch, error) {
+	if repeat < 1 {
+		if repeat == 0 && len(batches) == 0 {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("interrupted Provider repeat is invalid")
+	}
+	result := make([]ExternalProviderCallBatch, 0, len(batches))
+	seenScopes := make(map[modelStabilityExecutionKey]bool, len(batches))
+	seenDigests := make(map[string]bool, len(batches))
+	endpointSHA256 := ""
+	for index, batch := range batches {
+		if err := validateExternalProviderCallBatch(batch); err != nil {
+			return nil, fmt.Errorf("interrupted Provider batch %d: %w", index, err)
+		}
+		key := modelStabilityExecutionKey{caseID: batch.Scope.CaseID, arm: batch.Scope.Arm}
+		if batch.Scope.SuiteID != identity.SuiteID || batch.Scope.Split != identity.Split || batch.Scope.Repeat != repeat ||
+			batch.Scope.Workload != ProviderWorkloadExecution || batch.Model.Provider != identity.Model.Provider ||
+			batch.Model.Protocol != identity.Model.Protocol || batch.Model.Model != identity.Model.Model ||
+			batch.Model.Fingerprint != identity.Model.Fingerprint || seenScopes[key] || seenDigests[batch.SHA256] {
+			return nil, fmt.Errorf("interrupted Provider batch %d does not match the model stability Plan", index)
+		}
+		if endpointSHA256 == "" {
+			endpointSHA256 = batch.EndpointSHA256
+		} else if batch.EndpointSHA256 != endpointSHA256 {
+			return nil, fmt.Errorf("interrupted Provider batch %d changed endpoint", index)
+		}
+		seenScopes[key], seenDigests[batch.SHA256] = true, true
+		result = append(result, cloneExternalProviderCallBatch(batch))
+	}
+	return result, nil
 }
 
 type modelStabilityExecutionKey struct {

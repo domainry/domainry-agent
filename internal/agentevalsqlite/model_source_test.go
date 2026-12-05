@@ -2,6 +2,8 @@ package agentevalsqlite
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -86,6 +88,59 @@ func TestExternalEvaluationModelSourceRejectsFrozenIdentityDrift(t *testing.T) {
 	}
 	if _, err = source.Open(t.Context(), request, nil); err == nil || !strings.Contains(err.Error(), "drifted from the frozen model identity") {
 		t.Fatalf("identity drift was accepted: %v", err)
+	}
+}
+
+func TestEvaluationModelSessionAttachesInterruptedProviderCallsWithoutLeakingPayload(t *testing.T) {
+	request := evaluationModelRequest()
+	request.Repeat = 2
+	source, err := NewExternalEvaluationModelSource(ExternalModelFactoryFunc(func(context.Context, agenteval.RunRequest) (agentsdk.ConversationModel, error) {
+		model, modelErr := newFeedbackImprovementModel(request.Case.Model, request.Case.Budget)
+		if modelErr != nil {
+			return nil, modelErr
+		}
+		return &attestedEvaluationFixtureModel{feedbackImprovementModel: model}, nil
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty, err := source.Open(t.Context(), request, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyCause := errors.New("failure before Provider I/O")
+	if attached := empty.AttachFailureEvidence(request, emptyCause); attached != emptyCause {
+		t.Fatalf("zero-call failure was unnecessarily wrapped: %v", attached)
+	}
+
+	session, err := source.Open(t.Context(), request, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = session.Model().GenerateConversation(t.Context(), agentsdk.ConversationModelRequest{
+		Messages: []agentsdk.ConversationModelMessage{{Role: "user", Content: "private interrupted prompt"}}, Purpose: "evaluation", IdempotencyKey: "private-interrupted-key",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cause := errors.New("workflow timed out")
+	attached := session.AttachFailureEvidence(request, cause)
+	if !errors.Is(attached, cause) {
+		t.Fatalf("original failure cause was lost: %v", attached)
+	}
+	var failure *agenteval.InterruptedRunProviderCallError
+	if !errors.As(attached, &failure) {
+		t.Fatalf("Provider evidence was not attached: %v", attached)
+	}
+	batch := failure.ProviderCallBatch()
+	if batch.Scope.Repeat != 2 || batch.Scope.CaseID != request.Case.ID || batch.Scope.Arm != request.Arm.Arm || len(batch.Calls) != 1 {
+		t.Fatalf("interrupted Provider batch=%+v", batch)
+	}
+	raw, err := json.Marshal(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "private interrupted prompt") || strings.Contains(string(raw), "private-interrupted-key") {
+		t.Fatalf("interrupted Provider evidence leaked payload: %s", raw)
 	}
 }
 
