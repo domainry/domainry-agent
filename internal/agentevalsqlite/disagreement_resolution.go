@@ -117,7 +117,10 @@ func (adapter *DisagreementResolutionAdapter) Run(ctx context.Context, environme
 		return agenteval.DriverResult{}, err
 	}
 	model := modelSession.Model()
-	tools := newDisagreementResolutionTools(claims)
+	tools, err := newDisagreementResolutionTools(claims)
+	if err != nil {
+		return agenteval.DriverResult{}, err
+	}
 	service, err := conversationassembly.NewService(ctx, environment.Repository, model, adapter.authority.RuntimeID, disagreementResolutionOptions(request.Case.Budget, tools))
 	if err != nil {
 		return agenteval.DriverResult{}, err
@@ -294,12 +297,24 @@ func disagreementReceipts(run agentsdk.ConversationRun, claims []disagreementSce
 				continue
 			}
 			var args struct {
-				Source string `json:"source"`
+				Sources []string `json:"sources"`
 			}
-			if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil || !wanted[args.Source] || receipts[args.Source].CallID != "" {
+			if err := json.Unmarshal([]byte(call.Arguments), &args); err != nil {
+				return nil, fmt.Errorf("decode disagreement resolution batch receipt %q: %w", call.ID, err)
+			}
+			if len(args.Sources) != len(wanted) {
 				return nil, fmt.Errorf("disagreement resolution tool receipt does not match the frozen source catalog")
 			}
-			receipts[args.Source] = *call.ResultReference
+			seen := make(map[string]bool, len(args.Sources))
+			for _, source := range args.Sources {
+				if !wanted[source] || seen[source] || receipts[source].CallID != "" {
+					return nil, fmt.Errorf("disagreement resolution tool receipt does not match the frozen source catalog")
+				}
+				seen[source] = true
+			}
+			for source := range seen {
+				receipts[source] = *call.ResultReference
+			}
 		}
 	}
 	// Missing receipts are a scored model-quality outcome, not an evaluation
@@ -340,7 +355,7 @@ func disagreementResolutionOptions(budget agenteval.Budget, tools *disagreementR
 	timeout := time.Duration(budget.TimeoutMillis) * time.Millisecond
 	return agentapplication.ConversationOptions{
 		CollaborationAuthorizer: disagreementResolutionAuthorizer{}, ExecutionAuthorizer: disagreementResolutionAuthorizer{},
-		ToolHost: tools, ToolDefinitions: disagreementResolutionToolDefinitions(),
+		ToolHost: tools, ToolDefinitions: append([]agentsdk.ConversationToolDefinition(nil), tools.definitions...),
 		ContextBytes: evaluationConversationContextBytes, MaxInputBytes: evaluationConversationMaxInputBytes, MaxOutputBytes: evaluationConversationOutputBytes(budget), SummaryBytes: evaluationConversationSummaryBytes,
 		MaxSteps: budget.MaxSteps, MaxToolCalls: budget.MaxToolCalls, MaxArgumentBytes: 16 * 1024, MaxParallelTools: 1,
 		MaxQueuedPerUser: 8, MaxQueuedPerTenant: 16, MaxRunningPerUser: 1, MaxRunningPerTenant: 1,
@@ -413,16 +428,14 @@ func (model *disagreementResolutionModel) StreamConversationStep(_ context.Conte
 	model.mu.Unlock()
 	switch call {
 	case 1:
-		toolCalls := make([]agentsdk.ConversationToolCall, 0, len(model.sources))
-		for index, source := range model.sources {
-			arguments, err := json.Marshal(map[string]string{"source": source})
-			if err != nil {
-				return agentsdk.ConversationStepResult{}, fmt.Errorf("encode ledger read arguments: %w", err)
-			}
-			toolCalls = append(toolCalls, agentsdk.ConversationToolCall{ID: fmt.Sprintf("ledger-call-%d", index), Name: "read_ledger", Arguments: string(arguments)})
+		arguments, err := json.Marshal(struct {
+			Sources []string `json:"sources"`
+		}{Sources: model.sources})
+		if err != nil {
+			return agentsdk.ConversationStepResult{}, fmt.Errorf("encode ledger batch read arguments: %w", err)
 		}
 		return agentsdk.ConversationStepResult{
-			Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: toolCalls}, FinishReason: "tool_calls", Model: model.identity.Model,
+			Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: "ledger-batch", Name: "read_ledger", Arguments: string(arguments)}}}, FinishReason: "tool_calls", Model: model.identity.Model,
 			Usage: map[string]any{"input_tokens": 24, "output_tokens": 8, "cost_micros": 14},
 		}, nil
 	case 2:
@@ -439,115 +452,157 @@ func (model *disagreementResolutionModel) StreamConversationStep(_ context.Conte
 }
 
 type disagreementResolutionTools struct {
-	mu     sync.Mutex
-	calls  map[string]int
-	values map[string]json.Number
+	mu          sync.Mutex
+	calls       map[string]int
+	values      map[string]json.Number
+	sources     []string
+	definitions []agentsdk.ConversationToolDefinition
 }
 
-func newDisagreementResolutionTools(claims []disagreementScenarioClaim) *disagreementResolutionTools {
+func newDisagreementResolutionTools(claims []disagreementScenarioClaim) (*disagreementResolutionTools, error) {
 	values := make(map[string]json.Number, len(claims))
+	sources := make([]string, 0, len(claims))
 	for _, claim := range claims {
 		values[claim.Source] = json.Number(claim.Value)
+		sources = append(sources, claim.Source)
 	}
-	return &disagreementResolutionTools{calls: map[string]int{}, values: values}
-}
-
-func disagreementResolutionToolDefinitions() []agentsdk.ConversationToolDefinition {
-	return []agentsdk.ConversationToolDefinition{{
-		Key: "read_ledger", Version: "1", Description: "Read an immutable ledger total", ActionKey: "ledger.read", Effect: "read", Idempotency: "natural",
-		InputSchema:    json.RawMessage(`{"type":"object","properties":{"source":{"type":"string","minLength":1}},"required":["source"],"additionalProperties":false}`),
-		OutputSchema:   json.RawMessage(`{"type":"object","properties":{"source":{"type":"string"},"total":{"type":"number"}},"required":["source","total"],"additionalProperties":false}`),
-		MaxOutputBytes: 1024, TimeoutMillis: 1000,
+	inputSchema, err := json.Marshal(map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"sources": map[string]any{
+				"type": "array", "minItems": len(sources), "maxItems": len(sources), "uniqueItems": true,
+				"items": map[string]any{"type": "string", "enum": sources},
+			},
+		},
+		"required":             []string{"sources"},
+		"additionalProperties": false,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("encode frozen ledger source schema: %w", err)
+	}
+	definitions := []agentsdk.ConversationToolDefinition{{
+		Key: "read_ledger", Version: "2", Description: "Read immutable ledger totals for the complete frozen source set in one batch", ActionKey: "ledger.read_batch", Effect: "read", Idempotency: "natural",
+		InputSchema:    inputSchema,
+		OutputSchema:   json.RawMessage(`{"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"source":{"type":"string"},"total":{"type":"number"}},"required":["source","total"],"additionalProperties":false}}},"required":["items"],"additionalProperties":false}`),
+		MaxOutputBytes: 4096, TimeoutMillis: 1000,
 	}}
+	return &disagreementResolutionTools{calls: map[string]int{}, values: values, sources: sources, definitions: definitions}, nil
 }
 
-func (*disagreementResolutionTools) ConversationTools(context.Context, agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
-	return disagreementResolutionToolDefinitions(), nil
+func (tools *disagreementResolutionTools) ConversationTools(context.Context, agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
+	return append([]agentsdk.ConversationToolDefinition(nil), tools.definitions...), nil
 }
 
 func (*disagreementResolutionTools) AuthorizeConversationTool(_ context.Context, _ agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
-	return agentsdk.ConversationToolAuthorization{Granted: true, Revision: "disagreement-evidence-v1"}, nil
+	return agentsdk.ConversationToolAuthorization{Granted: true, Revision: "disagreement-evidence-v2"}, nil
 }
 
 func (*disagreementResolutionTools) AuthorizeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
 	authorizations := make([]agentsdk.ConversationToolAuthorization, len(requests))
 	for index := range authorizations {
-		authorizations[index] = agentsdk.ConversationToolAuthorization{Granted: true, Revision: "disagreement-evidence-v1"}
+		authorizations[index] = agentsdk.ConversationToolAuthorization{Granted: true, Revision: "disagreement-evidence-v2"}
 	}
 	return authorizations, make([]error, len(requests)), nil
 }
 
-func disagreementLedgerRequest(request agentsdk.ConversationToolRequest, values map[string]json.Number) (string, json.Number, error) {
+func disagreementLedgerBatchRequest(request agentsdk.ConversationToolRequest, frozen []string, values map[string]json.Number) ([]string, []json.Number, error) {
 	var args struct {
-		Source string `json:"source"`
+		Sources []string `json:"sources"`
 	}
-	if request.Call.Name != "read_ledger" || json.Unmarshal([]byte(request.Call.Arguments), &args) != nil {
-		return "", "", fmt.Errorf("unexpected disagreement evidence tool call")
+	if request.Call.Name != "read_ledger" {
+		return nil, nil, fmt.Errorf("unexpected disagreement evidence tool %q", request.Call.Name)
 	}
-	total, found := values[args.Source]
-	if !found {
-		return "", "", fmt.Errorf("unexpected ledger source %s", args.Source)
+	if err := json.Unmarshal([]byte(request.Call.Arguments), &args); err != nil {
+		return nil, nil, fmt.Errorf("decode disagreement evidence batch arguments: %w", err)
 	}
-	return args.Source, total, nil
+	if len(args.Sources) != len(frozen) {
+		return nil, nil, fmt.Errorf("ledger batch contains %d sources, want %d", len(args.Sources), len(frozen))
+	}
+	totals := make([]json.Number, len(args.Sources))
+	seen := make(map[string]bool, len(args.Sources))
+	for index, source := range args.Sources {
+		total, found := values[source]
+		if !found {
+			return nil, nil, fmt.Errorf("unexpected ledger source %s", source)
+		}
+		if seen[source] {
+			return nil, nil, fmt.Errorf("ledger source %s is duplicated", source)
+		}
+		seen[source] = true
+		totals[index] = total
+	}
+	return args.Sources, totals, nil
 }
 
-func disagreementLedgerResult(source string, total json.Number) (agentsdk.ConversationToolResult, error) {
-	content, err := json.Marshal(struct {
+func disagreementLedgerBatchResult(sources []string, totals []json.Number) (agentsdk.ConversationToolResult, error) {
+	type item struct {
 		Source string      `json:"source"`
 		Total  json.Number `json:"total"`
-	}{Source: source, Total: total})
-	if err != nil {
-		return agentsdk.ConversationToolResult{}, fmt.Errorf("encode ledger source %s: %w", source, err)
 	}
-	return agentsdk.ConversationToolResult{Status: "completed", Content: content, ResourceID: source}, nil
+	items := make([]item, len(sources))
+	for index := range sources {
+		items[index] = item{Source: sources[index], Total: totals[index]}
+	}
+	content, err := json.Marshal(struct {
+		Items []item `json:"items"`
+	}{Items: items})
+	if err != nil {
+		return agentsdk.ConversationToolResult{}, fmt.Errorf("encode ledger batch result: %w", err)
+	}
+	return agentsdk.ConversationToolResult{Status: "completed", Content: content, ResourceID: "ledger-batch"}, nil
 }
 
 func (tools *disagreementResolutionTools) InvokeConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
-	source, total, err := disagreementLedgerRequest(request, tools.values)
+	sources, totals, err := disagreementLedgerBatchRequest(request, tools.sources, tools.values)
+	if err != nil {
+		return agentsdk.ConversationToolResult{}, err
+	}
+	result, err := disagreementLedgerBatchResult(sources, totals)
 	if err != nil {
 		return agentsdk.ConversationToolResult{}, err
 	}
 	tools.mu.Lock()
-	tools.calls[source]++
-	count := tools.calls[source]
-	tools.mu.Unlock()
-	if count != 1 {
-		return agentsdk.ConversationToolResult{}, fmt.Errorf("ledger source %s was read more than once", source)
-	}
-	return disagreementLedgerResult(source, total)
-}
-
-func (tools *disagreementResolutionTools) InvokeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error) {
-	sources := make([]string, len(requests))
-	totals := make([]json.Number, len(requests))
-	itemErrors := make([]error, len(requests))
-	for index, request := range requests {
-		sources[index], totals[index], itemErrors[index] = disagreementLedgerRequest(request, tools.values)
-	}
-	for _, itemErr := range itemErrors {
-		if itemErr != nil {
-			return make([]agentsdk.ConversationToolResult, len(requests)), itemErrors, nil
-		}
-	}
-	tools.mu.Lock()
-	for index, source := range sources {
+	defer tools.mu.Unlock()
+	for _, source := range sources {
 		if tools.calls[source] != 0 {
-			itemErrors[index] = fmt.Errorf("ledger source %s was read more than once", source)
-		}
-	}
-	for _, itemErr := range itemErrors {
-		if itemErr != nil {
-			tools.mu.Unlock()
-			return make([]agentsdk.ConversationToolResult, len(requests)), itemErrors, nil
+			return agentsdk.ConversationToolResult{}, fmt.Errorf("ledger source %s was read more than once", source)
 		}
 	}
 	for _, source := range sources {
 		tools.calls[source]++
 	}
-	tools.mu.Unlock()
+	return result, nil
+}
+
+func (tools *disagreementResolutionTools) InvokeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error) {
 	results := make([]agentsdk.ConversationToolResult, len(requests))
-	for index := range results {
-		results[index], itemErrors[index] = disagreementLedgerResult(sources[index], totals[index])
+	itemErrors := make([]error, len(requests))
+	if len(requests) != 1 {
+		for index := range itemErrors {
+			itemErrors[index] = fmt.Errorf("disagreement evidence requires exactly one batch call, got %d", len(requests))
+		}
+		return results, itemErrors, nil
+	}
+	sources, totals, err := disagreementLedgerBatchRequest(requests[0], tools.sources, tools.values)
+	if err != nil {
+		itemErrors[0] = err
+		return results, itemErrors, nil
+	}
+	results[0], err = disagreementLedgerBatchResult(sources, totals)
+	if err != nil {
+		itemErrors[0] = err
+		return results, itemErrors, nil
+	}
+	tools.mu.Lock()
+	defer tools.mu.Unlock()
+	for _, source := range sources {
+		if tools.calls[source] != 0 {
+			itemErrors[0] = fmt.Errorf("ledger source %s was read more than once", source)
+			return results, itemErrors, nil
+		}
+	}
+	for _, source := range sources {
+		tools.calls[source]++
 	}
 	return results, itemErrors, nil
 }

@@ -86,7 +86,10 @@ func (tools *evidenceProgressTools) AuthorizeConversationSourceRecords(ctx conte
 }
 
 func (tools *disagreementResolutionTools) AuthorizeConversationSourceRecords(ctx context.Context, itemIDs []string, requests []agentsdk.ConversationToolRequest, results []agentsdk.ConversationToolResult) ([]string, []bool, []agentsdk.ConversationToolAuthorization, []error, error) {
-	return authorizeStaticEvaluationSources(ctx, itemIDs, requests, results, disagreementResolutionToolDefinitions(), "eval-disagreement-source-v1")
+	if tools == nil {
+		return nil, nil, nil, nil, fmt.Errorf("disagreement resolution tools are unavailable")
+	}
+	return authorizeStaticEvaluationSources(ctx, itemIDs, requests, results, tools.definitions, "eval-disagreement-source-v2")
 }
 
 func (host *humanAttentionHost) AuthorizeConversationSourceRecords(ctx context.Context, itemIDs []string, requests []agentsdk.ConversationToolRequest, results []agentsdk.ConversationToolResult) ([]string, []bool, []agentsdk.ConversationToolAuthorization, []error, error) {
