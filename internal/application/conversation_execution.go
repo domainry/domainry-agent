@@ -679,6 +679,14 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 			if err != nil {
 				return agentsdk.ConversationModelResult{}, err
 			}
+			directCompletion, constraintErr := newConversationTaskDirectCompletionConstraint(claim, definitions)
+			if constraintErr != nil {
+				return agentsdk.ConversationModelResult{}, constraintErr
+			}
+			definitions, err = directCompletion.executionTools(definitions, exactToolChoice)
+			if err != nil {
+				return agentsdk.ConversationModelResult{}, err
+			}
 			maxOutputTokens := maxOutputBytes
 			if limiter, ok := model.(agentsdk.ConversationModelOutputLimiter); ok && limiter.ConversationModelMaxOutputTokens() > 0 {
 				maxOutputTokens = limiter.ConversationModelMaxOutputTokens()
@@ -687,7 +695,7 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 			if base.Sources != nil {
 				contextSources = append(contextSources, base.Sources.Runs...)
 			}
-			requiresTool := terminal.active || planConstraint.requiresTool()
+			requiresTool := terminal.active || planConstraint.requiresTool() || directCompletion.requiresTool()
 			in := agentsdk.ConversationStepRequest{ContextSources: contextSources, Context: currentContext, Messages: messages, Tools: definitions, RequireToolCall: requiresTool && exactToolChoice, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, ReasoningEffort: descriptor.DefaultReasoningEffort, IdempotencyKey: fmt.Sprintf("conversation:%s:step:%d", claim.Run.ID, number), MaxOutputBytes: maxOutputBytes, MaxOutputTokens: maxOutputTokens, MaxArgumentBytes: s.options.MaxArgumentBytes, MaxToolCalls: maxToolCalls, MaxParallelTools: s.options.MaxParallelTools}
 			if correctionPhase {
 				in.OutputCorrection = &agentsdk.ConversationOutputCorrection{Kind: agentsdk.ConversationOutputCorrectionInteractiveContract, Attempt: 1, PreviousStep: number - 1}
