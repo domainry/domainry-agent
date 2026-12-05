@@ -173,6 +173,30 @@ func SealEvidenceProgressFactFromRun(scenarioID string, run agentsdk.Conversatio
 	return SealFact(CoreFactKind("evidence_progress"), scenarioID, snapshot)
 }
 
+// SealTerminalCoreFactFromRun creates the typed, mechanically failing fact for
+// a terminal source-model failure. Categories that own additional durable
+// state (task contract and human attention) must use their specialized sealers
+// so partial evidence is not discarded.
+func SealTerminalCoreFactFromRun(scenarioID, category string, run agentsdk.ConversationRun) (Fact, error) {
+	if strings.TrimSpace(scenarioID) == "" || !run.Terminal() || run.Status == "completed" {
+		return Fact{}, fmt.Errorf("terminal core fact requires a non-completed durable Run")
+	}
+	switch strings.TrimSpace(category) {
+	case "delegation_selection":
+		return SealFact(CoreFactKind(category), scenarioID, DelegationSelectionFact{})
+	case "requirement_change":
+		return SealFact(CoreFactKind(category), scenarioID, RequirementChangeFact{})
+	case "disagreement_resolution":
+		return SealFact(CoreFactKind(category), scenarioID, DisagreementResolutionFact{})
+	case "evidence_progress":
+		return SealEvidenceProgressFactFromRun(scenarioID, run)
+	case "feedback_improvement":
+		return SealFact(CoreFactKind(category), scenarioID, FeedbackImprovementFact{})
+	default:
+		return Fact{}, fmt.Errorf("terminal core fact category %q requires a specialized sealer", category)
+	}
+}
+
 type RequirementChangeDependentState struct {
 	Delegation         agentsdk.ConversationDelegation
 	StaleRun           agentsdk.ConversationRun

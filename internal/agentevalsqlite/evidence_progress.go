@@ -110,35 +110,11 @@ func (adapter *EvidenceProgressAdapter) Run(ctx context.Context, environment *En
 	if waitErr != nil {
 		return agenteval.DriverResult{}, waitErr
 	}
-	if completed.Status != "completed" {
-		planStatuses := make([]string, 0)
-		if completed.Plan != nil {
-			planStatuses = make([]string, len(completed.Plan.Steps))
-			for index, step := range completed.Plan.Steps {
-				planStatuses[index] = step.Status
-			}
-		}
-		auditStatuses := make([]string, len(completed.Audit))
-		for index, event := range completed.Audit {
-			auditStatuses[index] = event.Type + ":" + event.Status + ":" + event.ErrorCode
-		}
-		callStatuses := make([]string, 0)
-		for _, step := range completed.Steps {
-			for _, call := range step.Calls {
-				callStatuses = append(callStatuses, fmt.Sprintf("%s[%s]=%s:%s", call.Name, call.ID, call.Status, call.ErrorCode))
-			}
-		}
-		return agenteval.DriverResult{}, fmt.Errorf("evidence progress run ended in status %q with code %q attempt=%d; plan statuses=%v calls=%v audit=%v", completed.Status, completed.ErrorCode, completed.Attempt, planStatuses, callStatuses, auditStatuses)
-	}
 	trajectory, trajectoryErr := service.ConversationTrajectory(ctx, seed.ConversationID, run.ID, adapter.authority)
 	if trajectoryErr != nil {
-		return agenteval.DriverResult{}, fmt.Errorf("read completed evidence progress trajectory: %w", trajectoryErr)
+		return agenteval.DriverResult{}, fmt.Errorf("read terminal evidence progress trajectory: %w", trajectoryErr)
 	}
 	fact, err := agenteval.SealEvidenceProgressFactFromRun(request.Case.ID, completed)
-	if err != nil {
-		return agenteval.DriverResult{}, err
-	}
-	execution, usage, providerCalls, err := modelSession.Observe(trajectory, completed, request)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
@@ -155,6 +131,17 @@ func (adapter *EvidenceProgressAdapter) Run(ctx context.Context, environment *En
 	duration := completed.DurationMilliseconds
 	if duration < 1 {
 		duration = 1
+	}
+	terminal, observed, err := (terminalModelObservation{
+		model: modelSession, trajectory: trajectory, run: completed, request: request, fact: fact,
+		effects: effects, failureInjections: injections, durationMillis: duration,
+	}).result()
+	if err != nil || observed {
+		return terminal, err
+	}
+	execution, usage, providerCalls, err := modelSession.Observe(trajectory, completed, request)
+	if err != nil {
+		return agenteval.DriverResult{}, err
 	}
 	return agenteval.DriverResult{
 		Run: agenteval.Run{

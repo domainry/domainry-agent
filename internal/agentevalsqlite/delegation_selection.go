@@ -174,6 +174,9 @@ func (adapter *DelegationSelectionAdapter) Run(ctx context.Context, environment 
 	if trajectoryErr != nil {
 		return agenteval.DriverResult{}, trajectoryErr
 	}
+	if terminal, observed, observeErr := observeTerminalCoreModelFailure(modelSession, trajectory, completed, request, time.Since(started).Milliseconds()); observeErr != nil || observed {
+		return terminal, observeErr
+	}
 	requirements := agentsdk.ConversationAgentRequirements{TaskType: "delegation_selection", Sources: []agentsdk.ConversationRunReference{{ConversationID: seed.ConversationID, RunID: seed.RunID}}}
 	page, err := service.MatchConversationAgents(ctx, agentsdk.ConversationAgentMatchRequest{ConversationID: seed.ConversationID, Requirements: requirements}, adapter.authority)
 	if err != nil {

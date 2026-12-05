@@ -211,6 +211,42 @@ func TestRequirementChangeAdapterProvesSelectiveInvalidationFromDurableState(t *
 	}
 }
 
+func TestTerminalCoreFactsKeepModelFailuresInTheQualityDenominator(t *testing.T) {
+	plan := testCorePlan(t)
+	covered := map[string]bool{
+		"delegation_selection": true, "requirement_change": true, "disagreement_resolution": true,
+		"evidence_progress": true, "feedback_improvement": true,
+	}
+	run := agentsdk.ConversationRun{ID: "run-terminal", ConversationID: "conversation-terminal", Status: "failed", ErrorCode: "provider_failed"}
+	for _, scenario := range plan.Cases {
+		if !covered[scenario.Category] {
+			continue
+		}
+		fact, err := SealTerminalCoreFactFromRun(scenario.ID, scenario.Category, run)
+		if err != nil {
+			t.Fatalf("category %s: %v", scenario.Category, err)
+		}
+		checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{
+			RunRequest: RunRequest{Case: scenario}, Run: Run{Status: "failed"}, Facts: []Fact{fact},
+		})
+		if err != nil {
+			t.Fatalf("category %s checker: %v", scenario.Category, err)
+		}
+		if len(checks) != len(scenario.Requirements) {
+			t.Fatalf("category %s checks=%d requirements=%d", scenario.Category, len(checks), len(scenario.Requirements))
+		}
+		for _, check := range checks {
+			if check.Passed {
+				t.Fatalf("terminal category %s requirement %s passed", scenario.Category, check.RequirementID)
+			}
+		}
+	}
+	run.Status, run.ErrorCode = "completed", ""
+	if _, err := SealTerminalCoreFactFromRun("case", "evidence_progress", run); err == nil {
+		t.Fatal("completed Run was accepted as terminal failure evidence")
+	}
+}
+
 func TestHumanAttentionAdapterProvesAuthenticatedAnswerReachedModelInput(t *testing.T) {
 	now := time.Now().UTC()
 	trajectory := testTrajectory()

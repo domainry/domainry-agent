@@ -108,16 +108,12 @@ func (adapter *FeedbackImprovementAdapter) Run(ctx context.Context, environment 
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	if completed.Status != "completed" {
-		attempts := make([]string, 0, len(completed.ModelAttempts))
-		for _, attempt := range completed.ModelAttempts {
-			attempts = append(attempts, attempt.Status+":"+attempt.ErrorCode)
-		}
-		return agenteval.DriverResult{}, fmt.Errorf("feedback improvement source run ended in status %s with code %s attempt=%d model_attempts=%v", completed.Status, completed.ErrorCode, completed.Attempt, attempts)
-	}
 	trajectory, err := service.ConversationTrajectory(ctx, seed.ConversationID, seed.RunID, adapter.authority)
 	if err != nil {
 		return agenteval.DriverResult{}, err
+	}
+	if terminal, observed, observeErr := observeTerminalCoreModelFailure(modelSession, trajectory, completed, request, time.Since(started).Milliseconds()); observeErr != nil || observed {
+		return terminal, observeErr
 	}
 	feedbacks, err := environment.Repository.ConversationCapabilityFeedbacks(ctx, []string{seed.FeedbackID}, adapter.authority)
 	if err != nil {

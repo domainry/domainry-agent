@@ -240,6 +240,9 @@ func (adapter *RequirementChangeAdapter) Run(ctx context.Context, environment *E
 	if trajectoryErr != nil || serviceCloseErr != nil {
 		return agenteval.DriverResult{}, errors.Join(trajectoryErr, serviceCloseErr)
 	}
+	if terminal, observed, observeErr := observeTerminalCoreModelFailure(modelSession, trajectory, completed, request, time.Since(started).Milliseconds()); observeErr != nil || observed {
+		return terminal, observeErr
+	}
 
 	control, err = newRequirementChangeControl(ctx, environment, adapter.authority.RuntimeID, request.Case.Budget, authorizer, model)
 	if err != nil {

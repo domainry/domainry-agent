@@ -131,6 +131,9 @@ func (adapter *DisagreementResolutionAdapter) Run(ctx context.Context, environme
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	if terminal, observed, observeErr := observeTerminalCoreModelFailure(modelSession, trajectory, completed, request, time.Since(started).Milliseconds()); observeErr != nil || observed {
+		return terminal, observeErr
+	}
 	receipts, err := disagreementReceipts(completed, claims)
 	if err != nil {
 		return agenteval.DriverResult{}, err
