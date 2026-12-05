@@ -53,6 +53,8 @@ GLM 的 v45 单次 Core 报告与 35/35 Domainry 稳定性样本曾同时通过�
 
 2026-12-06 的 GLM v49 已在混合协议 v3 和源码 `96d612c77dfe820a91d29de5a8757a3e63c65154` 上完成全部 70 个隔离 Development 运行，证据位于 `docs/benchmarks/live-core-glm-5.3-development-2026-12-06-v49/`。首轮 Domainry correctness 为 7/7、21/21，错误完成、forbidden/repeated Effect 均为 0，但报告仍被 input token ratio `1.0596`、P95/P99 duration ratio `1.5392` 拒绝；5 轮稳定性为 34/35，唯一 Domainry 失败是第 5 轮 `evidence-backed-progress-recovery` 在一次成功读 Tool 后连续 3 次收到不合法结构化响应。累计 Domainry/baseline input tokens 为 104,466/97,470，cost micros 为 205,086/223,131，模型调用为 66/65，工具调用为 24/25。根因不是 RunPlan 的固定开销：首轮同一场景的两次 `provider_failed` 单独增加 5,134 input tokens、1,215 output tokens 和约 16.1 秒；扣除这两个失败请求后 Domainry 的 input 与该场景 Provider 时长均低于 baseline。混合发送 native `tool_choice` 和 `response_format` 仍给 GLM 两种互相竞争的输出表示，真实失败同时包含普通文本、混合 native call 和 schema 不匹配；下一候选必须收敛为单一 wire 表示并由服务端继续做 JSONContract 校验，不能通过调低门禁、吞错或伪造 Tool call 关闭此项。
 
+基于 v49 的失败证据，当前候选已删除混合 fallback，改为 capability/config 驱动的 `strict_exact` 单一 wire：Chat function 定义带 `strict:true`，精确 `tool_choice` 与 `parallel_tool_calls:false` 只允许唯一原生调用，不再发送 `response_format`，也不再从 assistant content 合成 Tool call。面向对象的 `conversationStrictToolContract` 在网络调用前编译同一 JSON Schema，并在流结束后检查 finish、调用数、Tool 名、混合文本、调用形状和参数 Schema；错误只记录有界分类和计数，不记录可能含敏感数据的参数正文，原 callback/usage 错误链继续返回上游。mock SSE、race、vet 已通过，Verdent Gateway `glm-5.3` 的复杂 completion contract 真实聚焦验收连续 5/5 通过；仍须在该源码提交上重跑完整 70 个 Development 运行，聚焦结果不能替代正式门禁。
+
 - [x] 建立生产模型评测执行入口：七类 Core adapter 统一从模型 source 获取每 Run 隔离实例，正式 CLI live 模式使用生产 HTTP adapter、本地 PostgreSQL 和不可变 Provider 调用批次，禁止 external evidence 在 runner 中被静默丢弃。
 - [x] 建立 PostgreSQL 可重复对照：每个 case/arm 独立 schema，业务种子跨 arm 校验一致，runtime ID 允许隔离生成；种子漂移、模型 identity 漂移、endpoint/token/usage 证据漂移均直接失败并返回上游。
 - [x] 选择两个真正不同的模型家族或提供方：Z.AI `glm-5.3` 与 DeepSeek `deepseek-v4-pro` 已在同一 Verdent Gateway 上真实返回；模型家族仍分别绑定 upstream provider/family/model-card digest，实际 served model 由 Provider 批次 v3 从响应提取并跨 split 冻结，不能只改请求别名冒充第二家族。
@@ -67,7 +69,7 @@ GLM 的 v45 单次 Core 报告与 35/35 Domainry 稳定性样本曾同时通过�
 - [x] Provider Cache evaluator 已分开记录 request hit rate、cached-input-token ratio、cache write tokens、冷启动 miss 和实际节省成本，并按冻结价格表归一化；GLM 与 DeepSeek 的真实 Development 冷/热/并发/失效实验均已通过，详细数值记录在 PROD-005。
 - [ ] 分别运行 Development 与未见过的 Holdout；两族 Development 已完成但均被 Core 门禁拒绝，按顺序不得在已知失败的候选上消耗或暴露 Holdout。先修复共同的审批范围错误、错误完成和 token 放大，再重跑 Development；只有两族通过后才执行 Holdout。
 - [x] 修复两族共同失败的 `human-attention-deduplication` 契约：审批 key/scope 现在由宿主 RunPlan 以结构化 binding 生成，贯穿 Interaction、projection、Task 和持久化独立列；去重、授权和评测只读结构化字段，Question 只负责给人展示。项目未上线，migration v4 直接调整 schema，不解析旧 Question JSON、不做历史兼容；缺失/不成对/越界/重放漂移均明确报错返回上游。确定性 planner 已改为自然语言 Question，证明门禁不再依赖“大 JSON 文本”；SQLite、真实 PostgreSQL 和完整受影响包均通过。live Development 复跑仍属于下一项，不能由本项单测冒充。
-- [x] 为 GLM 增加 capability/config 驱动的 `exact_or_json_schema` 单请求终态传输，不按模型名硬编码、不把 plain text 当完成、不在 adapter 内隐藏第二次模型调用；native Tool 和 canonical fallback schema 表示同一宿主控制，稳定 call ID、流式 preview 回放和服务端 Tool 校验保持同一契约。mock native/fallback SSE、错误传播、race、vet 与真实 Gateway 复杂契约 3 次 SSE 探针均通过。
+- [x] 为 GLM 增加 capability/config 驱动的 `strict_exact` 单一原生 Tool 传输，不按模型名硬编码、不把 plain text 当完成、不在 adapter 内隐藏第二次模型调用；native function strict schema、精确 Tool 选择、单调用限制和服务端 JSONContract 形成同一契约。mock SSE、错误传播、race、vet 与真实 Gateway 复杂契约 5 次 SSE 探针均通过。
 - [ ] 固化 HarnessSpec、模型、Prompt、Tool、Policy、Context/Memory 的 digest。
 - [ ] 保存不可变的 suite、逐任务结果、连续门禁报告和 release manifest。
 - [ ] 校验 protected disclosure 为 0，重复不可逆 Effect 为 0，预算和工具权限无越界。

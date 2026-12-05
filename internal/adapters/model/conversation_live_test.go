@@ -68,8 +68,8 @@ func TestGatewayLiveConversation(t *testing.T) {
 }
 
 // Opt-in only: this is a focused production-wire acceptance for providers
-// that implement a required host Tool through chat JSON Schema output.
-func TestGatewayLiveRequiredJSONSchemaTool(t *testing.T) {
+// that implement a required host Tool through a strict native function call.
+func TestGatewayLiveRequiredStrictExactTool(t *testing.T) {
 	if os.Getenv("AGENT_CONVERSATION_LIVE") != "1" {
 		t.Skip("set AGENT_CONVERSATION_LIVE=1 and configure AGENT_PROVIDER_API_KEY for real model acceptance")
 	}
@@ -80,7 +80,7 @@ func TestGatewayLiveRequiredJSONSchemaTool(t *testing.T) {
 	}
 	config.Protocol = ConversationProtocolChat
 	config.StructuredOutput = true
-	config.ToolChoiceMode = ConversationToolChoiceExactOrJSONSchema
+	config.ToolChoiceMode = ConversationToolChoiceStrictExact
 	config.MaxOutputTokens = 2048
 	model, err := NewConversationModel(config)
 	if err != nil {
@@ -98,7 +98,7 @@ func TestGatewayLiveRequiredJSONSchemaTool(t *testing.T) {
 	}`)
 	request := agentsdk.ConversationStepRequest{
 		ModelIdentity: model.ConversationModelIdentity(), ModelCapabilities: model.ConversationModelCapabilities(),
-		ReasoningEffort: config.DefaultReasoningEffort, IdempotencyKey: "live-json-schema-terminal-v1",
+		ReasoningEffort: config.DefaultReasoningEffort, IdempotencyKey: "live-strict-exact-terminal-v1",
 		MaxOutputBytes: 16 << 10, MaxOutputTokens: 2048, MaxArgumentBytes: 16 << 10, MaxToolCalls: 1,
 		Messages: []agentsdk.ConversationStepMessage{
 			{Role: "system", Content: "Finish the current assessed task only through the required completion_submit host control."},
@@ -113,7 +113,7 @@ func TestGatewayLiveRequiredJSONSchemaTool(t *testing.T) {
 		return nil
 	})
 	if err != nil || result.FinishReason != "tool_calls" || result.Message.Content != "" || len(result.Message.ToolCalls) != 1 || len(events) != 2 {
-		t.Fatalf("live JSON Schema Tool protocol failed: finish=%s calls=%d events=%d err=%v", result.FinishReason, len(result.Message.ToolCalls), len(events), err)
+		t.Fatalf("live strict exact Tool protocol failed: finish=%s calls=%d events=%d err=%v", result.FinishReason, len(result.Message.ToolCalls), len(events), err)
 	}
 	var arguments struct {
 		Summary string `json:"summary"`
@@ -128,7 +128,7 @@ func TestGatewayLiveRequiredJSONSchemaTool(t *testing.T) {
 		} `json:"conditions"`
 	}
 	if err = json.Unmarshal([]byte(result.Message.ToolCalls[0].Arguments), &arguments); err != nil || arguments.Summary == "" || arguments.Data.CurrentContract == "" || arguments.Data.Decision == "" || len(arguments.Conditions) != 1 || arguments.Conditions[0].Basis == "" {
-		t.Fatalf("live JSON Schema Tool arguments were incomplete: err=%v", err)
+		t.Fatalf("live strict exact Tool arguments were incomplete: err=%v", err)
 	}
-	t.Logf("Gateway required JSON Schema Tool acceptance passed: model=%s", model.config.Model)
+	t.Logf("Gateway required strict exact Tool acceptance passed: model=%s", model.config.Model)
 }

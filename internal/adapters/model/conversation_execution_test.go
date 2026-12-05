@@ -339,94 +339,30 @@ func TestConversationExecutionAutoOnlyToolChoiceDoesNotClaimWireEnforcement(t *t
 	}
 }
 
-func TestConversationExecutionJSONSchemaToolChoiceNormalizesValidatedContent(t *testing.T) {
-	var requests atomic.Int32
-	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
-		requests.Add(1)
-		var payload map[string]json.RawMessage
-		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
-			t.Error(err)
-			return
-		}
-		if !strings.Contains(string(payload["tools"]), `"name":"calculate"`) || !strings.Contains(string(payload["tool_choice"]), `"name":"calculate"`) {
-			t.Errorf("hybrid Tool choice omitted native exact selection: tools=%s choice=%s", payload["tools"], payload["tool_choice"])
-		}
-		if !strings.Contains(string(payload["messages"]), "Call host Tool calculate directly") || !strings.Contains(string(payload["messages"]), "Tool purpose: Calculate exactly") {
-			t.Errorf("structured Tool bridge instruction is missing: %s", payload["messages"])
-		}
-		var format struct {
-			Type       string `json:"type"`
-			JSONSchema struct {
-				Name   string          `json:"name"`
-				Strict bool            `json:"strict"`
-				Schema json.RawMessage `json:"schema"`
-			} `json:"json_schema"`
-		}
-		if err := json.Unmarshal(payload["response_format"], &format); err != nil || format.Type != "json_schema" || format.JSONSchema.Name != "calculate" || !format.JSONSchema.Strict || !strings.Contains(string(format.JSONSchema.Schema), `"expression"`) {
-			t.Errorf("invalid JSON Schema response format: %s err=%v", payload["response_format"], err)
-		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		frames := []map[string]any{
-			{"model": "served-model", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant", "content": `{"expression":`}}}},
-			{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{"content": `"1 + 2"}`}}}},
-			{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}}},
-			{"choices": []any{}, "usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 4}},
-		}
-		for _, frame := range frames {
-			fmt.Fprint(w, executionFrame(frame))
-		}
-		fmt.Fprint(w, "data: [DONE]\n\n")
-	}))
-	defer upstream.Close()
-	model, err := NewConversationModel(ConversationModelConfig{
-		Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "json-schema",
-		StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceExactOrJSONSchema,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	request := executionTestRequest(model)
-	request.RequireToolCall = true
-	var firstID string
-	for attempt := 0; attempt < 2; attempt++ {
-		events := []agentsdk.ConversationModelEvent{}
-		result, streamErr := model.StreamConversationStep(t.Context(), request, func(event agentsdk.ConversationModelEvent) error {
-			events = append(events, event)
-			return nil
-		})
-		if streamErr != nil || result.FinishReason != "tool_calls" || result.Message.Content != "" || len(result.Message.ToolCalls) != 1 {
-			t.Fatalf("normalized result=%+v err=%v", result, streamErr)
-		}
-		call := result.Message.ToolCalls[0]
-		if call.Name != "calculate" || call.Arguments != `{"expression":"1 + 2"}` || len(events) != 2 || events[0].Type != "tool.started" || events[1].Type != "tool.arguments.delta" || events[1].Delta != call.Arguments {
-			t.Fatalf("normalized call=%+v events=%+v", call, events)
-		}
-		if attempt == 0 {
-			firstID = call.ID
-		} else if call.ID != firstID {
-			t.Fatalf("stable step identity produced different calls: first=%q second=%q", firstID, call.ID)
-		}
-	}
-	if requests.Load() != 2 || !model.ConversationModelRequiredToolChoice() {
-		t.Fatalf("requests=%d required_choice=%t", requests.Load(), model.ConversationModelRequiredToolChoice())
-	}
-}
-
-func TestConversationExecutionHybridToolChoiceAcceptsNativeCall(t *testing.T) {
+func TestConversationExecutionStrictExactToolChoiceAcceptsValidatedNativeCall(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
 		var payload map[string]json.RawMessage
 		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 			t.Error(err)
 			return
 		}
-		if len(payload["tools"]) == 0 || len(payload["tool_choice"]) == 0 || len(payload["response_format"]) == 0 {
-			t.Errorf("hybrid Tool request is incomplete: tools=%s choice=%s format=%s", payload["tools"], payload["tool_choice"], payload["response_format"])
+		if !strings.Contains(string(payload["tools"]), `"name":"calculate"`) || !strings.Contains(string(payload["tools"]), `"strict":true`) || !strings.Contains(string(payload["tool_choice"]), `"name":"calculate"`) {
+			t.Errorf("strict Tool choice omitted native schema enforcement: tools=%s choice=%s", payload["tools"], payload["tool_choice"])
+		}
+		if string(payload["parallel_tool_calls"]) != "false" || payload["response_format"] != nil {
+			t.Errorf("strict Tool request exposed competing output protocols: parallel=%s response_format=%s", payload["parallel_tool_calls"], payload["response_format"])
+		}
+		if !strings.Contains(string(payload["messages"]), "Call required host Tool calculate exactly once as a native function call") {
+			t.Errorf("strict Tool instruction is missing: %s", payload["messages"])
 		}
 		w.Header().Set("Content-Type", "text/event-stream")
 		fmt.Fprint(w, executionFrames(ConversationProtocolChat, true))
 	}))
 	defer upstream.Close()
-	model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "hybrid", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceExactOrJSONSchema})
+	model, err := NewConversationModel(ConversationModelConfig{
+		Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "strict-tool",
+		StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceStrictExact,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,15 +374,12 @@ func TestConversationExecutionHybridToolChoiceAcceptsNativeCall(t *testing.T) {
 		return nil
 	})
 	if err != nil || result.FinishReason != "tool_calls" || len(result.Message.ToolCalls) != 1 || result.Message.ToolCalls[0].ID != "call_1" || len(events) != 3 || events[0].Type != "tool.started" {
-		t.Fatalf("native hybrid result=%+v events=%+v err=%v", result, events, err)
+		t.Fatalf("strict native result=%+v events=%+v err=%v", result, events, err)
 	}
 }
 
-func TestConversationExecutionJSONSchemaToolChoiceRejectsInvalidOutputBeforePreview(t *testing.T) {
-	for name, content := range map[string]string{
-		"schema_mismatch":  `{"expression":3}`,
-		"markdown_wrapper": "```json\n{\"expression\":\"1 + 2\"}\n```",
-	} {
+func TestConversationExecutionStrictExactRejectsAssistantContentBeforePreview(t *testing.T) {
+	for name, content := range map[string]string{"json": `{"expression":"1 + 2"}`, "prose": "I will calculate it."} {
 		t.Run(name, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "text/event-stream")
@@ -455,7 +388,7 @@ func TestConversationExecutionJSONSchemaToolChoiceRejectsInvalidOutputBeforePrev
 				fmt.Fprint(w, "data: [DONE]\n\n")
 			}))
 			defer upstream.Close()
-			model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "json-schema", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceExactOrJSONSchema})
+			model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "strict-tool", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceStrictExact})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -468,17 +401,49 @@ func TestConversationExecutionJSONSchemaToolChoiceRejectsInvalidOutputBeforePrev
 			})
 			var failure agentsdk.ConversationModelFailureProvider
 			if streamErr == nil || !errors.As(streamErr, &failure) || result.FinishReason != "stop" || events != 0 {
-				t.Fatalf("invalid structured result=%+v events=%d err=%v", result, events, streamErr)
+				t.Fatalf("invalid strict result=%+v events=%d err=%v", result, events, streamErr)
 			}
 		})
 	}
 }
 
-func TestConversationExecutionJSONSchemaToolChoiceFailsBeforeNetworkWhenCatalogIsAmbiguous(t *testing.T) {
+func TestConversationExecutionStrictExactRejectsNativeArgumentsOutsideSchema(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		delta := func(value any, finish string) map[string]any {
+			return map[string]any{"model": "served-model", "choices": []any{map[string]any{"index": 0, "delta": value, "finish_reason": finish}}}
+		}
+		frames := []map[string]any{
+			delta(map[string]any{"role": "assistant"}, ""),
+			delta(map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "call_1", "type": "function", "function": map[string]any{"name": "calculate", "arguments": `{"expression":`}}}}, ""),
+			delta(map[string]any{"tool_calls": []any{map[string]any{"index": 0, "function": map[string]any{"arguments": `3}`}}}}, ""),
+			delta(map[string]any{}, "tool_calls"),
+			{"choices": []any{}, "usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 4}},
+		}
+		for _, frame := range frames {
+			fmt.Fprint(w, executionFrame(frame))
+		}
+		fmt.Fprint(w, "data: [DONE]\n\n")
+	}))
+	defer upstream.Close()
+	model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "strict-tool", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceStrictExact})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := executionTestRequest(model)
+	request.RequireToolCall = true
+	_, streamErr := model.StreamConversationStep(t.Context(), request, func(agentsdk.ConversationModelEvent) error { return nil })
+	var failure agentsdk.ConversationModelFailureProvider
+	if streamErr == nil || !errors.As(streamErr, &failure) || !strings.Contains(streamErr.Error(), "reason=arguments_schema") {
+		t.Fatalf("native arguments outside schema were accepted or misclassified: %v", streamErr)
+	}
+}
+
+func TestConversationExecutionStrictExactFailsBeforeNetworkWhenCatalogIsAmbiguous(t *testing.T) {
 	var requests atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
 	defer upstream.Close()
-	model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "json-schema", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceExactOrJSONSchema})
+	model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "strict-tool", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceStrictExact})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,19 +451,17 @@ func TestConversationExecutionJSONSchemaToolChoiceFailsBeforeNetworkWhenCatalogI
 	request.RequireToolCall = true
 	request.Tools = append(request.Tools, agentsdk.ConversationToolDefinition{Key: "other", Version: "1", Description: "Other Tool", InputSchema: json.RawMessage(`{"type":"object","properties":{},"additionalProperties":false}`)})
 	if _, err = model.StreamConversationStep(t.Context(), request, func(agentsdk.ConversationModelEvent) error { return nil }); err == nil || requests.Load() != 0 {
-		t.Fatalf("ambiguous JSON Schema catalog reached provider: requests=%d err=%v", requests.Load(), err)
+		t.Fatalf("ambiguous strict Tool catalog reached provider: requests=%d err=%v", requests.Load(), err)
 	}
 }
 
-func TestConversationExecutionJSONSchemaToolChoiceReturnsPreviewFailure(t *testing.T) {
+func TestConversationExecutionStrictExactReturnsPreviewFailure(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, executionFrame(map[string]any{"model": "served-model", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant", "content": `{"expression":"1 + 2"}`}}}}))
-		fmt.Fprint(w, executionFrame(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}}}))
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		fmt.Fprint(w, executionFrames(ConversationProtocolChat, true))
 	}))
 	defer upstream.Close()
-	model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "json-schema", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceExactOrJSONSchema})
+	model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "strict-tool", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceStrictExact})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,18 +469,18 @@ func TestConversationExecutionJSONSchemaToolChoiceReturnsPreviewFailure(t *testi
 	request.RequireToolCall = true
 	previewErr := errors.New("persist preview")
 	if _, err = model.StreamConversationStep(t.Context(), request, func(agentsdk.ConversationModelEvent) error { return previewErr }); !errors.Is(err, previewErr) {
-		t.Fatalf("structured preview failure was swallowed or reclassified: %v", err)
+		t.Fatalf("strict Tool preview failure was swallowed or reclassified: %v", err)
 	}
 }
 
-func TestConversationModelRejectsInvalidJSONSchemaToolChoiceConfiguration(t *testing.T) {
-	base := ConversationModelConfig{Protocol: ConversationProtocolChat, URL: "https://models.example.test/v1/chat/completions", Model: "json-schema", ToolChoiceMode: ConversationToolChoiceExactOrJSONSchema}
+func TestConversationModelRejectsInvalidStrictExactToolChoiceConfiguration(t *testing.T) {
+	base := ConversationModelConfig{Protocol: ConversationProtocolChat, URL: "https://models.example.test/v1/chat/completions", Model: "strict-tool", ToolChoiceMode: ConversationToolChoiceStrictExact}
 	if _, err := NewConversationModel(base); err == nil {
-		t.Fatal("JSON Schema Tool choice accepted without structured-output capability")
+		t.Fatal("strict exact Tool choice accepted without structured-output capability")
 	}
 	base.StructuredOutput, base.Protocol = true, ConversationProtocolResponses
 	if _, err := NewConversationModel(base); err == nil {
-		t.Fatal("JSON Schema Tool choice accepted on unsupported protocol")
+		t.Fatal("strict exact Tool choice accepted on unsupported protocol")
 	}
 }
 

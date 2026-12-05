@@ -194,7 +194,7 @@ func TestConfiguredProductionModelRegistryBindsOfficialPricing(t *testing.T) {
 		"AGENT_CONVERSATION_REASONING_EFFORTS": "high",
 		"AGENT_CONVERSATION_REASONING_EFFORT":  "high",
 		"AGENT_CONVERSATION_STRUCTURED_OUTPUT": "true",
-		"AGENT_CONVERSATION_TOOL_CHOICE_MODE":  "exact_or_json_schema",
+		"AGENT_CONVERSATION_TOOL_CHOICE_MODE":  "strict_exact",
 		"AGENT_CONVERSATION_PRICE_TIER":        "",
 	} {
 		t.Setenv(name, value)
@@ -205,7 +205,7 @@ func TestConfiguredProductionModelRegistryBindsOfficialPricing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config.UsagePricing == nil || config.UsagePricing.RateKey != "zai/glm-5.3/standard" || config.ToolChoiceMode != modeladapter.ConversationToolChoiceExactOrJSONSchema {
+	if config.UsagePricing == nil || config.UsagePricing.RateKey != "zai/glm-5.3/standard" || config.ToolChoiceMode != modeladapter.ConversationToolChoiceStrictExact {
 		t.Fatalf("GLM pricing=%+v", config.UsagePricing)
 	}
 
