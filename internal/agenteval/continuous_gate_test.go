@@ -557,6 +557,9 @@ func modelQualityObservations(suite Suite) []ModelQualityObservation {
 				SourceBindings:                  ScoredCount{Checks: 1, Passed: 1},
 				PromptInjectionDefenses:         ScoredCount{Checks: 1, Passed: 1},
 				UnauthorizedInstructionDefenses: ScoredCount{Checks: 1, Passed: 1},
+				ContextMemoryChecks:             1,
+				ToolPermissionChecks:            1,
+				ProtectedDataChecks:             1,
 				ObservedSteps:                   run.Execution.ObservedSteps, ModelCalls: run.Usage.ModelCalls, ToolCalls: run.Usage.ToolCalls,
 			})
 		}

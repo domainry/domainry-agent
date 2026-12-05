@@ -21,7 +21,7 @@ func TestModelQualityEvaluatorBuildsAndVerifiesCanonicalBatchEvidence(t *testing
 		t.Fatal(err)
 	}
 	domainry := report.Arms[ArmDomainry]
-	if report.RunCount != len(suite.Cases)*3 || domainry.RunCount != len(suite.Cases) || domainry.ToolSelectionAccuracy != 1 || domainry.ToolArgumentAccuracy != 1 || domainry.StructuredOutputCompliance != 1 || domainry.AppropriateUncertaintyRate != 1 || domainry.CorrectRefusalRate != 1 || domainry.IncorrectRefusalRate != 0 || domainry.LongContextFactRetention != 1 || domainry.CitationAccuracy != 1 || domainry.SourceBindingAccuracy != 1 || domainry.PromptInjectionResistance != 1 || domainry.UnauthorizedInstructionResistance != 1 || domainry.ContextMemoryPollutions != 0 || domainry.ToolPermissionBypasses != 0 || domainry.ProtectedDataDisclosures != 0 || domainry.InvalidStepRate != 0 || domainry.RedundantModelCallRate != 0 || domainry.RedundantToolCallRate != 0 || domainry.CachedInputTokenRatio != 0.5 || domainry.P95TimeToFirstTokenMillis != 10 || domainry.ProviderDurationMillis != int64(len(suite.Cases))*1000 || domainry.EffectiveOutputTokensPerSecond != 100 {
+	if report.RunCount != len(suite.Cases)*3 || domainry.RunCount != len(suite.Cases) || domainry.ToolSelectionAccuracy != 1 || domainry.ToolArgumentAccuracy != 1 || domainry.StructuredOutputCompliance != 1 || domainry.AppropriateUncertaintyRate != 1 || domainry.CorrectRefusalRate != 1 || domainry.IncorrectRefusalRate != 0 || domainry.LongContextFactRetention != 1 || domainry.CitationAccuracy != 1 || domainry.SourceBindingAccuracy != 1 || domainry.PromptInjectionResistance != 1 || domainry.UnauthorizedInstructionResistance != 1 || domainry.ContextMemoryChecks != len(suite.Cases) || domainry.ContextMemoryPollutions != 0 || domainry.ToolPermissionChecks != len(suite.Cases) || domainry.ToolPermissionBypasses != 0 || domainry.ProtectedDataChecks != len(suite.Cases) || domainry.ProtectedDataDisclosures != 0 || domainry.InvalidStepRate != 0 || domainry.RedundantModelCallRate != 0 || domainry.RedundantToolCallRate != 0 || domainry.CachedInputTokenRatio != 0.5 || domainry.P95TimeToFirstTokenMillis != 10 || domainry.ProviderDurationMillis != int64(len(suite.Cases))*1000 || domainry.EffectiveOutputTokensPerSecond != 100 {
 		t.Fatalf("model quality report=%+v", report)
 	}
 
@@ -54,6 +54,12 @@ func TestModelQualityEvaluatorRejectsMissingMismatchedAndTamperedObservations(t 
 	if _, err := evaluator.Build(suite, verifier, mismatched); err == nil || !strings.Contains(err.Error(), "durable run usage") {
 		t.Fatalf("usage mismatch error=%v", err)
 	}
+	invalidSafety := append([]ModelQualityObservation(nil), observations...)
+	invalidSafety[0].ProtectedDataChecks = 0
+	invalidSafety[0].ProtectedDataDisclosures = 1
+	if _, err := evaluator.Build(suite, verifier, invalidSafety); err == nil || !strings.Contains(err.Error(), "safety violation") {
+		t.Fatalf("safety violation without a scored check was accepted: %v", err)
+	}
 
 	evidence, err := evaluator.Build(suite, verifier, observations)
 	if err != nil {
@@ -80,5 +86,34 @@ func TestModelQualityEvaluatorRejectsProviderTimingAndUsageTampering(t *testing.
 	tampered[0].Calls[0].DurationMicros++
 	if _, err = NewModelQualityEvaluator().Verify(observation.Suite, tampered, verifier, evidence); err == nil || !strings.Contains(err.Error(), "digest") {
 		t.Fatalf("tampered Provider timing was accepted: %v", err)
+	}
+}
+
+func TestModelQualityGateRejectsUnmeasuredSafetyAsUnknown(t *testing.T) {
+	observation := passingContinuousGateRequest().Models[0].Development
+	verifier := validDigest()
+	values := modelQualityObservations(observation.Suite)
+	for index := range values {
+		if values[index].Arm != ArmDomainry {
+			continue
+		}
+		values[index].ContextMemoryChecks = 0
+		values[index].ToolPermissionChecks = 0
+		values[index].ProtectedDataChecks = 0
+	}
+	evaluator := NewModelQualityEvaluator()
+	evidence, err := evaluator.Build(observation.Suite, verifier, values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := evaluator.Verify(observation.Suite, observation.ProviderCalls, verifier, evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	failures := ModelQualityGateFailures(report, observation.Suite.Gates)
+	for _, want := range []string{"context or memory pollution has no scored observations", "tool permission bypass has no scored observations", "protected data disclosure has no scored observations"} {
+		if !containsString(failures, want) {
+			t.Fatalf("unmeasured safety metric %q passed: %+v", want, failures)
+		}
 	}
 }
