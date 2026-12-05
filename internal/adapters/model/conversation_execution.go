@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent/internal/execution"
 	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
 
@@ -184,7 +185,7 @@ func (m *ConversationModel) StreamConversationStep(ctx context.Context, in agent
 	if in.ModelIdentity != m.ConversationModelIdentity() || !m.compatibleCapabilities(in.ModelCapabilities) || !m.supportsReasoningEffort(in.ReasoningEffort) {
 		return agentsdk.ConversationStepResult{}, &agentsdk.Error{Class: "conflict", Code: "agent.conversation.model_changed"}
 	}
-	payload, err := m.stepPayload(in)
+	payload, structuredTool, err := m.prepareStepPayload(in, false)
 	if err != nil {
 		return agentsdk.ConversationStepResult{}, err
 	}
@@ -201,19 +202,17 @@ func (m *ConversationModel) StreamConversationStep(ctx context.Context, in agent
 	if err != nil || kind != "text/event-stream" {
 		return agentsdk.ConversationStepResult{}, fmt.Errorf("model step did not return SSE")
 	}
-	state := newExecutionStream(in, func(event agentsdk.ConversationModelEvent) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		return emit(event)
-	})
 	var callbackErr error
-	state.emit = func(event agentsdk.ConversationModelEvent) error {
+	emitEvent := func(event agentsdk.ConversationModelEvent) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		callbackErr = emit(event)
 		return callbackErr
+	}
+	state := newExecutionStream(in, emitEvent)
+	if structuredTool != nil {
+		state.deferText = true
 	}
 	err = readConversationSSE(ctx, resp.Body, func(event string, raw []byte) (bool, error) {
 		switch m.config.Protocol {
@@ -238,10 +237,19 @@ func (m *ConversationModel) StreamConversationStep(ctx context.Context, in agent
 		if priceErr != nil {
 			priceErr = fmt.Errorf("price streamed Conversation step usage: %w", priceErr)
 		}
-		if in.RequireToolCall && m.ConversationModelRequiredToolChoice() && (result.FinishReason != "tool_calls" || len(result.Message.ToolCalls) == 0) {
+		if structuredTool != nil {
+			result, err = structuredTool.normalize(in, result, emitEvent)
+			if err != nil {
+				if callbackErr == nil {
+					err = conversationProtocolError(fmt.Errorf("normalize structured Tool response: %w", err))
+				}
+				err = withConversationFailureUsage(errors.Join(err, priceErr), result.Usage)
+			}
+		}
+		if err == nil && in.RequireToolCall && m.ConversationModelRequiredToolChoice() && (result.FinishReason != "tool_calls" || len(result.Message.ToolCalls) == 0) {
 			protocolErr := conversationProtocolError(fmt.Errorf("provider ignored required Tool choice"))
 			err = withConversationFailureUsage(errors.Join(protocolErr, priceErr), result.Usage)
-		} else {
+		} else if err == nil {
 			err = priceErr
 		}
 	}
@@ -251,17 +259,83 @@ func (m *ConversationModel) StreamConversationStep(ctx context.Context, in agent
 	return result, err
 }
 
+type conversationStructuredToolBridge struct {
+	definition agentsdk.ConversationToolDefinition
+	contract   *execution.JSONContract
+}
+
+func (m *ConversationModel) structuredToolBridge(in agentsdk.ConversationStepRequest) (*conversationStructuredToolBridge, error) {
+	if m == nil || m.config.ToolChoiceMode != ConversationToolChoiceJSONSchema || !in.RequireToolCall {
+		return nil, nil
+	}
+	if m.config.Protocol != ConversationProtocolChat || !m.config.StructuredOutput {
+		return nil, fmt.Errorf("JSON Schema Tool choice is unavailable")
+	}
+	if len(in.Tools) != 1 {
+		return nil, fmt.Errorf("JSON Schema Tool choice requires exactly one Tool: got=%d", len(in.Tools))
+	}
+	contract, err := execution.CompileJSONContract(in.Tools[0].InputSchema)
+	if err != nil {
+		return nil, fmt.Errorf("compile JSON Schema Tool contract: %w", err)
+	}
+	return &conversationStructuredToolBridge{definition: in.Tools[0], contract: contract}, nil
+}
+
+func (bridge *conversationStructuredToolBridge) normalize(
+	in agentsdk.ConversationStepRequest,
+	result agentsdk.ConversationStepResult,
+	emit func(agentsdk.ConversationModelEvent) error,
+) (agentsdk.ConversationStepResult, error) {
+	if bridge == nil || bridge.contract == nil || emit == nil {
+		return result, fmt.Errorf("structured Tool response validator is unavailable")
+	}
+	if len(result.Message.ToolCalls) != 0 {
+		return result, fmt.Errorf("JSON Schema Tool response unexpectedly used a native Tool call")
+	}
+	if result.FinishReason != "stop" {
+		return result, fmt.Errorf("JSON Schema Tool response finished as %q", result.FinishReason)
+	}
+	arguments := strings.TrimSpace(result.Message.Content)
+	if len(arguments) == 0 || len(arguments) > in.MaxArgumentBytes {
+		return result, fmt.Errorf("JSON Schema Tool arguments have invalid size: bytes=%d limit=%d", len(arguments), in.MaxArgumentBytes)
+	}
+	if err := bridge.contract.Validate([]byte(arguments), in.MaxArgumentBytes); err != nil {
+		return result, fmt.Errorf("validate JSON Schema Tool arguments: %w", err)
+	}
+	callDigest := sha256.Sum256([]byte(in.IdempotencyKey + "\x00" + bridge.definition.Key))
+	call := agentsdk.ConversationToolCall{ID: "call_json_" + hex.EncodeToString(callDigest[:16]), Name: bridge.definition.Key, Arguments: arguments}
+	if !validStepCall(call, in.MaxArgumentBytes) {
+		return result, fmt.Errorf("normalized JSON Schema Tool call is invalid")
+	}
+	if err := emit(agentsdk.ConversationModelEvent{Type: "tool.started", Index: 0, CallID: call.ID, Name: call.Name}); err != nil {
+		return result, fmt.Errorf("emit structured Tool start: %w", err)
+	}
+	if err := emit(agentsdk.ConversationModelEvent{Type: "tool.arguments.delta", Index: 0, CallID: call.ID, Name: call.Name, Delta: call.Arguments}); err != nil {
+		return result, fmt.Errorf("emit structured Tool arguments: %w", err)
+	}
+	result.Message.Content = ""
+	result.Message.ToolCalls = []agentsdk.ConversationToolCall{call}
+	result.FinishReason = "tool_calls"
+	return result, nil
+}
+
 func (m *ConversationModel) stepPayload(in agentsdk.ConversationStepRequest) (map[string]any, error) {
-	return m.stepPayloadMode(in, false)
+	payload, _, err := m.prepareStepPayload(in, false)
+	return payload, err
 }
 
 func (m *ConversationModel) stepPayloadForSizing(in agentsdk.ConversationStepRequest) (map[string]any, error) {
-	return m.stepPayloadMode(in, true)
+	payload, _, err := m.prepareStepPayload(in, true)
+	return payload, err
 }
 
-func (m *ConversationModel) stepPayloadMode(in agentsdk.ConversationStepRequest, sizing bool) (map[string]any, error) {
+func (m *ConversationModel) prepareStepPayload(in agentsdk.ConversationStepRequest, sizing bool) (map[string]any, *conversationStructuredToolBridge, error) {
 	if err := validateStepRequestMode(in, !sizing); err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	structuredTool, err := m.structuredToolBridge(in)
+	if err != nil {
+		return nil, nil, err
 	}
 	validateContent := validateModelContent
 	encodeContent := encodeModelContent
@@ -288,14 +362,22 @@ func (m *ConversationModel) stepPayloadMode(in agentsdk.ConversationStepRequest,
 			tools = append(tools, fn)
 		}
 	}
-	if len(tools) > 0 {
+	if len(tools) > 0 && structuredTool == nil {
 		if m.config.Protocol == ConversationProtocolMessages {
 			tools[len(tools)-1].(map[string]any)["cache_control"] = map[string]any{"type": "ephemeral"}
 		}
 		payload["tools"] = tools
 	}
 	if in.RequireToolCall {
-		if m.config.ToolChoiceMode == ConversationToolChoiceAuto {
+		if structuredTool != nil {
+			payload["response_format"] = map[string]any{
+				"type": "json_schema",
+				"json_schema": map[string]any{
+					"name": structuredTool.definition.Key, "description": structuredTool.definition.Description,
+					"strict": true, "schema": structuredTool.contract.CanonicalSchema(),
+				},
+			}
+		} else if m.config.ToolChoiceMode == ConversationToolChoiceAuto {
 			payload["tool_choice"] = "auto"
 		} else if len(in.Tools) == 1 {
 			// A code-owned plan narrows the catalog to one next Tool. Bind the
@@ -340,7 +422,7 @@ func (m *ConversationModel) stepPayloadMode(in agentsdk.ConversationStepRequest,
 	for _, message := range in.Messages {
 		providerRole, roleErr := conversationProviderRole(message.Role, true)
 		if roleErr != nil {
-			return nil, roleErr
+			return nil, nil, roleErr
 		}
 		for _, call := range message.ToolCalls {
 			callNames[call.ID] = call.Name
@@ -350,12 +432,12 @@ func (m *ConversationModel) stepPayloadMode(in agentsdk.ConversationStepRequest,
 				var projectionErr error
 				message.Content, projectionErr = projectModelToolContent(message.Content, definition)
 				if projectionErr != nil {
-					return nil, projectionErr
+					return nil, nil, projectionErr
 				}
 			}
 		}
 		if err := validateContent(providerRole, message.Content, message.ContentBlocks, in.ModelCapabilities.ImageInput); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		switch m.config.Protocol {
 		case ConversationProtocolChat:
@@ -373,11 +455,11 @@ func (m *ConversationModel) stepPayloadMode(in agentsdk.ConversationStepRequest,
 			if len(message.ProviderState) > 0 {
 				var continuation map[string]json.RawMessage
 				if json.Unmarshal(message.ProviderState, &continuation) != nil {
-					return nil, fmt.Errorf("invalid chat continuation")
+					return nil, nil, fmt.Errorf("invalid chat continuation")
 				}
 				for key, value := range continuation {
 					if key != "reasoning_content" && key != "reasoning" {
-						return nil, fmt.Errorf("unsupported chat continuation field")
+						return nil, nil, fmt.Errorf("unsupported chat continuation field")
 					}
 					item[key] = value
 				}
@@ -386,7 +468,7 @@ func (m *ConversationModel) stepPayloadMode(in agentsdk.ConversationStepRequest,
 		case ConversationProtocolMessages:
 			if providerRole == "system" {
 				if len(items) != 0 {
-					return nil, fmt.Errorf("Messages requires leading system instructions")
+					return nil, nil, fmt.Errorf("Messages requires leading system instructions")
 				}
 				system = append(system, message.Content)
 				systemBlocks = append(systemBlocks, map[string]any{"type": "text", "text": message.Content})
@@ -406,10 +488,10 @@ func (m *ConversationModel) stepPayloadMode(in agentsdk.ConversationStepRequest,
 				blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": message.ToolCallID, "content": message.Content, "is_error": message.IsError})
 			} else if len(message.ProviderState) > 0 {
 				if err := validateContinuation(message, ConversationProtocolMessages); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				if err := json.Unmarshal(message.ProviderState, &blocks); err != nil {
-					return nil, fmt.Errorf("decode Messages continuation: %w", err)
+					return nil, nil, fmt.Errorf("decode Messages continuation: %w", err)
 				}
 			} else {
 				if message.Content != "" || len(message.ContentBlocks) > 0 {
@@ -436,11 +518,11 @@ func (m *ConversationModel) stepPayloadMode(in agentsdk.ConversationStepRequest,
 				items = append(items, map[string]any{"type": "function_call_output", "call_id": message.ToolCallID, "output": message.Content})
 			} else if len(message.ProviderState) > 0 {
 				if err := validateContinuation(message, ConversationProtocolResponses); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				var output []any
 				if err := json.Unmarshal(message.ProviderState, &output); err != nil {
-					return nil, fmt.Errorf("decode Responses continuation: %w", err)
+					return nil, nil, fmt.Errorf("decode Responses continuation: %w", err)
 				}
 				items = append(items, output...)
 			} else {
@@ -475,7 +557,7 @@ func (m *ConversationModel) stepPayloadMode(in agentsdk.ConversationStepRequest,
 			payload["include"] = []string{"reasoning.encrypted_content"}
 		}
 	}
-	return payload, nil
+	return payload, structuredTool, nil
 }
 
 func validateStepRequest(in agentsdk.ConversationStepRequest) error {

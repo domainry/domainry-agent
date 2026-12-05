@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	modeladapter "github.com/domainry/domainry-agent/internal/adapters/model"
 	"github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-agent/internal/releaseartifact"
 	"github.com/domainry/domainry-agent/internal/releasegovernance"
@@ -156,6 +157,7 @@ func TestConfiguredExternalModelSourceUsesProductionModelIdentity(t *testing.T) 
 		"AGENT_CONVERSATION_PROVIDER", "AGENT_CONVERSATION_PROTOCOL", "AGENT_CONVERSATION_BASE_URL", "AGENT_CONVERSATION_MODEL_URL",
 		"AGENT_CONVERSATION_MODEL_API_KEY", "AGENT_CONVERSATION_MODEL", "AGENT_CONVERSATION_MAX_OUTPUT_TOKENS",
 		"AGENT_CONVERSATION_CONTEXT_TOKENS", "AGENT_CONVERSATION_REASONING_EFFORTS", "AGENT_CONVERSATION_REASONING_EFFORT",
+		"AGENT_CONVERSATION_STRUCTURED_OUTPUT", "AGENT_CONVERSATION_TOOL_CHOICE_MODE", "AGENT_CONVERSATION_PRICE_TIER",
 	} {
 		t.Setenv(name, "")
 	}
@@ -192,6 +194,7 @@ func TestConfiguredProductionModelRegistryBindsOfficialPricing(t *testing.T) {
 		"AGENT_CONVERSATION_REASONING_EFFORTS": "high",
 		"AGENT_CONVERSATION_REASONING_EFFORT":  "high",
 		"AGENT_CONVERSATION_STRUCTURED_OUTPUT": "true",
+		"AGENT_CONVERSATION_TOOL_CHOICE_MODE":  "json_schema",
 		"AGENT_CONVERSATION_PRICE_TIER":        "",
 	} {
 		t.Setenv(name, value)
@@ -202,7 +205,7 @@ func TestConfiguredProductionModelRegistryBindsOfficialPricing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if config.UsagePricing == nil || config.UsagePricing.RateKey != "zai/glm-5.3/standard" {
+	if config.UsagePricing == nil || config.UsagePricing.RateKey != "zai/glm-5.3/standard" || config.ToolChoiceMode != modeladapter.ConversationToolChoiceJSONSchema {
 		t.Fatalf("GLM pricing=%+v", config.UsagePricing)
 	}
 

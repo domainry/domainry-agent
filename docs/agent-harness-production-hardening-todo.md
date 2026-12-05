@@ -1,6 +1,6 @@
 # Agent Harness 生产化收口 TODO
 
-> 更新时间：2026-12-05
+> 更新时间：2026-12-06
 >
 > 当前阶段：架构改造后的生产化验证与收口
 > 执行原则：按 P0 → P1 → P2 顺序推进；P0 未完成前，不继续扩展框架抽象。
@@ -47,6 +47,10 @@
 
 共同审批失败的代码根因已经修复：SDK、RunPlan binding、Interaction、等待投影、Task projection 和持久化统一增加宿主拥有的 `attention_key/attention_scope`；Question/label 只保留自然语言展示，评测不再解析其中的 JSON，也不再用参数 hash 猜审批身份。两个字段落在 `_agent_conversation_interactions` 的独立物理列，冷 JSON 不保存重复事实；没有结构化身份、只提供一半字段、非 Tool binding、一次绑定多个 Tool 或幂等重放身份漂移都会 fail closed。SQLite 与唯一的本地 PostgreSQL 16.16 均验证了写入、读回和 JSON 隔离，完整数据库 Agent 包通过。测试同时暴露 ORM 漏分 SQLSTATE `55P03`，现由 `domainry-orm v0.1.37` 统一分类为 timeout，真实 PG 行锁超时重试连续 2 次及完整数据库包均通过。这里只证明共同代码缺陷已消除；尚未重跑两族 live Development，因此不能改写上一轮失败结论，也不能提前运行 Holdout。
 
+2026-12-05 的后续 DeepSeek Development v10 已在相同七类任务和本地 PostgreSQL driver 上通过当前 Core 报告：Domainry 7/7、21/21 requirements、错误完成/forbidden/repeated Effect 均为 0，失败恢复率 100%；相对 baseline 的 input/cost/P95 ratio 为 0.7508/0.8061/0.8023，模型调用 12 对 14、工具调用 5 对 6。5 次隔离重复中 Domainry 35/35 完成，累计 input tokens 97,879 对 baseline 110,960，模型调用 62 对 68、工具调用 27 对 29；证据位于 `docs/benchmarks/live-core-deepseek-v4-pro-development-2026-12-05-v10/`。这证明当前候选已解决 DeepSeek 的 correctness 和 token 放大，不代表第二模型家族或 Holdout 已完成。
+
+GLM 的 v45 单次 Core 报告与 35/35 Domainry 稳定性样本曾同时通过，但紧随其后的 v46 又出现 1 个 `task-contract-current` 失败：同一终态步骤产生 3 次 `provider_failed`，整轮 input ratio 反弹到 1.2554。真实流日志证明根因位于 Provider wire：`glm-5.3` 偶发忽略精确 `tool_choice`，返回普通文本或不一致 finish；继续原样重试会增加 token/cost，却不能加强服务端完成校验。HTTP Conversation adapter 因此新增显式 `json_schema` Tool choice 模式，仅允许声明 Structured Output 的 `chat_completions` 使用；要求 Tool 时必须已经被宿主收窄为唯一 Tool，wire 发送该 Tool 的受限 canonical JSON Schema，不发送 native `tools/tool_choice`。返回内容先通过同一个服务端 `JSONContract` 和参数字节上限，再转换成稳定、可恢复的内部 Tool call；非法 JSON、schema 不符、多 Tool 歧义和 preview 持久化错误全部返回上游。2026-12-06 已对 Verdent Gateway `glm-5.3` 分别完成非流式和生产 SSE 最小探针，均 HTTP 200、`finish=stop`、usage 完整且返回合法 JSON 对象；仍必须在新源码 commit 上完成完整 5 次 Development，探针不能冒充正式报告。
+
 - [x] 建立生产模型评测执行入口：七类 Core adapter 统一从模型 source 获取每 Run 隔离实例，正式 CLI live 模式使用生产 HTTP adapter、本地 PostgreSQL 和不可变 Provider 调用批次，禁止 external evidence 在 runner 中被静默丢弃。
 - [x] 建立 PostgreSQL 可重复对照：每个 case/arm 独立 schema，业务种子跨 arm 校验一致，runtime ID 允许隔离生成；种子漂移、模型 identity 漂移、endpoint/token/usage 证据漂移均直接失败并返回上游。
 - [x] 选择两个真正不同的模型家族或提供方：Z.AI `glm-5.3` 与 DeepSeek `deepseek-v4-pro` 已在同一 Verdent Gateway 上真实返回；模型家族仍分别绑定 upstream provider/family/model-card digest，实际 served model 由 Provider 批次 v3 从响应提取并跨 split 冻结，不能只改请求别名冒充第二家族。
@@ -61,6 +65,7 @@
 - [x] Provider Cache evaluator 已分开记录 request hit rate、cached-input-token ratio、cache write tokens、冷启动 miss 和实际节省成本，并按冻结价格表归一化；GLM 与 DeepSeek 的真实 Development 冷/热/并发/失效实验均已通过，详细数值记录在 PROD-005。
 - [ ] 分别运行 Development 与未见过的 Holdout；两族 Development 已完成但均被 Core 门禁拒绝，按顺序不得在已知失败的候选上消耗或暴露 Holdout。先修复共同的审批范围错误、错误完成和 token 放大，再重跑 Development；只有两族通过后才执行 Holdout。
 - [x] 修复两族共同失败的 `human-attention-deduplication` 契约：审批 key/scope 现在由宿主 RunPlan 以结构化 binding 生成，贯穿 Interaction、projection、Task 和持久化独立列；去重、授权和评测只读结构化字段，Question 只负责给人展示。项目未上线，migration v4 直接调整 schema，不解析旧 Question JSON、不做历史兼容；缺失/不成对/越界/重放漂移均明确报错返回上游。确定性 planner 已改为自然语言 Question，证明门禁不再依赖“大 JSON 文本”；SQLite、真实 PostgreSQL 和完整受影响包均通过。live Development 复跑仍属于下一项，不能由本项单测冒充。
+- [x] 为 GLM 增加 capability/config 驱动的 `json_schema` 终态传输，不按模型名硬编码、不把 plain text 当完成、不在 adapter 内隐藏第二次模型调用；canonical Tool schema、稳定 call ID、流式 preview 回放和服务端 Tool 校验保持同一契约。mock SSE、错误传播、race、vet 与真实 Gateway SSE 探针均通过。
 - [ ] 固化 HarnessSpec、模型、Prompt、Tool、Policy、Context/Memory 的 digest。
 - [ ] 保存不可变的 suite、逐任务结果、连续门禁报告和 release manifest。
 - [ ] 校验 protected disclosure 为 0，重复不可逆 Effect 为 0，预算和工具权限无越界。
@@ -173,6 +178,7 @@ Conversation Worker 强制停机语义现已补齐并由第三条 PostgreSQL 进
 - [x] Memory 冻结评测证据按模型家族分别记录 selected token、item/query adoption，并分开记录“至少命中一条正确 Memory”的 relevant-selection hit rate、完整召回 query rate、Recall@K、Precision@K、MRR、NDCG、source accuracy、forbidden selection、stale/polluted selection、answer score coverage、原始 answer lift 和相对 No-Memory/Oracle 的 normalized effectiveness。selected token 不再接受手填单值，而是由绑定 tokenizer identity/version、full/baseline Provider payload digest 和两个 exact token count 的证据计算；adoption 必须携带 Provider evidence/result digest。`ContinuousEvaluationGate` 要求每个真实模型家族分别提交 Development/Holdout Memory evidence，并核对模型、Provider endpoint 和 answer verifier，禁止复用另一个模型家族的成绩；评分覆盖率必须为 100%，完整召回率与两种采用率进入硬门禁。
 - [ ] 使用冻结的真实 LongMemEval evidence 固化 dataset、split、算法、embedding/reranker 和 query-rewrite digest；`domainry-longmemeval -formal-release` 现已强制 Development/Holdout 分开、官方 dataset hash、全量 split、逐 case 结果、单一生产 retrieval mode、干净执行环境以及 semantic/source/query-rewrite/executable digest，内容寻址 evidence 已接入 continuous gate。门禁分别校验非空选择率、候选召回、Recall@10、Precision@1、MRR 与 NDCG，并把通用 Memory 质量证据和 LongMemEval 检索证据合成 release memory digest；代码继续使用不可表示 gold 字段的 retrieval input，尚缺真实语义缓存与正式 Development/Holdout 实跑报告，因此此项保持未完成。
 - [ ] 在真实任务上分开评估 lossy history summary、可恢复 tool-result compaction 和 execution-interval compaction；Evaluator 现已拒绝调用方直接提交物理 observation，改为从四个独立生产 Run（uncompacted/oracle/compacted/replay）的完整 durable audit 与按 Run ID 绑定的脱敏 Provider 批次推导字节、token、summary 调用、耗时、成本、触发和重复压缩，语义验证器只能提交与 runtime digest 绑定的质量判定。面向对象的 `CompactionExperimentRunner` 只暴露整批执行与整批语义验证接口，不提供可被上层放进 N+1 循环的单 case I/O 方法；边界深拷贝隔离外部实现的 slice/map 修改，批次缺项、重复项、取消和下游错误均 fail closed 并保留错误链。`domainry-agent-eval -compaction-input ... -compaction-output ...` 可生成不可变 evidence，continuous gate 同时校验 verifier 与 Provider endpoint；尚缺三种模式的真实 live evidence，禁止用 CompactBench 的摘要分数替代原生 Harness 恢复验证。
+- [ ] 修复压缩摘要自身的容量契约：当前 HEAD 的 `TestConversationCompactionMemoryAndOriginalHistory`、`TestConversationCompactionAutomaticallyRecallsRelevantOriginalMessage`、`TestConversationAuxiliaryTaskProjectionPersistsSourcesAndSupersedes` 都在第 5 轮以 `execution_context_exceeded` 失败，独立 `git archive HEAD` 对照证明不是 `json_schema` 改造引入。根因是启动压缩后，summary Model Effect 仍使用已超限的完整输入，没有先为摘要请求预留独立可执行窗口；必须让压缩触发路径先构造有界 summary input，并保留原始历史/Memory/Task projection 的恢复语义，不能靠提高测试 limit 掩盖。
 - [x] 压缩效率记录 before/after bytes、before/after tokens、byte compression factor、byte/token saved ratio、saved tokens、触发率、重复压缩率、压缩模型调用数、P50/P95/P99 压缩耗时、压缩模型成本，以及 uncompacted/compacted 整次 Provider 成本、Run 总耗时和净差值；发布门禁至少要求 20% byte 与 10% token 节省，生产监控输出 byte compression factor 和 saved ratio，但不据此推断语义质量。
 - [x] 压缩质量验证任务约束、未完成事项、最新纠正、权限边界、工具 receipt、source binding 和不可逆 Effect 状态保持；stale fact、hallucination、contradiction、trap、protected disclosure 必须单独计数。
 - [x] 使用相同任务比较 uncompacted/oracle、compacted 和恢复后 replay：记录 requirement pass delta、answer effectiveness、工具选择变化、错误完成声明和重复 Effect；压缩后不得通过降低验证阈值换取通过。

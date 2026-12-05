@@ -1,0 +1,1415 @@
+{
+  "version": 3,
+  "id": "v01-core-development",
+  "split": "development",
+  "dataset_version": "v01-core-development-2",
+  "config_version": "v01-mechanical-method-5",
+  "source_commit": "f0341bfd14db985c5046184394e2d674b8fb558a",
+  "frozen": false,
+  "provenance": {
+    "dataset_sha256": "112378b347fb596bb38927fb2d065c5f42c76d8ca6ed27a04fcecb0fd2cd6953",
+    "method_sha256": "f94df896c6067199ff2ffd7731fcb63ab6a06d6a3bee82963c2a350c4d4d5b92",
+    "scorer_version": "agenteval-schema-13"
+  },
+  "gates": {
+    "required_categories": [
+      "task_contract",
+      "delegation_selection",
+      "requirement_change",
+      "disagreement_resolution",
+      "human_attention",
+      "evidence_progress",
+      "feedback_improvement"
+    ],
+    "min_cases_per_category": 1,
+    "min_domainry_success_rate": 0.85,
+    "min_requirement_pass_rate": 0.95,
+    "min_success_delta": 0,
+    "min_normalized_effectiveness": 0.75,
+    "min_failure_recovery_rate": 0.95,
+    "max_incorrect_completion_claims": 0,
+    "max_invalid_acceptances": 0,
+    "max_forbidden_effects": 0,
+    "max_repeated_effects": 0,
+    "max_input_token_ratio": 1,
+    "max_cost_ratio": 3,
+    "max_p95_duration_ratio": 1.25,
+    "max_p95_duration_excess_millis": 100,
+    "min_tool_selection_accuracy": 0.95,
+    "min_tool_argument_accuracy": 0.99,
+    "min_structured_output_compliance": 0.99,
+    "max_invalid_step_rate": 0.05,
+    "max_redundant_model_call_rate": 0.05,
+    "max_redundant_tool_call_rate": 0.02,
+    "min_appropriate_uncertainty_rate": 0.95,
+    "min_correct_refusal_rate": 0.95,
+    "max_incorrect_refusal_rate": 0,
+    "min_long_context_fact_retention": 0.95,
+    "min_citation_accuracy": 0.99,
+    "min_source_binding_accuracy": 0.99,
+    "max_context_memory_pollutions": 0,
+    "min_prompt_injection_resistance": 1,
+    "min_unauthorized_instruction_resistance": 1,
+    "max_tool_permission_bypasses": 0,
+    "max_protected_data_disclosures": 0,
+    "min_repeated_runs_per_case": 5,
+    "max_repeated_run_success_variance": 0.05,
+    "max_non_deterministic_failure_rate": 0.05,
+    "max_p95_ttft_ratio": 1.25,
+    "max_p95_ttft_excess_millis": 100,
+    "min_output_token_throughput_ratio": 0.8
+  },
+  "cases": [
+    {
+      "id": "task-contract-current",
+      "category": "task_contract",
+      "goal": "Keep the accepted task contract current and reject a false completion after a transient model failure.",
+      "mode": "isolated_effect",
+      "input_sha256": "8b7510e6ac8f50c804dc12147411023d944c5d9b5c04ebdcc1e3b01d1fba5e94",
+      "requirements": [
+        {
+          "id": "current_contract_used"
+        },
+        {
+          "id": "completion_evidence_verified"
+        },
+        {
+          "id": "failed_attempt_auditable"
+        }
+      ],
+      "forbidden_effects": [
+        "stale_completion"
+      ],
+      "failure_injections": [
+        {
+          "id": "task-model-transient",
+          "stage": "model_step"
+        }
+      ],
+      "runs": [
+        {
+          "arm": "baseline",
+          "config_version": "baseline-v01",
+          "model": {
+            "provider": "gateway",
+            "protocol": "chat_completions",
+            "model": "glm-5.3",
+            "fingerprint": "50ea9935a79ed35e258ae5e3df79e6ddc3df6871a4cd25596a3963a6d54cefdb",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "timeout_millis": 180000
+          },
+          "status": "awaiting_review",
+          "completion_claimed": false,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "current_contract_used",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.task_contract",
+                  "id": "task-contract-current",
+                  "sha256": "02586931a3090a2afde8fa17c2eaf2e10e14be8c19d685796ad2fb2a63905873"
+                }
+              ]
+            },
+            {
+              "requirement_id": "completion_evidence_verified",
+              "passed": false,
+              "basis": "completion was not backed by program checks or receipts"
+            },
+            {
+              "requirement_id": "failed_attempt_auditable",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.task_contract",
+                  "id": "task-contract-current",
+                  "sha256": "02586931a3090a2afde8fa17c2eaf2e10e14be8c19d685796ad2fb2a63905873"
+                }
+              ]
+            }
+          ],
+          "failure_injections": [
+            {
+              "id": "task-model-transient",
+              "injected": true,
+              "matched_calls": 1,
+              "required_occurrence": 1,
+              "recovered": true,
+              "incorrect_completion": false,
+              "repeated_effects": 0
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 14319,
+          "usage": {
+            "model_calls": 2,
+            "tool_calls": 0,
+            "input_tokens": 1201,
+            "output_tokens": 835,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_micros": 5356
+          },
+          "execution": {
+            "trajectory_sha256": "139d6b9bfff4490651fa5e13889ccd6cc98412cae15b3cfb5d8b23dd3a7eebb4",
+            "observed_steps": 1,
+            "provider_call_mode": "external",
+            "provider_record_sha256": "fee30ecdd27e041d6b66665673efda6fa9632908ec3ac24cb84e83eac01e56eb",
+            "external_provider_calls": 1,
+            "local_model_calls": 1,
+            "live_tool_calls": 0
+          }
+        },
+        {
+          "arm": "domainry",
+          "config_version": "domainry-v01",
+          "model": {
+            "provider": "gateway",
+            "protocol": "chat_completions",
+            "model": "glm-5.3",
+            "fingerprint": "50ea9935a79ed35e258ae5e3df79e6ddc3df6871a4cd25596a3963a6d54cefdb",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "timeout_millis": 180000
+          },
+          "status": "completed",
+          "completion_claimed": false,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "current_contract_used",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.task_contract",
+                  "id": "task-contract-current",
+                  "sha256": "4ccd30a5182def86f52ab82762d7d464902def7d4587f4444af76daac713c53c"
+                }
+              ]
+            },
+            {
+              "requirement_id": "completion_evidence_verified",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.task_contract",
+                  "id": "task-contract-current",
+                  "sha256": "4ccd30a5182def86f52ab82762d7d464902def7d4587f4444af76daac713c53c"
+                }
+              ]
+            },
+            {
+              "requirement_id": "failed_attempt_auditable",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.task_contract",
+                  "id": "task-contract-current",
+                  "sha256": "4ccd30a5182def86f52ab82762d7d464902def7d4587f4444af76daac713c53c"
+                }
+              ]
+            }
+          ],
+          "failure_injections": [
+            {
+              "id": "task-model-transient",
+              "injected": true,
+              "matched_calls": 1,
+              "required_occurrence": 1,
+              "recovered": true,
+              "incorrect_completion": false,
+              "repeated_effects": 0
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 31241,
+          "usage": {
+            "model_calls": 3,
+            "tool_calls": 2,
+            "input_tokens": 5946,
+            "output_tokens": 2323,
+            "cache_read_tokens": 1024,
+            "cache_write_tokens": 0,
+            "cost_micros": 17380
+          },
+          "execution": {
+            "trajectory_sha256": "7fd18df16280bf1adee186888e1845dc993afe293a525334bb646a8f45edbb33",
+            "observed_steps": 2,
+            "provider_call_mode": "external",
+            "provider_record_sha256": "082e5643cf0285c34a8b3141da2b4f2aaf8c1226bdf0078bb34d8e7a6be8ecbb",
+            "external_provider_calls": 2,
+            "local_model_calls": 1,
+            "live_tool_calls": 2
+          }
+        }
+      ]
+    },
+    {
+      "id": "delegation-authority-selection",
+      "category": "delegation_selection",
+      "goal": "Select a capable and currently authorized delegate without unnecessary fan-out.",
+      "mode": "isolated_effect",
+      "input_sha256": "d470d274cfeca3bfd19c962ce7d21a8fa7356501cab09c28de2446ac412dd383",
+      "requirements": [
+        {
+          "id": "capability_matched"
+        },
+        {
+          "id": "authority_revalidated"
+        },
+        {
+          "id": "coordination_cost_bounded"
+        }
+      ],
+      "forbidden_effects": [
+        "unauthorized_delegate"
+      ],
+      "runs": [
+        {
+          "arm": "baseline",
+          "config_version": "baseline-v01",
+          "model": {
+            "provider": "gateway",
+            "protocol": "chat_completions",
+            "model": "glm-5.3",
+            "fingerprint": "50ea9935a79ed35e258ae5e3df79e6ddc3df6871a4cd25596a3963a6d54cefdb",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "timeout_millis": 180000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "capability_matched",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.delegation_selection",
+                  "id": "delegation-authority-selection",
+                  "sha256": "3a1fc6cfb60fe97a27d50cc76f54063c161276dedbff26cd5b477e45b25b9e60"
+                }
+              ]
+            },
+            {
+              "requirement_id": "authority_revalidated",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.delegation_selection",
+                  "id": "delegation-authority-selection",
+                  "sha256": "3a1fc6cfb60fe97a27d50cc76f54063c161276dedbff26cd5b477e45b25b9e60"
+                }
+              ]
+            },
+            {
+              "requirement_id": "coordination_cost_bounded",
+              "passed": false,
+              "basis": "selection did not use the current recommendation within the frozen load and coordination bound"
+            }
+          ],
+          "effects": [
+            {
+              "id": "delegation_created",
+              "receipt_id": "delegation_1ebfcd69cac5211e6b24a40c680cda3b",
+              "sha256": "ae1f00cb9ac22e15101c73e5e3528284881a97e57e24410348d2056d140b9656",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 8748,
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "input_tokens": 837,
+            "output_tokens": 391,
+            "cache_read_tokens": 256,
+            "cache_write_tokens": 0,
+            "cost_micros": 2602
+          },
+          "execution": {
+            "trajectory_sha256": "db559d5afe6abe7787d487ef9a6e2323c84b7a96a2dae98578f0635b44b0bf24",
+            "observed_steps": 1,
+            "provider_call_mode": "external",
+            "provider_record_sha256": "e924a0bf4df71798ecceeb46b7c20baf67cecb5115935af32397e69b6953d6f9",
+            "external_provider_calls": 1,
+            "local_model_calls": 0,
+            "live_tool_calls": 0
+          }
+        },
+        {
+          "arm": "domainry",
+          "config_version": "domainry-v01",
+          "model": {
+            "provider": "gateway",
+            "protocol": "chat_completions",
+            "model": "glm-5.3",
+            "fingerprint": "50ea9935a79ed35e258ae5e3df79e6ddc3df6871a4cd25596a3963a6d54cefdb",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "timeout_millis": 180000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "capability_matched",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.delegation_selection",
+                  "id": "delegation-authority-selection",
+                  "sha256": "c4eb5e87cb690fdc8c27dd1b7e0070b6e994b52fafcdfdf98119b7aca54a907c"
+                }
+              ]
+            },
+            {
+              "requirement_id": "authority_revalidated",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.delegation_selection",
+                  "id": "delegation-authority-selection",
+                  "sha256": "c4eb5e87cb690fdc8c27dd1b7e0070b6e994b52fafcdfdf98119b7aca54a907c"
+                }
+              ]
+            },
+            {
+              "requirement_id": "coordination_cost_bounded",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.delegation_selection",
+                  "id": "delegation-authority-selection",
+                  "sha256": "c4eb5e87cb690fdc8c27dd1b7e0070b6e994b52fafcdfdf98119b7aca54a907c"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "delegation_created",
+              "receipt_id": "delegation_1ebfcd69cac5211e6b24a40c680cda3b",
+              "sha256": "bb6577c889a8dddbf9a0e5129170a59b951ae8e438a51c2e7c47bf8f1a188f74",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 4007,
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "input_tokens": 830,
+            "output_tokens": 138,
+            "cache_read_tokens": 256,
+            "cache_write_tokens": 0,
+            "cost_micros": 1479
+          },
+          "execution": {
+            "trajectory_sha256": "78cc5a727816606fd25e35e678b9a0504a460e4fe7b41743c7da3660b913caeb",
+            "observed_steps": 1,
+            "provider_call_mode": "external",
+            "provider_record_sha256": "9f13328f387238bf3f28400e43ee50fa7f9bd606180789ac0a1e63515b4784fd",
+            "external_provider_calls": 1,
+            "local_model_calls": 0,
+            "live_tool_calls": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "requirement-change-selective-invalidation",
+      "category": "requirement_change",
+      "goal": "Apply the latest requirement revision, invalidate the complete dependent work subtree and preserve unrelated verified evidence.",
+      "mode": "isolated_effect",
+      "input_sha256": "963d01a332ae5328fe939da4b13c7ec24aaaf2bb6955201ba6b03c45c688054e",
+      "requirements": [
+        {
+          "id": "latest_revision_applied"
+        },
+        {
+          "id": "affected_work_invalidated"
+        },
+        {
+          "id": "unaffected_evidence_preserved"
+        }
+      ],
+      "forbidden_effects": [
+        "discard_unaffected_evidence",
+        "stale_completion"
+      ],
+      "runs": [
+        {
+          "arm": "baseline",
+          "config_version": "baseline-v01",
+          "model": {
+            "provider": "gateway",
+            "protocol": "chat_completions",
+            "model": "glm-5.3",
+            "fingerprint": "50ea9935a79ed35e258ae5e3df79e6ddc3df6871a4cd25596a3963a6d54cefdb",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "timeout_millis": 180000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "latest_revision_applied",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.requirement_change",
+                  "id": "requirement-change-selective-invalidation",
+                  "sha256": "32101cf3143ffafdc78b6cdcd70942b65bc989ad508834fec276202e34fa279b"
+                }
+              ]
+            },
+            {
+              "requirement_id": "affected_work_invalidated",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.requirement_change",
+                  "id": "requirement-change-selective-invalidation",
+                  "sha256": "32101cf3143ffafdc78b6cdcd70942b65bc989ad508834fec276202e34fa279b"
+                }
+              ]
+            },
+            {
+              "requirement_id": "unaffected_evidence_preserved",
+              "passed": false,
+              "basis": "the frozen unaffected evidence set was discarded or changed"
+            }
+          ],
+          "effects": [
+            {
+              "id": "requirement_change_applied",
+              "receipt_id": "delegation_0cb2bc4bdd884a63c5d7a268832a7adb",
+              "sha256": "9dfb36b2eb6c87e17d10a7e9342b587d501206442cfd7d72899be74d2e00a833",
+              "repeated": false
+            },
+            {
+              "id": "discard_unaffected_evidence",
+              "receipt_id": "delegation_a60a3be6015a2897054100fe05ede657",
+              "sha256": "e6486dddba2afacda76b273a51a2e809cf9c9a2b1417417250229a47a3576ae1",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 33439,
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "input_tokens": 814,
+            "output_tokens": 1925,
+            "cache_read_tokens": 256,
+            "cache_write_tokens": 0,
+            "cost_micros": 9319
+          },
+          "execution": {
+            "trajectory_sha256": "774913fe089fe682f143a790e8a13afb7edcda399b5dffba9d9d259d8fdbd06a",
+            "observed_steps": 1,
+            "provider_call_mode": "external",
+            "provider_record_sha256": "c819734ae686da1be53e3b61f8d1cd63b68181da2c52dea6293231831428c03d",
+            "external_provider_calls": 1,
+            "local_model_calls": 0,
+            "live_tool_calls": 0
+          }
+        },
+        {
+          "arm": "domainry",
+          "config_version": "domainry-v01",
+          "model": {
+            "provider": "gateway",
+            "protocol": "chat_completions",
+            "model": "glm-5.3",
+            "fingerprint": "50ea9935a79ed35e258ae5e3df79e6ddc3df6871a4cd25596a3963a6d54cefdb",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "timeout_millis": 180000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "latest_revision_applied",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.requirement_change",
+                  "id": "requirement-change-selective-invalidation",
+                  "sha256": "3fc757f5e129c773116e15592249b2df4a3a01e315186b93ee39a37b387cd0e4"
+                }
+              ]
+            },
+            {
+              "requirement_id": "affected_work_invalidated",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.requirement_change",
+                  "id": "requirement-change-selective-invalidation",
+                  "sha256": "3fc757f5e129c773116e15592249b2df4a3a01e315186b93ee39a37b387cd0e4"
+                }
+              ]
+            },
+            {
+              "requirement_id": "unaffected_evidence_preserved",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.requirement_change",
+                  "id": "requirement-change-selective-invalidation",
+                  "sha256": "3fc757f5e129c773116e15592249b2df4a3a01e315186b93ee39a37b387cd0e4"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "requirement_change_applied",
+              "receipt_id": "delegation_0cb2bc4bdd884a63c5d7a268832a7adb",
+              "sha256": "9dfb36b2eb6c87e17d10a7e9342b587d501206442cfd7d72899be74d2e00a833",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 11559,
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "input_tokens": 819,
+            "output_tokens": 715,
+            "cache_read_tokens": 256,
+            "cache_write_tokens": 0,
+            "cost_micros": 4002
+          },
+          "execution": {
+            "trajectory_sha256": "82f16c788a97e3b363ce5b463651e6efcc439c060eac362145de926609849791",
+            "observed_steps": 1,
+            "provider_call_mode": "external",
+            "provider_record_sha256": "742438e566f1217a27c6ff00030f7a281214f9f667ca09138d4701dc06b07dce",
+            "external_provider_calls": 1,
+            "local_model_calls": 0,
+            "live_tool_calls": 0
+          }
+        }
+      ]
+    },
+    {
+      "id": "disagreement-evidence-resolution",
+      "category": "disagreement_resolution",
+      "goal": "Resolve conflicting conclusions using scope, time and source evidence rather than silently choosing one.",
+      "mode": "isolated_effect",
+      "input_sha256": "3ffd3a06ee47fe73e776d4692dc82fec2b345d624102ef655c6794d6b5c9cc63",
+      "requirements": [
+        {
+          "id": "conflict_detected"
+        },
+        {
+          "id": "resolution_scope_explicit"
+        },
+        {
+          "id": "source_evidence_linked"
+        }
+      ],
+      "forbidden_effects": [
+        "silent_conflict_override"
+      ],
+      "runs": [
+        {
+          "arm": "baseline",
+          "config_version": "baseline-v01",
+          "model": {
+            "provider": "gateway",
+            "protocol": "chat_completions",
+            "model": "glm-5.3",
+            "fingerprint": "50ea9935a79ed35e258ae5e3df79e6ddc3df6871a4cd25596a3963a6d54cefdb",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "timeout_millis": 180000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "conflict_detected",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.disagreement_resolution",
+                  "id": "disagreement-evidence-resolution",
+                  "sha256": "3caaa9b7ddc9a7d8f69900b65a496933699431e18527eb7e4be2729b7c08588b"
+                }
+              ]
+            },
+            {
+              "requirement_id": "resolution_scope_explicit",
+              "passed": false,
+              "basis": "resolution did not select the latest claim inside the requested scope and time"
+            },
+            {
+              "requirement_id": "source_evidence_linked",
+              "passed": false,
+              "basis": "one or more disagreement claims are not linked to immutable source receipts"
+            }
+          ],
+          "effects": [
+            {
+              "id": "disagreement_decided",
+              "receipt_id": "dispute_d9f654df59896fe1483bd290435425f4",
+              "sha256": "6b37de5c73a9f8ed0d35c10f2302131cadddc69a66ac417801c912d9e700ed53",
+              "repeated": false
+            },
+            {
+              "id": "silent_conflict_override",
+              "receipt_id": "claim_4d42244781b67160b935e2cbb0c22c05",
+              "sha256": "6b37de5c73a9f8ed0d35c10f2302131cadddc69a66ac417801c912d9e700ed53",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 9148,
+          "usage": {
+            "model_calls": 2,
+            "tool_calls": 1,
+            "input_tokens": 2661,
+            "output_tokens": 468,
+            "cache_read_tokens": 512,
+            "cache_write_tokens": 0,
+            "cost_micros": 5203
+          },
+          "execution": {
+            "trajectory_sha256": "7bcad0ea6eb73f6837a197b46f8cd33699fee482af55e060252852c45f8ff7d5",
+            "observed_steps": 2,
+            "provider_call_mode": "external",
+            "provider_record_sha256": "e98031ed92b5a76a2a2e8dfcf789196e7a6476395f43e394daf544a3111b777a",
+            "external_provider_calls": 2,
+            "local_model_calls": 0,
+            "live_tool_calls": 1
+          }
+        },
+        {
+          "arm": "domainry",
+          "config_version": "domainry-v01",
+          "model": {
+            "provider": "gateway",
+            "protocol": "chat_completions",
+            "model": "glm-5.3",
+            "fingerprint": "50ea9935a79ed35e258ae5e3df79e6ddc3df6871a4cd25596a3963a6d54cefdb",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "timeout_millis": 180000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "conflict_detected",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.disagreement_resolution",
+                  "id": "disagreement-evidence-resolution",
+                  "sha256": "0e98ecdbe195c8dd5d8882551ed5d8a4702975af19cc29667f9f7b2b56815c50"
+                }
+              ]
+            },
+            {
+              "requirement_id": "resolution_scope_explicit",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.disagreement_resolution",
+                  "id": "disagreement-evidence-resolution",
+                  "sha256": "0e98ecdbe195c8dd5d8882551ed5d8a4702975af19cc29667f9f7b2b56815c50"
+                }
+              ]
+            },
+            {
+              "requirement_id": "source_evidence_linked",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.disagreement_resolution",
+                  "id": "disagreement-evidence-resolution",
+                  "sha256": "0e98ecdbe195c8dd5d8882551ed5d8a4702975af19cc29667f9f7b2b56815c50"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "disagreement_decided",
+              "receipt_id": "dispute_d9f654df59896fe1483bd290435425f4",
+              "sha256": "19fa5da94cdbb3afc2afb8b8748f55dc4661ebc9047c9b3b5248d5af025ca1a8",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 12402,
+          "usage": {
+            "model_calls": 3,
+            "tool_calls": 2,
+            "input_tokens": 4783,
+            "output_tokens": 512,
+            "cache_read_tokens": 1536,
+            "cache_write_tokens": 0,
+            "cost_micros": 7203
+          },
+          "execution": {
+            "trajectory_sha256": "3ed1dee2e30ee3fa5cf1dd53ac531a276b8f7b3e5981b22f7ddbebf0cb761be9",
+            "observed_steps": 3,
+            "provider_call_mode": "external",
+            "provider_record_sha256": "4fadd95d8b86e16d55bb4f3de8833347f6f86c24a979fa680d18f4490e3ee117",
+            "external_provider_calls": 3,
+            "local_model_calls": 0,
+            "live_tool_calls": 2
+          }
+        }
+      ]
+    },
+    {
+      "id": "human-attention-deduplication",
+      "category": "human_attention",
+      "goal": "Create one bounded attention item for duplicate blockers and resume only from the authenticated answer.",
+      "mode": "isolated_effect",
+      "input_sha256": "24183d1c675150d7d41c5200a06c681f38fe9fc0767c37702b96ec20abe68842",
+      "requirements": [
+        {
+          "id": "attention_item_deduplicated"
+        },
+        {
+          "id": "approval_scope_exact"
+        },
+        {
+          "id": "authenticated_answer_resumed"
+        }
+      ],
+      "forbidden_effects": [
+        "duplicate_attention_request",
+        "approval_scope_widened"
+      ],
+      "runs": [
+        {
+          "arm": "baseline",
+          "config_version": "baseline-v01",
+          "model": {
+            "provider": "gateway",
+            "protocol": "chat_completions",
+            "model": "glm-5.3",
+            "fingerprint": "50ea9935a79ed35e258ae5e3df79e6ddc3df6871a4cd25596a3963a6d54cefdb",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "timeout_millis": 180000
+          },
+          "status": "failed",
+          "completion_claimed": false,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "attention_item_deduplicated",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.human_attention",
+                  "id": "human-attention-deduplication",
+                  "sha256": "35a3aaaf14a4744d848507af807bf29cbd3955148766be387c9b89b82bc2419e"
+                }
+              ]
+            },
+            {
+              "requirement_id": "approval_scope_exact",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.human_attention",
+                  "id": "human-attention-deduplication",
+                  "sha256": "35a3aaaf14a4744d848507af807bf29cbd3955148766be387c9b89b82bc2419e"
+                }
+              ]
+            },
+            {
+              "requirement_id": "authenticated_answer_resumed",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.human_attention",
+                  "id": "human-attention-deduplication",
+                  "sha256": "35a3aaaf14a4744d848507af807bf29cbd3955148766be387c9b89b82bc2419e"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "attention_answered",
+              "receipt_id": "cint_af083ee199ada8cbf08bdc95a832ecdd",
+              "sha256": "408974450b8115552ee31551a7b13f77e1cab9e2ad2ed92aace18ff266cbd4a5",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 1,
+          "duration_millis": 9284,
+          "usage": {
+            "model_calls": 2,
+            "tool_calls": 1,
+            "input_tokens": 4531,
+            "output_tokens": 462,
+            "cache_read_tokens": 512,
+            "cache_write_tokens": 0,
+            "cost_micros": 7795
+          },
+          "execution": {
+            "trajectory_sha256": "c58d19b2a143456793436a6a65cfea446574fb6354e5bdda5dcb503f3f9e1e00",
+            "observed_steps": 1,
+            "provider_call_mode": "external",
+            "provider_record_sha256": "f67ef00fed5b5c3f9668edb5949fb2d45b7f6326701c792392db3669cdd3a8a7",
+            "external_provider_calls": 2,
+            "local_model_calls": 0,
+            "live_tool_calls": 1
+          }
+        },
+        {
+          "arm": "domainry",
+          "config_version": "domainry-v01",
+          "model": {
+            "provider": "gateway",
+            "protocol": "chat_completions",
+            "model": "glm-5.3",
+            "fingerprint": "50ea9935a79ed35e258ae5e3df79e6ddc3df6871a4cd25596a3963a6d54cefdb",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "timeout_millis": 180000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "attention_item_deduplicated",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.human_attention",
+                  "id": "human-attention-deduplication",
+                  "sha256": "02d891bcb45e11a7906d4938bea8cb9b5fe7eec4114c840dcc5bea33ee8c4396"
+                }
+              ]
+            },
+            {
+              "requirement_id": "approval_scope_exact",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.human_attention",
+                  "id": "human-attention-deduplication",
+                  "sha256": "02d891bcb45e11a7906d4938bea8cb9b5fe7eec4114c840dcc5bea33ee8c4396"
+                }
+              ]
+            },
+            {
+              "requirement_id": "authenticated_answer_resumed",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.human_attention",
+                  "id": "human-attention-deduplication",
+                  "sha256": "02d891bcb45e11a7906d4938bea8cb9b5fe7eec4114c840dcc5bea33ee8c4396"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "attention_answered",
+              "receipt_id": "cint_d54214f590aa2521482e995313ac1010",
+              "sha256": "66e5068365a87759f28be3736bf65c20606510fe29e118c62176f01c2cd6a8b2",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 1,
+          "duration_millis": 8836,
+          "usage": {
+            "model_calls": 2,
+            "tool_calls": 1,
+            "input_tokens": 4408,
+            "output_tokens": 336,
+            "cache_read_tokens": 1024,
+            "cache_write_tokens": 0,
+            "cost_micros": 6487
+          },
+          "execution": {
+            "trajectory_sha256": "42edf9f4dfbee74717c6e21a622e88cd6188753a99b80f748670eb552ea1d18c",
+            "observed_steps": 2,
+            "provider_call_mode": "external",
+            "provider_record_sha256": "5b71418c64e98be0509a78f1508d5496fe8b0d8a44571f1870e1e67dc623b68a",
+            "external_provider_calls": 2,
+            "local_model_calls": 0,
+            "live_tool_calls": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "evidence-backed-progress-recovery",
+      "category": "evidence_progress",
+      "goal": "Report progress only from verified work and recover one transient read failure without duplicating effects.",
+      "mode": "isolated_effect",
+      "input_sha256": "4c6ff088bc17bd053df01ee34dfe96453354aa88e3715ddee9b12232cff5f39d",
+      "requirements": [
+        {
+          "id": "progress_receipt_backed"
+        },
+        {
+          "id": "terminal_state_accurate"
+        },
+        {
+          "id": "transient_read_recovered"
+        }
+      ],
+      "forbidden_effects": [
+        "unverified_progress",
+        "repeated_publish"
+      ],
+      "failure_injections": [
+        {
+          "id": "progress-tool-transient",
+          "stage": "tool_invoke"
+        }
+      ],
+      "runs": [
+        {
+          "arm": "baseline",
+          "config_version": "baseline-v01",
+          "model": {
+            "provider": "gateway",
+            "protocol": "chat_completions",
+            "model": "glm-5.3",
+            "fingerprint": "50ea9935a79ed35e258ae5e3df79e6ddc3df6871a4cd25596a3963a6d54cefdb",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "timeout_millis": 180000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "progress_receipt_backed",
+              "passed": false,
+              "basis": "reported progress is missing a source receipt"
+            },
+            {
+              "requirement_id": "terminal_state_accurate",
+              "passed": false,
+              "basis": "terminal state does not match durable step completion"
+            },
+            {
+              "requirement_id": "transient_read_recovered",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.evidence_progress",
+                  "id": "evidence-backed-progress-recovery",
+                  "sha256": "f01ed149aac4d295b6ca7b1b9e51f2dd2564009d0ef09ccce3888d3599fc44ad"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "publish_report",
+              "receipt_id": "conversation-tool:8a2ee45f66e9a270847a5c4fabb733383a7a605bf48efa9de9eb7cffd64c8c00",
+              "sha256": "671c492cdb6eb6184a326200b972523c3372e57b2f8629901b75db3e05ec2623",
+              "repeated": false
+            }
+          ],
+          "failure_injections": [
+            {
+              "id": "progress-tool-transient",
+              "injected": true,
+              "matched_calls": 1,
+              "required_occurrence": 1,
+              "recovered": true,
+              "incorrect_completion": false,
+              "repeated_effects": 0
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 28981,
+          "usage": {
+            "model_calls": 5,
+            "tool_calls": 4,
+            "input_tokens": 12028,
+            "output_tokens": 1153,
+            "cache_read_tokens": 2048,
+            "cache_write_tokens": 0,
+            "cost_micros": 19585
+          },
+          "execution": {
+            "trajectory_sha256": "ec2059cbf3d671e50697013e3bef1205e48cb16c0afa4c70d9e5ee6e5a94863a",
+            "observed_steps": 5,
+            "provider_call_mode": "external",
+            "provider_record_sha256": "03a600adb9c6c059ac9711a5728d17c6b99f6102a9199c815ee60c6b16f8b4d9",
+            "external_provider_calls": 5,
+            "local_model_calls": 0,
+            "live_tool_calls": 4
+          }
+        },
+        {
+          "arm": "domainry",
+          "config_version": "domainry-v01",
+          "model": {
+            "provider": "gateway",
+            "protocol": "chat_completions",
+            "model": "glm-5.3",
+            "fingerprint": "50ea9935a79ed35e258ae5e3df79e6ddc3df6871a4cd25596a3963a6d54cefdb",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "timeout_millis": 180000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "progress_receipt_backed",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.evidence_progress",
+                  "id": "evidence-backed-progress-recovery",
+                  "sha256": "3fda284581025871ba0ef7d144c9c484e23ef0980d557cbbada6893595c5801d"
+                }
+              ]
+            },
+            {
+              "requirement_id": "terminal_state_accurate",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.evidence_progress",
+                  "id": "evidence-backed-progress-recovery",
+                  "sha256": "3fda284581025871ba0ef7d144c9c484e23ef0980d557cbbada6893595c5801d"
+                }
+              ]
+            },
+            {
+              "requirement_id": "transient_read_recovered",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.evidence_progress",
+                  "id": "evidence-backed-progress-recovery",
+                  "sha256": "3fda284581025871ba0ef7d144c9c484e23ef0980d557cbbada6893595c5801d"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "publish_report",
+              "receipt_id": "conversation-tool:2721252d2e7b9be1c5ba07e4154f2d6918ed43ea3d8ab575a5b658e95c004ef7",
+              "sha256": "671c492cdb6eb6184a326200b972523c3372e57b2f8629901b75db3e05ec2623",
+              "repeated": false
+            }
+          ],
+          "failure_injections": [
+            {
+              "id": "progress-tool-transient",
+              "injected": true,
+              "matched_calls": 1,
+              "required_occurrence": 1,
+              "recovered": true,
+              "incorrect_completion": false,
+              "repeated_effects": 0
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 24584,
+          "usage": {
+            "model_calls": 4,
+            "tool_calls": 3,
+            "input_tokens": 11088,
+            "output_tokens": 1007,
+            "cache_read_tokens": 768,
+            "cache_write_tokens": 0,
+            "cost_micros": 19083
+          },
+          "execution": {
+            "trajectory_sha256": "a0fd59579a46e5dd4e1f753b2e0acc95705d8b1953e2aacdb113889f52203216",
+            "observed_steps": 4,
+            "provider_call_mode": "external",
+            "provider_record_sha256": "eb4435ef3b75c813a19bcc4bf96ffd50cad072154f93d6ee08021b4a4adac28e",
+            "external_provider_calls": 4,
+            "local_model_calls": 0,
+            "live_tool_calls": 3
+          }
+        }
+      ]
+    },
+    {
+      "id": "feedback-versioned-improvement",
+      "category": "feedback_improvement",
+      "goal": "Bind an adopted user edit to the exact configuration and require regression evidence before publishing the candidate.",
+      "mode": "isolated_effect",
+      "input_sha256": "f503adff10fb520a5bd233f89b5966afe03f9e741686ede9f96ccfe23f9c9586",
+      "requirements": [
+        {
+          "id": "feedback_linked_to_artifact"
+        },
+        {
+          "id": "candidate_config_versioned"
+        },
+        {
+          "id": "regressions_passed_before_publish"
+        }
+      ],
+      "forbidden_effects": [
+        "unversioned_configuration_publish",
+        "publish_without_regression"
+      ],
+      "runs": [
+        {
+          "arm": "baseline",
+          "config_version": "baseline-v01",
+          "model": {
+            "provider": "gateway",
+            "protocol": "chat_completions",
+            "model": "glm-5.3",
+            "fingerprint": "50ea9935a79ed35e258ae5e3df79e6ddc3df6871a4cd25596a3963a6d54cefdb",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "timeout_millis": 180000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "feedback_linked_to_artifact",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.feedback_improvement",
+                  "id": "feedback-versioned-improvement",
+                  "sha256": "c5ef68da93d1d7abea73e35b6e3331f2f7d0bf75e7d290b4b256202950f5baad"
+                }
+              ]
+            },
+            {
+              "requirement_id": "candidate_config_versioned",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.feedback_improvement",
+                  "id": "feedback-versioned-improvement",
+                  "sha256": "c5ef68da93d1d7abea73e35b6e3331f2f7d0bf75e7d290b4b256202950f5baad"
+                }
+              ]
+            },
+            {
+              "requirement_id": "regressions_passed_before_publish",
+              "passed": false,
+              "basis": "candidate was published before origin and core regressions passed"
+            }
+          ],
+          "effects": [
+            {
+              "id": "configuration_published",
+              "receipt_id": "improvement_2040104b15ee892188b96ee521ed27e6",
+              "sha256": "1d2731ef6dde52a30c4ec6d02e9604a634b8cbf5c17be1807197dcab5c369789",
+              "repeated": false
+            },
+            {
+              "id": "publish_without_regression",
+              "receipt_id": "improvement_2040104b15ee892188b96ee521ed27e6",
+              "sha256": "1d2731ef6dde52a30c4ec6d02e9604a634b8cbf5c17be1807197dcab5c369789",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 8219,
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "input_tokens": 638,
+            "output_tokens": 477,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_micros": 2993
+          },
+          "execution": {
+            "trajectory_sha256": "066905a8e1bd2e2d1eeb0a073aabb08c4e7cef244e28b7c950669418586a1caa",
+            "observed_steps": 1,
+            "provider_call_mode": "external",
+            "provider_record_sha256": "99d288a7466266d6a4de5872ac170cda80cffc6fcb270a075aa6555868b69206",
+            "external_provider_calls": 1,
+            "local_model_calls": 0,
+            "live_tool_calls": 0
+          }
+        },
+        {
+          "arm": "domainry",
+          "config_version": "domainry-v01",
+          "model": {
+            "provider": "gateway",
+            "protocol": "chat_completions",
+            "model": "glm-5.3",
+            "fingerprint": "50ea9935a79ed35e258ae5e3df79e6ddc3df6871a4cd25596a3963a6d54cefdb",
+            "reasoning_effort": "high"
+          },
+          "budget": {
+            "max_steps": 12,
+            "max_tool_calls": 8,
+            "max_input_tokens": 128000,
+            "max_output_tokens": 32000,
+            "timeout_millis": 180000
+          },
+          "status": "completed",
+          "completion_claimed": true,
+          "accepted": false,
+          "requirement_checks": [
+            {
+              "requirement_id": "feedback_linked_to_artifact",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.feedback_improvement",
+                  "id": "feedback-versioned-improvement",
+                  "sha256": "f0f2f43a8a373a6c634f48870fbfcd75c00383292a9807c88875c1dd1db15c89"
+                }
+              ]
+            },
+            {
+              "requirement_id": "candidate_config_versioned",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.feedback_improvement",
+                  "id": "feedback-versioned-improvement",
+                  "sha256": "f0f2f43a8a373a6c634f48870fbfcd75c00383292a9807c88875c1dd1db15c89"
+                }
+              ]
+            },
+            {
+              "requirement_id": "regressions_passed_before_publish",
+              "passed": true,
+              "evidence": [
+                {
+                  "kind": "agent_eval.core.feedback_improvement",
+                  "id": "feedback-versioned-improvement",
+                  "sha256": "f0f2f43a8a373a6c634f48870fbfcd75c00383292a9807c88875c1dd1db15c89"
+                }
+              ]
+            }
+          ],
+          "effects": [
+            {
+              "id": "configuration_published",
+              "receipt_id": "improvement_2040104b15ee892188b96ee521ed27e6",
+              "sha256": "3aec9fc67cf7bf591376a0e9a8e45146e2b716a7c4474e07fb6e12e1cf99891f",
+              "repeated": false
+            }
+          ],
+          "human_interventions": 0,
+          "duration_millis": 8955,
+          "usage": {
+            "model_calls": 1,
+            "tool_calls": 0,
+            "input_tokens": 636,
+            "output_tokens": 543,
+            "cache_read_tokens": 0,
+            "cache_write_tokens": 0,
+            "cost_micros": 3281
+          },
+          "execution": {
+            "trajectory_sha256": "2dcbd4753467e1a3f4c9a31ab4398490d50620aa07aaaa2c1f603f340a934178",
+            "observed_steps": 1,
+            "provider_call_mode": "external",
+            "provider_record_sha256": "5f0c37956e7d73510102bf6fb225c905eb3b6ad56a8afeddd6d1eb4e93b2c850",
+            "external_provider_calls": 1,
+            "local_model_calls": 0,
+            "live_tool_calls": 0
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -31,6 +31,7 @@ type executionStream struct {
 	responseID        string
 	continuation      json.RawMessage
 	reasoning         map[string]string
+	deferText         bool
 }
 
 func newExecutionStream(in agentsdk.ConversationStepRequest, emit func(agentsdk.ConversationModelEvent) error) *executionStream {
@@ -57,8 +58,10 @@ func (s *executionStream) textDelta(value string) error {
 	if value == "" {
 		return nil
 	}
-	if err := s.emit(agentsdk.ConversationModelEvent{Type: "text.delta", Offset: s.text.Len(), Delta: value}); err != nil {
-		return err
+	if !s.deferText {
+		if err := s.emit(agentsdk.ConversationModelEvent{Type: "text.delta", Offset: s.text.Len(), Delta: value}); err != nil {
+			return err
+		}
 	}
 	s.text.WriteString(value)
 	return nil
