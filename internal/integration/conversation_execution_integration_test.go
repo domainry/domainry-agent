@@ -112,7 +112,7 @@ func (*executionModel) GenerateConversation(_ context.Context, request agentsdk.
 }
 
 func executionTestPlan(request agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
-	if request.Purpose != "summary" || len(request.Messages) == 0 || !strings.HasSuffix(request.IdempotencyKey, ":plan") {
+	if request.Purpose != "summary" || len(request.Messages) == 0 || !strings.Contains(request.IdempotencyKey, ":plan:") || !strings.Contains(request.IdempotencyKey, ":run-attempt:") {
 		return agentsdk.ConversationModelResult{}, fmt.Errorf("unexpected text-only model call")
 	}
 	return agentsdk.ConversationModelResult{Content: `{"label":"Create item","steps":[{"label":"Understand request","detail":"Determine the requested item","kind":"model"},{"label":"Create item","detail":"Create the confirmed item","kind":"tool","tool":"create_item"},{"label":"Report result","detail":"Return the execution result","kind":"model"}]}`, Model: "tool-model"}, nil

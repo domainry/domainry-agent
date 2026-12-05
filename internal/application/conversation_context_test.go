@@ -79,9 +79,12 @@ type summaryPairTestModel struct {
 }
 
 func (model *summaryPairTestModel) GenerateConversation(ctx context.Context, request agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+	if !strings.HasSuffix(request.IdempotencyKey, ":run-attempt:1:model-attempt:1") {
+		return agentsdk.ConversationModelResult{}, errors.New("summary Provider request is missing its Model attempt identity")
+	}
 	phase := "state"
 	content := `{"handoff":"Continue the current work.","retain_ids":[],"updates":[]}`
-	if strings.HasSuffix(request.IdempotencyKey, ":memory") {
+	if strings.Contains(request.IdempotencyKey, ":memory:run-attempt:") {
 		phase = "memory"
 		content = "Continue the current work."
 	}

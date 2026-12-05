@@ -321,6 +321,27 @@ func (s *conversationModelUseCases) modelForEffectControl(expected enterprisecon
 	return model, nil
 }
 
+func bindConversationModelAttemptIdentity(request *agentsdk.ConversationModelRequest, step *agentsdk.ConversationStepRequest, runAttempt int, modelAttempt int) (*agentsdk.ConversationModelRequest, *agentsdk.ConversationStepRequest, string, error) {
+	if (request == nil) == (step == nil) || runAttempt <= 0 || modelAttempt <= 0 {
+		return nil, nil, "", fmt.Errorf("bind Conversation Model attempt identity: %w", enterpriseconversation.ErrModelEffectInvalid)
+	}
+	base := ""
+	if request != nil {
+		base = request.IdempotencyKey
+	} else {
+		base = step.IdempotencyKey
+	}
+	idempotencyKey := strings.TrimSpace(base) + fmt.Sprintf(":run-attempt:%d:model-attempt:%d", runAttempt, modelAttempt)
+	if request != nil {
+		bound := *request
+		bound.IdempotencyKey = idempotencyKey
+		return &bound, nil, idempotencyKey, nil
+	}
+	bound := *step
+	bound.IdempotencyKey = idempotencyKey
+	return nil, &bound, idempotencyKey, nil
+}
+
 func (s *conversationModelUseCases) runConversationModelEffect(ctx context.Context, claim agentpersistence.ConversationClaim, attempt agentsdk.ConversationModelAttempt, descriptor agentsdk.ConversationModelDescriptor, mode string, request *agentsdk.ConversationModelRequest, step *agentsdk.ConversationStepRequest, memoryContext *agentsdk.MemoryContextSnapshot, workBudget *enterpriseconversation.ModelWorkBudgetReservation) (enterpriseconversation.ModelEffectResult, error) {
 	if s == nil || s.effectRuntime == nil {
 		return enterpriseconversation.ModelEffectResult{}, fmt.Errorf("Conversation Model Effect Runtime is unavailable")
@@ -355,13 +376,17 @@ func (s *conversationModelUseCases) runConversationModelEffect(ctx context.Conte
 	if err != nil {
 		return enterpriseconversation.ModelEffectResult{}, fmt.Errorf("freeze Conversation Model Memory selection: %w", err)
 	}
+	attemptRequest, attemptStep, idempotencyKey, err := bindConversationModelAttemptIdentity(request, step, runAttempt, attempt.Number)
+	if err != nil {
+		return enterpriseconversation.ModelEffectResult{}, err
+	}
 	value := enterpriseconversation.ModelEffectRequest{
 		Scope: enterpriseconversation.ModelEffectScope{
 			Authority: claim.Authority, ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID,
 			Step: attempt.Step, RunAttempt: runAttempt, ModelAttempt: attempt.Number,
 		},
 		Mode: mode, Control: control, Routing: routing, Memory: memorySelection,
-		Request: request, Step: step, WorkBudget: workBudget,
+		Request: attemptRequest, Step: attemptStep, WorkBudget: workBudget,
 	}
 	release := s.options.ReleaseDigest
 	if !release.Valid() {
@@ -373,13 +398,6 @@ func (s *conversationModelUseCases) runConversationModelEffect(ctx context.Conte
 	}
 	value.ProviderCache = &providerCache
 	effectID := harness.EffectID("model_" + mustConversationDigest([]any{claim.Run.ID, runAttempt, attempt.Step, attempt.Number, mode, control}))
-	idempotencyKey := ""
-	if request != nil {
-		idempotencyKey = request.IdempotencyKey
-	} else if step != nil {
-		idempotencyKey = step.IdempotencyKey
-	}
-	idempotencyKey = strings.TrimSpace(idempotencyKey) + fmt.Sprintf(":run-attempt:%d:model-attempt:%d", runAttempt, attempt.Number)
 	effect, err := enterpriseconversation.NewModelEffectRequest(effectID, idempotencyKey, value)
 	if err != nil {
 		return enterpriseconversation.ModelEffectResult{}, fmt.Errorf("compile Conversation Model Effect: %w", err)

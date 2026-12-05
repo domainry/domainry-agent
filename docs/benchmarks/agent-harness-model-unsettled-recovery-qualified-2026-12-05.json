@@ -1,0 +1,80 @@
+{
+  "schema_version": 2,
+  "status": "passed",
+  "generated_at": "2026-12-05T11:47:50.269921Z",
+  "duration_ms": 2108,
+  "postgresql_version": "16.16 (Debian 16.16-1.pgdg13+1)",
+  "single_service_sequential": true,
+  "same_address": true,
+  "same_database_schema": true,
+  "before_kill": {
+    "kernel_revision": 3,
+    "product_attempt": 1,
+    "fence": 2,
+    "lease_owner": "bdda4be250a74b8c1d1ba28b6b0d3a58",
+    "product_status": "running",
+    "kernel_status": "running",
+    "journal_rows": 3,
+    "executing_effects": 1,
+    "settled_effects": 0
+  },
+  "after_kill": {
+    "kernel_revision": 3,
+    "product_attempt": 1,
+    "fence": 2,
+    "lease_owner": "bdda4be250a74b8c1d1ba28b6b0d3a58",
+    "product_status": "running",
+    "kernel_status": "running",
+    "journal_rows": 3,
+    "executing_effects": 1,
+    "settled_effects": 0
+  },
+  "after_recovery": {
+    "kernel_revision": 8,
+    "product_attempt": 2,
+    "fence": 3,
+    "lease_owner": "",
+    "product_status": "completed",
+    "kernel_status": "completed",
+    "journal_rows": 8,
+    "executing_effects": 0,
+    "settled_effects": 2
+  },
+  "provider_calls": 2,
+  "distinct_attempt_keys": true,
+  "idempotency_key_sha256": [
+    "53d5a73d305cee09d16909f9a47c05e42a1faf7f284572e77ad3ef8f28546cac",
+    "06c4c601d9af469b714956b6efb23df6337d1b5f987bf9349ebc45b156c58e66"
+  ],
+  "model_effects": [
+    {
+      "run_attempt": 1,
+      "model_attempt": 1,
+      "status": "cancelled",
+      "failure_code": "model_attempt_superseded"
+    },
+    {
+      "run_attempt": 2,
+      "model_attempt": 1,
+      "status": "succeeded"
+    }
+  ],
+  "stale_fence_rows_affected": 0,
+  "conversation_message_count": 2,
+  "log_summaries": [
+    {
+      "name": "before_kill",
+      "bytes": 180861,
+      "error_entries": 0,
+      "warning_entries": 0,
+      "sha256": "a9389b5e7fcab377f8202c495975bc64aa43a9955b2b4849c332c3e1b7068d8f"
+    },
+    {
+      "name": "after_kill",
+      "bytes": 106368,
+      "error_entries": 0,
+      "warning_entries": 0,
+      "sha256": "effda561f85538447194c15330b78b6c51844bf9beea451455ce04ec88d13b0f"
+    }
+  ]
+}

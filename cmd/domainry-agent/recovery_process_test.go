@@ -187,15 +187,30 @@ type recoveryDrillModel struct {
 	firstEntered   chan struct{}
 	releaseFirst   chan struct{}
 	firstResponded chan struct{}
+	completionHeld chan struct{}
+	releaseFinish  chan struct{}
+	firstContent   string
+	nextContent    string
 	calls          atomic.Int32
 	mu             sync.Mutex
 	idempotency    []string
+	serveErr       error
 }
 
 func newRecoveryDrillModel() *recoveryDrillModel {
 	return &recoveryDrillModel{
 		firstEntered: make(chan struct{}), releaseFirst: make(chan struct{}), firstResponded: make(chan struct{}),
+		firstContent: "First attempt output must be discarded.", nextContent: "Recovered on a new attempt.",
 	}
+}
+
+func newSettledRecoveryDrillModel() *recoveryDrillModel {
+	model := newRecoveryDrillModel()
+	model.firstContent = "Settled receipt restored without provider replay."
+	model.nextContent = "Unexpected provider replay."
+	model.completionHeld = make(chan struct{})
+	model.releaseFinish = make(chan struct{})
+	return model
 }
 
 func (model *recoveryDrillModel) ServeHTTP(response http.ResponseWriter, request *http.Request) {
@@ -212,12 +227,30 @@ func (model *recoveryDrillModel) ServeHTTP(response http.ResponseWriter, request
 			return
 		}
 	}
-	content := "Recovered on a new attempt."
+	content := model.nextContent
 	if call == 1 {
-		content = "First attempt output must be discarded."
+		content = model.firstContent
 	}
 	response.Header().Set("Content-Type", "text/event-stream")
-	_, _ = fmt.Fprintf(response, "data: {\"model\":\"recovery-fixture\",\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n", content)
+	if _, err := fmt.Fprintf(response, "data: {\"model\":\"recovery-fixture\",\"choices\":[{\"index\":0,\"delta\":{\"content\":%q}}]}\n\n", content); err != nil {
+		model.recordServeError(fmt.Errorf("write recovery drill content delta: %w", err))
+		return
+	}
+	if flusher, ok := response.(http.Flusher); ok {
+		flusher.Flush()
+	}
+	if call == 1 && model.completionHeld != nil && model.releaseFinish != nil {
+		close(model.completionHeld)
+		select {
+		case <-model.releaseFinish:
+		case <-request.Context().Done():
+			return
+		}
+	}
+	if _, err := fmt.Fprint(response, "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":4}}\n\ndata: [DONE]\n\n"); err != nil {
+		model.recordServeError(fmt.Errorf("write recovery drill completion: %w", err))
+		return
+	}
 	if flusher, ok := response.(http.Flusher); ok {
 		flusher.Flush()
 	}
@@ -230,6 +263,21 @@ func (model *recoveryDrillModel) idempotencyKeys() []string {
 	model.mu.Lock()
 	defer model.mu.Unlock()
 	return append([]string(nil), model.idempotency...)
+}
+
+func (model *recoveryDrillModel) recordServeError(err error) {
+	if err == nil {
+		return
+	}
+	model.mu.Lock()
+	defer model.mu.Unlock()
+	model.serveErr = errors.Join(model.serveErr, err)
+}
+
+func (model *recoveryDrillModel) serveError() error {
+	model.mu.Lock()
+	defer model.mu.Unlock()
+	return model.serveErr
 }
 
 type recoveryDrillDurableState struct {
@@ -274,6 +322,29 @@ type recoveryDrillEvidence struct {
 	ProviderCalls            int                             `json:"provider_calls"`
 	DistinctAttemptKeys      bool                            `json:"distinct_attempt_keys"`
 	IdempotencyKeySHA256     []string                        `json:"idempotency_key_sha256"`
+	ModelEffects             []recoveryDrillModelEffectState `json:"model_effects"`
+	StaleFenceRowsAffected   int64                           `json:"stale_fence_rows_affected"`
+	ConversationMessageCount int                             `json:"conversation_message_count"`
+	Logs                     []recoveryDrillLogSummary       `json:"log_summaries"`
+}
+
+type recoverySettledModelEvidence struct {
+	SchemaVersion            int                             `json:"schema_version"`
+	Status                   string                          `json:"status"`
+	GeneratedAt              time.Time                       `json:"generated_at"`
+	DurationMilliseconds     int64                           `json:"duration_ms"`
+	PostgreSQLVersion        string                          `json:"postgresql_version"`
+	SingleServiceSequential  bool                            `json:"single_service_sequential"`
+	SameAddress              bool                            `json:"same_address"`
+	SameDatabaseSchema       bool                            `json:"same_database_schema"`
+	BeforeKill               recoveryDrillDurableState       `json:"before_kill"`
+	AfterKill                recoveryDrillDurableState       `json:"after_kill"`
+	AfterRecovery            recoveryDrillDurableState       `json:"after_recovery"`
+	TerminalBeforeKill       bool                            `json:"terminal_before_kill"`
+	TerminalAfterKill        bool                            `json:"terminal_after_kill"`
+	ProviderCalls            int                             `json:"provider_calls"`
+	ReusedSettledReceipt     bool                            `json:"reused_settled_receipt"`
+	IdempotencyKeySHA256     string                          `json:"idempotency_key_sha256"`
 	ModelEffects             []recoveryDrillModelEffectState `json:"model_effects"`
 	StaleFenceRowsAffected   int64                           `json:"stale_fence_rows_affected"`
 	ConversationMessageCount int                             `json:"conversation_message_count"`
@@ -745,6 +816,9 @@ func TestStandaloneAgentStartsNewModelAttemptAfterSIGKILLBeforeSettlement(t *tes
 	if len(keys) != 2 || keys[0] == "" || keys[1] == "" || keys[0] == keys[1] {
 		t.Fatalf("Model recovery did not use distinct Run-attempt identities: %q", keys)
 	}
+	if serveErr := modelState.serveError(); serveErr != nil {
+		t.Fatalf("recovery drill Model server failed: %v", serveErr)
+	}
 	modelEffects, err := readRecoveryDrillModelEffects(t.Context(), postgresql.Database(), postgresql.Schema(), run.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -805,6 +879,286 @@ func TestStandaloneAgentStartsNewModelAttemptAfterSIGKILLBeforeSettlement(t *tes
 		Logs: []recoveryDrillLogSummary{beforeLog, afterLog},
 	}
 	if err = writeRecoveryDrillEvidence(os.Getenv("DOMAINRY_RECOVERY_EVIDENCE_PATH"), evidence); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStandaloneAgentRestoresSettledModelReceiptAfterSIGKILL(t *testing.T) {
+	startedAt := time.Now().UTC()
+	postgresql := databasetest.OpenPostgreSQL(t)
+	identity := configureIdentityFixture(t)
+	_ = identity
+	modelState := newSettledRecoveryDrillModel()
+	modelServer := httptest.NewServer(modelState)
+	defer modelServer.Close()
+	firstReleased, finishReleased := false, false
+	defer func() {
+		if !firstReleased {
+			close(modelState.releaseFirst)
+		}
+		if !finishReleased {
+			close(modelState.releaseFinish)
+		}
+	}()
+
+	projectRoot, binary := buildRecoveryDrillAgent(t)
+	address := recoveryDrillAddress(t)
+	baseURL := "http://" + address
+	environment := recoveryDrillAgentEnvironment(postgresql, os.Getenv("IDENTITY_ENDPOINT"), os.Getenv("IDENTITY_ISSUER"), modelServer.URL)
+
+	first, err := startRecoveryDrillAgentProcess(binary, projectRoot, address, environment, filepath.Join(t.TempDir(), "agent-before-settled-kill.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstCleanup := true
+	t.Cleanup(func() {
+		if firstCleanup {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if cleanupErr := first.kill(ctx); cleanupErr != nil {
+				t.Errorf("cleanup first settled recovery drill Agent: %v", cleanupErr)
+			}
+		}
+	})
+	readyCtx, cancelReady := context.WithTimeout(t.Context(), recoveryProcessTimeout)
+	err = first.waitReady(readyCtx, baseURL, "recovery-agent-key")
+	cancelReady()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	binding, err := agentmodule.NewSaaSFactory(agentmodule.SaaSOptions{BaseURL: baseURL, APIKey: "recovery-agent-key", Timeout: 5 * time.Second}).OpenSaaS(t.Context(), agentsdk.ApplicationRef{RuntimeID: "runtime"}, executableRuntime("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	service := binding.(agentsdk.ConversationBinding).Conversations()
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "member"}
+	conversation, err := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "settled-process-recovery"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.Send(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "settled-process-recovery-send", Message: "restore the committed model receipt"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-modelState.firstEntered:
+	case <-time.After(recoveryProcessTimeout):
+		t.Fatal("settled recovery drill Model call did not start")
+	}
+	close(modelState.releaseFirst)
+	firstReleased = true
+	select {
+	case <-modelState.completionHeld:
+	case <-time.After(recoveryProcessTimeout):
+		t.Fatal("settled recovery drill Model did not pause before completion")
+	}
+	runs := qualifiedRecoveryDrillTable(postgresql.Schema(), "_agent_runs")
+	draftCtx, cancelDraft := context.WithTimeout(t.Context(), 5*time.Second)
+	draftTicker := time.NewTicker(20 * time.Millisecond)
+	for {
+		var draftBytes int64
+		err = postgresql.Database().QueryRowContext(draftCtx, "SELECT conversation_draft_bytes FROM "+runs+" WHERE run_kind='conversation' AND run_id=$1", run.ID).Scan(&draftBytes)
+		if err != nil {
+			draftTicker.Stop()
+			cancelDraft()
+			t.Fatal(err)
+		}
+		if draftBytes > 0 {
+			break
+		}
+		select {
+		case <-draftCtx.Done():
+			draftTicker.Stop()
+			cancelDraft()
+			t.Fatalf("wait for settled recovery drill draft commit: %v", draftCtx.Err())
+		case <-draftTicker.C:
+		}
+	}
+	draftTicker.Stop()
+	cancelDraft()
+
+	lockTx, err := postgresql.Database().BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lockReleased := false
+	defer func() {
+		if !lockReleased {
+			if rollbackErr := lockTx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+				t.Errorf("release settled recovery drill row lock: %v", rollbackErr)
+			}
+		}
+	}()
+	conversations := qualifiedRecoveryDrillTable(postgresql.Schema(), "_agent_conversations")
+	var lockedConversationRevision int64
+	if err = lockTx.QueryRowContext(t.Context(), "SELECT revision FROM "+conversations+" WHERE conversation_id=$1 FOR UPDATE", conversation.ID).Scan(&lockedConversationRevision); err != nil {
+		t.Fatal(err)
+	}
+	close(modelState.releaseFinish)
+	finishReleased = true
+	select {
+	case <-modelState.firstResponded:
+	case <-time.After(recoveryProcessTimeout):
+		t.Fatal("settled recovery drill Model did not return its first result")
+	}
+	settledCtx, cancelSettled := context.WithTimeout(t.Context(), 5*time.Second)
+	settledTicker := time.NewTicker(20 * time.Millisecond)
+	var beforeKill recoveryDrillDurableState
+	for {
+		beforeKill, err = readRecoveryDrillDurableState(settledCtx, postgresql.Database(), postgresql.Schema(), run.ID)
+		if err != nil {
+			settledTicker.Stop()
+			cancelSettled()
+			t.Fatal(err)
+		}
+		if beforeKill.ExecutingEffect == 0 && beforeKill.SettledEffect == 1 {
+			break
+		}
+		select {
+		case <-settledCtx.Done():
+			settledTicker.Stop()
+			cancelSettled()
+			t.Fatalf("wait for committed Model receipt before terminal projection: %v; state=%+v", settledCtx.Err(), beforeKill)
+		case <-settledTicker.C:
+		}
+	}
+	settledTicker.Stop()
+	cancelSettled()
+	if beforeKill.ExecutingEffect != 0 || beforeKill.SettledEffect != 1 || beforeKill.ProductStatus != "running" || beforeKill.KernelStatus != "running" {
+		t.Fatalf("settled recovery drill did not reach committed receipt boundary: state=%+v conversation_revision=%d", beforeKill, lockedConversationRevision)
+	}
+
+	killCtx, cancelKill := context.WithTimeout(t.Context(), 5*time.Second)
+	err = first.kill(killCtx)
+	cancelKill()
+	firstCleanup = false
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterKill, err := readRecoveryDrillDurableState(t.Context(), postgresql.Database(), postgresql.Schema(), run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterKill != beforeKill {
+		t.Fatalf("SIGKILL changed the committed Model receipt boundary: before=%+v after=%+v", beforeKill, afterKill)
+	}
+	if err = lockTx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	lockReleased = true
+
+	if _, err = postgresql.Database().ExecContext(t.Context(), "UPDATE "+runs+" SET lease_expires_at=1 WHERE run_kind='conversation' AND run_id=$1", run.ID); err != nil {
+		t.Fatalf("expire settled recovery drill lease as one set operation: %v", err)
+	}
+
+	second, err := startRecoveryDrillAgentProcess(binary, projectRoot, address, environment, filepath.Join(t.TempDir(), "agent-after-settled-kill.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondCleanup := true
+	t.Cleanup(func() {
+		if secondCleanup {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if cleanupErr := second.stop(ctx); cleanupErr != nil {
+				t.Errorf("cleanup second settled recovery drill Agent: %v", cleanupErr)
+			}
+		}
+	})
+	readyCtx, cancelReady = context.WithTimeout(t.Context(), recoveryProcessTimeout)
+	err = second.waitReady(readyCtx, baseURL, "recovery-agent-key")
+	cancelReady()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondBinding, err := agentmodule.NewSaaSFactory(agentmodule.SaaSOptions{BaseURL: baseURL, APIKey: "recovery-agent-key", Timeout: 5 * time.Second}).OpenSaaS(t.Context(), agentsdk.ApplicationRef{RuntimeID: "runtime"}, executableRuntime("runtime"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondService := secondBinding.(agentsdk.ConversationBinding).Conversations()
+	terminalCtx, cancelTerminal := context.WithTimeout(t.Context(), recoveryProcessTimeout)
+	terminal, err := waitForRecoveryDrillTerminal(terminalCtx, secondService, conversation.ID, run.ID, authority)
+	cancelTerminal()
+	if err != nil {
+		state, stateErr := readRecoveryDrillDurableState(t.Context(), postgresql.Database(), postgresql.Schema(), run.ID)
+		logBytes, logErr := recoveryDrillLogTail(second.logPath, recoveryProcessDiagnosticBytes)
+		t.Fatalf("%v; durable=%+v durable_error=%v; log_error=%v\n%s", err, state, stateErr, logErr, logBytes)
+	}
+	if terminal.Status != "completed" {
+		t.Fatalf("settled receipt recovery did not complete: %+v", terminal)
+	}
+	finalState, err := readRecoveryDrillDurableState(t.Context(), postgresql.Database(), postgresql.Schema(), run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if finalState.Fence <= beforeKill.Fence || finalState.LeaseOwner == beforeKill.LeaseOwner || finalState.ProductAttempt != beforeKill.ProductAttempt || finalState.ExecutingEffect != 0 || finalState.SettledEffect != 1 || finalState.KernelStatus != "completed" || finalState.JournalRows != beforeKill.JournalRows+1 {
+		t.Fatalf("settled receipt recovery durable state is invalid: before=%+v final=%+v", beforeKill, finalState)
+	}
+	keys := modelState.idempotencyKeys()
+	if len(keys) != 1 || keys[0] == "" {
+		t.Fatalf("settled Model receipt was replayed at the Provider: %q", keys)
+	}
+	if serveErr := modelState.serveError(); serveErr != nil {
+		t.Fatalf("settled recovery drill Model server failed: %v", serveErr)
+	}
+	modelEffects, err := readRecoveryDrillModelEffects(t.Context(), postgresql.Database(), postgresql.Schema(), run.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(modelEffects) != 1 || modelEffects[0].RunAttempt != beforeKill.ProductAttempt || modelEffects[0].Status != "succeeded" || modelEffects[0].FailureCode != "" {
+		t.Fatalf("settled Model Effect recovery state is invalid: %+v", modelEffects)
+	}
+	stale, err := postgresql.Database().ExecContext(t.Context(), "UPDATE "+runs+" SET updated_at=updated_at WHERE run_kind='conversation' AND run_id=$1 AND lease_owner=$2 AND fencing_token=$3", run.ID, beforeKill.LeaseOwner, beforeKill.Fence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	affected, err := stale.RowsAffected()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if affected != 0 {
+		t.Fatalf("old killed owner/fence still authorized %d row(s)", affected)
+	}
+	messages, err := secondService.Messages(t.Context(), conversation.ID, agentsdk.ConversationMessageQuery{}, authority)
+	if err != nil || len(messages.Items) != 2 || messages.Items[1].Content != modelState.firstContent {
+		t.Fatalf("settled receipt recovery conversation messages=%+v err=%v", messages, err)
+	}
+	if err = binding.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err = secondBinding.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	stopCtx, cancelStop := context.WithTimeout(t.Context(), recoveryProcessTimeout)
+	err = second.stop(stopCtx)
+	cancelStop()
+	secondCleanup = false
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeLog, err := summarizeRecoveryDrillLog("before_kill", first.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	afterLog, err := summarizeRecoveryDrillLog("after_kill", second.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var postgresqlVersion string
+	if err = postgresql.Database().QueryRowContext(t.Context(), "SHOW server_version").Scan(&postgresqlVersion); err != nil {
+		t.Fatalf("read settled recovery drill PostgreSQL version: %v", err)
+	}
+	keyDigest := sha256.Sum256([]byte(keys[0]))
+	evidence := recoverySettledModelEvidence{
+		SchemaVersion: 1, Status: "passed", GeneratedAt: time.Now().UTC(), DurationMilliseconds: time.Since(startedAt).Milliseconds(),
+		PostgreSQLVersion: postgresqlVersion, SingleServiceSequential: true, SameAddress: true, SameDatabaseSchema: true,
+		BeforeKill: beforeKill, AfterKill: afterKill, AfterRecovery: finalState, TerminalBeforeKill: beforeKill.KernelStatus == "completed", TerminalAfterKill: afterKill.KernelStatus == "completed",
+		ProviderCalls: len(keys), ReusedSettledReceipt: len(keys) == 1 && finalState.ProductAttempt == beforeKill.ProductAttempt,
+		IdempotencyKeySHA256: hex.EncodeToString(keyDigest[:]), ModelEffects: modelEffects, StaleFenceRowsAffected: affected,
+		ConversationMessageCount: len(messages.Items), Logs: []recoveryDrillLogSummary{beforeLog, afterLog},
+	}
+	if err = writeRecoveryDrillEvidence(os.Getenv("DOMAINRY_SETTLED_MODEL_RECOVERY_EVIDENCE_PATH"), evidence); err != nil {
 		t.Fatal(err)
 	}
 }

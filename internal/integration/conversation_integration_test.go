@@ -591,7 +591,7 @@ func TestConversationModelRetryStopsAtConfiguredBound(t *testing.T) {
 	}
 }
 
-func TestConversationWorkerRestartReusesFrozenInput(t *testing.T) {
+func TestConversationWorkerRestartStartsNewAttemptWithFrozenSemanticInput(t *testing.T) {
 	repo := conversationRepository(t)
 	entered := make(chan agentsdk.ConversationModelRequest, 1)
 	blocking := conversationStreamingModelFunc(func(ctx context.Context, r agentsdk.ConversationModelRequest, emit func(string) error) (agentsdk.ConversationModelResult, error) {
@@ -635,16 +635,10 @@ func TestConversationWorkerRestartReusesFrozenInput(t *testing.T) {
 			return agentsdk.ConversationModelResult{Content: `{"candidates":[]}`}, nil
 		}
 		recovered <- r
-		// Reconciliation replays the same idempotent Provider request. The
-		// Provider must replay the already-committed prefix before returning the
-		// unseen suffix; the stream projection verifies and de-duplicates it.
-		if err := emit("unfinished draft"); err != nil {
+		if err := emit("recovered output"); err != nil {
 			return agentsdk.ConversationModelResult{}, err
 		}
-		if err := emit("done"); err != nil {
-			return agentsdk.ConversationModelResult{}, err
-		}
-		return agentsdk.ConversationModelResult{Content: "unfinished draftdone"}, nil
+		return agentsdk.ConversationModelResult{Content: "recovered output"}, nil
 	})
 	second, err := conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, conversationOptions())
 	if err != nil {
@@ -658,8 +652,18 @@ func TestConversationWorkerRestartReusesFrozenInput(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatalf("recovered worker did not invoke the frozen Model adapter: run=%+v", done)
 	}
-	if done.Status != "completed" || done.Attempt != 1 || done.DraftText != "" || !reflect.DeepEqual(before, after) {
-		t.Fatalf("restart input changed: before=%+v after=%+v run=%+v", before, after, done)
+	beforeMarker := strings.LastIndex(before.IdempotencyKey, ":run-attempt:")
+	afterMarker := strings.LastIndex(after.IdempotencyKey, ":run-attempt:")
+	if beforeMarker < 1 || afterMarker < 1 || before.IdempotencyKey == after.IdempotencyKey {
+		t.Fatalf("restart did not assign distinct Model attempt identities: before=%q after=%q", before.IdempotencyKey, after.IdempotencyKey)
+	}
+	before.IdempotencyKey = before.IdempotencyKey[:beforeMarker]
+	after.IdempotencyKey = after.IdempotencyKey[:afterMarker]
+	if done.Status != "completed" || done.Attempt != 2 || done.DraftText != "" || !reflect.DeepEqual(before, after) {
+		t.Fatalf("restart changed frozen semantic input: before=%+v after=%+v run=%+v", before, after, done)
+	}
+	if len(done.ModelAttempts) < 2 || done.ModelAttempts[0].RunAttempt != 1 || done.ModelAttempts[0].Status != "failed" || done.ModelAttempts[0].ErrorCode != "model_attempt_superseded" || done.ModelAttempts[1].RunAttempt != 2 || done.ModelAttempts[1].Status != "completed" {
+		t.Fatalf("restart did not supersede the old Model Effect: %+v", done.ModelAttempts)
 	}
 }
 

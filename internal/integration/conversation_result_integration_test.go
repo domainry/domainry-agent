@@ -130,7 +130,21 @@ func TestExecutionCompactsStoredResultsAndResumesExactInput(t *testing.T) {
 	pages := 0
 	native := json.RawMessage(`[{"type":"thinking","thinking":"opaque","signature":"keep-exact"}]`)
 	model.step = func(number int, in agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
-		raw, _ := json.Marshal(in)
+		attemptMarker := strings.LastIndex(in.IdempotencyKey, ":run-attempt:")
+		if attemptMarker < 1 {
+			t.Error("Provider request is missing its Model attempt identity")
+			return agentsdk.ConversationStepResult{}, fmt.Errorf("missing Model attempt identity")
+		}
+		semanticInput := in
+		semanticInput.IdempotencyKey = in.IdempotencyKey[:attemptMarker]
+		semanticInput.Messages = make([]agentsdk.ConversationStepMessage, 0, len(in.Messages))
+		for _, message := range in.Messages {
+			if message.Role == "system" && strings.Contains(message.Content, "domainry-provider-cache-scope:v1:") {
+				continue
+			}
+			semanticInput.Messages = append(semanticInput.Messages, message)
+		}
+		raw, _ := json.Marshal(semanticInput)
 		if len(raw) > 32768 {
 			t.Error("oversized model request")
 		}
