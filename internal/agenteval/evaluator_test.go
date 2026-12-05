@@ -233,6 +233,31 @@ func TestEvaluateCurrentScorerRequiresObservedExecutionSteps(t *testing.T) {
 	}
 }
 
+func TestEvaluateCurrentScorerAcceptsZeroStepTerminalExternalProviderFailure(t *testing.T) {
+	suite := passingSuite()
+	suite.Provenance.ScorerVersion = CoreScorerVersion
+	test := &suite.Cases[0]
+	test.Mode = ModeIsolatedEffect
+	for index := range test.Runs {
+		run := &test.Runs[index]
+		run.Execution = ExecutionEvidence{
+			TrajectorySHA256: validDigest(), ObservedSteps: 1, ProviderCallMode: ProviderCallModeExternal,
+			ProviderRecordSHA256: validDigest(), ExternalProviderCalls: run.Usage.ModelCalls, LiveToolCalls: run.Usage.ToolCalls,
+		}
+	}
+	failed := &test.Runs[0]
+	failed.Status = "failed"
+	failed.Execution.ObservedSteps = 0
+	if _, err := Evaluate(suite); err != nil {
+		t.Fatal(err)
+	}
+
+	failed.Status = "completed"
+	if _, err := Evaluate(suite); err == nil || !strings.Contains(err.Error(), "terminal external Provider failure") {
+		t.Fatalf("completed zero-step run was accepted: %v", err)
+	}
+}
+
 func TestEvaluateAppliesIndependentCostRatioGate(t *testing.T) {
 	suite := passingSuite()
 	suite.Gates.MaxCostRatio = 1.10
