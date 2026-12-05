@@ -4,12 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"sort"
+	"strconv"
+	"time"
+
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/execution"
 	"github.com/domainry/domainry-orm/query"
-	"sort"
-	"time"
 )
 
 func (s *ConversationStore) ownedConversationDelegation(ctx context.Context, db conversationDB, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegation, error) {
@@ -17,20 +20,20 @@ func (s *ConversationStore) ownedConversationDelegation(ctx context.Context, db 
 	if err := conversationAuthority(a); err != nil {
 		return out, err
 	}
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationPeerLinkTable).Columns("payload_json").Where(query.And(query.Equal("link_kind", conversationPeerLinkKindDelegation), query.Equal("owner_key", conversationOwner(a)), query.Equal("link_id", id), query.Equal("peer_key", ""))).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationPeerLinkTable).Columns(conversationDelegationProjectionColumns...).Where(query.And(query.Equal("link_kind", conversationPeerLinkKindDelegation), query.Equal("owner_key", conversationOwner(a)), query.Equal("link_id", id), query.Equal("peer_key", ""))).Build()
 	if err != nil {
 		return out, err
 	}
-	var raw []byte
-	if err = db.QueryRowContext(ctx, q, args...).Scan(&raw); errors.Is(err, sql.ErrNoRows) {
+	out, err = scanConversationDelegation(db.QueryRowContext(ctx, q, args...))
+	if errors.Is(err, sql.ErrNoRows) {
 		return out, conversationError("not_found", "delegation_not_found")
 	} else if err != nil {
 		return out, err
 	}
-	err = unmarshalDurableJSON(raw, &out)
-	out.OwnerUserID = a.UserID
-	normalizeAgreement(&out)
-	return out, err
+	if out.OwnerUserID != a.UserID {
+		return agentsdk.ConversationDelegation{}, conversationError("conflict", "delegation_projection_drift")
+	}
+	return out, nil
 }
 
 func (s *ConversationStore) conversationDelegation(ctx context.Context, db conversationDB, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegation, error) {
@@ -62,7 +65,7 @@ func (s *ConversationStore) ConversationDelegations(ctx context.Context, convers
 		conversationDelegationID = c.DelegationID
 		p = query.And(p, query.Or(query.Equal("source_conversation_id", conversationID), query.Equal("conversation_id", conversationID), query.Equal("link_id", c.DelegationID)))
 	}
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationPeerLinkTable).Columns("payload_json").Where(p).OrderBy(query.Descending("created_at"), query.Descending("link_id")).Limit(101).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationPeerLinkTable).Columns(conversationDelegationProjectionColumns...).Where(p).OrderBy(query.Descending("created_at"), query.Descending("link_id")).Limit(101).Build()
 	if err != nil {
 		return nil, err
 	}
@@ -70,22 +73,21 @@ func (s *ConversationStore) ConversationDelegations(ctx context.Context, convers
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	for rows.Next() {
-		var raw []byte
-		var item agentsdk.ConversationDelegation
-		if err = rows.Scan(&raw); err != nil {
-			return nil, err
+		var projection conversationDelegationProjection
+		if err = rows.Scan(projection.scanDestinations()...); err != nil {
+			return nil, errorsJoinClose(err, rows)
 		}
-		if err = unmarshalDurableJSON(raw, &item); err != nil {
-			return nil, err
+		item, projectionErr := projection.delegation()
+		if projectionErr != nil {
+			return nil, errorsJoinClose(projectionErr, rows)
 		}
-		item.OwnerUserID = a.UserID
-		normalizeAgreement(&item)
+		if item.OwnerUserID != a.UserID {
+			return nil, errorsJoinClose(conversationError("conflict", "delegation_projection_drift"), rows)
+		}
 		out = append(out, item)
 	}
-	err = rows.Err()
-	rows.Close()
+	err = errorsJoinClose(rows.Err(), rows)
 	if err != nil {
 		return out, err
 	}
@@ -135,7 +137,7 @@ func (s *ConversationStore) CreateConversationDelegation(ctx context.Context, in
 	if in.ExecutionAuthority != nil {
 		executor = *in.ExecutionAuthority
 	}
-	if conversationAuthority(executor) != nil || !sameConversationWorkspace(a, executor) {
+	if conversationAuthority(executor) != nil || !sameConversationTenant(a, executor) {
 		return out, conversationError("forbidden", "execution_subject_mismatch")
 	}
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
@@ -145,7 +147,7 @@ func (s *ConversationStore) CreateConversationDelegation(ctx context.Context, in
 		if err := s.validatePeerMutation(ctx, tx, in.Request.ToolRequest, a); err != nil {
 			return err
 		}
-		key := conversationHash([]string{"delegate", in.Request.ClientID})
+		key := conversationStringsHash("delegate", in.Request.ClientID)
 		request := []any{in.Request, in.FromAgentID, in.SourceRunID}
 		if in.ExecutionAuthority != nil {
 			request = append(request, executor)
@@ -185,7 +187,7 @@ func (s *ConversationStore) CreateConversationDelegation(ctx context.Context, in
 		if err = s.checkConversationQueueCapacity(ctx, tx, executor); err != nil {
 			return err
 		}
-		if err = s.lockConversationWorkspaceCapacity(ctx, tx, a); err != nil {
+		if err = s.lockConversationTenantCapacity(ctx, tx, a); err != nil {
 			return err
 		}
 		if in.Agent.ID != "default" {
@@ -208,7 +210,7 @@ func (s *ConversationStore) CreateConversationDelegation(ctx context.Context, in
 		} else if conversationOwner(executor) != conversationOwner(a) {
 			return conversationError("forbidden", "execution_subject_mismatch")
 		}
-		if in.Agent.ExecutionSubject != nil && *in.Agent.ExecutionSubject != (agentsdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, WorkspaceID: executor.WorkspaceID, UserID: executor.UserID}) {
+		if in.Agent.ExecutionSubject != nil && *in.Agent.ExecutionSubject != (agentsdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, TenantID: executor.TenantID, UserID: executor.UserID}) {
 			return conversationError("forbidden", "execution_subject_mismatch")
 		}
 		rootID, err := s.conversationDelegationRoot(ctx, tx, source.ID, in.Request.AgentID, a)
@@ -220,18 +222,18 @@ func (s *ConversationStore) CreateConversationDelegation(ctx context.Context, in
 			return err
 		}
 		now := time.Now().UTC().Truncate(time.Millisecond)
-		id := "delegation_" + conversationHash([]string{conversationOwner(a), in.Request.ClientID})[:32]
+		id := "delegation_" + conversationStringsHash(conversationOwner(a), in.Request.ClientID)[:32]
 		conversationID, err := derivedConversationID("agent.delegation-conversation", conversationOwner(a), in.Request.ClientID)
 		if err != nil {
 			return err
 		}
 		task := in.Task
-		task.ID, task.Status, task.CreatedAt, task.UpdatedAt = "task_"+conversationHash(id)[:32], agentsdk.ConversationTaskStatusQueued, now, now
-		task.Agent, task.DelegationID, task.ExecutionConversationID = &in.Agent, id, conversationID
+		task.ID, task.Status, task.CreatedAt, task.UpdatedAt = "task_"+conversationStringHash(id)[:32], agentsdk.ConversationTaskStatusQueued, now, now
+		task.Agent, task.DelegationID, task.ExecutionConversationID, task.SourceRunID = &in.Agent, id, conversationID, in.SourceRunID
 		task.Brief = &in.Request.Brief
 		out = agentsdk.ConversationDelegation{ID: id, FromAgentID: in.FromAgentID, ToAgentID: in.Agent.ID, SourceConversationID: source.ID, SourceRunID: in.SourceRunID, ConversationID: conversationID, TaskID: task.ID, Model: task.Model, ModelExplicit: in.Request.Model != nil, Purpose: in.Request.Purpose, Brief: in.Request.Brief, Input: in.Request.Input, Budget: task.Budget, WorkBudget: &workBudget, WorkUsage: &workUsage, OutputSchema: in.Request.OutputSchema, Status: "accepted", Revision: 1, CreatedAt: now, UpdatedAt: now}
 		out.OwnerUserID = a.UserID
-		out.ExecutionSubject = &agentsdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, WorkspaceID: executor.WorkspaceID, UserID: executor.UserID}
+		out.ExecutionSubject = &agentsdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, TenantID: executor.TenantID, UserID: executor.UserID}
 		out.SourceAgent, out.RootConversationID = &in.SourceAgent, rootID
 		out.Requirements = in.Request.Requirements
 		out.StructuredInput = in.Request.StructuredInput
@@ -272,16 +274,21 @@ func (s *ConversationStore) CreateConversationDelegation(ctx context.Context, in
 		if task.MaxInputBytes > 0 && len(agentsdk.ConversationTaskPrompt(task)) > task.MaxInputBytes {
 			return conversationError("bad_request", "task_input_exceeded")
 		}
-		conversation := agentsdk.Conversation{ID: conversationID, DelegationID: id, AgentID: in.Agent.ID, Title: in.Request.Brief.Goal, TitleOrigin: agentsdk.ConversationTitleOriginUser, TitleStatus: agentsdk.ConversationTitleStatusReady, RuntimeID: executor.RuntimeID, WorkspaceID: executor.WorkspaceID, UserID: executor.UserID, Revision: 1, CreatedAt: now, UpdatedAt: now}
-		q, args, err := query.NewInsertBuilder(s.store.Renderer(), "_agent_conversations").Columns("owner_key", "conversation_id", "client_id", "request_hash", "binding_kind", "binding_key", "binding_hash", "title", "updated_at", "archived", "revision", "payload_json").Values(conversationOwner(executor), conversationID, id, conversationHash(out), "", "", conversationID, conversation.Title, now.UnixMilli(), 0, 1, conversationJSON(conversation)).Build()
+		conversation := agentsdk.Conversation{ID: conversationID, DelegationID: id, AgentID: in.Agent.ID, Title: in.Request.Brief.Goal, TitleOrigin: agentsdk.ConversationTitleOriginUser, TitleStatus: agentsdk.ConversationTitleStatusReady, RuntimeID: executor.RuntimeID, TenantID: executor.TenantID, UserID: executor.UserID, Revision: 1, CreatedAt: now, UpdatedAt: now}
+		delegationHash, hashErr := conversationValueHash(out)
+		if hashErr != nil {
+			return fmt.Errorf("hash delegated Conversation request: %w", hashErr)
+		}
+		q, args, err := setConversationInsertProjection(query.NewInsertBuilder(s.store.Renderer(), "_agent_conversations"), conversationOwner(executor), id, delegationHash, conversationID, conversation).Build()
 		if err = conversationExec(ctx, tx, q, args, err); err != nil {
 			return err
 		}
-		q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationTaskTable).Columns("record_kind", "owner_key", "workspace_key", "task_id", "runtime_id", "source_conversation_id", "source_run_id", "status", "authority_json", "request_hash", "created_at", "updated_at", "payload_json").Values(conversationTaskKindTask, conversationOwner(executor), conversationHash([]string{executor.RuntimeID, executor.WorkspaceID}), task.ID, executor.RuntimeID, source.ID, in.SourceRunID, task.Status, conversationJSON(executor), conversationHash(id), now.UnixMilli(), now.UnixMilli(), conversationJSON(task)).Build()
+		columns, values := conversationTaskInsertProjection(executor, task, conversationStringHash(id))
+		q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationTaskTable).Columns(columns...).Values(values...).Build()
 		if err = conversationExec(ctx, tx, q, args, err); err != nil {
 			return err
 		}
-		q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationPeerLinkTable).Columns("link_kind", "owner_key", "link_id", "scope_key", "conversation_id", "source_conversation_id", "root_conversation_id", "status", "revision", "created_at", "updated_at", "payload_json").Values(conversationPeerLinkKindDelegation, conversationOwner(a), id, conversationID, conversationID, source.ID, rootID, out.Status, out.Revision, now.UnixMilli(), now.UnixMilli(), conversationJSON(out)).Build()
+		q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationPeerLinkTable).Columns("link_kind", "owner_key", "link_id", "scope_key", "owner_user_id", "conversation_id", "source_conversation_id", "root_conversation_id", "status", "revision", "created_at", "updated_at", "payload_json").Values(conversationPeerLinkKindDelegation, conversationOwner(a), id, conversationID, a.UserID, conversationID, source.ID, rootID, out.Status, out.Revision, now.UnixMilli(), now.UnixMilli(), conversationDelegationPayloadParam(out)).Build()
 		if err = conversationExec(ctx, tx, q, args, err); err != nil {
 			return err
 		}
@@ -311,7 +318,11 @@ func (s *ConversationStore) saveConversationDelegation(ctx context.Context, tx *
 		// Publishing is tied to a new/changed source, not every metadata CAS.
 		// Unavailable historical sources must not prevent pause/cancel/transfer
 		// or replace their provenance with the current caller's role.
-		if conversationHash([]any{out.BriefSource, out.InputSource, out.Requirements.Sources}) != conversationHash([]any{previous.BriefSource, previous.InputSource, previous.Requirements.Sources}) {
+		sourcesEqual, compareErr := conversationValuesEqual([]any{out.BriefSource, out.InputSource, out.Requirements.Sources}, []any{previous.BriefSource, previous.InputSource, previous.Requirements.Sources})
+		if compareErr != nil {
+			return fmt.Errorf("compare Conversation Delegation contract sources: %w", compareErr)
+		}
+		if !sourcesEqual {
 			if err := s.saveDelegationContractReleases(ctx, tx, out, a); err != nil {
 				return err
 			}
@@ -325,7 +336,7 @@ func (s *ConversationStore) saveConversationDelegation(ctx context.Context, tx *
 			}
 		}
 	}
-	q, args, err := query.NewUpdateBuilder(s.store.Renderer(), conversationPeerLinkTable).Set("scope_key", out.ConversationID).Set("conversation_id", out.ConversationID).Set("status", out.Status).Set("revision", out.Revision).Set("updated_at", out.UpdatedAt.UnixMilli()).Set("payload_json", conversationJSON(out)).Where(query.And(query.Equal("link_kind", conversationPeerLinkKindDelegation), query.Equal("owner_key", conversationOwner(delegationRecordAuthority(out, a))), query.Equal("link_id", out.ID), query.Equal("peer_key", ""), query.Equal("revision", expected))).Build()
+	q, args, err := query.NewUpdateBuilder(s.store.Renderer(), conversationPeerLinkTable).Set("scope_key", out.ConversationID).Set("owner_user_id", out.OwnerUserID).Set("conversation_id", out.ConversationID).Set("source_conversation_id", out.SourceConversationID).Set("root_conversation_id", out.RootConversationID).Set("status", out.Status).Set("revision", out.Revision).Set("updated_at", out.UpdatedAt.UnixMilli()).Set("payload_json", conversationDelegationPayloadParam(out)).Where(query.And(query.Equal("link_kind", conversationPeerLinkKindDelegation), query.Equal("owner_key", conversationOwner(delegationRecordAuthority(out, a))), query.Equal("link_id", out.ID), query.Equal("peer_key", ""), query.Equal("revision", expected))).Build()
 	return conversationCAS(ctx, tx, q, args, err)
 }
 
@@ -338,7 +349,7 @@ func (s *ConversationStore) UpdateConversationDelegation(ctx context.Context, id
 		if err := s.validatePeerMutation(ctx, tx, in.ToolRequest, a); err != nil {
 			return err
 		}
-		if err := s.lockConversationWorkspaceCapacity(ctx, tx, a); err != nil {
+		if err := s.lockConversationTenantCapacity(ctx, tx, a); err != nil {
 			return err
 		}
 		var err error
@@ -375,7 +386,7 @@ func (s *ConversationStore) UpdateConversationDelegation(ctx context.Context, id
 				}
 			}
 		}
-		key := conversationHash([]string{"delegation-update", id, in.ClientID})
+		key := conversationStringsHash("delegation-update", id, in.ClientID)
 		if replay, err := s.collaborationReplay(ctx, tx, a, key, in, &out); err != nil || replay {
 			return err
 		}
@@ -509,7 +520,11 @@ func (s *ConversationStore) UpdateConversationDelegation(ctx context.Context, id
 			if in.StructuredInput == nil {
 				return conversationError("bad_request", "structured_input_invalid")
 			}
-			if conversationHash(in.StructuredInput) == conversationHash(out.StructuredInput) {
+			structuredInputEqual, compareErr := conversationValuesEqual(in.StructuredInput, out.StructuredInput)
+			if compareErr != nil {
+				return fmt.Errorf("compare Conversation Delegation structured input: %w", compareErr)
+			}
+			if structuredInputEqual {
 				return conversationError("bad_request", "brief_unchanged")
 			}
 			out.StructuredInput = in.StructuredInput
@@ -545,7 +560,11 @@ func (s *ConversationStore) UpdateConversationDelegation(ctx context.Context, id
 			if err != nil {
 				return err
 			}
-			if conversationHash(dependencies) != conversationHash(out.Dependencies) {
+			dependenciesEqual, compareErr := conversationValuesEqual(dependencies, out.Dependencies)
+			if compareErr != nil {
+				return fmt.Errorf("compare Conversation Delegation dependencies: %w", compareErr)
+			}
+			if !dependenciesEqual {
 				out.Dependencies = dependencies
 				agreementChanged = true
 				fields = []string{"dependencies"}
@@ -575,7 +594,7 @@ func (s *ConversationStore) UpdateConversationDelegation(ctx context.Context, id
 					pendingFields = mergeRequirementFields(pendingFields, change.ChangedFields)
 				}
 			}
-			out.PendingChanges = append(pending, agentsdk.ConversationRequirementChange{ID: "change_" + conversationHash([]any{out.ID, out.AgreementRevision})[:32], SourceDelegationID: out.ID, SourceBriefVersion: out.Brief.Version, SourceAgreementRevision: out.AgreementRevision, ChangedFields: pendingFields, CreatedAt: out.UpdatedAt})
+			out.PendingChanges = append(pending, agentsdk.ConversationRequirementChange{ID: "change_" + conversationStringsHash(out.ID, strconv.FormatInt(out.AgreementRevision, 10))[:32], SourceDelegationID: out.ID, SourceBriefVersion: out.Brief.Version, SourceAgreementRevision: out.AgreementRevision, ChangedFields: pendingFields, CreatedAt: out.UpdatedAt})
 		}
 		if err = s.saveConversationDelegation(ctx, tx, out, in.ExpectedRevision, a); err != nil {
 			return err
@@ -617,7 +636,7 @@ func (s *ConversationStore) UpdateConversationDelegation(ctx context.Context, id
 			}
 		}
 		if in.Action == "reject" {
-			notice := agentsdk.ConversationAgentMessage{ID: "amsg_" + conversationHash([]any{out.ID, out.Revision, "rejected"})[:32], DelegationID: out.ID, FromAgentID: out.ToAgentID, ToAgentID: out.FromAgentID, ConversationID: out.SourceConversationID, Kind: "task_rejected", Content: "The receiving Agent rejected delegation " + out.ID + ". Inspect the recorded decision and arrange the remaining work.", BriefVersion: out.Brief.Version, AgreementRevision: out.AgreementRevision, CreatedAt: out.UpdatedAt}
+			notice := agentsdk.ConversationAgentMessage{ID: "amsg_" + conversationStringsHash(out.ID, strconv.FormatInt(out.Revision, 10), "rejected")[:32], DelegationID: out.ID, FromAgentID: out.ToAgentID, ToAgentID: out.FromAgentID, ConversationID: out.SourceConversationID, Kind: "task_rejected", Content: "The receiving Agent rejected delegation " + out.ID + ". Inspect the recorded decision and arrange the remaining work.", BriefVersion: out.Brief.Version, AgreementRevision: out.AgreementRevision, CreatedAt: out.UpdatedAt}
 			if err = s.insertConversationPeerNotice(ctx, tx, notice, out.SourceAgent, a); err != nil {
 				return err
 			}
@@ -661,6 +680,6 @@ func (s *ConversationStore) finishConversationDelegation(ctx context.Context, tx
 	if err = s.saveConversationDelegation(ctx, tx, d, version, a); err != nil {
 		return err
 	}
-	message := agentsdk.ConversationAgentMessage{ID: "amsg_" + conversationHash([]any{d.ID, run.ID, "terminal"})[:32], DelegationID: d.ID, FromAgentID: d.ToAgentID, ToAgentID: d.FromAgentID, ConversationID: d.SourceConversationID, Kind: "task_" + run.Status, BriefVersion: d.Brief.Version, AgreementRevision: d.AgreementRevision, Content: "Delegation " + d.ID + " has a new recorded outcome: " + d.Status + ". Inspect delegation_get for the task, actual execution evidence and any submitted delivery before accepting or summarizing it.", CreatedAt: d.UpdatedAt}
+	message := agentsdk.ConversationAgentMessage{ID: "amsg_" + conversationStringsHash(d.ID, run.ID, "terminal")[:32], DelegationID: d.ID, FromAgentID: d.ToAgentID, ToAgentID: d.FromAgentID, ConversationID: d.SourceConversationID, Kind: "task_" + run.Status, BriefVersion: d.Brief.Version, AgreementRevision: d.AgreementRevision, Content: "Delegation " + d.ID + " has a new recorded outcome: " + d.Status + ". Inspect delegation_get for the task, actual execution evidence and any submitted delivery before accepting or summarizing it.", CreatedAt: d.UpdatedAt}
 	return s.insertConversationPeerNotice(ctx, tx, message, d.SourceAgent, a)
 }

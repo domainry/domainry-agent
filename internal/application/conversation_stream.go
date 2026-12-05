@@ -7,17 +7,27 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	"github.com/domainry/domainry-agent/internal/observability"
 )
 
-func (s *ConversationService) generateConversationReply(ctx context.Context, claim agentpersistence.ConversationClaim, input agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+func (s *conversationExecutionUseCases) generateConversationReply(ctx context.Context, claim agentpersistence.ConversationClaim, input agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+	descriptor, err := s.currentConversationModelDescriptor(ctx)
+	if err != nil {
+		return agentsdk.ConversationModelResult{}, err
+	}
 	for {
-		if err := s.authorizeConversationClaim(ctx, claim, "model"); err != nil {
-			return agentsdk.ConversationModelResult{}, err
+		recovering, recoveryErr := recoveringConversationModelEffect(ctx, claim, -1)
+		if recoveryErr != nil {
+			return agentsdk.ConversationModelResult{}, recoveryErr
 		}
-		hydrated, err := s.hydrateConversationModelRequest(ctx, claim, input)
-		if err != nil {
-			return agentsdk.ConversationModelResult{}, err
+		if !recovering {
+			if err := s.authorizeConversationClaim(ctx, claim, "model"); err != nil {
+				return agentsdk.ConversationModelResult{}, err
+			}
+			if err := s.authorizeConversationModelInput(ctx, claim, input); err != nil {
+				return agentsdk.ConversationModelResult{}, err
+			}
 		}
 		attempt, err := s.beginConversationModelAttempt(ctx, claim, -1)
 		if err != nil {
@@ -27,13 +37,21 @@ func (s *ConversationService) generateConversationReply(ctx context.Context, cla
 		if err = s.dispatchConversationModelRequestLifecycle(modelCtx, claim, attempt, &input, nil); err != nil {
 			details := conversationModelFailureDetails(err)
 			modelTrace.Finish(observability.ModelResult{ErrorCode: details.ErrorCode, Usage: details.Usage}, err)
-			_, _, recordErr := s.failConversationModelAttempt(modelCtx, claim, attempt, err)
+			recordErr := s.failConversationModelAttempt(modelCtx, claim, attempt, err)
 			if recordErr != nil {
 				return agentsdk.ConversationModelResult{}, recordErr
 			}
 			return agentsdk.ConversationModelResult{}, err
 		}
-		result, err := s.generateConversationReplyAttempt(modelCtx, claim, hydrated)
+		modelEffect, err := s.runConversationModelEffect(modelCtx, claim, attempt, descriptor, enterpriseconversation.ModelEffectModeReply, &input, nil, input.MemoryContext, nil)
+		var result agentsdk.ConversationModelResult
+		if err == nil {
+			if modelEffect.Result == nil {
+				err = fmt.Errorf("Conversation Model Effect returned no reply result")
+			} else {
+				result = *modelEffect.Result
+			}
+		}
 		if err == nil {
 			modelTrace.Finish(observability.ModelResult{ResponseModel: result.Model, FinishReason: "stop", Usage: result.Usage}, nil)
 			if completeErr := s.completeConversationModelAttempt(ctx, claim, attempt, result.Usage); completeErr != nil {
@@ -44,28 +62,31 @@ func (s *ConversationService) generateConversationReply(ctx context.Context, cla
 		}
 		details := conversationModelFailureDetails(err)
 		modelTrace.Finish(observability.ModelResult{ResponseModel: result.Model, ErrorCode: details.ErrorCode, Usage: details.Usage}, err)
-		retryAt, retry, recordErr := s.failConversationModelAttempt(modelCtx, claim, attempt, err)
+		recordErr := s.failConversationModelAttempt(modelCtx, claim, attempt, err)
 		if recordErr != nil {
 			return agentsdk.ConversationModelResult{}, recordErr
 		}
-		if !retry {
-			return agentsdk.ConversationModelResult{}, err
-		}
-		if waitErr := s.waitConversationModelRetry(ctx, retryAt); waitErr != nil {
-			return agentsdk.ConversationModelResult{}, waitErr
-		}
+		return agentsdk.ConversationModelResult{}, err
 	}
 }
 
-func (s *ConversationService) generateConversationReplyAttempt(ctx context.Context, claim agentpersistence.ConversationClaim, input agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
-	streamer, ok := s.conversationModel(ctx).(agentsdk.ConversationStreamingModel)
+func (s *conversationExecutionUseCases) generateConversationReplyAttempt(ctx context.Context, claim agentpersistence.ConversationClaim, input agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+	return s.generateConversationReplyAttemptWithModel(ctx, claim, input, s.conversationModel(ctx))
+}
+
+func (s *conversationExecutionUseCases) generateConversationReplyAttemptWithModel(ctx context.Context, claim agentpersistence.ConversationClaim, input agentsdk.ConversationModelRequest, model agentsdk.ConversationModel) (agentsdk.ConversationModelResult, error) {
+	if model == nil {
+		return agentsdk.ConversationModelResult{}, conversationFailure("conflict", "model_changed")
+	}
+	streamer, ok := model.(agentsdk.ConversationStreamingModel)
 	if !ok {
 		modelCtx, cancel := s.externalCallContext(ctx, 0)
 		defer cancel()
-		return s.conversationModel(ctx).GenerateConversation(modelCtx, input)
+		return model.GenerateConversation(modelCtx, input)
 	}
 	streamCtx, cancel := s.externalCallContext(ctx, 0)
 	defer cancel()
+	committedDraft := claim.Run.DraftText
 	var draft strings.Builder
 	var deltaErr error
 	result, err := streamer.StreamConversation(streamCtx, input, func(text string) error {
@@ -83,7 +104,12 @@ func (s *ConversationService) generateConversationReplyAttempt(ctx context.Conte
 		if !conversationText(text, limit, false) || len(text) > limit-draft.Len() {
 			deltaErr = fmt.Errorf("invalid or oversized reply delta")
 		} else {
-			deltaErr = s.repo.AppendDelta(streamCtx, claim, draft.Len(), text)
+			offset, suffix, persist, replayErr := conversationReplayProjectionDelta(committedDraft, draft.String(), text)
+			if replayErr != nil {
+				deltaErr = fmt.Errorf("replay Conversation reply stream: %w", replayErr)
+			} else if persist {
+				deltaErr = s.repo.AppendDelta(streamCtx, claim, offset, suffix)
+			}
 		}
 		if deltaErr != nil {
 			cancel()
@@ -100,8 +126,26 @@ func (s *ConversationService) generateConversationReplyAttempt(ctx context.Conte
 	if err != nil {
 		return agentsdk.ConversationModelResult{}, err
 	}
-	if draft.Len() == 0 || result.Content != draft.String() {
+	if draft.Len() == 0 || result.Content != draft.String() || !strings.HasPrefix(draft.String(), committedDraft) {
 		return agentsdk.ConversationModelResult{}, fmt.Errorf("stream completed without matching committed deltas")
 	}
 	return result, nil
+}
+
+// conversationReplayProjectionDelta verifies a provider replay against the
+// prefix that was committed before process loss. It returns only the unseen
+// suffix and its durable offset, so recovery never duplicates user-visible
+// stream data even when provider chunk boundaries change between calls.
+func conversationReplayProjectionDelta(committed, observed, delta string) (int, string, bool, error) {
+	if len(observed) >= len(committed) {
+		return len(observed), delta, delta != "", nil
+	}
+	overlap := min(len(delta), len(committed)-len(observed))
+	if committed[len(observed):len(observed)+overlap] != delta[:overlap] {
+		return 0, "", false, fmt.Errorf("provider replay diverged at offset %d", len(observed))
+	}
+	if overlap == len(delta) {
+		return 0, "", false, nil
+	}
+	return len(committed), delta[overlap:], true, nil
 }

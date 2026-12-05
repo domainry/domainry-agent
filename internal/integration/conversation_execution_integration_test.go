@@ -18,6 +18,28 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
+type allowSourceAuthorizationBatch struct{}
+
+func registeredConversationToolDefinitions(t *testing.T, host agentsdk.ConversationToolHost) []agentsdk.ConversationToolDefinition {
+	t.Helper()
+	definitions, err := host.ConversationTools(t.Context(), conversationAuthority())
+	if err != nil {
+		t.Fatalf("read startup Conversation Tool registrations: %v", err)
+	}
+	return definitions
+}
+
+func (allowSourceAuthorizationBatch) AuthorizeConversationSourceRecords(_ context.Context, ids []string, requests []agentsdk.ConversationToolRequest, results []agentsdk.ConversationToolResult) ([]string, []bool, []agentsdk.ConversationToolAuthorization, []error, error) {
+	available := make([]bool, len(ids))
+	authorizations := make([]agentsdk.ConversationToolAuthorization, len(ids))
+	itemErrors := make([]error, len(ids))
+	for index := range ids {
+		available[index] = true
+		authorizations[index].Granted = true
+	}
+	return append([]string(nil), ids...), available, authorizations, itemErrors, nil
+}
+
 type executionModel struct {
 	mu    sync.Mutex
 	calls int
@@ -37,6 +59,7 @@ func (e *retryableExecutionError) ConversationModelFailureDetails() agentsdk.Con
 }
 
 type retryingExecutionModel struct {
+	integrationTokenEstimator
 	mu    sync.Mutex
 	calls []time.Time
 }
@@ -51,12 +74,13 @@ func (*retryingExecutionModel) ConversationModelCapabilities() agentsdk.Conversa
 	return agentsdk.ConversationModelCapabilities{ContextTokenLimit: 64_000, StructuredOutput: true, ProtocolContinuation: true, ReasoningEfforts: []string{"low", "high"}}
 }
 func (*retryingExecutionModel) ConversationModelDefaultReasoningEffort() string { return "high" }
+func (*retryingExecutionModel) ConversationModelMaxOutputTokens() int           { return 4096 }
 func (m *retryingExecutionModel) StreamConversationStep(_ context.Context, in agentsdk.ConversationStepRequest, emit func(agentsdk.ConversationModelEvent) error) (agentsdk.ConversationStepResult, error) {
 	m.mu.Lock()
 	m.calls = append(m.calls, time.Now())
 	number := len(m.calls)
 	m.mu.Unlock()
-	if in.ReasoningEffort != "high" || in.ModelCapabilities.ContextTokenLimit != 64_000 || !in.ModelCapabilities.ProtocolContinuation {
+	if in.ModelIdentity != m.ConversationModelIdentity() || in.ReasoningEffort != "high" || in.ModelCapabilities.ContextTokenLimit != 64_000 || !in.ModelCapabilities.ProtocolContinuation {
 		return agentsdk.ConversationStepResult{}, fmt.Errorf("frozen model capabilities missing")
 	}
 	switch number {
@@ -151,6 +175,27 @@ type executionHost struct {
 	incompleteProgress              bool
 }
 
+type rejectingBusinessIDValidator struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (validator *rejectingBusinessIDValidator) ValidateConversationToolArguments(_ context.Context, request agentsdk.ConversationToolRequest) error {
+	validator.mu.Lock()
+	validator.calls++
+	validator.mu.Unlock()
+	var arguments struct {
+		Title string `json:"title"`
+	}
+	if err := json.Unmarshal([]byte(request.Call.Arguments), &arguments); err != nil {
+		return fmt.Errorf("decode semantic validation arguments: %w", err)
+	}
+	if arguments.Title == "forged-business-id" {
+		return fmt.Errorf("business object does not exist")
+	}
+	return nil
+}
+
 func (h *executionHost) ConversationTools(context.Context, agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -171,6 +216,11 @@ func (h *executionHost) ConversationTools(context.Context, agentsdk.Conversation
 	}
 	return []agentsdk.ConversationToolDefinition{definition}, nil
 }
+
+func (*executionHost) AuthorizeConversationSourceRecords(ctx context.Context, ids []string, requests []agentsdk.ConversationToolRequest, results []agentsdk.ConversationToolResult) ([]string, []bool, []agentsdk.ConversationToolAuthorization, []error, error) {
+	return (allowSourceAuthorizationBatch{}).AuthorizeConversationSourceRecords(ctx, ids, requests, results)
+}
+
 func (h *executionHost) AuthorizeConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -212,7 +262,7 @@ func TestConversationExecutionRejectsACompletedResultWithAnIncompletePlan(t *tes
 	model.step = func(_ int, _ agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
 		return model.callResult(`{"title":"one"}`), nil
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, RunPlanningEnabled: true})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), RunPlanningEnabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +294,7 @@ func TestConversationExecutionKeepsEveryPublicModelResponseAcrossTools(t *testin
 		}
 		return model.answerResult(in), nil
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, RunPlanningEnabled: true})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), RunPlanningEnabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +341,7 @@ func TestConversationExecutionPersistsToolProgressBeforeCompletion(t *testing.T)
 		}
 		return model.answerResult(in), nil
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,16 +364,32 @@ func TestConversationExecutionPersistsToolProgressBeforeCompletion(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	planEvents, progressEvents := 0, 0
+	planItems, progressEvents := 0, 0
 	for _, event := range events.Items {
-		if event.Type == "tool.plan.created" {
-			planEvents++
+		if event.Type == "tools.started" {
+			raw, marshalErr := json.Marshal(event.Data)
+			if marshalErr != nil {
+				t.Fatal(marshalErr)
+			}
+			var batch struct {
+				Items []struct {
+					Stages []toolsdk.ProgressStep `json:"stages"`
+				} `json:"items"`
+			}
+			if unmarshalErr := json.Unmarshal(raw, &batch); unmarshalErr != nil {
+				t.Fatal(unmarshalErr)
+			}
+			for _, item := range batch.Items {
+				if len(item.Stages) > 0 {
+					planItems++
+				}
+			}
 		} else if event.Type == "tool.progress" {
 			progressEvents++
 		}
 	}
-	if planEvents != 1 || progressEvents != 2 {
-		t.Fatalf("tool plan events=%d progress events=%d events=%+v", planEvents, progressEvents, events.Items)
+	if planItems != 1 || progressEvents != 2 {
+		t.Fatalf("tool plan items=%d progress events=%d events=%+v", planItems, progressEvents, events.Items)
 	}
 }
 
@@ -340,7 +406,7 @@ func TestConversationExecutionRemovesRevokedToolsWithoutLosingCommittedReceipt(t
 		}
 		return model.callResult(`{"title":"one"}`), nil
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,8 +446,8 @@ func TestConversationExecutionRetriesModelWithoutReplayingMessageStreamOrTool(t 
 	repo := conversationRepository(t)
 	host := &executionHost{allowed: true}
 	model := &retryingExecutionModel{}
-	options := application.ConversationOptions{ToolHost: host, MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 200 * time.Millisecond}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+	options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 200 * time.Millisecond}
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -438,6 +504,9 @@ func TestConversationExecutionRetriesModelWithoutReplayingMessageStreamOrTool(t 
 	if final.Status != "completed" || len(final.Steps) != 2 || final.Steps[1].Text != "retry completed" || executionAttempts != 3 || final.Metrics.ModelRetries != 1 {
 		t.Fatalf("retry did not complete with durable attempts: %+v", final)
 	}
+	if len(final.ModelAttempts) == 0 || final.ModelAttempts[0].Status != "retry_scheduled" || final.ModelAttempts[0].ErrorCode != "provider_network" {
+		t.Fatalf("terminal read model lost the durable retry history: %+v", final.ModelAttempts)
+	}
 	model.mu.Lock()
 	callTimes := append([]time.Time(nil), model.calls...)
 	model.mu.Unlock()
@@ -455,28 +524,30 @@ func TestConversationExecutionRetriesModelWithoutReplayingMessageStreamOrTool(t 
 		t.Fatalf("retry lost a public message, duplicated a user message or rewrote a previous generation: %+v err=%v", messages, err)
 	}
 	deadline = time.Now().Add(time.Second)
-	var root sdktrace.ReadOnlySpan
+	var roots []sdktrace.ReadOnlySpan
 	var models, tools []sdktrace.ReadOnlySpan
 	for time.Now().Before(deadline) {
-		root, models, tools = conversationTraceSpans(recorder.Ended())
-		if root != nil && len(models) == 3 && len(tools) == 1 {
+		roots, models, tools = conversationTraceSpans(recorder.Ended())
+		if len(roots) == 2 && len(models) == 3 && len(tools) == 1 {
 			break
 		}
 		time.Sleep(time.Millisecond)
 	}
-	if root == nil || len(models) != 3 || len(tools) != 1 {
-		t.Fatalf("semantic trace spans root=%v models=%d tools=%d", root != nil, len(models), len(tools))
+	if len(roots) != 2 || len(models) != 3 || len(tools) != 1 {
+		t.Fatalf("semantic trace spans roots=%d models=%d tools=%d", len(roots), len(models), len(tools))
 	}
-	if value, _ := traceAttribute(root, "domainry.execution_id"); value != run.ID {
-		t.Fatalf("root execution identity=%#v want=%q", value, run.ID)
-	}
-	thread, _ := traceAttribute(root, "domainry.thread_id")
-	if !strings.HasPrefix(fmt.Sprint(thread), "agentthread_") || strings.Contains(fmt.Sprint(thread), conversation.ID) {
-		t.Fatalf("root thread reference=%#v conversation=%q", thread, conversation.ID)
+	for index, root := range roots {
+		if value, _ := traceAttribute(root, "domainry.execution_id"); value != run.ID {
+			t.Fatalf("root %d execution identity=%#v want=%q", index, value, run.ID)
+		}
+		thread, _ := traceAttribute(root, "domainry.thread_id")
+		if !strings.HasPrefix(fmt.Sprint(thread), "agentthread_") || strings.Contains(fmt.Sprint(thread), conversation.ID) {
+			t.Fatalf("root %d thread reference=%#v conversation=%q", index, thread, conversation.ID)
+		}
 	}
 	for index, modelSpan := range models {
-		if modelSpan.Parent().SpanID() != root.SpanContext().SpanID() || modelSpan.SpanContext().TraceID() != root.SpanContext().TraceID() {
-			t.Fatalf("model span %d is outside the Agent run", index)
+		if !traceSpanHasAgentAncestor(modelSpan, roots, recorder.Ended()) {
+			t.Fatalf("model span %d is outside every Agent claim span", index)
 		}
 	}
 	if code, _ := traceAttribute(models[0], "domainry.error.code"); code != "provider_network" {
@@ -500,23 +571,46 @@ func TestConversationExecutionRetriesModelWithoutReplayingMessageStreamOrTool(t 
 	if reason, _ := traceAttribute(models[2], "domainry.finish_reason"); reason != "stop" {
 		t.Fatalf("terminal finish reason=%#v", reason)
 	}
-	if name, _ := traceAttribute(tools[0], "domainry.tool.name"); name != "create_item" || tools[0].Parent().SpanID() != root.SpanContext().SpanID() {
-		t.Fatalf("tool trace name=%#v parent=%s root=%s", name, tools[0].Parent().SpanID(), root.SpanContext().SpanID())
+	if name, _ := traceAttribute(tools[0], "domainry.tool.name"); name != "create_item" || !traceSpanHasAgentAncestor(tools[0], roots, recorder.Ended()) {
+		t.Fatalf("tool trace name=%#v parent=%s", name, tools[0].Parent().SpanID())
 	}
 }
 
-func conversationTraceSpans(spans []sdktrace.ReadOnlySpan) (root sdktrace.ReadOnlySpan, models, tools []sdktrace.ReadOnlySpan) {
+func conversationTraceSpans(spans []sdktrace.ReadOnlySpan) (roots, models, tools []sdktrace.ReadOnlySpan) {
 	for _, span := range spans {
 		switch span.Name() {
 		case "agent.conversation.run":
-			root = span
+			roots = append(roots, span)
 		case "agent.conversation.model":
 			models = append(models, span)
 		case "agent.conversation.tool":
 			tools = append(tools, span)
 		}
 	}
-	return root, models, tools
+	return roots, models, tools
+}
+
+func traceSpanHasAgentAncestor(span sdktrace.ReadOnlySpan, roots, all []sdktrace.ReadOnlySpan) bool {
+	parent := span.Parent()
+	for parent.IsValid() {
+		for _, root := range roots {
+			if parent.SpanID() == root.SpanContext().SpanID() && parent.TraceID() == root.SpanContext().TraceID() {
+				return true
+			}
+		}
+		found := false
+		for _, candidate := range all {
+			if candidate.SpanContext().SpanID() == parent.SpanID() && candidate.SpanContext().TraceID() == parent.TraceID() {
+				parent = candidate.Parent()
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return false
 }
 
 func traceAttribute(span sdktrace.ReadOnlySpan, key string) (any, bool) {
@@ -551,8 +645,8 @@ func TestConversationExecutionResumesAfterModelFailureWithoutRepeatingWrite(t *t
 		}
 		return model.answerResult(), nil
 	}
-	options := application.ConversationOptions{ToolHost: host}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+	options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)}
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -571,7 +665,7 @@ func TestConversationExecutionResumesAfterModelFailureWithoutRepeatingWrite(t *t
 		t.Fatalf("expected interrupted answer %+v", first)
 	}
 	service.Close()
-	service, err = conversationassembly.NewService(repo, model, a.RuntimeID, options)
+	service, err = conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -609,7 +703,7 @@ func TestConversationExecutionReconcilesUnknownWritesAndReauthorizesResume(t *te
 				}
 				return model.answerResult(), nil
 			}
-			service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host})
+			service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -664,6 +758,10 @@ func (*timedOutWriteHost) ConversationTools(context.Context, agentsdk.Conversati
 	}}, nil
 }
 
+func (*timedOutWriteHost) AuthorizeConversationSourceRecords(ctx context.Context, ids []string, requests []agentsdk.ConversationToolRequest, results []agentsdk.ConversationToolResult) ([]string, []bool, []agentsdk.ConversationToolAuthorization, []error, error) {
+	return (allowSourceAuthorizationBatch{}).AuthorizeConversationSourceRecords(ctx, ids, requests, results)
+}
+
 func (*timedOutWriteHost) AuthorizeConversationTool(context.Context, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
 	return agentsdk.ConversationToolAuthorization{Granted: true, Revision: "allowed-v1"}, nil
 }
@@ -701,8 +799,9 @@ func TestConversationWriteTimeoutReconcilesAfterRestartWithoutRepeatingEffect(t 
 	}
 	options := conversationOptions()
 	options.ToolHost = host
+	options.ToolDefinitions = registeredConversationToolDefinitions(t, host)
 	options.ExternalCallTimeout = 50 * time.Millisecond
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -719,13 +818,13 @@ func TestConversationWriteTimeoutReconcilesAfterRestartWithoutRepeatingEffect(t 
 	unknown := waitConversationState(t, service, conversation.ID, run.ID, "needs_reconciliation")
 	unknownAudit := false
 	for _, event := range unknown.Audit {
-		unknownAudit = unknownAudit || event.Type == "tool" && event.Status == "uncertain" && event.ErrorCode == "external_result_unknown"
+		unknownAudit = unknownAudit || event.Type == "tool" && event.Status == "needs_reconciliation" && event.ErrorCode == "external_result_unknown"
 	}
 	if len(unknown.Steps) != 1 || len(unknown.Steps[0].Calls) != 1 || unknown.Steps[0].Calls[0].Status != "needs_reconciliation" || !unknownAudit {
 		t.Fatalf("write timeout was not persisted as unknown: %+v", unknown)
 	}
 	service.Close()
-	service, err = conversationassembly.NewService(repo, model, a.RuntimeID, options)
+	service, err = conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -762,7 +861,7 @@ func TestConversationExecutionValidatesSchemaBeforeHostEffects(t *testing.T) {
 		}
 		return model.answerResult(), nil
 	}
-	service, err := conversationassembly.NewService(conversationRepository(t), model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host})
+	service, err := conversationassembly.NewService(t.Context(), conversationRepository(t), model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -780,5 +879,54 @@ func TestConversationExecutionValidatesSchemaBeforeHostEffects(t *testing.T) {
 	defer host.mu.Unlock()
 	if host.invokes != 0 {
 		t.Fatal("invalid input reached business effect")
+	}
+}
+
+func TestConversationExecutionRejectsForgedBusinessIDBeforeAuthorizationAndEffect(t *testing.T) {
+	host := &executionHost{allowed: true}
+	validator := &rejectingBusinessIDValidator{}
+	model := &executionModel{}
+	model.step = func(number int, in agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
+		if number == 1 {
+			return model.callResult(`{"title":"forged-business-id"}`), nil
+		}
+		var result agentsdk.ConversationToolResult
+		if json.Unmarshal([]byte(in.Messages[len(in.Messages)-1].Content), &result) != nil || result.ErrorCode != "arguments_invalid" {
+			t.Error("model did not receive bounded business-semantic correction")
+		}
+		var feedback struct {
+			Issues []struct {
+				Keyword string `json:"keyword"`
+			} `json:"issues"`
+		}
+		if json.Unmarshal(result.Content, &feedback) != nil || len(feedback.Issues) != 1 || feedback.Issues[0].Keyword != "json_or_schema" {
+			t.Errorf("business-semantic rejection leaked internal details: %s", result.Content)
+		}
+		return model.answerResult(), nil
+	}
+	service, err := conversationassembly.NewService(t.Context(), conversationRepository(t), model, conversationAuthority().RuntimeID, application.ConversationOptions{
+		ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), ToolArgumentValidator: validator,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	authority := conversationAuthority()
+	conversation, _ := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "semantic-validation"}, authority)
+	run, err := service.Send(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "one", Message: "Create forged object"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if final := waitConversation(t, service, conversation.ID, run.ID); final.Status != "completed" {
+		t.Fatalf("semantic correction stopped execution: %+v", final)
+	}
+	validator.mu.Lock()
+	validationCalls := validator.calls
+	validator.mu.Unlock()
+	host.mu.Lock()
+	authorizes, invokes := host.authorizes, host.invokes
+	host.mu.Unlock()
+	if validationCalls != 1 || authorizes != 0 || invokes != 0 {
+		t.Fatalf("forged business ID crossed validation boundary: validations=%d authorizations=%d invokes=%d", validationCalls, authorizes, invokes)
 	}
 }

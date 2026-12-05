@@ -74,8 +74,8 @@ type deliveredHistorySlice struct {
 
 func (audit *conversationSourceAudit) readDeliveredHistory(ctx context.Context, owner sdk.ConversationRunReference, record persistence.ConversationToolExecution) ([]sdk.ConversationRunReference, error) {
 	ctx, audit = audit.rawExecutionSourceAudit(ctx)
-	repo, ok := audit.s.repo.(persistence.ConversationHistoryRepository)
-	if !ok {
+	repo := audit.s.repositoryCapabilities().core.history
+	if repo == nil {
 		return nil, conversationFailure("unavailable", "source_read_unavailable")
 	}
 	var roots []sdk.ConversationRunReference
@@ -115,7 +115,7 @@ func (audit *conversationSourceAudit) readDeliveredHistory(ctx context.Context, 
 		}
 		seen := map[string]bool{}
 		for _, hit := range page.Items {
-			key := conversationDigest([]string{hit.ConversationID, hit.MessageID})
+			key := mustConversationDigest([]string{hit.ConversationID, hit.MessageID})
 			if seen[key] || args.ConversationID != "" && args.ConversationID != hit.ConversationID {
 				return nil, invalidPersonalReceipt()
 			}

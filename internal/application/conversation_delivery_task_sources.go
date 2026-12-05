@@ -48,8 +48,15 @@ func taskCompletionAtRevision(ctx context.Context, repo persistence.Conversation
 }
 
 func (audit *conversationSourceAudit) taskCompletionToolRecord(ctx context.Context, owner sdk.ConversationRunReference, record persistence.ConversationToolExecution) ([]sdk.ConversationRunReference, error) {
-	definition := sdk.ConversationTaskCompletionSubmitTool()
-	if record.Call.Name != definition.Key || conversationDigest(definition) != conversationDigest(record.Definition) || record.Result == nil || record.Result.Status != "completed" {
+	run, err := audit.s.repo.Run(ctx, owner.ConversationID, owner.RunID, audit.a)
+	if err != nil {
+		return nil, err
+	}
+	if run.BackgroundTask == nil || run.BackgroundTask.TaskID == "" {
+		return nil, fmt.Errorf("task completion run: %w", invalidPersonalReceipt())
+	}
+	definition, err := conversationTaskCompletionSubmitDefinition(run.BackgroundTask.CompletionDataSchema)
+	if err != nil || record.Call.Name != definition.Key || !sameConversationToolDefinition(definition, record.Definition) || record.Result == nil || record.Result.Status != "completed" {
 		return nil, fmt.Errorf("task completion source definition: %w", invalidPersonalReceipt())
 	}
 	var out struct {
@@ -58,22 +65,18 @@ func (audit *conversationSourceAudit) taskCompletionToolRecord(ctx context.Conte
 	if decodePersonalReceipt(record.Result.Content, &out) != nil || out.Completion.Submission.Source == nil || out.Completion.Submission.Source.ConversationID != owner.ConversationID || out.Completion.Submission.Source.RunID != owner.RunID || out.Completion.Submission.Source.BeforeStep != record.Step+1 {
 		return nil, fmt.Errorf("task completion result: %w", invalidPersonalReceipt())
 	}
-	run, err := audit.s.repo.Run(ctx, owner.ConversationID, owner.RunID, audit.a)
-	if err != nil {
-		return nil, err
-	}
-	if run.BackgroundTask == nil || run.BackgroundTask.TaskID == "" || record.Result.ResourceID != run.BackgroundTask.TaskID {
+	if record.Result.ResourceID != run.BackgroundTask.TaskID {
 		return nil, fmt.Errorf("task completion identity: %w", invalidPersonalReceipt())
 	}
-	repo, ok := audit.s.repo.(persistence.ConversationTaskCompletionRepository)
-	if !ok {
+	repo := audit.s.repositoryCapabilities().tasks.completions
+	if repo == nil {
 		return nil, conversationFailure("unavailable", "task_completion_unavailable")
 	}
 	saved, err := taskCompletionAtRevision(ctx, repo, run.BackgroundTask.TaskID, out.Completion.Revision, audit.a)
 	if err != nil {
 		return nil, err
 	}
-	if conversationDigest(saved) != conversationDigest(out.Completion) {
+	if mustConversationDigest(saved) != mustConversationDigest(out.Completion) {
 		return nil, fmt.Errorf("task completion revision: %w", invalidPersonalReceipt())
 	}
 	if err = audit.s.checkConversationTaskCompletionSources(ctx, saved, audit.a); err != nil {
@@ -109,11 +112,11 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 	defer cancel()
 	ctx, audit = audit.rawExecutionSourceAudit(ctx)
 	definition, known := taskResultReadDefinition(record.Call.Name)
-	if !known || conversationDigest(definition) != conversationDigest(record.Definition) || record.Result == nil {
+	if !known || !sameConversationToolDefinition(definition, record.Definition) || record.Result == nil {
 		return nil, fmt.Errorf("task source definition: %w", invalidPersonalReceipt())
 	}
-	repo, ok := audit.s.repo.(persistence.ConversationTaskReadRepository)
-	if !ok {
+	repo := audit.s.repositoryCapabilities().tasks.reads
+	if repo == nil {
 		return nil, conversationFailure("unavailable", "tasks_unavailable")
 	}
 	var views []sdk.ConversationTaskDetail
@@ -205,22 +208,22 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 		} else if current.ID != saved.ID || current.SourceConversationID != saved.SourceConversationID || current.SourceRunID != saved.SourceRunID || !current.CreatedAt.Equal(saved.CreatedAt) {
 			return nil, fmt.Errorf("task summary identity: %w", invalidPersonalReceipt())
 		}
-		if update, ok := updates[saved.ID]; ok && (update.ExpectedRevision+1 != saved.AgreementRevision || conversationDigest(update.Brief) != conversationDigest(saved.Brief)) {
+		if update, ok := updates[saved.ID]; ok && (update.ExpectedRevision+1 != saved.AgreementRevision || mustConversationDigest(update.Brief) != mustConversationDigest(saved.Brief)) {
 			return nil, fmt.Errorf("task update agreement: %w", invalidPersonalReceipt())
 		}
 		if err := audit.s.authorizeCollaborationTask(ctx, current, "execution_read", audit.a); err != nil {
 			return nil, err
 		}
 		if saved.Completion != nil {
-			completions, ok := audit.s.repo.(persistence.ConversationTaskCompletionRepository)
-			if !ok {
+			completions := audit.s.repositoryCapabilities().tasks.completions
+			if completions == nil {
 				return nil, conversationFailure("unavailable", "task_completion_unavailable")
 			}
 			recorded, err := taskCompletionAtRevision(ctx, completions, saved.ID, saved.Completion.Revision, audit.a)
 			if err != nil {
 				return nil, err
 			}
-			if conversationDigest(recorded) != conversationDigest(*saved.Completion) {
+			if mustConversationDigest(recorded) != mustConversationDigest(*saved.Completion) {
 				return nil, fmt.Errorf("task completion revision: %w", invalidPersonalReceipt())
 			}
 			if err = audit.s.checkConversationTaskCompletionSources(ctx, recorded, audit.a); err != nil {
@@ -238,7 +241,7 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 			}
 		}
 		if receipt != nil {
-			if conversationDigest(receipt.AllowedTools) != conversationDigest(conversationTaskAllowedTools(current)) || receipt.Budget != current.Budget {
+			if mustConversationDigest(receipt.AllowedTools) != mustConversationDigest(conversationTaskAllowedTools(current)) || receipt.Budget != current.Budget {
 				return nil, invalidPersonalReceipt()
 			}
 		} else if saved.DelegationID != current.DelegationID || saved.ExecutionConversationID != current.ExecutionConversationID {
@@ -263,8 +266,8 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 				return nil, err
 			}
 			if saved.Result != nil {
-				history, ok := audit.s.repo.(persistence.ConversationHistoryRepository)
-				if !ok {
+				history := audit.s.repositoryCapabilities().core.history
+				if history == nil {
 					return nil, conversationFailure("unavailable", "task_result_unavailable")
 				}
 				message, err := history.HistoryMessage(ctx, id, saved.Result.MessageID, audit.a)
@@ -291,7 +294,7 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 			if err != nil {
 				return nil, err
 			}
-			if meta.Version < 1 || meta.SourceConversationID != conversationTaskExecutionConversation(current) || meta.SourceRunID != saved.ExecutionRunID || conversationDigest(artifact.Artifact) != conversationDigest(meta) {
+			if meta.Version < 1 || meta.SourceConversationID != conversationTaskExecutionConversation(current) || meta.SourceRunID != saved.ExecutionRunID || mustConversationDigest(artifact.Artifact) != mustConversationDigest(meta) {
 				return nil, invalidPersonalReceipt()
 			}
 			if err := audit.artifactSources(ctx, artifact); err != nil {

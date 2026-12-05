@@ -3,6 +3,7 @@ package agentevalsqlite
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -31,13 +32,13 @@ type TaskContractAdapter struct {
 }
 
 func NewTaskContractAdapter(authority agentsdk.ConversationAuthority) (*TaskContractAdapter, error) {
-	if !authority.Known || authority.RuntimeID == "" || authority.WorkspaceID == "" || authority.UserID == "" {
+	if !authority.Known || authority.RuntimeID == "" || authority.TenantID == "" || authority.UserID == "" {
 		return nil, fmt.Errorf("task contract adapter requires a complete authority")
 	}
 	return &TaskContractAdapter{authority: authority}, nil
 }
 
-func (adapter *TaskContractAdapter) Seed(ctx context.Context, environment *Environment, request SeedRequest) (json.RawMessage, error) {
+func (adapter *TaskContractAdapter) Seed(ctx context.Context, environment *Environment, request SeedRequest) (*SeedSnapshot, error) {
 	input, err := decodeTaskContractInput(request.Case.Input)
 	if err != nil {
 		return nil, err
@@ -87,10 +88,10 @@ func (adapter *TaskContractAdapter) Seed(ctx context.Context, environment *Envir
 			return nil, fmt.Errorf("task contract seed did not freeze revision %d", revision)
 		}
 	}
-	return json.Marshal(taskContractSeed{TaskID: updated.ID})
+	return NewSeedSnapshot(taskContractSeed{TaskID: updated.ID}, request.Case)
 }
 
-func (adapter *TaskContractAdapter) Run(ctx context.Context, environment *Environment, request agenteval.RunRequest, raw json.RawMessage) (agenteval.DriverResult, error) {
+func (adapter *TaskContractAdapter) Run(ctx context.Context, environment *Environment, request agenteval.RunRequest, raw json.RawMessage) (_ agenteval.DriverResult, returnErr error) {
 	var seed taskContractSeed
 	if err := json.Unmarshal(raw, &seed); err != nil {
 		return agenteval.DriverResult{}, fmt.Errorf("decode task contract seed: %w", err)
@@ -112,11 +113,15 @@ func (adapter *TaskContractAdapter) Run(ctx context.Context, environment *Enviro
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	baseModel, err := newTaskContractModel(request.Case.Model, request.Case.Budget, input)
+	simulatedModel, err := newTaskContractModel(request.Case.Model, request.Case.Budget, input)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	model, err := agenteval.NewFailureInjectingModel(baseModel, injector)
+	modelSession, err := environment.Models.Open(ctx, request, simulatedModel)
+	if err != nil {
+		return agenteval.DriverResult{}, err
+	}
+	model, err := agenteval.NewFailureInjectingModel(modelSession.Model(), injector)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
@@ -132,13 +137,13 @@ func (adapter *TaskContractAdapter) Run(ctx context.Context, environment *Enviro
 	} else {
 		options.ToolHost = taskContractEmptyTools{}
 	}
-	service, err := conversationassembly.NewService(environment.Repository, model, adapter.authority.RuntimeID, options)
+	service, err := conversationassembly.NewService(ctx, environment.Repository, model, adapter.authority.RuntimeID, options)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	defer func() { returnErr = errors.Join(returnErr, service.Close()) }()
 	task, waitErr := waitForTask(ctx, environment, seed.TaskID, adapter.authority, time.Duration(request.Case.Budget.TimeoutMillis)*time.Millisecond)
 	if waitErr != nil {
-		service.Close()
 		return agenteval.DriverResult{}, waitErr
 	}
 	executionConversationID := task.ExecutionConversationID
@@ -146,27 +151,24 @@ func (adapter *TaskContractAdapter) Run(ctx context.Context, environment *Enviro
 		executionConversationID = task.SourceConversationID
 	}
 	if executionConversationID == "" || task.ExecutionRunID == "" {
-		service.Close()
 		return agenteval.DriverResult{}, fmt.Errorf("task contract execution identity is incomplete")
 	}
-	run, err := environment.Repository.Run(ctx, executionConversationID, task.ExecutionRunID, adapter.authority)
+	run, err := waitForRun(ctx, service, executionConversationID, task.ExecutionRunID, adapter.authority, time.Duration(request.Case.Budget.TimeoutMillis)*time.Millisecond)
 	if err != nil {
-		service.Close()
-		return agenteval.DriverResult{}, err
+		return agenteval.DriverResult{}, fmt.Errorf("wait for task contract execution run: %w", err)
+	}
+	if !run.Terminal() || run.CompletedAt == nil || run.Status == "completed" && run.AssistantMessageID == "" {
+		return agenteval.DriverResult{}, fmt.Errorf("task contract execution boundary is incomplete: status=%s code=%s assistant_message=%t completed_at=%t", run.Status, run.ErrorCode, run.AssistantMessageID != "", run.CompletedAt != nil)
 	}
 	trajectory, trajectoryErr := service.ConversationTrajectory(ctx, run.ConversationID, run.ID, adapter.authority)
-	service.Close()
 	if trajectoryErr != nil {
-		return agenteval.DriverResult{}, trajectoryErr
-	}
-	if err = injector.AssertInjected(); err != nil {
-		return agenteval.DriverResult{}, err
+		return agenteval.DriverResult{}, fmt.Errorf("read terminal task contract trajectory: %w", trajectoryErr)
 	}
 	fact, err := agenteval.SealTaskContractFactFromState(request.Case.ID, task, run)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	execution, usage, err := agenteval.IsolatedEffectObservation(trajectory, run)
+	execution, usage, providerCalls, err := modelSession.Observe(trajectory, run, request)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
@@ -191,7 +193,7 @@ func (adapter *TaskContractAdapter) Run(ctx context.Context, environment *Enviro
 			Status: task.Status, CompletionClaimed: completionClaimed, Accepted: false, FailureInjections: injections,
 			HumanInterventions: 0, DurationMillis: duration, Usage: usage, Execution: execution,
 		},
-		Facts: []agenteval.Fact{fact},
+		Facts: []agenteval.Fact{fact}, ProviderCallBatch: providerCalls,
 	}, nil
 }
 
@@ -268,21 +270,21 @@ func taskContractVerificationRules(requirements []string) ([]agentsdk.Conversati
 }
 
 func taskContractBudget(budget agenteval.Budget) (agentsdk.ConversationTaskBudget, error) {
-	if budget.MaxSteps < 1 || budget.MaxSteps > 32 || budget.MaxToolCalls < 1 || budget.MaxToolCalls > 32 || budget.MaxOutputTokens < 64 || budget.MaxOutputTokens > 16_384 || budget.TimeoutMillis < 1_000 || budget.TimeoutMillis > 30*60*1000 {
+	if budget.MaxSteps < 1 || budget.MaxSteps > 32 || budget.MaxToolCalls < 1 || budget.MaxToolCalls > 32 || budget.MaxOutputTokens < 64 || budget.MaxOutputTokens > int64(^uint(0)>>1) || budget.TimeoutMillis < 1_000 || budget.TimeoutMillis > 30*60*1000 {
 		return agentsdk.ConversationTaskBudget{}, fmt.Errorf("task contract budget is outside product task limits")
 	}
 	seconds := max(int64(1), (budget.TimeoutMillis+999)/1000)
 	return agentsdk.ConversationTaskBudget{
-		MaxSteps: budget.MaxSteps, MaxToolCalls: budget.MaxToolCalls, MaxOutputBytes: int(budget.MaxOutputTokens * 4), TimeoutSeconds: int(seconds),
+		MaxSteps: budget.MaxSteps, MaxToolCalls: budget.MaxToolCalls, MaxOutputBytes: evaluationConversationOutputBytes(budget), TimeoutSeconds: int(seconds),
 	}, nil
 }
 
 func taskContractOptions(request agenteval.RunRequest) agentapplication.ConversationOptions {
 	timeout := time.Duration(request.Case.Budget.TimeoutMillis) * time.Millisecond
 	return agentapplication.ConversationOptions{
-		ContextBytes: 64 * 1024, MaxInputBytes: 32 * 1024, MaxOutputBytes: int(request.Case.Budget.MaxOutputTokens * 4), SummaryBytes: 8 * 1024,
+		ContextBytes: evaluationConversationContextBytes, MaxInputBytes: evaluationConversationMaxInputBytes, MaxOutputBytes: evaluationConversationOutputBytes(request.Case.Budget), SummaryBytes: evaluationConversationSummaryBytes,
 		MaxSteps: request.Case.Budget.MaxSteps, MaxToolCalls: request.Case.Budget.MaxToolCalls, MaxArgumentBytes: 16 * 1024, MaxParallelTools: 1,
-		Workers: 1, Lease: 500 * time.Millisecond, Poll: 5 * time.Millisecond, RunTimeout: timeout, ExternalCallTimeout: timeout,
+		Workers: 1, Lease: evaluationConversationLease, Poll: 5 * time.Millisecond, RunTimeout: timeout, ExternalCallTimeout: timeout,
 		MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 5 * time.Millisecond,
 	}
 }
@@ -316,6 +318,7 @@ func (taskContractEmptyTools) ReconcileConversationTool(context.Context, agentsd
 }
 
 type taskContractModel struct {
+	fixtureTokenEstimator
 	identity     agentsdk.ConversationModelIdentity
 	effort       string
 	maxOutput    int
@@ -331,7 +334,7 @@ func newTaskContractModel(model agenteval.Model, budget agenteval.Budget, input 
 	}
 	return &taskContractModel{
 		identity: agentsdk.ConversationModelIdentity{Provider: model.Provider, Protocol: model.Protocol, Model: model.Model, Fingerprint: model.Fingerprint},
-		effort:   model.ReasoningEffort, maxOutput: int(budget.MaxOutputTokens), revision: input.Revision,
+		effort:   model.ReasoningEffort, maxOutput: evaluationConversationOutputTokens(budget), revision: input.Revision,
 		requirements: append([]string(nil), input.Requirements...),
 	}, nil
 }

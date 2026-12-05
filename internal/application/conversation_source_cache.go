@@ -15,6 +15,9 @@ func (audit *conversationSourceAudit) childSourceAudit() *conversationSourceAudi
 	child := audit.s.sourceAudit(audit.a, audit.conversationID)
 	child.cache, child.reading, child.records = audit.cache, audit.reading, audit.records
 	child.productReads = audit.productReads
+	child.preloaded = audit.preloaded
+	child.contracts = audit.contracts
+	child.toolRecords = audit.toolRecords
 	return child
 }
 

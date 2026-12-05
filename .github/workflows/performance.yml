@@ -1,0 +1,94 @@
+name: performance
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_ref:
+        description: Git ref used as the same-runner performance baseline
+        required: true
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  fixed-runner-gate:
+    runs-on: [self-hosted, linux, domainry-agent-performance]
+    services:
+      postgres:
+        image: postgres:16.16
+        env:
+          POSTGRES_DB: domainry_agent_performance
+          POSTGRES_USER: domainry
+          POSTGRES_PASSWORD: domainry
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U domainry -d domainry_agent_performance"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DOMAINRY_TEST_POSTGRES_DSN: postgres://domainry:domainry@127.0.0.1:5432/domainry_agent_performance?sslmode=disable
+      GOWORK: "off"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.6"
+          cache: true
+      - name: Configure private module access
+        env:
+          DOMAINRY_MODULE_TOKEN: ${{ secrets.DOMAINRY_GITHUB_TOKEN || github.token }}
+        run: |
+          git config --global url."https://x-access-token:${DOMAINRY_MODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
+          go env -w GOPRIVATE=github.com/domainry/*
+          go env -w GONOSUMDB=github.com/domainry/*
+          go env -w GONOPROXY=github.com/domainry/*
+      - name: Compare baseline and candidate on the same runner
+        env:
+          BASELINE_REF: ${{ inputs.baseline_ref }}
+        run: |
+          set -euo pipefail
+          root="$(pwd)"
+          scratch="$(mktemp -d)"
+          trap 'find "$scratch" -depth -delete' EXIT
+          baseline_commit="$(git rev-parse "$BASELINE_REF^{commit}")"
+          candidate_commit="$(git rev-parse 'HEAD^{commit}')"
+          test -z "$(git status --porcelain)"
+          baseline_root="$scratch/baseline"
+          mkdir -p "$baseline_root"
+          git archive "$baseline_commit" | tar -x -C "$baseline_root"
+          gate="$scratch/domainry-agent-perf-gate"
+          go build -trimpath -o "$gate" ./cmd/domainry-agent-perf-gate
+
+          run_benchmarks() {
+            source_root="$1"
+            output="$2"
+            : >"$output"
+            (
+              cd "$source_root"
+              go test ./internal/harness -run '^$' -bench '^BenchmarkStateMachineKernel' -benchmem -benchtime=500x -count=7
+              go test ./internal/application -run '^$' -bench '^BenchmarkConversationModelContext' -benchmem -benchtime=500ms -count=7
+              go test ./internal/adapters/model -run '^$' -bench '^BenchmarkConversationProviderProjection$' -benchmem -benchtime=500ms -count=7
+              go test ./internal/infrastructure/persistence/database/agent -run '^$' -bench 'BenchmarkHarnessCommitStorePostgreSQL(CommitDecision|EffectsStarted|EffectsSettled|LoadCommittedState)$|BenchmarkConversationReadyQueuePostgreSQL(Claim|LeaseTakeover)$' -benchmem -benchtime=5x -count=7
+            ) >>"$output"
+          }
+
+          run_benchmarks "$baseline_root" "$scratch/baseline.txt"
+          run_benchmarks "$root" "$scratch/candidate.txt"
+          "$gate" \
+            -profile docs/benchmarks/agent-performance-gate-profile-v1.json \
+            -baseline "$scratch/baseline.txt" \
+            -candidate "$scratch/candidate.txt" \
+            -baseline-source "$baseline_commit" \
+            -candidate-source "$candidate_commit" \
+            -output "$root/agent-performance-gate-report.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-performance-gate
+          path: agent-performance-gate-report.json
+          if-no-files-found: error

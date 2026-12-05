@@ -55,7 +55,7 @@ func TestPeerDependencyChangeStopsOnlyAffectedWorkAndRebasesTransitively(t *test
 	transitive := dependentPeer(t, repo, a, root, "transitive", ref(affected))
 	claims := map[string]persistence.ConversationClaim{}
 	for range 4 {
-		launch, ok, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID)
+		launch, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t})
 		if err != nil || !ok {
 			t.Fatalf("launch %+v %v", launch, err)
 		}
@@ -129,7 +129,7 @@ func TestPeerDependencyChangeStopsOnlyAffectedWorkAndRebasesTransitively(t *test
 	}
 	decidePeer(t, repo, a, unaffected, "pause", nil)
 	for range 2 {
-		_, ok, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID)
+		_, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t})
 		if err != nil || !ok {
 			t.Fatal(err)
 		}
@@ -162,7 +162,7 @@ func TestPeerCancellationStopsDependentWorkTransitivelyAndCannotBeReadmitted(t *
 	unrelated := dependentPeer(t, repo, a, root, "cancel-unrelated")
 	claims := map[string]persistence.ConversationClaim{}
 	for range 4 {
-		launch, ok, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID)
+		launch, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t})
 		if err != nil || !ok {
 			t.Fatalf("launch %+v %v", launch, err)
 		}
@@ -242,7 +242,7 @@ func TestPeerDependencyGraphRejectsCyclesAndCrossGoal(t *testing.T) {
 
 func TestPeerNextRunQueueAndExactQuestionReply(t *testing.T) {
 	repo, a, d := peerFixture(t)
-	if _, ok, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID); err != nil || !ok {
+	if _, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !ok {
 		t.Fatal(err)
 	}
 	claim, ok, err := repo.Claim(t.Context(), a.RuntimeID, "worker", time.Minute)
@@ -347,7 +347,7 @@ func TestPeerReplyClosesOnlyEquivalentQuestionsInTheSameScope(t *testing.T) {
 
 func TestPeerOldAcceptedDeliveryAndHistoryRemainIdentifiable(t *testing.T) {
 	repo, a, d := peerFixture(t)
-	if _, ok, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID); err != nil || !ok {
+	if _, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !ok {
 		t.Fatal(err)
 	}
 	claim, ok, err := repo.Claim(t.Context(), a.RuntimeID, "worker", time.Minute)

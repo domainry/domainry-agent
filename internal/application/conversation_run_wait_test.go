@@ -6,7 +6,7 @@ import (
 )
 
 func TestConversationRunSignalWakesEverySubscriberAndCleansRegistration(t *testing.T) {
-	service := &ConversationService{}
+	service := bindConversationServiceForTest(&ConversationService{runControl: newConversationRunControl()})
 	first, unsubscribeFirst := service.subscribeConversationRun("run-one")
 	second, unsubscribeSecond := service.subscribeConversationRun("run-one")
 
@@ -21,15 +21,15 @@ func TestConversationRunSignalWakesEverySubscriberAndCleansRegistration(t *testi
 	}
 	unsubscribeFirst()
 	unsubscribeSecond()
-	service.runWaitersMu.Lock()
-	defer service.runWaitersMu.Unlock()
-	if len(service.runWaiters.byRunID) != 0 {
-		t.Fatalf("run waiters leaked: %#v", service.runWaiters.byRunID)
+	service.runControl.waitersMu.Lock()
+	defer service.runControl.waitersMu.Unlock()
+	if len(service.runControl.waiters.byRunID) != 0 {
+		t.Fatalf("run waiters leaked: %#v", service.runControl.waiters.byRunID)
 	}
 }
 
 func TestConversationRunUnsubscribeDoesNotWakeOrRemovePeer(t *testing.T) {
-	service := &ConversationService{}
+	service := bindConversationServiceForTest(&ConversationService{runControl: newConversationRunControl()})
 	removed, unsubscribeRemoved := service.subscribeConversationRun("run-one")
 	peer, unsubscribePeer := service.subscribeConversationRun("run-one")
 	unsubscribeRemoved()

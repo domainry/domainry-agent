@@ -1,0 +1,101 @@
+{
+  "version": 1,
+  "entries": [
+    {
+      "path": "docs/benchmarks/agent-harness-batch-recovery-qualified-2026-12-05.json",
+      "kind": "recovery_drill",
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' DOMAINRY_BATCH_RECOVERY_EVIDENCE_PATH='<output>' go test ./cmd/domainry-agent -run '^TestBatchEffectsRecoverAcrossDispatchStartedAndSettledProcessCrashes$' -count=1 -v"
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-hot-path-baseline-2026-12-04.json",
+      "kind": "benchmark",
+      "command": "Run the complete commands object embedded in this artifact against one local PostgreSQL database",
+      "source_commit": "d35401e0e0a7727c689cb5c8bb7595b72f2eff65"
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-postgres-soak-failure-2026-12-04.json",
+      "kind": "failure_diagnostic",
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' DOMAINRY_HARNESS_SOAK_EVIDENCE='<output>' go test -tags=soak ./internal/infrastructure/persistence/database/agent -run '^TestHarnessCommitStorePostgreSQLSoak$' -count=1 -v -timeout=40m"
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-postgres-soak-failure-monotonic-2026-12-04.json",
+      "kind": "failure_diagnostic",
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' DOMAINRY_HARNESS_SOAK_EVIDENCE='<output>' go test -tags=soak ./internal/infrastructure/persistence/database/agent -run '^TestHarnessCommitStorePostgreSQLSoak$' -count=1 -v -timeout=40m"
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-postgres-soak-qualified-2026-12-05.json",
+      "kind": "soak",
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' DOMAINRY_HARNESS_SOAK_EVIDENCE='<output>' go test -tags=soak ./internal/infrastructure/persistence/database/agent -run '^TestHarnessCommitStorePostgreSQLSoak$' -count=1 -v -timeout=40m"
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-projection-atomicity-qualified-2026-12-05.json",
+      "kind": "recovery_drill",
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' DOMAINRY_PROJECTION_RECOVERY_EVIDENCE_PATH='<output>' go test ./cmd/domainry-agent -run '^TestHarnessDecisionAndProjectionRemainAtomicAcrossProcessCrash$' -count=1 -v"
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-recovery-drill-qualified-2026-12-05.json",
+      "kind": "recovery_drill",
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' DOMAINRY_RECOVERY_EVIDENCE_PATH='<output>' go test ./cmd/domainry-agent -run '^TestStandaloneAgentRecoversModelSettlementAfterSIGKILL$' -count=1 -v"
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-retention-soak-2026-12-05.json",
+      "kind": "soak",
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' DOMAINRY_HARNESS_RETENTION_SOAK_DURATION=30s DOMAINRY_HARNESS_RETENTION_SOAK_EVIDENCE='<output>' go test ./internal/infrastructure/persistence/database/agent -run '^TestHarnessRetentionPostgreSQLSoakDoesNotBlockSettlement$' -count=1 -v"
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-write-recovery-drill-qualified-2026-12-05.json",
+      "kind": "recovery_drill",
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' DOMAINRY_WRITE_RECOVERY_EVIDENCE_PATH='<output>' go test ./cmd/domainry-agent -run '^TestStandaloneAgentReconcilesExternalWriteAfterSIGKILL$' -count=1 -v"
+    },
+    {
+      "path": "docs/benchmarks/agent-run-wide-table-postgres-2026-12-05.json",
+      "kind": "query_plan",
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' DOMAINRY_AGENT_RUN_WIDE_TABLE_EVIDENCE='<output>' go test ./internal/infrastructure/persistence/database/agent -run '^TestPostgreSQLAgentRunWideTableMeasurement$' -count=1 -v"
+    },
+    {
+      "path": "docs/benchmarks/longmemeval-s-lexical-only-2026-11-28.json",
+      "kind": "benchmark",
+      "command": "go run ./cmd/domainry-longmemeval -input '<official-longmemeval-s-cleaned.json>' -dataset-sha256 d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442 -split all -modes lexical -top-k 10 -output '<output>'"
+    },
+    {
+      "path": "docs/benchmarks/longmemeval-s-qwen-online-2026-11-28.json",
+      "kind": "benchmark",
+      "command": "go run ./cmd/domainry-longmemeval -input '<official-longmemeval-s-cleaned.json>' -dataset-sha256 d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442 -split all -semantic-cache '<qwen-semantic-cache.json>' -top-k 10 -output '<output>'"
+    },
+    {
+      "path": "docs/benchmarks/longmemeval-s-retrieval-2026-11-28.json",
+      "kind": "benchmark",
+      "command": "go run ./cmd/domainry-longmemeval -input '<official-longmemeval-s-cleaned.json>' -dataset-sha256 d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442 -split all -top-k 10 -output '<output>'"
+    },
+    {
+      "path": "docs/benchmarks/v01-core-development-report-2026-11-29.json",
+      "kind": "evaluation_report",
+      "command": "go run ./cmd/domainry-agent-eval -input docs/benchmarks/v01-core-development-suite-2026-11-29.json",
+      "inputs": [
+        "docs/benchmarks/v01-core-development-suite-2026-11-29.json"
+      ],
+      "source_commit": "d35401e0e0a7727c689cb5c8bb7595b72f2eff65"
+    },
+    {
+      "path": "docs/benchmarks/v01-core-development-suite-2026-11-29.json",
+      "kind": "evaluation_suite",
+      "command": "go run ./cmd/domainry-agent-eval -core-root '<isolated-root>' -core-split development -source-commit d35401e0e0a7727c689cb5c8bb7595b72f2eff65 -suite-output '<output>' -report-output '<report-output>'",
+      "source_commit": "d35401e0e0a7727c689cb5c8bb7595b72f2eff65"
+    },
+    {
+      "path": "docs/benchmarks/v01-core-holdout-report-2026-11-29.json",
+      "kind": "evaluation_report",
+      "command": "go run ./cmd/domainry-agent-eval -input docs/benchmarks/v01-core-holdout-suite-2026-11-29.json",
+      "inputs": [
+        "docs/benchmarks/v01-core-holdout-suite-2026-11-29.json"
+      ],
+      "source_commit": "d35401e0e0a7727c689cb5c8bb7595b72f2eff65"
+    },
+    {
+      "path": "docs/benchmarks/v01-core-holdout-suite-2026-11-29.json",
+      "kind": "evaluation_suite",
+      "command": "go run ./cmd/domainry-agent-eval -core-root '<isolated-root>' -core-split holdout -formal-release -live-provider -source-commit d35401e0e0a7727c689cb5c8bb7595b72f2eff65 -suite-output '<output>' -report-output '<report-output>' -provider-output '<provider-output>' -stability-output '<stability-output>'",
+      "source_commit": "d35401e0e0a7727c689cb5c8bb7595b72f2eff65"
+    }
+  ]
+}

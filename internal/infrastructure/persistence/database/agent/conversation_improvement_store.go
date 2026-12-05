@@ -5,12 +5,136 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-orm/query"
 )
+
+const conversationImprovementCandidatePayloadVersion = 1
+
+const conversationCapabilityFeedbackPayloadVersion = 1
+
+// conversationCapabilityFeedbackPayload contains only the cold descriptive
+// body. Identity and source lineage are physical columns because source
+// revocation validates them without decoding this JSON.
+type conversationCapabilityFeedbackPayload struct {
+	PayloadVersion  uint32            `json:"payload_version"`
+	Outcome         string            `json:"outcome"`
+	Reason          string            `json:"reason"`
+	Uncertainty     string            `json:"uncertainty,omitempty"`
+	AgentID         string            `json:"agent_id"`
+	AgentRevision   int64             `json:"agent_revision"`
+	AgentPrompt     string            `json:"agent_prompt_version"`
+	TargetSkillKeys []string          `json:"target_skill_keys,omitempty"`
+	SkillVersions   map[string]string `json:"skill_versions,omitempty"`
+}
+
+func conversationCapabilityFeedbackPayloadOf(item agentsdk.ConversationCapabilityFeedback) conversationCapabilityFeedbackPayload {
+	return conversationCapabilityFeedbackPayload{
+		PayloadVersion: conversationCapabilityFeedbackPayloadVersion,
+		Outcome:        item.Outcome, Reason: item.Reason, Uncertainty: item.Uncertainty,
+		AgentID: item.AgentID, AgentRevision: item.AgentRevision, AgentPrompt: item.AgentPromptVersion,
+		TargetSkillKeys: append([]string(nil), item.TargetSkillKeys...), SkillVersions: cloneConversationStringMap(item.SkillVersions),
+	}
+}
+
+func scanConversationCapabilityFeedback(scanner conversationImprovementCandidateScanner, leading ...any) (agentsdk.ConversationCapabilityFeedback, error) {
+	var item agentsdk.ConversationCapabilityFeedback
+	var createdAt int64
+	var raw []byte
+	destinations := append(leading, &item.ID, &item.TaskID, &item.RunID, &item.ArtifactID, &item.ArtifactVersion, &createdAt, &raw)
+	if err := scanner.Scan(destinations...); err != nil {
+		return item, err
+	}
+	var payload conversationCapabilityFeedbackPayload
+	if err := unmarshalDurableJSON(raw, &payload); err != nil {
+		return item, fmt.Errorf("decode Conversation Capability feedback payload: %w", err)
+	}
+	if payload.PayloadVersion != conversationCapabilityFeedbackPayloadVersion {
+		return item, fmt.Errorf("Conversation Capability feedback payload version %d is invalid", payload.PayloadVersion)
+	}
+	item.Outcome, item.Reason, item.Uncertainty = payload.Outcome, payload.Reason, payload.Uncertainty
+	item.AgentID, item.AgentRevision, item.AgentPromptVersion = payload.AgentID, payload.AgentRevision, payload.AgentPrompt
+	item.TargetSkillKeys, item.SkillVersions = append([]string(nil), payload.TargetSkillKeys...), cloneConversationStringMap(payload.SkillVersions)
+	item.CreatedAt = time.UnixMilli(createdAt).UTC()
+	return item, nil
+}
+
+func cloneConversationStringMap(values map[string]string) map[string]string {
+	if values == nil {
+		return nil
+	}
+	out := make(map[string]string, len(values))
+	for key, value := range values {
+		out[key] = value
+	}
+	return out
+}
+
+// conversationImprovementCandidatePayload stores only cold values that are
+// always loaded as one immutable object. Identity, lifecycle, CAS and ordering
+// facts live exclusively in typed table columns and are reconstructed by the
+// scanner below; they are intentionally not duplicated in this JSON.
+type conversationImprovementCandidatePayload struct {
+	PayloadVersion   uint32                                      `json:"payload_version"`
+	BaselineVersion  string                                      `json:"baseline_version,omitempty"`
+	BaselineProposal json.RawMessage                             `json:"baseline_proposal,omitempty"`
+	BaselineSnapshot bool                                        `json:"baseline_snapshot,omitempty"`
+	FeedbackIDs      []string                                    `json:"feedback_ids"`
+	Proposal         json.RawMessage                             `json:"proposal"`
+	Reason           string                                      `json:"reason"`
+	Evaluation       *agentsdk.ConversationImprovementEvaluation `json:"evaluation,omitempty"`
+}
+
+type conversationImprovementCandidateScanner interface {
+	Scan(...any) error
+}
+
+func conversationImprovementCandidateColumns() []string {
+	return []string{"candidate_id", "kind", "target_key", "version", "status", "revision", "created_at", "updated_at", "payload_json"}
+}
+
+func conversationImprovementCandidatePayloadOf(item agentsdk.ConversationImprovementCandidate) conversationImprovementCandidatePayload {
+	return conversationImprovementCandidatePayload{
+		PayloadVersion:  conversationImprovementCandidatePayloadVersion,
+		BaselineVersion: item.BaselineVersion, BaselineProposal: append(json.RawMessage(nil), item.BaselineProposal...),
+		BaselineSnapshot: item.BaselineSnapshot, FeedbackIDs: append([]string(nil), item.FeedbackIDs...),
+		Proposal: append(json.RawMessage(nil), item.Proposal...), Reason: item.Reason, Evaluation: item.Evaluation,
+	}
+}
+
+func scanConversationImprovementCandidate(scanner conversationImprovementCandidateScanner, leading ...any) (agentsdk.ConversationImprovementCandidate, error) {
+	var item agentsdk.ConversationImprovementCandidate
+	var createdAt, updatedAt int64
+	var raw []byte
+	destinations := append(leading,
+		&item.ID, &item.Kind, &item.TargetKey, &item.Version, &item.Status, &item.Revision,
+		&createdAt, &updatedAt, &raw,
+	)
+	if err := scanner.Scan(destinations...); err != nil {
+		return item, err
+	}
+	var payload conversationImprovementCandidatePayload
+	if err := unmarshalDurableJSON(raw, &payload); err != nil {
+		return item, fmt.Errorf("decode Conversation Improvement candidate payload: %w", err)
+	}
+	if payload.PayloadVersion != conversationImprovementCandidatePayloadVersion {
+		return item, fmt.Errorf("Conversation Improvement candidate payload version %d is invalid", payload.PayloadVersion)
+	}
+	item.BaselineVersion = payload.BaselineVersion
+	item.BaselineProposal = append(json.RawMessage(nil), payload.BaselineProposal...)
+	item.BaselineSnapshot = payload.BaselineSnapshot
+	item.FeedbackIDs = append([]string(nil), payload.FeedbackIDs...)
+	item.Proposal = append(json.RawMessage(nil), payload.Proposal...)
+	item.Reason = payload.Reason
+	item.Evaluation = payload.Evaluation
+	item.CreatedAt = time.UnixMilli(createdAt).UTC()
+	item.UpdatedAt = time.UnixMilli(updatedAt).UTC()
+	return item, nil
+}
 
 func (s *ConversationStore) PublishedConversationSkills(ctx context.Context, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationSkillVersion, error) {
 	if err := conversationAuthority(a); err != nil {
@@ -24,23 +148,29 @@ func (s *ConversationStore) PublishedConversationSkills(ctx context.Context, a a
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []agentsdk.ConversationSkillVersion{}
 	for rows.Next() {
 		var version, candidateID string
 		var revision, updated int64
 		var raw []byte
 		if err := rows.Scan(&version, &candidateID, &revision, &raw, &updated); err != nil {
-			return nil, err
+			return nil, errorsJoinClose(err, rows)
 		}
 		var definition agentsdk.SkillSchema
-		if unmarshalDurableJSON(raw, &definition) != nil || definition.Version != version {
-			return nil, conversationError("unavailable", "skill_configuration_invalid")
+		if err := unmarshalDurableJSON(raw, &definition); err != nil {
+			return nil, errorsJoinClose(errors.Join(conversationError("unavailable", "skill_configuration_invalid"), fmt.Errorf("decode published Conversation Skill %q: %w", version, err)), rows)
+		}
+		if definition.Version != version {
+			return nil, errorsJoinClose(conversationError("unavailable", "skill_configuration_invalid"), rows)
+		}
+		digest, err := conversationValueHash(definition)
+		if err != nil {
+			return nil, errorsJoinClose(fmt.Errorf("hash published Conversation Skill %q: %w", version, err), rows)
 		}
 		published := time.UnixMilli(updated).UTC()
-		out = append(out, agentsdk.ConversationSkillVersion{Definition: definition, Digest: conversationHash(definition), State: "published", Revision: revision, EvaluationID: "evaluation_" + candidateID, CreatedAt: published, PublishedAt: &published})
+		out = append(out, agentsdk.ConversationSkillVersion{Definition: definition, Digest: digest, State: "published", Revision: revision, EvaluationID: "evaluation_" + candidateID, CreatedAt: published, PublishedAt: &published})
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }
 
 func (s *ConversationStore) ConversationCapabilityConfiguration(ctx context.Context, kind, target string, a agentsdk.ConversationAuthority) (agentsdk.ConversationCapabilityConfiguration, bool, error) {
@@ -69,28 +199,28 @@ func (s *ConversationStore) ConversationSkillVersion(ctx context.Context, key, v
 	if err := conversationAuthority(a); err != nil {
 		return out, err
 	}
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns("payload_json", "status", "revision", "created_at", "updated_at").Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("kind", "skill"), query.Equal("target_key", key), query.Equal("version", version))).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns(conversationImprovementCandidateColumns()...).Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("kind", "skill"), query.Equal("target_key", key), query.Equal("version", version))).Build()
 	if err != nil {
 		return out, err
 	}
-	var raw []byte
-	var status string
-	var revision, created, updated int64
-	err = s.store.Database().QueryRowContext(ctx, q, args...).Scan(&raw, &status, &revision, &created, &updated)
+	candidate, err := scanConversationImprovementCandidate(s.store.Database().QueryRowContext(ctx, q, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, conversationError("not_found", "skill_not_found")
 	}
 	if err != nil {
-		return out, err
+		return out, errors.Join(conversationError("unavailable", "skill_configuration_invalid"), fmt.Errorf("decode Conversation Skill candidate %q at version %q: %w", key, version, err))
 	}
-	var candidate agentsdk.ConversationImprovementCandidate
-	if unmarshalDurableJSON(raw, &candidate) != nil || unmarshalDurableJSON(candidate.Proposal, &out.Definition) != nil {
-		return out, conversationError("unavailable", "skill_configuration_invalid")
+	if err := unmarshalDurableJSON(candidate.Proposal, &out.Definition); err != nil {
+		return out, errors.Join(conversationError("unavailable", "skill_configuration_invalid"), fmt.Errorf("decode Conversation Skill proposal %q at version %q: %w", key, version, err))
 	}
-	out.Digest, out.State, out.Revision = conversationHash(out.Definition), status, revision
-	out.CreatedAt = time.UnixMilli(created).UTC()
-	if status == "published" {
-		published := time.UnixMilli(updated).UTC()
+	digest, err := conversationValueHash(out.Definition)
+	if err != nil {
+		return out, fmt.Errorf("hash Conversation Skill %q at version %q: %w", key, version, err)
+	}
+	out.Digest, out.State, out.Revision = digest, candidate.Status, candidate.Revision
+	out.CreatedAt = candidate.CreatedAt
+	if candidate.Status == "published" {
+		published := candidate.UpdatedAt
 		out.PublishedAt = &published
 	}
 	if candidate.Evaluation != nil {
@@ -101,28 +231,37 @@ func (s *ConversationStore) ConversationSkillVersion(ctx context.Context, key, v
 
 func (s *ConversationStore) CreateConversationCapabilityFeedback(ctx context.Context, clientID string, prepared agentsdk.ConversationCapabilityFeedback, request agentsdk.ConversationCapabilityFeedbackCreate, a agentsdk.ConversationAuthority) (agentsdk.ConversationCapabilityFeedback, error) {
 	var out agentsdk.ConversationCapabilityFeedback
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	requestHash, err := conversationValueHash(request)
+	if err != nil {
+		return out, fmt.Errorf("hash Conversation Capability feedback request: %w", err)
+	}
+	err = s.transaction(ctx, func(tx *sql.Tx) error {
 		if err := conversationAuthority(a); err != nil {
 			return err
 		}
-		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationCapabilityFeedbackTable).Columns("request_hash", "payload_json").Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("client_id", clientID))).Build()
+		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationCapabilityFeedbackTable).
+			Columns("request_hash", "feedback_id", "task_id", "run_id", "artifact_id", "artifact_version", "created_at", "payload_json").
+			Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("client_id", clientID))).Build()
 		if err != nil {
 			return err
 		}
 		var hash string
-		var raw []byte
-		err = tx.QueryRowContext(ctx, q, args...).Scan(&hash, &raw)
+		var replayed agentsdk.ConversationCapabilityFeedback
+		replayed, err = scanConversationCapabilityFeedback(tx.QueryRowContext(ctx, q, args...), &hash)
 		if err == nil {
-			if hash != conversationHash(request) {
+			if hash != requestHash {
 				return conversationError("conflict", "idempotency_conflict")
 			}
-			return unmarshalDurableJSON(raw, &out)
+			out = replayed
+			return nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		out = prepared
-		q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationCapabilityFeedbackTable).Columns("owner_key", "feedback_id", "client_id", "request_hash", "payload_json", "created_at").Values(conversationOwner(a), out.ID, clientID, conversationHash(request), conversationJSON(out), out.CreatedAt.UnixMilli()).Build()
+		q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationCapabilityFeedbackTable).
+			Columns("owner_key", "feedback_id", "client_id", "request_hash", "task_id", "run_id", "artifact_id", "artifact_version", "payload_json", "created_at").
+			Values(conversationOwner(a), out.ID, clientID, requestHash, out.TaskID, out.RunID, out.ArtifactID, out.ArtifactVersion, conversationJSONParam(conversationCapabilityFeedbackPayloadOf(out)), out.CreatedAt.UnixMilli()).Build()
 		return conversationExec(ctx, tx, q, args, err)
 	})
 	return out, err
@@ -132,51 +271,90 @@ func (s *ConversationStore) ConversationCapabilityFeedbacks(ctx context.Context,
 	if err := conversationAuthority(a); err != nil {
 		return nil, err
 	}
-	out := []agentsdk.ConversationCapabilityFeedback{}
-	for _, id := range ids {
-		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationCapabilityFeedbackTable).Columns("payload_json").Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("feedback_id", id))).Build()
-		if err != nil {
-			return nil, err
+	if len(ids) == 0 {
+		return []agentsdk.ConversationCapabilityFeedback{}, nil
+	}
+	if len(ids) > 64 {
+		return nil, conversationError("bad_request", "feedback_query_invalid")
+	}
+	values := make([]any, len(ids))
+	positions := make(map[string]int, len(ids))
+	for index, id := range ids {
+		if !personalMemoryKey(id) {
+			return nil, conversationError("bad_request", "feedback_query_invalid")
 		}
-		var raw []byte
-		if err := s.store.Database().QueryRowContext(ctx, q, args...).Scan(&raw); errors.Is(err, sql.ErrNoRows) {
+		if _, duplicate := positions[id]; duplicate {
+			return nil, conversationError("bad_request", "feedback_query_invalid")
+		}
+		positions[id], values[index] = index, id
+	}
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationCapabilityFeedbackTable).
+		Columns("feedback_id", "task_id", "run_id", "artifact_id", "artifact_version", "created_at", "payload_json").
+		Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.In("feedback_id", values...))).Build()
+	if err != nil {
+		return nil, fmt.Errorf("build Conversation Capability feedback batch query: %w", err)
+	}
+	rows, err := s.store.Database().QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read Conversation Capability feedback batch: %w", err)
+	}
+	out := make([]agentsdk.ConversationCapabilityFeedback, len(ids))
+	found := make([]bool, len(ids))
+	for rows.Next() {
+		item, scanErr := scanConversationCapabilityFeedback(rows)
+		if scanErr != nil {
+			return nil, errorsJoinClose(fmt.Errorf("scan Conversation Capability feedback batch: %w", scanErr), rows)
+		}
+		id := item.ID
+		index, expected := positions[id]
+		if !expected || found[index] {
+			return nil, errorsJoinClose(conversationError("unavailable", "feedback_projection_invalid"), rows)
+		}
+		out[index] = item
+		found[index] = true
+	}
+	if err = rows.Err(); err != nil {
+		return nil, errorsJoinClose(fmt.Errorf("iterate Conversation Capability feedback batch: %w", err), rows)
+	}
+	if err = rows.Close(); err != nil {
+		return nil, fmt.Errorf("close Conversation Capability feedback batch: %w", err)
+	}
+	for _, exists := range found {
+		if !exists {
 			return nil, conversationError("not_found", "feedback_not_found")
-		} else if err != nil {
-			return nil, err
 		}
-		var feedback agentsdk.ConversationCapabilityFeedback
-		if err := unmarshalDurableJSON(raw, &feedback); err != nil {
-			return nil, err
-		}
-		out = append(out, feedback)
 	}
 	return out, nil
 }
 
 func (s *ConversationStore) CreateConversationImprovementCandidate(ctx context.Context, clientID string, prepared agentsdk.ConversationImprovementCandidate, request agentsdk.ConversationImprovementCandidateCreate, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidate, error) {
 	var out agentsdk.ConversationImprovementCandidate
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	requestHash, err := conversationValueHash(request)
+	if err != nil {
+		return out, fmt.Errorf("hash Conversation Improvement candidate request: %w", err)
+	}
+	err = s.transaction(ctx, func(tx *sql.Tx) error {
 		if err := conversationAuthority(a); err != nil {
 			return err
 		}
-		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns("request_hash", "payload_json").Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("client_id", clientID))).Build()
+		columns := append([]string{"request_hash"}, conversationImprovementCandidateColumns()...)
+		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns(columns...).Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("client_id", clientID))).Build()
 		if err != nil {
 			return err
 		}
 		var hash string
-		var raw []byte
-		err = tx.QueryRowContext(ctx, q, args...).Scan(&hash, &raw)
+		out, err = scanConversationImprovementCandidate(tx.QueryRowContext(ctx, q, args...), &hash)
 		if err == nil {
-			if hash != conversationHash(request) {
+			if hash != requestHash {
 				return conversationError("conflict", "idempotency_conflict")
 			}
-			return unmarshalDurableJSON(raw, &out)
+			return nil
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 		out = prepared
-		q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns("owner_key", "candidate_id", "client_id", "kind", "target_key", "version", "status", "revision", "request_hash", "payload_json", "created_at", "updated_at").Values(conversationOwner(a), out.ID, clientID, out.Kind, out.TargetKey, out.Version, out.Status, out.Revision, conversationHash(request), conversationJSON(out), out.CreatedAt.UnixMilli(), out.UpdatedAt.UnixMilli()).Build()
+		q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns("owner_key", "candidate_id", "client_id", "kind", "target_key", "version", "status", "revision", "request_hash", "payload_json", "created_at", "updated_at").Values(conversationOwner(a), out.ID, clientID, out.Kind, out.TargetKey, out.Version, out.Status, out.Revision, requestHash, conversationJSONParam(conversationImprovementCandidatePayloadOf(out)), out.CreatedAt.UnixMilli(), out.UpdatedAt.UnixMilli()).Build()
 		return conversationExec(ctx, tx, q, args, err)
 	})
 	return out, err
@@ -184,19 +362,18 @@ func (s *ConversationStore) CreateConversationImprovementCandidate(ctx context.C
 
 func (s *ConversationStore) conversationImprovementCandidate(ctx context.Context, db conversationDB, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidate, error) {
 	var out agentsdk.ConversationImprovementCandidate
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns("payload_json").Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("candidate_id", id))).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns(conversationImprovementCandidateColumns()...).Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("candidate_id", id))).Build()
 	if err != nil {
 		return out, err
 	}
-	var raw []byte
-	err = db.QueryRowContext(ctx, q, args...).Scan(&raw)
+	out, err = scanConversationImprovementCandidate(db.QueryRowContext(ctx, q, args...))
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, conversationError("not_found", "improvement_candidate_not_found")
 	}
 	if err != nil {
 		return out, err
 	}
-	return out, unmarshalDurableJSON(raw, &out)
+	return out, nil
 }
 
 func (s *ConversationStore) ConversationImprovementCandidate(ctx context.Context, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidate, error) {
@@ -210,7 +387,7 @@ func (s *ConversationStore) ConversationImprovementCandidates(ctx context.Contex
 	if err := conversationAuthority(a); err != nil {
 		return nil, err
 	}
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns("payload_json").Where(query.Equal("owner_key", conversationOwner(a))).OrderBy(query.Descending("updated_at")).Limit(100).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns(conversationImprovementCandidateColumns()...).Where(query.Equal("owner_key", conversationOwner(a))).OrderBy(query.Descending("updated_at")).Limit(100).Build()
 	if err != nil {
 		return nil, err
 	}
@@ -218,24 +395,19 @@ func (s *ConversationStore) ConversationImprovementCandidates(ctx context.Contex
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []agentsdk.ConversationImprovementCandidate{}
 	for rows.Next() {
-		var raw []byte
-		var item agentsdk.ConversationImprovementCandidate
-		if err := rows.Scan(&raw); err != nil {
-			return nil, err
-		}
-		if err := unmarshalDurableJSON(raw, &item); err != nil {
-			return nil, err
+		item, scanErr := scanConversationImprovementCandidate(rows)
+		if scanErr != nil {
+			return nil, errorsJoinClose(scanErr, rows)
 		}
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }
 
 func (s *ConversationStore) updateImprovementCandidate(ctx context.Context, tx *sql.Tx, item agentsdk.ConversationImprovementCandidate, expected int64, a agentsdk.ConversationAuthority) error {
-	q, args, err := query.NewUpdateBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Set("status", item.Status).Set("revision", item.Revision).Set("payload_json", conversationJSON(item)).Set("updated_at", item.UpdatedAt.UnixMilli()).Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("candidate_id", item.ID), query.Equal("revision", expected))).Build()
+	q, args, err := query.NewUpdateBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Set("status", item.Status).Set("revision", item.Revision).Set("payload_json", conversationJSONParam(conversationImprovementCandidatePayloadOf(item))).Set("updated_at", item.UpdatedAt.UnixMilli()).Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("candidate_id", item.ID), query.Equal("revision", expected))).Build()
 	return conversationCAS(ctx, tx, q, args, err)
 }
 
@@ -243,15 +415,21 @@ func (s *ConversationStore) ensureImprovementBaselineSnapshot(ctx context.Contex
 	if current.BaselineVersion == "" || len(current.BaselineProposal) == 0 || !json.Valid(current.BaselineProposal) || current.Evaluation == nil || !current.Evaluation.Passed {
 		return conversationError("conflict", "improvement_baseline_snapshot_invalid")
 	}
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns("payload_json").Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("kind", current.Kind), query.Equal("target_key", current.TargetKey), query.Equal("version", current.BaselineVersion))).Build()
+	baselineProposalHash, err := conversationValueHash(current.BaselineProposal)
+	if err != nil {
+		return fmt.Errorf("hash Conversation Improvement baseline proposal: %w", err)
+	}
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns(conversationImprovementCandidateColumns()...).Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("kind", current.Kind), query.Equal("target_key", current.TargetKey), query.Equal("version", current.BaselineVersion))).Build()
 	if err != nil {
 		return err
 	}
-	var raw []byte
-	err = tx.QueryRowContext(ctx, q, args...).Scan(&raw)
+	existing, err := scanConversationImprovementCandidate(tx.QueryRowContext(ctx, q, args...))
 	if err == nil {
-		var existing agentsdk.ConversationImprovementCandidate
-		if unmarshalDurableJSON(raw, &existing) != nil || existing.ID == current.ID || conversationHash(existing.Proposal) != conversationHash(current.BaselineProposal) || existing.Evaluation == nil || !existing.Evaluation.Passed {
+		existingProposalHash, err := conversationValueHash(existing.Proposal)
+		if err != nil {
+			return errors.Join(conversationError("unavailable", "improvement_candidate_invalid"), fmt.Errorf("hash stored Conversation Improvement baseline proposal: %w", err))
+		}
+		if existing.ID == current.ID || existingProposalHash != baselineProposalHash || existing.Evaluation == nil || !existing.Evaluation.Passed {
 			return conversationError("conflict", "improvement_baseline_changed")
 		}
 		return nil
@@ -259,21 +437,25 @@ func (s *ConversationStore) ensureImprovementBaselineSnapshot(ctx context.Contex
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	id := "baseline_" + conversationHash([]string{current.Kind, current.TargetKey, current.BaselineVersion, conversationHash(current.BaselineProposal)})[:32]
+	id := "baseline_" + conversationStringsHash(current.Kind, current.TargetKey, current.BaselineVersion, baselineProposalHash)[:32]
 	snapshot := agentsdk.ConversationImprovementCandidate{
 		ID: id, Kind: current.Kind, TargetKey: current.TargetKey, Version: current.BaselineVersion,
 		BaselineSnapshot: true, Proposal: append(json.RawMessage(nil), current.BaselineProposal...),
 		FeedbackIDs: []string{}, Reason: "Configuration baseline archived before publishing " + current.ID,
 		Status: "retired", Evaluation: current.Evaluation, Revision: 1, CreatedAt: now, UpdatedAt: now,
 	}
-	q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns("owner_key", "candidate_id", "client_id", "kind", "target_key", "version", "status", "revision", "request_hash", "payload_json", "created_at", "updated_at").Values(conversationOwner(a), snapshot.ID, "system_"+snapshot.ID, snapshot.Kind, snapshot.TargetKey, snapshot.Version, snapshot.Status, snapshot.Revision, conversationHash(snapshot), conversationJSON(snapshot), snapshot.CreatedAt.UnixMilli(), snapshot.UpdatedAt.UnixMilli()).Build()
+	snapshotHash, err := conversationValueHash(snapshot)
+	if err != nil {
+		return fmt.Errorf("hash Conversation Improvement baseline snapshot: %w", err)
+	}
+	q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns("owner_key", "candidate_id", "client_id", "kind", "target_key", "version", "status", "revision", "request_hash", "payload_json", "created_at", "updated_at").Values(conversationOwner(a), snapshot.ID, "system_"+snapshot.ID, snapshot.Kind, snapshot.TargetKey, snapshot.Version, snapshot.Status, snapshot.Revision, snapshotHash, conversationJSONParam(conversationImprovementCandidatePayloadOf(snapshot)), snapshot.CreatedAt.UnixMilli(), snapshot.UpdatedAt.UnixMilli()).Build()
 	return conversationExec(ctx, tx, q, args, err)
 }
 
 func (s *ConversationStore) EvaluateConversationImprovementCandidate(ctx context.Context, id string, in agentsdk.ConversationImprovementEvaluationWrite, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidate, error) {
 	var out agentsdk.ConversationImprovementCandidate
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		key := conversationHash([]string{"improvement_evaluate", id, in.ClientID})
+		key := conversationStringsHash("improvement_evaluate", id, in.ClientID)
 		if replay, err := s.collaborationReplay(ctx, tx, a, key, in, &out); err != nil || replay {
 			return err
 		}
@@ -299,7 +481,7 @@ func (s *ConversationStore) EvaluateConversationImprovementCandidate(ctx context
 func (s *ConversationStore) PublishConversationImprovementCandidate(ctx context.Context, id string, in agentsdk.ConversationImprovementPublish, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidate, error) {
 	var out agentsdk.ConversationImprovementCandidate
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		key := conversationHash([]string{"improvement_publish", id, in.ClientID})
+		key := conversationStringsHash("improvement_publish", id, in.ClientID)
 		if replay, err := s.collaborationReplay(ctx, tx, a, key, in, &out); err != nil || replay {
 			return err
 		}
@@ -321,8 +503,18 @@ func (s *ConversationStore) PublishConversationImprovementCandidate(ctx context.
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if previousCandidateID != "" && (previousVersion != current.BaselineVersion || conversationHash(json.RawMessage(previousPayload)) != conversationHash(current.BaselineProposal)) {
-			return conversationError("conflict", "improvement_baseline_changed")
+		if previousCandidateID != "" {
+			previousPayloadHash, hashErr := conversationValueHash(json.RawMessage(previousPayload))
+			if hashErr != nil {
+				return errors.Join(conversationError("unavailable", "skill_configuration_invalid"), fmt.Errorf("hash stored Conversation Capability configuration: %w", hashErr))
+			}
+			baselineProposalHash, hashErr := conversationValueHash(current.BaselineProposal)
+			if hashErr != nil {
+				return errors.Join(conversationError("unavailable", "improvement_candidate_invalid"), fmt.Errorf("hash Conversation Improvement baseline proposal: %w", hashErr))
+			}
+			if previousVersion != current.BaselineVersion || previousPayloadHash != baselineProposalHash {
+				return conversationError("conflict", "improvement_baseline_changed")
+			}
 		}
 		now := time.Now().UTC().Truncate(time.Millisecond)
 		if err := s.ensureImprovementBaselineSnapshot(ctx, tx, current, now, a); err != nil {
@@ -363,7 +555,7 @@ func (s *ConversationStore) PublishConversationImprovementCandidate(ctx context.
 func (s *ConversationStore) RollbackConversationImprovement(ctx context.Context, id string, in agentsdk.ConversationImprovementRollback, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidate, error) {
 	var out agentsdk.ConversationImprovementCandidate
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		key := conversationHash([]string{"improvement_rollback", id, in.ClientID})
+		key := conversationStringsHash("improvement_rollback", id, in.ClientID)
 		if replay, err := s.collaborationReplay(ctx, tx, a, key, in, &out); err != nil || replay {
 			return err
 		}
@@ -374,18 +566,17 @@ func (s *ConversationStore) RollbackConversationImprovement(ctx context.Context,
 		if current.Revision != in.ExpectedRevision || current.Status != "published" || current.Version == in.TargetVersion {
 			return conversationError("conflict", "improvement_revision_conflict")
 		}
-		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns("payload_json").Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("kind", current.Kind), query.Equal("target_key", current.TargetKey), query.Equal("version", in.TargetVersion))).Build()
+		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationImprovementCandidateTable).Columns(conversationImprovementCandidateColumns()...).Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("kind", current.Kind), query.Equal("target_key", current.TargetKey), query.Equal("version", in.TargetVersion))).Build()
 		if err != nil {
 			return err
 		}
-		var raw []byte
-		if err = tx.QueryRowContext(ctx, q, args...).Scan(&raw); errors.Is(err, sql.ErrNoRows) {
+		target, scanErr := scanConversationImprovementCandidate(tx.QueryRowContext(ctx, q, args...))
+		if errors.Is(scanErr, sql.ErrNoRows) {
 			return conversationError("not_found", "improvement_version_not_found")
-		} else if err != nil {
-			return err
+		} else if scanErr != nil {
+			return errors.Join(conversationError("unavailable", "improvement_candidate_invalid"), fmt.Errorf("decode Conversation Improvement rollback target %q: %w", in.TargetVersion, scanErr))
 		}
-		var target agentsdk.ConversationImprovementCandidate
-		if unmarshalDurableJSON(raw, &target) != nil || target.Evaluation == nil || !target.Evaluation.Passed {
+		if target.Evaluation == nil || !target.Evaluation.Passed {
 			return conversationError("conflict", "improvement_evaluation_required")
 		}
 		now := time.Now().UTC().Truncate(time.Millisecond)

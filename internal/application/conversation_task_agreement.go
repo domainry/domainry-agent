@@ -6,14 +6,13 @@ import (
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
-	persistence "github.com/domainry/domainry-agent-sdk/persistence"
 )
 
-func (s *ConversationService) UpdateConversationTaskAgreement(ctx context.Context, id string, in agentsdk.ConversationTaskAgreementUpdate, a agentsdk.ConversationAuthority) (agentsdk.ConversationTaskDetail, error) {
+func (s *conversationTaskUseCases) UpdateConversationTaskAgreement(ctx context.Context, id string, in agentsdk.ConversationTaskAgreementUpdate, a agentsdk.ConversationAuthority) (agentsdk.ConversationTaskDetail, error) {
 	return s.updateConversationTaskAgreement(ctx, id, in, a, true)
 }
 
-func (s *ConversationService) updateConversationTaskAgreement(ctx context.Context, id string, in agentsdk.ConversationTaskAgreementUpdate, a agentsdk.ConversationAuthority, authorize bool) (agentsdk.ConversationTaskDetail, error) {
+func (s *conversationTaskUseCases) updateConversationTaskAgreement(ctx context.Context, id string, in agentsdk.ConversationTaskAgreementUpdate, a agentsdk.ConversationAuthority, authorize bool) (agentsdk.ConversationTaskDetail, error) {
 	if authorize {
 		if err := s.authorizeConversationTaskControl(ctx, id, "task_update", a); err != nil {
 			return agentsdk.ConversationTaskDetail{}, err
@@ -43,8 +42,8 @@ func (s *ConversationService) updateConversationTaskAgreement(ctx context.Contex
 		due := in.Brief.DueAt.UTC().Truncate(time.Millisecond)
 		in.Brief.DueAt = &due
 	}
-	repo, ok := s.repo.(persistence.ConversationTaskAgreementRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().tasks.agreements
+	if repo == nil {
 		return agentsdk.ConversationTaskDetail{}, conversationFailure("unavailable", "task_agreement_unavailable")
 	}
 	task, _, err = repo.UpdateConversationTaskAgreement(ctx, id, in, a)

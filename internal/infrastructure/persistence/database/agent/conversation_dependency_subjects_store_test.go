@@ -18,7 +18,7 @@ func nestedSubjectDependency(t *testing.T, repo *ConversationStore, parent sdk.C
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot := sdk.ConversationAgentSnapshot{ID: agent.ID, Revision: agent.Revision, OwnerUserID: executor.UserID, DelegationRoleKey: executor.RoleKey, ExecutionSubject: &sdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, WorkspaceID: executor.WorkspaceID, UserID: executor.UserID}}
+	snapshot := sdk.ConversationAgentSnapshot{ID: agent.ID, Revision: agent.Revision, OwnerUserID: executor.UserID, DelegationRoleKey: executor.RoleKey, ExecutionSubject: &sdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, TenantID: executor.TenantID, UserID: executor.UserID}}
 	brief := sdk.ConversationTaskBrief{Version: 1, Goal: key, Deliverable: "Findings", CompletionConditions: []string{"Check evidence"}}
 	d, err := repo.CreateConversationDelegation(t.Context(), persistence.ConversationDelegationAdmission{ExecutionAuthority: &executor, Request: sdk.ConversationDelegationCreate{ClientID: key, ConversationID: parent.ConversationID, AgentID: agent.ID, Purpose: key, Brief: brief}, FromAgentID: parent.ToAgentID, SourceAgent: sourceAgent, Agent: snapshot, Task: sdk.ConversationTask{Goal: brief.Goal, SourceConversationID: parent.ConversationID, Budget: parent.Budget, MaxInputBytes: 32768}}, issuer)
 	if err != nil {
@@ -53,12 +53,12 @@ func TestCrossOwnerContractRepublicationKeepsUpstreamPublisherAndRecipientAudien
 	input := executionStoreInput()
 	input.Tools = []sdk.ConversationToolDefinition{definition}
 	var arguments map[string]json.RawMessage
-	if err := unmarshalDurableJSON(conversationJSON(in.Request), &arguments); err != nil {
+	if err := unmarshalDurableJSON(agentTestDurableJSON(t, in.Request), &arguments); err != nil {
 		t.Fatal(err)
 	}
 	delete(arguments, "client_id")
 	delete(arguments, "conversation_id")
-	call := sdk.ConversationToolCall{ID: "original-delegation", Name: definition.Key, Arguments: string(conversationJSON(arguments))}
+	call := sdk.ConversationToolCall{ID: "original-delegation", Name: definition.Key, Arguments: string(agentTestDurableJSON(t, arguments))}
 	if _, _, err = repo.ExecutionStep(t.Context(), claim, 0, &input); err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestCrossOwnerContractRepublicationKeepsUpstreamPublisherAndRecipientAudien
 	if err != nil || root.BriefSource == nil {
 		t.Fatal("original upstream source was not frozen", root, err)
 	}
-	if err := repo.FinishExecutionTool(t.Context(), claim, 0, call.ID, sdk.ConversationToolResult{Status: "completed", ResourceID: root.ID, Content: conversationJSON(root)}); err != nil {
+	if err := repo.FinishExecutionTool(t.Context(), claim, 0, call.ID, sdk.ConversationToolResult{Status: "completed", ResourceID: root.ID, Content: agentTestDurableJSON(t, root)}); err != nil {
 		t.Fatal(err)
 	}
 	if err := repo.Finish(t.Context(), claim, sdk.ConversationModelResult{Content: "Original scope recorded"}, ""); err != nil {
@@ -104,19 +104,19 @@ func TestCrossOwnerContractRepublicationKeepsUpstreamPublisherAndRecipientAudien
 	}
 	upstreamProof := func() string {
 		t.Helper()
-		q, args, err := query.NewSelectBuilder(repo.store.Renderer(), conversationSourceReleaseTable).Columns("payload_json").Where(query.Equal("delegation_id", root.ID)).OrderBy(query.Ascending("release_id")).Build()
+		q, args, err := query.NewSelectBuilder(repo.store.Renderer(), conversationSourceReleaseTable).Columns(conversationSourceReleaseColumns...).Where(query.Equal("delegation_id", root.ID)).OrderBy(query.Ascending("release_id")).Build()
 		rows, err := repo.store.Database().QueryContext(t.Context(), q, args...)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer rows.Close()
-		var proof [][]byte
+		var proof []persistence.ConversationSourceRelease
 		for rows.Next() {
-			var raw []byte
-			if err := rows.Scan(&raw); err != nil {
-				t.Fatal(err)
+			_, _, release, scanErr := scanConversationSourceRelease(rows)
+			if scanErr != nil {
+				t.Fatal(scanErr)
 			}
-			proof = append(proof, raw)
+			proof = append(proof, release)
 		}
 		if err := rows.Err(); err != nil || len(proof) == 0 {
 			t.Fatal("missing actual upstream publication", proof, err)
@@ -212,13 +212,13 @@ func TestCrossOwnerDependencyChangeStopsTransitiveOriginalWorkersAndPreservesRea
 		t.Fatal("ancestry leaked through the wrong initial owner", ids, err)
 	}
 	wrongRealm := d
-	wrongRealm.WorkspaceID = "another-workspace"
+	wrongRealm.TenantID = "another-tenant"
 	if ids, err := repo.ConversationAgentAncestors(t.Context(), grandchild.ConversationID, wrongRealm); err == nil || len(ids) != 0 {
-		t.Fatal("ancestry crossed the original workspace", ids, err)
+		t.Fatal("ancestry crossed the original tenant", ids, err)
 	}
-	// Same opaque goal key in another workspace must not enter invalidation.
+	// Same opaque goal key in another tenant must not enter invalidation.
 	foreign := a
-	foreign.WorkspaceID = "another-workspace"
+	foreign.TenantID = "another-tenant"
 	foreign.RoleKey = "foreign-role"
 	foreignSource, err := repo.Create(t.Context(), sdk.ConversationCreate{ClientID: "foreign-source"}, foreign)
 	if err != nil {
@@ -235,7 +235,7 @@ func TestCrossOwnerDependencyChangeStopsTransitiveOriginalWorkersAndPreservesRea
 	foreignWork.RootConversationID = root.RootConversationID
 	foreignWork.Dependencies = child.Dependencies
 	err = repo.transaction(t.Context(), func(tx *sql.Tx) error {
-		q, args, e := query.NewUpdateBuilder(repo.store.Renderer(), conversationPeerLinkTable).Set("root_conversation_id", root.RootConversationID).Set("payload_json", conversationJSON(foreignWork)).Where(query.And(query.Equal("link_kind", conversationPeerLinkKindDelegation), query.Equal("owner_key", conversationOwner(foreign)), query.Equal("link_id", foreignWork.ID))).Build()
+		q, args, e := query.NewUpdateBuilder(repo.store.Renderer(), conversationPeerLinkTable).Set("root_conversation_id", root.RootConversationID).Set("payload_json", conversationJSONParam(foreignWork)).Where(query.And(query.Equal("link_kind", conversationPeerLinkKindDelegation), query.Equal("owner_key", conversationOwner(foreign)), query.Equal("link_id", foreignWork.ID))).Build()
 		return conversationExec(t.Context(), tx, q, args, e)
 	})
 	if err != nil {
@@ -243,7 +243,7 @@ func TestCrossOwnerDependencyChangeStopsTransitiveOriginalWorkersAndPreservesRea
 	}
 	claims := map[string]persistence.ConversationClaim{}
 	for range 4 {
-		launch, found, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID)
+		launch, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t})
 		if err != nil || !found {
 			t.Fatal(launch, found, err)
 		}

@@ -3,9 +3,13 @@ package saas
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"os"
@@ -20,6 +24,8 @@ import (
 	agentapplication "github.com/domainry/domainry-agent/internal/application"
 	"github.com/domainry/domainry-agent/internal/capability"
 	agentcomposition "github.com/domainry/domainry-agent/internal/composition"
+	enterprisetask "github.com/domainry/domainry-agent/internal/enterprise/task"
+	"github.com/domainry/domainry-agent/internal/harness"
 	agenthttp "github.com/domainry/domainry-agent/internal/transport/http/module"
 	actioncontract "github.com/domainry/domainry-foundation/action"
 	"github.com/domainry/domainry-foundation/modulehttp"
@@ -33,10 +39,11 @@ type Options struct {
 	BaseURL, APIKey string
 	Timeout         time.Duration
 	Client          *http.Client
+	ReleaseDigest   harness.Digest
 }
 
 func OptionsFromEnvironment() Options {
-	return Options{BaseURL: os.Getenv("AGENT_SAAS_BASE_URL"), APIKey: os.Getenv("AGENT_SAAS_API_KEY"), Timeout: 120 * time.Second}
+	return Options{BaseURL: os.Getenv("AGENT_SAAS_BASE_URL"), APIKey: os.Getenv("AGENT_SAAS_API_KEY"), Timeout: 120 * time.Second, ReleaseDigest: harness.Digest(strings.TrimSpace(os.Getenv("AGENT_RELEASE_MANIFEST_DIGEST")))}
 }
 
 type Factory struct{ options Options }
@@ -65,17 +72,46 @@ func (f *Factory) OpenSaaS(ctx context.Context, app agentsdk.ApplicationRef, hos
 	}
 	binding := &binding{client: client, descriptor: descriptor, tasks: taskRepository{client: client}}
 	if binding.descriptor.HasCapability("execution.state") {
-		binding.taskState = agentapplication.NewTaskStateService(binding.tasks)
-		binding.interactive = agentapplication.NewInteractiveStateService(binding.tasks)
+		taskState := agentapplication.NewTaskStateService(binding.tasks)
+		interactiveState := agentapplication.NewInteractiveStateService(binding.tasks)
+		if err = taskState.ValidateHarnessCapabilities(); err != nil {
+			return nil, fmt.Errorf("compile SaaS Task Harness capabilities: %w", err)
+		}
+		if err = interactiveState.ValidateHarnessCapabilities(); err != nil {
+			return nil, fmt.Errorf("compile SaaS Interactive Harness capabilities: %w", err)
+		}
+		if interactiveState.HarnessCapabilityDigest() != taskState.HarnessCapabilityDigest() {
+			return nil, fmt.Errorf("SaaS Task and Interactive Harness capability digests differ")
+		}
+		binding.taskState, binding.interactive = taskState, interactiveState
+		slog.InfoContext(ctx, "compiled Agent Harness capabilities", "digest", taskState.HarnessCapabilityDigest(), "task_state_digest", taskState.StateCapabilityDigest(), "interactive_state_digest", interactiveState.StateCapabilityDigest())
 	}
 	if binding.descriptor.HasCapability(agentsdk.CapabilityTaskStart) {
 		// Legacy provider RPC remains callable for old descriptors, but the
 		// durable worker only starts when its storage capability is advertised.
 		state := binding.taskState
 		if state == nil {
-			state = agentapplication.NewTaskStateService(binding.tasks)
+			compiled := agentapplication.NewTaskStateService(binding.tasks)
+			if err = compiled.ValidateHarnessCapabilities(); err != nil {
+				return nil, fmt.Errorf("compile SaaS Task Harness capabilities: %w", err)
+			}
+			state = compiled
 		}
 		binding.taskExecution = agentapplication.NewTaskExecutionService(state, client, "")
+		if err = binding.taskExecution.ValidateExecutionCapabilities(); err != nil {
+			return nil, fmt.Errorf("compile SaaS Task execution capabilities: %w", err)
+		}
+		slog.InfoContext(ctx, "compiled Task execution capabilities", "digest", binding.taskExecution.ExecutionCapabilityDigest())
+		releaseDigest := f.options.ReleaseDigest
+		if releaseDigest == "" {
+			releaseDigest = harness.DevelopmentReleaseDigest()
+		}
+		if !releaseDigest.Valid() {
+			return nil, fmt.Errorf("AGENT_RELEASE_MANIFEST_DIGEST must be a lowercase SHA-256 digest")
+		}
+		if err = binding.taskExecution.ConfigureReleaseDigest(releaseDigest); err != nil {
+			return nil, err
+		}
 	}
 	if binding.descriptor.HasCapability("dialog.state") && binding.descriptor.HasCapability("execution.state") {
 		adapter, err := agenthttp.NewAdapter(binding)
@@ -95,7 +131,17 @@ func (f *Factory) OpenSaaS(ctx context.Context, app agentsdk.ApplicationRef, hos
 		}
 	}
 	if binding.taskExecution != nil && binding.descriptor.HasCapability("execution.state") {
-		binding.taskExecution.StartWorker(ctx)
+		binding.interactiveRunSlot, err = agentapplication.NewRunExecutionSourceSlot("interactive")
+		if err != nil {
+			return nil, fmt.Errorf("assemble SaaS Interactive Run source slot: %w", err)
+		}
+		binding.runExecution, err = agentapplication.NewRunExecutionRuntime(1, 5*time.Second, agentapplication.NewTaskRunExecutionSource(binding.taskExecution), binding.interactiveRunSlot)
+		if err != nil {
+			return nil, fmt.Errorf("assemble SaaS Agent Run execution runtime: %w", err)
+		}
+		if err = binding.runExecution.Start(ctx); err != nil {
+			return nil, fmt.Errorf("start SaaS Agent Run execution runtime: %w", err)
+		}
 	}
 	return binding, nil
 }
@@ -105,6 +151,8 @@ type binding struct {
 	descriptor          agentsdk.Descriptor
 	tasks               taskRepository
 	taskExecution       *agentapplication.TaskExecutionService
+	runExecution        *agentapplication.RunExecutionRuntime
+	interactiveRunSlot  *agentapplication.RunExecutionSourceSlot
 	taskState           agentpersistence.AgentTaskStateService
 	interactive         agentpersistence.AgentInteractiveStateService
 	adapters            []modulehttp.Adapter
@@ -149,6 +197,7 @@ func (b *binding) BindApplicationHost(host modulehost.ApplicationHost) error {
 	adapter, err := agentcomposition.BindApplicationAdapter(agentcomposition.ApplicationAdapterDependencies{
 		Binding: b, DialogState: b.client, TaskState: b.taskState, InteractiveState: b.interactive,
 		ToolLedger: b.tasks, TaskExecution: b.taskExecution, InteractiveRunner: b.client, Host: host,
+		InteractiveRunSlot: b.interactiveRunSlot,
 	})
 	if err != nil {
 		return err
@@ -168,9 +217,9 @@ func (b *binding) LifecycleExecutor(archives lifecyclecontract.ArchiveWriter) li
 	return agentapplication.NewLifecycleExecutor(b.client, archives)
 }
 func (b *binding) Close(ctx context.Context) error {
-	_ = ctx
-	if b != nil && b.taskExecution != nil {
-		b.taskExecution.Close()
+	if b != nil && b.runExecution != nil {
+		_, err := b.runExecution.Drain(ctx)
+		return err
 	}
 	return nil
 }
@@ -195,12 +244,39 @@ func newClient(options Options) *client {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: timeout}
 	}
-	return &client{baseURL: strings.TrimRight(strings.TrimSpace(options.BaseURL), "/"), apiKey: strings.TrimSpace(options.APIKey), http: telemetry.InstrumentHTTPClientWithOptions(httpClient, "github.com/domainry/domainry-agent/internal/assembly/saas", telemetry.HTTPClientInstrumentationOptions{DisableDiagnosticContent: true})}
+	cloned := *httpClient
+	if cloned.Timeout <= 0 {
+		cloned.Timeout = timeout
+	}
+	cloned.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &client{baseURL: strings.TrimRight(strings.TrimSpace(options.BaseURL), "/"), apiKey: strings.TrimSpace(options.APIKey), http: telemetry.InstrumentHTTPClientWithOptions(&cloned, "github.com/domainry/domainry-agent/internal/assembly/saas", telemetry.HTTPClientInstrumentationOptions{DisableDiagnosticContent: true})}
+}
+
+func (c *client) validEndpoint() bool {
+	if c == nil || c.apiKey == "" {
+		return false
+	}
+	value, err := url.Parse(c.baseURL)
+	return err == nil && value.Hostname() != "" && value.User == nil && value.RawQuery == "" && !value.ForceQuery && value.Fragment == "" &&
+		(value.Path == "" || value.Path == "/") && (value.Scheme == "https" || value.Scheme == "http")
 }
 func (c *client) descriptor(ctx context.Context) (agentsdk.Descriptor, error) {
 	var value agentsdk.Descriptor
 	err := c.call(ctx, http.MethodGet, "/agent/v1/descriptor", nil, "", &value)
 	return value, err
+}
+func (c *client) TaskModelSnapshot(context.Context) (harness.SnapshotRef, error) {
+	if !c.validEndpoint() {
+		return harness.SnapshotRef{}, fmt.Errorf("Agent SaaS route is unavailable")
+	}
+	route := sha256.Sum256([]byte(c.baseURL))
+	return enterprisetask.FreezeSnapshotReference("saas-task-provider", "1", struct {
+		Kind        string `json:"kind"`
+		RouteDigest string `json:"route_digest"`
+	}{Kind: "saas-agent-provider", RouteDigest: hex.EncodeToString(route[:])})
+}
+func (c *client) InteractiveModelSnapshot(ctx context.Context) (harness.SnapshotRef, error) {
+	return c.TaskModelSnapshot(ctx)
 }
 func (c *client) Start(ctx context.Context, request agentsdk.TaskRequest) (agentsdk.TaskResult, error) {
 	var value agentsdk.TaskResult
@@ -281,8 +357,8 @@ func (c *client) DecideProposal(ctx context.Context, decision agentsdk.AgentProp
 	}{Decision: decision, Authority: authority}, "", &value)
 	return value, err
 }
-func (c *client) call(ctx context.Context, method, path string, payload any, key string, out any) error {
-	if c == nil || c.baseURL == "" || c.apiKey == "" {
+func (c *client) call(ctx context.Context, method, path string, payload any, key string, out any) (returnErr error) {
+	if !c.validEndpoint() {
 		return fmt.Errorf("Agent SaaS is not configured")
 	}
 	var body io.Reader
@@ -310,7 +386,11 @@ func (c *client) call(ctx context.Context, method, path string, payload any, key
 	if err != nil {
 		return err
 	}
-	defer response.Body.Close()
+	defer func() {
+		if closeErr := response.Body.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("close Agent SaaS response body: %w", closeErr))
+		}
+	}()
 	responseLimit := maxResponseBytes
 	if path == "/agent/v1/conversations/attachments_download" && response.StatusCode/100 == 2 {
 		responseLimit = 24 << 20
@@ -323,8 +403,11 @@ func (c *client) call(ctx context.Context, method, path string, payload any, key
 		return fmt.Errorf("Agent SaaS response exceeds %d bytes", responseLimit)
 	}
 	if response.StatusCode/100 != 2 {
-		_ = json.Unmarshal(raw, out)
-		if task, ok := out.(*agentsdk.TaskResult); ok && strings.TrimSpace(task.ErrorCode) != "" {
+		var taskDecodeErr error
+		if out != nil {
+			taskDecodeErr = json.Unmarshal(raw, out)
+		}
+		if task, ok := out.(*agentsdk.TaskResult); taskDecodeErr == nil && ok && strings.TrimSpace(task.ErrorCode) != "" {
 			return &agentsdk.Error{
 				Class:     agentsdk.ErrorClass(strings.TrimSpace(task.ErrorClass)),
 				Code:      strings.TrimSpace(task.ErrorCode),
@@ -334,11 +417,18 @@ func (c *client) call(ctx context.Context, method, path string, payload any, key
 		var failure struct {
 			Code, Message string
 		}
-		_ = json.Unmarshal(raw, &failure)
-		if failure.Code != "" {
+		failureDecodeErr := json.Unmarshal(raw, &failure)
+		if failureDecodeErr == nil && failure.Code != "" {
 			return &agentsdk.Error{Class: agentHTTPErrorClass(response.StatusCode), Code: failure.Code, Message: failure.Message, Retryable: response.StatusCode >= 500}
 		}
-		return &agentsdk.Error{Class: agentsdk.ErrorClassInternal, Code: fmt.Sprintf("agent.saas.http_%d", response.StatusCode), Message: fmt.Sprintf("Agent SaaS returned HTTP %d", response.StatusCode), Retryable: response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500}
+		httpErr := &agentsdk.Error{Class: agentsdk.ErrorClassInternal, Code: fmt.Sprintf("agent.saas.http_%d", response.StatusCode), Message: fmt.Sprintf("Agent SaaS returned HTTP %d", response.StatusCode), Retryable: response.StatusCode == http.StatusTooManyRequests || response.StatusCode >= 500}
+		if taskDecodeErr != nil && failureDecodeErr != nil {
+			return errors.Join(httpErr,
+				fmt.Errorf("decode Agent SaaS typed error response: %w", taskDecodeErr),
+				fmt.Errorf("decode Agent SaaS generic error response: %w", failureDecodeErr),
+			)
+		}
+		return httpErr
 	}
 	if err := json.Unmarshal(raw, out); err != nil {
 		return fmt.Errorf("decode Agent SaaS response: %w", err)

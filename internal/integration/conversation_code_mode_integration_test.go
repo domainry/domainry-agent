@@ -12,6 +12,8 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	application "github.com/domainry/domainry-agent/internal/application"
 	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
+	"github.com/domainry/domainry-agent/internal/harness"
 )
 
 type codeModeHost struct {
@@ -21,6 +23,9 @@ type codeModeHost struct {
 
 func (*codeModeHost) ConversationTools(context.Context, agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
 	return []agentsdk.ConversationToolDefinition{{Key: "lookup", Version: "1", Description: "Lookup one bounded value", InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}`), OutputSchema: json.RawMessage(`{"type":"object","properties":{"count":{"type":"integer"}},"required":["count"],"additionalProperties":false}`), ActionKey: "lookup.read", Effect: "read", Idempotency: "natural", TimeoutMillis: 1000, MaxOutputBytes: 1024}}, nil
+}
+func (*codeModeHost) AuthorizeConversationSourceRecords(ctx context.Context, ids []string, requests []agentsdk.ConversationToolRequest, results []agentsdk.ConversationToolResult) ([]string, []bool, []agentsdk.ConversationToolAuthorization, []error, error) {
+	return (allowSourceAuthorizationBatch{}).AuthorizeConversationSourceRecords(ctx, ids, requests, results)
 }
 func (*codeModeHost) AuthorizeConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
 	return agentsdk.ConversationToolAuthorization{Granted: request.Authority.Known, Revision: "code-test-policy"}, nil
@@ -85,7 +90,7 @@ func TestConversationCodeModeRecordsNestedToolReceipt(t *testing.T) {
 		}
 		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "组合完成"}, FinishReason: "stop", Model: "tool-model"}, nil
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, PersonalAuthorizer: host, CodeRuntime: runtime, MaxToolCalls: 4})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), PersonalAuthorizer: host, CodeRuntime: runtime, MaxToolCalls: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,6 +118,25 @@ func TestConversationCodeModeRecordsNestedToolReceipt(t *testing.T) {
 	if invokes != 1 || runtime.calls != 1 {
 		t.Fatalf("unexpected executions: nested=%d code=%d", invokes, runtime.calls)
 	}
+	committed, found, err := repo.LoadCommittedState(t.Context(), enterpriseconversation.RunNamespace, enterpriseconversation.RunScopeKey(authority, conversation.ID), harness.RunID(run.ID))
+	if err != nil || !found {
+		t.Fatalf("load Code Effect journal: found=%t err=%v", found, err)
+	}
+	codeEffects, childEffects := 0, 0
+	for _, effect := range committed.State.Effects() {
+		switch effect.Kind() {
+		case harness.EffectKindCode:
+			codeEffects++
+		case harness.EffectKindTool:
+			childEffects++
+		}
+		if effect.State() != harness.EffectStateSucceeded {
+			t.Fatalf("Code journal retained an unsettled Effect: id=%s kind=%s state=%s", effect.ID(), effect.Kind(), effect.State())
+		}
+	}
+	if codeEffects != 1 || childEffects != 1 {
+		t.Fatalf("nested Tool did not receive an independent Effect attempt: code=%d child=%d effects=%+v", codeEffects, childEffects, committed.State.Effects())
+	}
 }
 
 type confirmedCodeHost struct {
@@ -122,6 +146,9 @@ type confirmedCodeHost struct {
 
 func (*confirmedCodeHost) ConversationTools(context.Context, agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
 	return []agentsdk.ConversationToolDefinition{{Key: "write_item", Version: "1", Description: "Write one item", InputSchema: json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false}`), OutputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}`), ActionKey: "item.write", Effect: "write", Idempotency: "key", TimeoutMillis: 1000, MaxOutputBytes: 1024}}, nil
+}
+func (*confirmedCodeHost) AuthorizeConversationSourceRecords(ctx context.Context, ids []string, requests []agentsdk.ConversationToolRequest, results []agentsdk.ConversationToolResult) ([]string, []bool, []agentsdk.ConversationToolAuthorization, []error, error) {
+	return (allowSourceAuthorizationBatch{}).AuthorizeConversationSourceRecords(ctx, ids, requests, results)
 }
 func (*confirmedCodeHost) AuthorizeConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
 	authorization := agentsdk.ConversationToolAuthorization{Granted: request.Authority.Known, Revision: "confirmation-policy"}
@@ -170,7 +197,7 @@ func TestConversationCodeModePausesBeforeNestedWriteAndResumesSameReceipt(t *tes
 		}
 		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "写入完成"}, FinishReason: "stop", Model: "tool-model"}, nil
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, PersonalAuthorizer: host, CodeRuntime: runtime, MaxToolCalls: 4})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), PersonalAuthorizer: host, CodeRuntime: runtime, MaxToolCalls: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -207,6 +234,73 @@ func TestConversationCodeModePausesBeforeNestedWriteAndResumesSameReceipt(t *tes
 	}
 }
 
+type twoConfirmationCodeRuntime struct{ calls int }
+
+func (r *twoConfirmationCodeRuntime) ExecuteConversationCode(ctx context.Context, _ agentsdk.ConversationCodeExecution, dispatch agentsdk.ConversationCodeDispatcher) (agentsdk.ConversationCodeResult, error) {
+	r.calls++
+	values := make([]json.RawMessage, 2)
+	for index, title := range []string{"first", "second"} {
+		result, err := dispatch(ctx, agentsdk.ConversationCodeDispatch{Index: index, Name: "write_item", Arguments: json.RawMessage(fmt.Sprintf(`{"title":%q}`, title))})
+		if err != nil {
+			return agentsdk.ConversationCodeResult{}, err
+		}
+		values[index] = result.Content
+	}
+	value, err := json.Marshal(values)
+	if err != nil {
+		return agentsdk.ConversationCodeResult{}, err
+	}
+	return agentsdk.ConversationCodeResult{Language: "lua", Value: value, Dispatches: 2}, nil
+}
+
+func TestConversationCodeModeCanDeferAgainDuringEffectRecovery(t *testing.T) {
+	repo := conversationRepository(t)
+	host := &confirmedCodeHost{}
+	runtime := &twoConfirmationCodeRuntime{}
+	model := &executionModel{}
+	model.step = func(number int, _ agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
+		if number == 1 {
+			return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: "confirmed-twice-parent", Name: agentsdk.ConversationCodeToolKey, Arguments: `{"language":"lua","source":"return {tools.write_item({title='first'}), tools.write_item({title='second'})}"}`}}}, FinishReason: "tool_calls", Model: "tool-model"}, nil
+		}
+		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "两次写入完成"}, FinishReason: "stop", Model: "tool-model"}, nil
+	}
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), PersonalAuthorizer: host, CodeRuntime: runtime, MaxToolCalls: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	authority := conversationAuthority()
+	conversation, err := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "code-confirmation-twice"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.Send(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "code-confirmation-twice-message", Message: "依次写入两次"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := waitConversationState(t, service, conversation.ID, run.ID, "waiting_confirmation")
+	if first.Interaction == nil {
+		t.Fatal("first nested confirmation is missing")
+	}
+	if _, err = service.Respond(t.Context(), conversation.ID, run.ID, agentsdk.ConversationInteractionResponse{InteractionID: first.Interaction.ID, ClientID: "approve-first-code-write", ExpectedRevision: first.Interaction.Revision, Decision: "approve"}, authority); err != nil {
+		t.Fatal(err)
+	}
+	second := waitConversationState(t, service, conversation.ID, run.ID, "waiting_confirmation")
+	if second.Interaction == nil || second.Interaction.ID == first.Interaction.ID || len(second.Steps[0].Calls[0].Subcalls) != 2 || second.Steps[0].Calls[0].Subcalls[0].Status != "completed" || second.Steps[0].Calls[0].Subcalls[1].Status != "waiting_confirmation" {
+		t.Fatalf("second nested confirmation did not preserve the first Effect receipt: %+v", second)
+	}
+	if _, err = service.Respond(t.Context(), conversation.ID, run.ID, agentsdk.ConversationInteractionResponse{InteractionID: second.Interaction.ID, ClientID: "approve-second-code-write", ExpectedRevision: second.Interaction.Revision, Decision: "approve"}, authority); err != nil {
+		t.Fatal(err)
+	}
+	final := waitConversation(t, service, conversation.ID, run.ID)
+	host.mu.Lock()
+	invokes := host.invokes
+	host.mu.Unlock()
+	if final.Status != "completed" || invokes != 2 || runtime.calls != 3 || len(final.Steps[0].Calls[0].Subcalls) != 2 {
+		t.Fatalf("Code Effect did not resume through two independent child Effects: invokes=%d code_runs=%d run=%+v", invokes, runtime.calls, final)
+	}
+}
+
 type uncertainCodeHost struct {
 	mu         sync.Mutex
 	invokes    int
@@ -216,6 +310,9 @@ type uncertainCodeHost struct {
 
 func (*uncertainCodeHost) ConversationTools(context.Context, agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
 	return []agentsdk.ConversationToolDefinition{{Key: "write_item", Version: "1", Description: "Write one item", InputSchema: json.RawMessage(`{"type":"object","properties":{"title":{"type":"string"}},"required":["title"],"additionalProperties":false}`), OutputSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"],"additionalProperties":false}`), ActionKey: "item.write", Effect: "write", Idempotency: "reconcile", TimeoutMillis: 1000, MaxOutputBytes: 1024}}, nil
+}
+func (*uncertainCodeHost) AuthorizeConversationSourceRecords(ctx context.Context, ids []string, requests []agentsdk.ConversationToolRequest, results []agentsdk.ConversationToolResult) ([]string, []bool, []agentsdk.ConversationToolAuthorization, []error, error) {
+	return (allowSourceAuthorizationBatch{}).AuthorizeConversationSourceRecords(ctx, ids, requests, results)
 }
 func (*uncertainCodeHost) AuthorizeConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
 	return agentsdk.ConversationToolAuthorization{Granted: request.Authority.Known, Revision: "uncertain-policy"}, nil
@@ -246,7 +343,7 @@ func TestConversationCodeModeReconcilesUnknownNestedWriteWithoutRepeatingIt(t *t
 		}
 		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "已核查写入结果"}, FinishReason: "stop", Model: "tool-model"}, nil
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, PersonalAuthorizer: host, CodeRuntime: runtime, MaxToolCalls: 4})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), PersonalAuthorizer: host, CodeRuntime: runtime, MaxToolCalls: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,16 +394,19 @@ func TestConversationCodeModeEnforcesToolDeadlineAndRecordsFailure(t *testing.T)
 		if number == 1 {
 			return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: "timeout-parent", Name: agentsdk.ConversationCodeToolKey, Arguments: `{"language":"lua","source":"while true do end"}`}}}, FinishReason: "tool_calls", Model: "tool-model"}, nil
 		}
-		var result agentsdk.ConversationToolResult
-		if len(input.Messages) == 0 || json.Unmarshal([]byte(input.Messages[len(input.Messages)-1].Content), &result) != nil || result.Status != "failed" || result.ErrorCode != "code_timeout" {
-			t.Fatalf("code timeout did not reach the model as a failed receipt: %+v", input.Messages)
+		var result struct {
+			Status    string `json:"status"`
+			ErrorCode string `json:"error_code"`
+		}
+		if len(input.Messages) == 0 || json.Unmarshal([]byte(input.Messages[len(input.Messages)-1].Content), &result) != nil || result.Status != "failed" || result.ErrorCode != "tool_timeout" {
+			return agentsdk.ConversationStepResult{}, fmt.Errorf("code timeout did not reach the model as a failed receipt: %+v", input.Messages)
 		}
 		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "代码执行超时"}, FinishReason: "stop", Model: "tool-model"}, nil
 	}
 	// The same limit covers model calls and code execution. Allow scheduling and
 	// receipt persistence to finish before the deliberately blocking code call;
 	// the assertions below still require the code timeout and failed receipt.
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, PersonalAuthorizer: host, CodeRuntime: runtime, MaxToolCalls: 4, ExternalCallTimeout: 500 * time.Millisecond})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), PersonalAuthorizer: host, CodeRuntime: runtime, MaxToolCalls: 4, ExternalCallTimeout: 500 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +421,7 @@ func TestConversationCodeModeEnforcesToolDeadlineAndRecordsFailure(t *testing.T)
 		t.Fatal(err)
 	}
 	final := waitConversation(t, service, conversation.ID, run.ID)
-	if final.Status != "completed" || runtime.calls != 1 || len(final.Steps) != 2 || final.Steps[0].Calls[0].Status != "failed" || final.Steps[0].Calls[0].ErrorCode != "code_timeout" {
+	if final.Status != "completed" || runtime.calls != 1 || len(final.Steps) != 2 || final.Steps[0].Calls[0].Status != "failed" || final.Steps[0].Calls[0].ErrorCode != "tool_timeout" {
 		t.Fatalf("code deadline was not enforced: calls=%d run=%+v", runtime.calls, final)
 	}
 }

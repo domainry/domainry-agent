@@ -12,27 +12,28 @@ import (
 	ormmigration "github.com/domainry/domainry-orm/migration"
 )
 
-func TestPublishedMySQLMigrationChecksumsAreStable(t *testing.T) {
+func TestMySQLSchemaBaselineChecksumsArePinned(t *testing.T) {
 	expected := map[uint]struct {
 		name     string
 		checksum string
 	}{
-		1:  {"agent_foundation", "5f89f7b29385061584f10bd6667b5869dc0eb986a5fd89f04de2289672837b28"},
-		2:  {"agent_conversations", "80b46ed628e1c3d717a5c1dcc097d33b0eca8d7ac9e9eab7f3630421833b33e4"},
-		3:  {"agent_conversation_execution", "e7f1643c49043577fbe0cd868d906fec9b37ce8903735d8ea91d094c144b9616"},
-		4:  {"agent_conversation_interactions", "73e3972bd8208cc5b0163bfb9b9d8e7298e54cbf87f69faec7965b91f6e9a65f"},
-		6:  {"agent_conversation_artifacts", "bafb59a10077ce1e992d1d0a3d5dd69ad761bdb08d17e15766a1f30e1cba8d4b"},
-		15: {"agent_tasks", "7354b6bc51069285d48a714fd929e4fd610c402c09bcead51c07a38261acd8cd"},
-		19: {"agent_conversation_capacity", "a2b3b7f72aba5eb8da92965c31e0d5bd87e795c526ceedd9c3043a1da24e492f"},
-		20: {"agent_peer_collaboration", "815626f43477ee32f65d51ef4e416623fa8687f7cb2023d3b4a4b9afa607de28"},
-		27: {"delegation_execution_subjects", "673d55f4d86fb359f2656ea0b0299e69a7c435b64138a68f3df56fe0ee130a42"},
-		28: {"delegation_source_releases", "3eeeaa199442d4d5a70a746cf41c09ba94cf68e82cf3f8e7cf73bf60df0a4ab1"},
+		1:  {"agent_foundation", "be024830bfe73a02a6e5ec8456ef4dc4376325e52f187d6f21d82c3f0d1bce6e"},
+		2:  {"agent_conversations", "077d5c140c6352654edf104c96502af3babc9e7a97d2a64cc81c983d4b1f3d67"},
+		3:  {"agent_conversation_execution", "1a613ac2eb66bc389c5e98a08b87638a807b5d212b4c75e9a099dd5b378d90d9"},
+		4:  {"agent_conversation_interactions", "a52c73de59e5fc2e655286e0c5da76806fe87621b0b0c83390c96a5aa4d4001b"},
+		6:  {"agent_conversation_artifacts", "6ab27125cbdcab1ffc2763c471230bdd8443e844540c33c55e41d2244306e161"},
+		15: {"agent_tasks", "b299b4421f2eea22da8266ed7365db1356ebb77884daae43e1ff0638c3ccc755"},
+		19: {"agent_conversation_capacity", "a78da2f29a0f52b2292c1dc98ffd3f248d820fa3b41c1fdacaf00ed1eab196af"},
+		20: {"agent_peer_collaboration", "7bc97617e6d2a35530eae4f8c1cdd05ac18f809be0aa66ea9ce916c612aed829"},
+		27: {"delegation_execution_subjects", "e6ad2cb409dc560d0d09bddd88f53254b1ba216c5c6f55c7e7bf7f15d7b1fc13"},
+		28: {"delegation_source_releases", "7f2ec34e01b971a095ae78f6bb42f1dd9d304e9352af18a7d7072c8da748c1dd"},
 		29: {"agent_contract_publications", "9694df4aba9b7e1f238c70ae96e2311ce900808b8151f8468f400e39be1dd651"},
-		30: {"agent_conversation_work_budget", "cd6e2fe17d3533595c496b9eb6a4cb3d377a2b7aa1277baebf4dedd42c1dd68a"},
-		34: {"agent_conversation_forks", "f8846555ef552729c7bc205bb82945a952d24d77a3b28e32e5fca6ee03d1b92f"},
-		35: {"agent_capability_improvements", "aa59492e161822849191eb960c800129d55f85a673ee3bd479c25f5e93762e71"},
+		30: {"agent_conversation_work_budget", "1d846122463fa32d1259e0d4a8691dc4815b37c5d19591534dd5720d1c3c9e0b"},
+		34: {"agent_conversation_forks", "cbc83366ca48f621e57009a7b4b545765999b94fa6edcde3c703beb1cbb596c3"},
+		35: {"agent_capability_improvements", "50403b5909d79086a8026ffed64a696e86e8d8d6c30965aa811886ff9d3eefd6"},
 		36: {"agent_scoped_memories", "df24af04cafa726686981cc62aa49a88052a7d69058ee25a689a356bf7afc275"},
 		37: {"agent_run_memory_candidates", "0522111c38dae231938439ef723223593cd7d1c902766e5fc965c05cf4b8d020"},
+		38: {"agent_context_lineage", "cb1b5c4e4233fbb483a656448bc632f0777e02ec8ac7a264c8f59e2661192a82"},
 	}
 	migrations, err := SchemaMigrations("mysql", "")
 	if err != nil {
@@ -81,7 +82,7 @@ func TestModulePublishesOnlyAgentOwnedSchema(t *testing.T) {
 	if err := schemaownership.ValidateAll(tables); err != nil {
 		t.Fatal(err)
 	}
-	if len(tables) != 26 || !slices.Equal(OwnedTables(), schemaownership.Names(tables)) {
+	if len(tables) != 50 || !slices.Equal(OwnedTables(), schemaownership.Names(tables)) {
 		t.Fatalf("Agent schema ownership=%d tables=%v", len(tables), OwnedTables())
 	}
 	for _, table := range tables {

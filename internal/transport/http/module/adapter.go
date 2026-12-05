@@ -155,9 +155,9 @@ func NewOwnedAdapter(binding agentsdk.Binding, applications AdapterApplications)
 func requestAuthority(r *http.Request) (agentsdk.AgentAuthority, error) {
 	identity, ok := identitysdk.RequestIdentityFromContext(r.Context())
 	if !ok {
-		return agentsdk.AgentAuthority{}, &agentsdk.Error{Class: "forbidden", Code: "backend.workspace_scope_required"}
+		return agentsdk.AgentAuthority{}, &agentsdk.Error{Class: "forbidden", Code: "backend.tenant_scope_required"}
 	}
-	return agentsdk.AgentAuthority{WorkspaceID: strings.TrimSpace(identity.Principal.WorkspaceID), UserID: strings.TrimSpace(identity.Principal.UserID), RoleKey: strings.TrimSpace(identity.Principal.RoleKey)}, nil
+	return agentsdk.AgentAuthority{TenantID: strings.TrimSpace(identity.Principal.TenantID), UserID: strings.TrimSpace(identity.Principal.UserID), RoleKey: strings.TrimSpace(identity.Principal.RoleKey)}, nil
 }
 
 func (s *adapter) listSessions(w http.ResponseWriter, r *http.Request) {
@@ -264,16 +264,16 @@ func (s *adapter) getInteractiveRun(w http.ResponseWriter, r *http.Request) {
 func (s *adapter) getPrincipalTaskRun(w http.ResponseWriter, r *http.Request) {
 	identity, ok := identitysdk.RequestIdentityFromContext(r.Context())
 	if !ok {
-		writeCode(w, http.StatusForbidden, "backend.workspace_scope_required")
+		writeCode(w, http.StatusForbidden, "backend.tenant_scope_required")
 		return
 	}
 	principal := identity.Principal
-	run, found, err := s.tasks.Get(r.Context(), principal.WorkspaceID, strings.TrimSpace(r.PathValue("taskRunID")))
+	run, found, err := s.tasks.Get(r.Context(), principal.TenantID, strings.TrimSpace(r.PathValue("taskRunID")))
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	if !found || run.WorkspaceID != principal.WorkspaceID || run.Identity.Initiator.UserID != principal.UserID || run.Identity.Initiator.RoleKey != principal.RoleKey || taskAuthorizationStale(run, principal.AuthorizationRevision) {
+	if !found || run.TenantID != principal.TenantID || run.Identity.Initiator.UserID != principal.UserID || run.Identity.Initiator.RoleKey != principal.RoleKey || taskAuthorizationStale(run, principal.AuthorizationRevision) {
 		writeCode(w, http.StatusNotFound, "agent.task.not_found")
 		return
 	}
@@ -293,8 +293,16 @@ func (s *adapter) listTaskRuns(w http.ResponseWriter, r *http.Request) {
 			statuses = append(statuses, agentmodel.AgentTaskRunStatus(value))
 		}
 	}
-	limit, _ := strconv.Atoi(query.Get("limit"))
-	runs, err := s.operations.List(r.Context(), principal.WorkspaceID, agentpersistence.AgentTaskRunFilter{Statuses: statuses, ProcessID: strings.TrimSpace(query.Get("process_id")), TaskKey: strings.TrimSpace(query.Get("task_key")), Limit: limit}, principal)
+	limit := 0
+	if rawLimit := strings.TrimSpace(query.Get("limit")); rawLimit != "" {
+		var parseErr error
+		limit, parseErr = strconv.Atoi(rawLimit)
+		if parseErr != nil {
+			writeCode(w, http.StatusBadRequest, "agent.task.limit_invalid")
+			return
+		}
+	}
+	runs, err := s.operations.List(r.Context(), principal.TenantID, agentpersistence.AgentTaskRunFilter{Statuses: statuses, ProcessID: strings.TrimSpace(query.Get("process_id")), TaskKey: strings.TrimSpace(query.Get("task_key")), Limit: limit}, principal)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -312,7 +320,7 @@ func (s *adapter) getTaskRun(w http.ResponseWriter, r *http.Request) {
 		writeCode(w, http.StatusForbidden, "agent.authorization.action_denied")
 		return
 	}
-	run, found, err := s.operations.Get(r.Context(), principal.WorkspaceID, strings.TrimSpace(r.PathValue("taskRunID")), principal)
+	run, found, err := s.operations.Get(r.Context(), principal.TenantID, strings.TrimSpace(r.PathValue("taskRunID")), principal)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -327,10 +335,10 @@ func (s *adapter) getTaskRun(w http.ResponseWriter, r *http.Request) {
 func requestInteractiveAuthority(r *http.Request) (agentpersistence.AgentInteractiveAuthority, error) {
 	identity, ok := identitysdk.RequestIdentityFromContext(r.Context())
 	if !ok {
-		return agentpersistence.AgentInteractiveAuthority{}, &agentsdk.Error{Class: "forbidden", Code: "backend.workspace_scope_required"}
+		return agentpersistence.AgentInteractiveAuthority{}, &agentsdk.Error{Class: "forbidden", Code: "backend.tenant_scope_required"}
 	}
 	principal := identity.Principal
-	return agentpersistence.AgentInteractiveAuthority{Known: principal.Known, WorkspaceID: strings.TrimSpace(principal.WorkspaceID), UserID: strings.TrimSpace(principal.UserID), RoleKey: strings.TrimSpace(principal.RoleKey), AuthorizationRevision: strings.TrimSpace(principal.AuthorizationRevision)}, nil
+	return agentpersistence.AgentInteractiveAuthority{Known: principal.Known, TenantID: strings.TrimSpace(principal.TenantID), UserID: strings.TrimSpace(principal.UserID), RoleKey: strings.TrimSpace(principal.RoleKey), AuthorizationRevision: strings.TrimSpace(principal.AuthorizationRevision)}, nil
 }
 
 func taskAuthorizationStale(run agentmodel.AgentTaskRun, currentRevision string) bool {

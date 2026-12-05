@@ -5,13 +5,15 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"sort"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	persistence "github.com/domainry/domainry-agent-sdk/persistence"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-orm/query"
 	toolsdk "github.com/domainry/domainry-tools-sdk"
 )
@@ -25,6 +27,10 @@ const (
 	conversationRunStepKindStep  = "step"
 	conversationRunStepKindTool  = "tool_call"
 )
+
+func conversationExecutionToolIdempotencyKey(owner, runID string, step int, callID string) string {
+	return "conversation-tool:" + conversationStringsHash(owner, runID, strconv.Itoa(step), callID)
+}
 
 func storedInteractiveTerminalDefinition(definition agentsdk.ConversationToolDefinition) bool {
 	return (definition.Key == "domainry_interactive_answer" || strings.HasPrefix(definition.Key, "domainry_interactive_route_")) &&
@@ -58,6 +64,20 @@ func storedStepHasInteractiveTerminal(step persistence.ConversationExecutionStep
 		if terminal[call.Name] {
 			return true
 		}
+	}
+	return false
+}
+
+func storedRunPlanRequiresModelContinuation(plan *agentsdk.ConversationRunPlan) bool {
+	if plan == nil {
+		return false
+	}
+	for _, step := range plan.Steps {
+		terminal := step.Status == agentsdk.ConversationRunProgressCompleted || step.Status == agentsdk.ConversationRunProgressSkipped || step.Status == agentsdk.ConversationRunProgressFailed
+		if step.Optional || terminal || step.Binding.Kind == agentsdk.ConversationRunPlanBindingModel {
+			continue
+		}
+		return true
 	}
 	return false
 }
@@ -98,7 +118,7 @@ func conversationStepContextValidationIssue(input *agentsdk.ConversationStepRequ
 			return "context_source_message_index"
 		case input.Messages[reference.MessageIndex].ContextSourceKey != reference.Key:
 			return "context_source_message_key"
-		case conversationHash(input.Messages[reference.MessageIndex].Content) != reference.MessageHash:
+		case conversationStringHash(input.Messages[reference.MessageIndex].Content) != reference.MessageHash:
 			return "context_source_message_hash"
 		case len(reference.DefinitionHash) != 64:
 			return "context_source_definition_hash"
@@ -170,7 +190,23 @@ func (s *ConversationStore) executionRead(ctx context.Context, db conversationDB
 		}
 		return s.readExecutionStepPolicy(ctx, db, predicate, step)
 	case conversationRunStepKindTool:
-		return s.payloadRead(ctx, db, conversationToolCallTable, predicate, out)
+		tool, ok := out.(*persistence.ConversationToolExecution)
+		if !ok {
+			return false, conversationError("bad_request", "tool_target_invalid")
+		}
+		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).Columns(conversationToolRecordColumns...).Where(predicate).Build()
+		if err != nil {
+			return false, err
+		}
+		record, err := scanConversationToolRecord(db.QueryRowContext(ctx, q, args...))
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		*tool = record
+		return true, nil
 	default:
 		return false, conversationError("bad_request", "execution_kind_invalid")
 	}
@@ -187,23 +223,14 @@ func (s *ConversationStore) executionWrite(ctx context.Context, tx *sql.Tx, kind
 	if kind != conversationRunStepKindTool {
 		return conversationError("bad_request", "execution_kind_invalid")
 	}
-	raw, err := marshalDurableJSON(payload)
-	if err != nil || len(raw) > 4*1024*1024 {
-		return conversationError("bad_request", "execution_payload_invalid")
+	record, ok := payload.(persistence.ConversationToolExecution)
+	if !ok || callID == "" || record.Call.ID != callID || record.Step != number {
+		return conversationError("bad_request", "tool_target_invalid")
 	}
-	callKey := kind
-	if callID != "" {
-		callKey = conversationHash(callID)
-	}
-	p := query.And(executionScope(claim, number), query.Equal("call_key", callKey))
-	columns := []string{"owner_key", "conversation_id", "run_id", "step_no", "call_key", "payload_json"}
-	values := []any{conversationOwner(claim.Authority), claim.Run.ConversationID, claim.Run.ID, number, callKey, raw}
 	if insert {
-		q, args, e := query.NewInsertBuilder(s.store.Renderer(), conversationToolCallTable).Columns(columns...).Values(values...).Build()
-		return conversationExec(ctx, tx, q, args, e)
+		return s.insertConversationToolBatch(ctx, tx, claim, number, []persistence.ConversationToolExecution{record})
 	}
-	q, args, e := query.NewUpdateBuilder(s.store.Renderer(), conversationToolCallTable).Set("payload_json", raw).Where(p).Build()
-	return conversationCAS(ctx, tx, q, args, e)
+	return s.updateConversationToolBatch(ctx, tx, claim, number, []persistence.ConversationToolExecution{record})
 }
 
 func (s *ConversationStore) executionEvent(ctx context.Context, tx *sql.Tx, row conversationRunRow, kind string, data map[string]any) error {
@@ -226,7 +253,7 @@ func (s *ConversationStore) ExecutionStep(ctx context.Context, claim persistence
 		if err != nil {
 			return err
 		}
-		found, err = s.readFrozenExecutionStep(ctx, tx, executionScope(claim, number), &out)
+		found, err = s.readFrozenExecutionStep(ctx, tx, claim, executionScope(claim, number), &out)
 		if err != nil {
 			return err
 		}
@@ -257,7 +284,7 @@ func (s *ConversationStore) ExecutionStep(ctx context.Context, claim persistence
 		}
 		if number > 0 {
 			var previous persistence.ConversationExecutionStep
-			exists, err := s.readFrozenExecutionStep(ctx, tx, executionScope(claim, number-1), &previous)
+			exists, err := s.readFrozenExecutionStep(ctx, tx, claim, executionScope(claim, number-1), &previous)
 			if err != nil {
 				return err
 			}
@@ -271,7 +298,14 @@ func (s *ConversationStore) ExecutionStep(ctx context.Context, claim persistence
 					return conversationError("conflict", "output_correction_invalid")
 				}
 			} else {
-				if previous.Result.FinishReason != "tool_calls" {
+				// A provider may stop before the next required Tool step. The
+				// application preserves that response as an immutable model step and
+				// adds a server-authored continuation instruction in the next one.
+				// Accept that boundary only while the authoritative persisted plan
+				// still has required non-model work; ordinary terminal stops remain
+				// terminal and cannot silently open another model generation.
+				planContinuation := previous.Result.FinishReason == "stop" && storedRunPlanRequiresModelContinuation(row.Run.Plan)
+				if previous.Result.FinishReason != "tool_calls" && !planContinuation {
 					return conversationError("conflict", "previous_step_incomplete")
 				}
 				for _, call := range previous.Result.Message.ToolCalls {
@@ -343,7 +377,13 @@ func validateExecutionResult(step persistence.ConversationExecutionStep, result 
 	for _, call := range message.ToolCalls {
 		var args map[string]json.RawMessage
 		size += len(call.Arguments)
-		if !executionText(call.ID, 256, true) || !allowed[call.Name] || seen[call.ID] || unmarshalDurableJSON([]byte(call.Arguments), &args) != nil || args == nil || size > step.Input.MaxArgumentBytes {
+		if !executionText(call.ID, 256, true) || !allowed[call.Name] || seen[call.ID] || size > step.Input.MaxArgumentBytes {
+			return conversationError("bad_request", "step_result_invalid")
+		}
+		if err := unmarshalDurableJSON([]byte(call.Arguments), &args); err != nil {
+			return errors.Join(conversationError("bad_request", "step_result_invalid"), fmt.Errorf("decode Conversation Tool call %q arguments: %w", call.ID, err))
+		}
+		if args == nil {
 			return conversationError("bad_request", "step_result_invalid")
 		}
 		seen[call.ID] = true
@@ -366,21 +406,17 @@ func (s *ConversationStore) CompleteExecutionStep(ctx context.Context, claim per
 			return conversationError("not_found", "step_not_found")
 		}
 		if step.Result != nil {
-			if conversationHash(step.Result) != conversationHash(result) {
+			equal, compareErr := conversationValuesEqual(step.Result, result)
+			if compareErr != nil {
+				return fmt.Errorf("compare Conversation execution Step result: %w", compareErr)
+			}
+			if !equal {
 				return conversationError("conflict", "step_result_conflict")
 			}
 			return nil
 		}
 		if err = validateExecutionResult(step, result); err != nil {
 			return err
-		}
-		if row.Run.BackgroundTask != nil && row.Run.BackgroundTask.DelegationID != "" {
-			if err = s.lockConversationWorkspaceCapacity(ctx, tx, claim.Authority); err != nil {
-				return err
-			}
-			if err = s.completeConversationWorkStep(ctx, tx, claim, number, result); err != nil {
-				return err
-			}
 		}
 		step.Result = &result
 		step.UpdatedAt = time.Now().UTC()
@@ -399,11 +435,41 @@ func (s *ConversationStore) readExecutionTool(ctx context.Context, db conversati
 	// A persisted receipt is a full snapshot. Decoding into a prior receipt
 	// merges omitted fields (including a cleared error or completion marker).
 	var saved persistence.ConversationToolExecution
-	found, err := s.executionRead(ctx, db, conversationRunStepKindTool, query.And(executionScope(claim, number), query.Equal("call_key", conversationHash(callID))), &saved)
+	found, err := s.executionRead(ctx, db, conversationRunStepKindTool, query.And(executionScope(claim, number), query.Equal("call_key", conversationStringHash(callID))), &saved)
 	if err == nil {
 		*out = saved
 	}
 	return found, err
+}
+
+func (s *ConversationStore) executionToolsBatch(ctx context.Context, db conversationDB, claim persistence.ConversationClaim, number int) (out []persistence.ConversationToolExecution, returnErr error) {
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).
+		Columns(conversationToolRecordColumns...).Where(executionScope(claim, number)).Build()
+	if err != nil {
+		return nil, err
+	}
+	rows, err := db.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, closeErr)
+		}
+	}()
+	out = make([]persistence.ConversationToolExecution, 0)
+	for rows.Next() {
+		record, scanErr := scanConversationToolRecord(rows)
+		if scanErr != nil {
+			err = scanErr
+			return nil, err
+		}
+		out = append(out, record)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *ConversationStore) ExecutionTools(ctx context.Context, claim persistence.ConversationClaim, number int) ([]persistence.ConversationToolExecution, error) {
@@ -423,13 +489,18 @@ func (s *ConversationStore) ExecutionTools(ctx context.Context, claim persistenc
 		if step.Result == nil {
 			return nil
 		}
-		for _, call := range step.Result.Message.ToolCalls {
-			var execution persistence.ConversationToolExecution
-			found, err = s.readExecutionTool(ctx, tx, claim, number, call.ID, &execution)
-			if err != nil {
-				return err
+		records, err := s.executionToolsBatch(ctx, tx, claim, number)
+		if err != nil {
+			return err
+		}
+		byCallID := make(map[string]persistence.ConversationToolExecution, len(records))
+		for _, record := range records {
+			if record.ParentCallID == "" {
+				byCallID[record.Call.ID] = record
 			}
-			if found {
+		}
+		for _, call := range step.Result.Message.ToolCalls {
+			if execution, exists := byCallID[call.ID]; exists {
 				out = append(out, execution)
 			}
 		}
@@ -439,8 +510,9 @@ func (s *ConversationStore) ExecutionTools(ctx context.Context, claim persistenc
 }
 
 func (s *ConversationStore) executionSubtools(ctx context.Context, db conversationDB, claim persistence.ConversationClaim, number int, parentCallID string) ([]persistence.ConversationToolExecution, error) {
-	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).Columns("payload_json").
-		Where(executionScope(claim, number)).Build()
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).Columns(conversationToolRecordColumns...).
+		Where(query.And(executionScope(claim, number), query.Equal("parent_call_id", parentCallID))).
+		OrderBy(query.Ascending("dispatch_index")).Build()
 	if err != nil {
 		return nil, err
 	}
@@ -448,26 +520,18 @@ func (s *ConversationStore) executionSubtools(ctx context.Context, db conversati
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []persistence.ConversationToolExecution{}
 	for rows.Next() {
-		var raw []byte
-		var record persistence.ConversationToolExecution
-		if err = rows.Scan(&raw); err != nil {
-			return nil, err
+		record, scanErr := scanConversationToolRecord(rows)
+		if scanErr != nil {
+			return nil, errorsJoinClose(scanErr, rows)
 		}
-		if err = unmarshalDurableJSON(raw, &record); err != nil {
-			return nil, err
-		}
-		if record.ParentCallID == parentCallID && parentCallID != "" {
-			out = append(out, record)
-		}
+		out = append(out, record)
 	}
 	if err = rows.Err(); err != nil {
-		return nil, err
+		return nil, errorsJoinClose(err, rows)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].DispatchIndex < out[j].DispatchIndex })
-	return out, nil
+	return out, rows.Close()
 }
 
 func (s *ConversationStore) ExecutionSubtools(ctx context.Context, claim persistence.ConversationClaim, number int, parentCallID string) ([]persistence.ConversationToolExecution, error) {
@@ -487,31 +551,17 @@ func (s *ConversationStore) ExecutionSubtools(ctx context.Context, claim persist
 }
 
 func (s *ConversationStore) executionSubtoolCount(ctx context.Context, db conversationDB, claim persistence.ConversationClaim) (int, error) {
-	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).Columns("payload_json").
-		Where(query.And(conversationScope(claim.Authority, claim.Run.ConversationID), query.Equal("run_id", claim.Run.ID))).Build()
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).
+		Projections(query.Project(query.CountAll())).
+		Where(query.And(conversationScope(claim.Authority, claim.Run.ConversationID), query.Equal("run_id", claim.Run.ID), query.NotEqual("parent_call_id", ""))).Build()
 	if err != nil {
 		return 0, err
 	}
-	rows, err := db.QueryContext(ctx, statement, args...)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
 	count := 0
-	for rows.Next() {
-		var raw []byte
-		var record persistence.ConversationToolExecution
-		if err = rows.Scan(&raw); err != nil {
-			return 0, err
-		}
-		if err = unmarshalDurableJSON(raw, &record); err != nil {
-			return 0, err
-		}
-		if record.ParentCallID != "" {
-			count++
-		}
+	if err = db.QueryRowContext(ctx, statement, args...).Scan(&count); err != nil {
+		return 0, err
 	}
-	return count, rows.Err()
+	return count, nil
 }
 
 func (s *ConversationStore) ExecutionSubtoolCount(ctx context.Context, claim persistence.ConversationClaim) (int, error) {
@@ -528,31 +578,17 @@ func (s *ConversationStore) ExecutionSubtoolCount(ctx context.Context, claim per
 }
 
 func (s *ConversationStore) executionTopLevelCallCount(ctx context.Context, db conversationDB, claim persistence.ConversationClaim) (int, error) {
-	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationRunStepTable).Columns("payload_json").
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationRunStepTable).
+		Projections(query.Project(query.Coalesce(query.Sum(query.Column("tool_call_count")), query.Value(0)))).
 		Where(query.And(conversationScope(claim.Authority, claim.Run.ConversationID), query.Equal("run_id", claim.Run.ID))).Build()
 	if err != nil {
 		return 0, err
 	}
-	rows, err := db.QueryContext(ctx, statement, args...)
-	if err != nil {
+	count := 0
+	if err = db.QueryRowContext(ctx, statement, args...).Scan(&count); err != nil {
 		return 0, err
 	}
-	defer rows.Close()
-	count := 0
-	for rows.Next() {
-		var raw []byte
-		var step persistence.ConversationExecutionStep
-		if err = rows.Scan(&raw); err != nil {
-			return 0, err
-		}
-		if err = unmarshalDurableJSON(raw, &step); err != nil {
-			return 0, err
-		}
-		if step.Result != nil {
-			count += len(step.Result.Message.ToolCalls)
-		}
-	}
-	return count, rows.Err()
+	return count, nil
 }
 
 // PrepareExecutionSubtool durably reserves one deterministic run_code dispatch
@@ -581,14 +617,20 @@ func (s *ConversationStore) PrepareExecutionSubtool(ctx context.Context, claim p
 		if err != nil {
 			return err
 		}
-		if !found || parent.ParentCallID != "" || parent.Call.Name != agentsdk.ConversationCodeToolKey || parent.State != "started" {
+		if !found || parent.ParentCallID != "" || parent.Call.Name != agentsdk.ConversationCodeToolKey || parent.State != "started" && parent.State != "uncertain" {
 			return conversationError("conflict", "code_parent_not_running")
 		}
 		frozen := false
 		for _, candidate := range step.Input.Tools {
-			if candidate.Key == definition.Key && conversationHash(candidate) == conversationHash(definition) {
-				frozen = true
-				break
+			if candidate.Key == definition.Key {
+				equal, compareErr := conversationValuesEqual(candidate, definition)
+				if compareErr != nil {
+					return fmt.Errorf("compare frozen Conversation Tool definition %q: %w", definition.Key, compareErr)
+				}
+				if equal {
+					frozen = true
+					break
+				}
 			}
 		}
 		if !frozen {
@@ -600,10 +642,22 @@ func (s *ConversationStore) PrepareExecutionSubtool(ctx context.Context, claim p
 		}
 		if found {
 			replayed = true
-			if out.ParentCallID != parentCallID || out.DispatchIndex != dispatchIndex || conversationHash(out.Call) != conversationHash(call) || conversationHash(out.Definition) != conversationHash(definition) {
+			callEqual, compareErr := conversationValuesEqual(out.Call, call)
+			if compareErr != nil {
+				return fmt.Errorf("compare replayed Conversation subtool call: %w", compareErr)
+			}
+			definitionEqual, compareErr := conversationValuesEqual(out.Definition, definition)
+			if compareErr != nil {
+				return fmt.Errorf("compare replayed Conversation subtool definition: %w", compareErr)
+			}
+			if out.ParentCallID != parentCallID || out.DispatchIndex != dispatchIndex || !callEqual || !definitionEqual ||
+				parent.State == "uncertain" && out.State != "uncertain" && out.State != "completed" {
 				return conversationError("conflict", "code_dispatch_changed")
 			}
 			return nil
+		}
+		if parent.State != "started" {
+			return conversationError("conflict", "code_parent_not_running")
 		}
 		children, err := s.executionSubtools(ctx, tx, claim, number, parentCallID)
 		if err != nil {
@@ -624,7 +678,7 @@ func (s *ConversationStore) PrepareExecutionSubtool(ctx context.Context, claim p
 			return conversationError("rate_limited", "execution_limit")
 		}
 		now := time.Now().UTC()
-		out = persistence.ConversationToolExecution{ParentCallID: parentCallID, DispatchIndex: dispatchIndex, Step: number, Call: call, Definition: definition, IdempotencyKey: "conversation-tool:" + conversationHash([]any{conversationOwner(claim.Authority), claim.Run.ID, number, call.ID}), State: "queued", CreatedAt: now, UpdatedAt: now, LeaseOwner: claim.Owner, Fence: claim.Fence}
+		out = persistence.ConversationToolExecution{ParentCallID: parentCallID, DispatchIndex: dispatchIndex, Step: number, Call: call, Definition: definition, IdempotencyKey: conversationExecutionToolIdempotencyKey(conversationOwner(claim.Authority), claim.Run.ID, number, call.ID), State: "queued", CreatedAt: now, UpdatedAt: now, LeaseOwner: claim.Owner, Fence: claim.Fence}
 		if err = s.executionWrite(ctx, tx, conversationRunStepKindTool, claim, number, call.ID, out, true); err != nil {
 			return err
 		}
@@ -706,21 +760,23 @@ func (s *ConversationStore) BeginExecutionTool(ctx context.Context, claim persis
 		if width > 1 {
 			requiredBefore = selectedIndex / width * width
 		}
-		for index := 0; index < requiredBefore; index++ {
-			call := step.Result.Message.ToolCalls[index]
-			var previous persistence.ConversationToolExecution
-			found, err = s.readExecutionTool(ctx, tx, claim, number, call.ID, &previous)
-			if err != nil {
-				return err
-			}
-			if !found || previous.State != "completed" {
-				return conversationError("conflict", "previous_tool_incomplete")
-			}
-		}
-		found, err = s.readExecutionTool(ctx, tx, claim, number, callID, &out)
+		records, err := s.executionToolsBatch(ctx, tx, claim, number)
 		if err != nil {
 			return err
 		}
+		byCallID := make(map[string]persistence.ConversationToolExecution, len(records))
+		for _, record := range records {
+			if record.ParentCallID == "" {
+				byCallID[record.Call.ID] = record
+			}
+		}
+		for index := 0; index < requiredBefore; index++ {
+			previous, exists := byCallID[step.Result.Message.ToolCalls[index].ID]
+			if !exists || previous.State != "completed" {
+				return conversationError("conflict", "previous_tool_incomplete")
+			}
+		}
+		out, found = byCallID[callID]
 		if found {
 			replayed = true
 			if out.State != "completed" {
@@ -743,7 +799,7 @@ func (s *ConversationStore) BeginExecutionTool(ctx context.Context, claim persis
 			return conversationError("conflict", "tool_definition_missing")
 		}
 		now := time.Now().UTC()
-		out = persistence.ConversationToolExecution{Step: number, Call: *selected, Definition: definition, IdempotencyKey: "conversation-tool:" + conversationHash([]any{conversationOwner(claim.Authority), claim.Run.ID, number, callID}), Authorization: authorization, State: "started", CreatedAt: now, UpdatedAt: now}
+		out = persistence.ConversationToolExecution{Step: number, Call: *selected, Definition: definition, IdempotencyKey: conversationExecutionToolIdempotencyKey(conversationOwner(claim.Authority), claim.Run.ID, number, callID), Authorization: authorization, State: "started", CreatedAt: now, UpdatedAt: now}
 		out.LeaseOwner, out.Fence = claim.Owner, claim.Fence
 		if err = s.executionWrite(ctx, tx, conversationRunStepKindTool, claim, number, callID, out, true); err != nil {
 			return err
@@ -753,12 +809,172 @@ func (s *ConversationStore) BeginExecutionTool(ctx context.Context, claim persis
 	return out, replayed, err
 }
 
+func validExecutionToolRejection(result agentsdk.ConversationToolResult) bool {
+	var failure agentharness.SanitizedError
+	if result.Status != "failed" || result.Completion != "" || len(result.Content) == 0 || json.Unmarshal(result.Content, &failure) != nil || failure.Code() != result.ErrorCode || failure.Disposition() != agentharness.ErrorDispositionFailed {
+		return false
+	}
+	switch result.ErrorCode {
+	case "arguments_invalid":
+		return failure.Recovery() == agentharness.ErrorRecoveryCorrectArguments
+	case "run_plan_step_unexpected":
+		return failure.Recovery() == agentharness.ErrorRecoveryFollowPlan
+	default:
+		return false
+	}
+}
+
+// RejectExecutionTools atomically records a collection of model calls rejected
+// before authorization or external execution. It deliberately stores no
+// granted authorization and never transitions through "started", so these
+// records cannot be mistaken for attempted side effects during recovery.
+func (s *ConversationStore) RejectExecutionTools(ctx context.Context, claim persistence.ConversationClaim, number int, callIDs []string, results []agentsdk.ConversationToolResult) ([]persistence.ConversationToolExecution, []bool, error) {
+	if len(callIDs) == 0 || len(callIDs) != len(results) || len(callIDs) > 128 {
+		return nil, nil, conversationError("bad_request", "tool_rejection_invalid")
+	}
+	included := make(map[string]bool, len(callIDs))
+	for index, callID := range callIDs {
+		if strings.TrimSpace(callID) == "" || included[callID] || !validExecutionToolRejection(results[index]) {
+			return nil, nil, conversationError("bad_request", "tool_rejection_invalid")
+		}
+		included[callID] = true
+	}
+	outputs := make([]persistence.ConversationToolExecution, len(callIDs))
+	replayed := make([]bool, len(callIDs))
+	err := s.transaction(ctx, func(tx *sql.Tx) error {
+		row, err := s.claimed(ctx, tx, claim)
+		if err != nil {
+			return err
+		}
+		var step persistence.ConversationExecutionStep
+		found, err := s.executionRead(ctx, tx, conversationRunStepKindStep, executionScope(claim, number), &step)
+		if err != nil {
+			return err
+		}
+		if !found || step.Result == nil || step.Result.FinishReason != "tool_calls" {
+			return conversationError("conflict", "step_not_ready")
+		}
+		records, err := s.executionToolsBatch(ctx, tx, claim, number)
+		if err != nil {
+			return err
+		}
+		byCallID := make(map[string]persistence.ConversationToolExecution, len(records))
+		for _, record := range records {
+			byCallID[record.Call.ID] = record
+		}
+		callIndexes := make(map[string]int, len(step.Result.Message.ToolCalls))
+		definitions := make(map[string]agentsdk.ConversationToolDefinition, len(step.Input.Tools))
+		for index, call := range step.Result.Message.ToolCalls {
+			callIndexes[call.ID] = index
+		}
+		for _, definition := range step.Input.Tools {
+			definitions[definition.Key] = definition
+		}
+		type rejectionEvent struct {
+			callID, tool string
+			result       agentsdk.ConversationToolResult
+		}
+		events := make([]rejectionEvent, 0, len(callIDs))
+		inserts := make([]persistence.ConversationToolExecution, 0, len(callIDs))
+		updates := make([]persistence.ConversationToolExecution, 0, len(callIDs))
+		for index, callID := range callIDs {
+			result := results[index]
+			if existing, exists := byCallID[callID]; exists {
+				outputs[index], replayed[index] = existing, true
+				if existing.State == "completed" {
+					if existing.Result == nil {
+						return conversationToolResultConflict("reject Conversation Tool", number, callID, existing.State, nil, result)
+					}
+					equal, compareErr := conversationValuesEqual(existing.Result, result)
+					if compareErr != nil {
+						return fmt.Errorf("compare rejected Conversation Tool result: %w", compareErr)
+					}
+					if !equal {
+						return conversationToolResultConflict("reject Conversation Tool", number, callID, existing.State, existing.Result, result)
+					}
+					continue
+				}
+				existing.Authorization = agentsdk.ConversationToolAuthorization{}
+				existing.Result, existing.State, existing.UpdatedAt = &result, "completed", time.Now().UTC()
+				outputs[index], byCallID[callID] = existing, existing
+				updates = append(updates, existing)
+				events = append(events, rejectionEvent{callID: callID, tool: existing.Call.Name, result: result})
+				continue
+			}
+			selectedIndex, found := callIndexes[callID]
+			if !found {
+				return conversationError("not_found", "tool_call_not_found")
+			}
+			selected := step.Result.Message.ToolCalls[selectedIndex]
+			definition, found := definitions[selected.Name]
+			if !found || definition.Version == "" {
+				return conversationError("conflict", "tool_definition_missing")
+			}
+			width := agentsdk.ConversationParallelReadWidth(step.Input.Tools, step.Result.Message.ToolCalls, step.Input.MaxParallelTools)
+			requiredBefore := selectedIndex
+			if width > 1 {
+				requiredBefore = selectedIndex / width * width
+			}
+			for previousIndex := 0; previousIndex < requiredBefore; previousIndex++ {
+				previousID := step.Result.Message.ToolCalls[previousIndex].ID
+				previous, exists := byCallID[previousID]
+				if (!exists || previous.State != "completed") && !included[previousID] {
+					return conversationError("conflict", "previous_tool_incomplete")
+				}
+			}
+			now := time.Now().UTC()
+			out := persistence.ConversationToolExecution{
+				Step: number, Call: selected, Definition: definition,
+				IdempotencyKey: conversationExecutionToolIdempotencyKey(conversationOwner(claim.Authority), claim.Run.ID, number, callID),
+				Result:         &result, State: "completed", CreatedAt: now, UpdatedAt: now, LeaseOwner: claim.Owner, Fence: claim.Fence,
+			}
+			outputs[index], byCallID[callID] = out, out
+			inserts = append(inserts, out)
+			events = append(events, rejectionEvent{callID: callID, tool: selected.Name, result: result})
+		}
+		if err = s.insertConversationToolBatch(ctx, tx, claim, number, inserts); err != nil {
+			return err
+		}
+		if err = s.updateConversationToolBatch(ctx, tx, claim, number, updates); err != nil {
+			return err
+		}
+		if len(events) == 0 {
+			return nil
+		}
+		original := row
+		batch := make([]conversationToolRejectionEvent, len(events))
+		for index, event := range events {
+			batch[index] = conversationToolRejectionEvent{Step: number, CallID: event.callID, Tool: event.tool, Status: event.result.Status, ErrorCode: event.result.ErrorCode}
+		}
+		if err = s.toolRejectionEventsBatch(ctx, tx, &row, batch); err != nil {
+			return err
+		}
+		return s.saveRun(ctx, tx, row, original)
+	})
+	return outputs, replayed, err
+}
+
+// RejectExecutionTool keeps the single-call repository API as a thin wrapper
+// around the collection transaction used by production execution.
+func (s *ConversationStore) RejectExecutionTool(ctx context.Context, claim persistence.ConversationClaim, number int, callID string, result agentsdk.ConversationToolResult) (persistence.ConversationToolExecution, bool, error) {
+	outputs, replayed, err := s.RejectExecutionTools(ctx, claim, number, []string{callID}, []agentsdk.ConversationToolResult{result})
+	if err != nil {
+		return persistence.ConversationToolExecution{}, false, err
+	}
+	return outputs[0], replayed[0], nil
+}
+
 func (s *ConversationStore) FinishExecutionTool(ctx context.Context, claim persistence.ConversationClaim, number int, callID string, result agentsdk.ConversationToolResult) error {
 	if result.Completion != "" && (result.Completion != "accepted" || result.Status != "completed") {
 		return conversationError("bad_request", "tool_result_invalid")
 	}
 	if result.Status != "completed" && result.Status != "failed" && result.Status != "pending" && result.Status != "uncertain" || len(result.Content) > 0 && !json.Valid(result.Content) || result.Status == "failed" && result.ErrorCode == "" {
 		return conversationError("bad_request", "tool_result_invalid")
+	}
+	if result.Status == "failed" || result.Status == "uncertain" {
+		if _, err := agentharness.NewSanitizedError(agentharness.SanitizedErrorSpec{Code: result.ErrorCode, Disposition: agentharness.ErrorDisposition(result.Status)}); err != nil {
+			return conversationError("bad_request", "tool_result_invalid")
+		}
 	}
 	return s.transaction(ctx, func(tx *sql.Tx) error {
 		row, err := s.claimed(ctx, tx, claim)
@@ -804,8 +1020,12 @@ func (s *ConversationStore) finishExecutionToolReceipt(ctx context.Context, tx *
 		return conversationError("not_found", "tool_call_not_found")
 	}
 	if out.State == "completed" {
-		if conversationHash(out.Result) != conversationHash(result) {
-			return conversationError("conflict", "tool_result_conflict")
+		equal, compareErr := conversationValuesEqual(out.Result, result)
+		if compareErr != nil {
+			return fmt.Errorf("compare completed Conversation Tool result: %w", compareErr)
+		}
+		if !equal {
+			return conversationToolResultConflict("finish Conversation Tool", number, callID, out.State, out.Result, result)
 		}
 		return nil
 	}
@@ -846,15 +1066,38 @@ func (s *ConversationStore) finishExecutionToolReceipt(ctx context.Context, tx *
 	}
 	var reference *agentsdk.ConversationResultReference
 	if out.State == "completed" {
-		reference = &agentsdk.ConversationResultReference{ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID, Step: number, CallID: callID, SHA256: conversationHash(result)}
+		resultHash, hashErr := conversationValueHash(result)
+		if hashErr != nil {
+			return fmt.Errorf("hash completed Conversation Tool result: %w", hashErr)
+		}
+		reference = &agentsdk.ConversationResultReference{ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID, Step: number, CallID: callID, SHA256: resultHash}
 	}
-	preview := historyPrefix(string(result.Content), 2048)
+	previewContent, projectedResourceID, err := conversationToolEventResult(result)
+	if err != nil {
+		return err
+	}
+	preview := historyPrefix(string(previewContent), 2048)
 	var citations []agentsdk.ConversationCitation
 	citations = append(citations, toolCitations...)
-	if err = s.event(ctx, tx, &row, "tool."+out.State, map[string]any{"step": number, "call_id": callID, "tool": out.Call.Name, "status": result.Status, "effect": out.Definition.Effect, "completion": result.Completion, "error_code": result.ErrorCode, "resource_id": result.ResourceID, "result_preview": preview, "result_reference": reference, "result_truncated": len(preview) < len(result.Content), "citations": citations, "attempt": row.Run.Attempt, "parent_call_id": out.ParentCallID, "dispatch_index": out.DispatchIndex}); err != nil {
+	if err = s.event(ctx, tx, &row, "tool."+out.State, map[string]any{"step": number, "call_id": callID, "tool": out.Call.Name, "status": result.Status, "effect": out.Definition.Effect, "completion": result.Completion, "error_code": result.ErrorCode, "resource_id": projectedResourceID, "result_preview": preview, "result_reference": reference, "result_truncated": len(preview) < len(previewContent), "citations": citations, "attempt": row.Run.Attempt, "parent_call_id": out.ParentCallID, "dispatch_index": out.DispatchIndex}); err != nil {
 		return err
 	}
 	return s.saveRun(ctx, tx, row, old)
+}
+
+func conversationToolEventResult(result agentsdk.ConversationToolResult) (json.RawMessage, string, error) {
+	if result.Status != "failed" && result.Status != "uncertain" {
+		return append(json.RawMessage(nil), result.Content...), result.ResourceID, nil
+	}
+	failure, err := agentharness.NewSanitizedError(agentharness.SanitizedErrorSpec{Code: result.ErrorCode, Disposition: agentharness.ErrorDisposition(result.Status)})
+	if err != nil {
+		return nil, "", conversationError("bad_request", "tool_result_invalid")
+	}
+	raw, err := json.Marshal(failure)
+	if err != nil {
+		return nil, "", errors.Join(conversationError("unavailable", "tool_result_projection_failed"), err)
+	}
+	return raw, "", nil
 }
 
 func conversationToolResultCitations(result agentsdk.ConversationToolResult) ([]agentsdk.ConversationCitation, bool) {

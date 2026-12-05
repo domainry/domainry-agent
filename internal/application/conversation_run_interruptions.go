@@ -15,8 +15,9 @@ type conversationRunInterruptionRepository interface {
 	ConversationRunInterruptions(context.Context, string, map[string]string, map[string]int64) ([]string, error)
 }
 
-func (s *ConversationService) watchConversationRunInterruptions(ctx context.Context, repo conversationRunInterruptionRepository) {
-	defer s.wg.Done()
+func (runtime *conversationMaintenanceRuntime) watchConversationRunInterruptions(ctx context.Context, repo conversationRunInterruptionRepository) {
+	defer runtime.wg.Done()
+	s := runtime.service
 	ticker := time.NewTicker(s.options.CancellationPoll)
 	defer ticker.Stop()
 	for {
@@ -40,30 +41,10 @@ func (s *ConversationService) watchConversationRunInterruptions(ctx context.Cont
 	}
 }
 
-func (s *ConversationService) activeConversationRunLeases() (map[string]string, map[string]int64) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	owners := make(map[string]string, len(s.active))
-	fences := make(map[string]int64, len(s.active))
-	for id, active := range s.active {
-		owners[id] = active.owner
-		fences[id] = active.fence
-	}
-	return owners, fences
+func (s *conversationExecutionUseCases) activeConversationRunLeases() (map[string]string, map[string]int64) {
+	return s.runControl.LeaseSnapshot()
 }
 
-func (s *ConversationService) cancelInterruptedConversationRuns(ids []string, owners map[string]string, fences map[string]int64) {
-	cancels := []context.CancelCauseFunc{}
-	s.mu.Lock()
-	for _, id := range ids {
-		active, ok := s.active[id]
-		if !ok || active.owner != owners[id] || active.fence != fences[id] {
-			continue
-		}
-		cancels = append(cancels, active.cancel)
-	}
-	s.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel(errConversationRunInterrupted)
-	}
+func (s *conversationExecutionUseCases) cancelInterruptedConversationRuns(ids []string, owners map[string]string, fences map[string]int64) {
+	s.runControl.Interrupt(ids, owners, fences, errConversationRunInterrupted)
 }

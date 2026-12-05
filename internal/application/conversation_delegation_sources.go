@@ -13,7 +13,7 @@ import (
 // been checked. It selects source-owned result reading, never raw execution.
 type conversationContractResultKey struct{}
 
-func (s *ConversationService) checkProspectiveDelegationSources(ctx context.Context, refs []sdk.ConversationRunReference, issuer, reader sdk.ConversationAuthority) error {
+func (s *conversationCollaborationUseCases) checkProspectiveDelegationSources(ctx context.Context, refs []sdk.ConversationRunReference, issuer, reader sdk.ConversationAuthority) error {
 	if len(refs) == 0 {
 		return nil
 	}
@@ -30,7 +30,7 @@ func (s *ConversationService) checkProspectiveDelegationSources(ctx context.Cont
 	return nil
 }
 
-func (s *ConversationService) delegationOwnsSourceRun(ctx context.Context, d sdk.ConversationDelegation, run sdk.ConversationRun, reader sdk.ConversationAuthority) (bool, error) {
+func (s *conversationCollaborationUseCases) delegationOwnsSourceRun(ctx context.Context, d sdk.ConversationDelegation, run sdk.ConversationRun, reader sdk.ConversationAuthority) (bool, error) {
 	task := run.BackgroundTask
 	if task == nil || task.DelegationID != d.ID {
 		return false, nil
@@ -38,8 +38,8 @@ func (s *ConversationService) delegationOwnsSourceRun(ctx context.Context, d sdk
 	if d.ConversationID == run.ConversationID && d.TaskID == task.TaskID {
 		return true, nil
 	}
-	repo, ok := s.repo.(persistence.ConversationDelegationTransferRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().collaboration.delegationTransfers
+	if repo == nil {
 		return false, nil
 	}
 	assignments, err := repo.ConversationDelegationAssignments(ctx, d.ID, reader)
@@ -54,7 +54,7 @@ func (s *ConversationService) delegationOwnsSourceRun(ctx context.Context, d sdk
 	return false, nil
 }
 
-func (s *ConversationService) delegationRunSourceContext(ctx context.Context, run sdk.ConversationRun, reader sdk.ConversationAuthority) (context.Context, error) {
+func (s *conversationCollaborationUseCases) delegationRunSourceContext(ctx context.Context, run sdk.ConversationRun, reader sdk.ConversationAuthority) (context.Context, error) {
 	task := run.BackgroundTask
 	if task == nil || task.DelegationID == "" {
 		return ctx, nil
@@ -72,7 +72,7 @@ func (s *ConversationService) delegationRunSourceContext(ctx context.Context, ru
 
 // A saved run keeps the admitted agreement for that run. Today's assignment
 // or contract cannot replace its requirements or introduce different roots.
-func (s *ConversationService) delegationRunContractSourceContext(ctx context.Context, d sdk.ConversationDelegation, run sdk.ConversationRun, reader sdk.ConversationAuthority) (context.Context, error) {
+func (s *conversationCollaborationUseCases) delegationRunContractSourceContext(ctx context.Context, d sdk.ConversationDelegation, run sdk.ConversationRun, reader sdk.ConversationAuthority) (context.Context, error) {
 	owned, err := s.delegationOwnsSourceRun(ctx, d, run, reader)
 	if err != nil {
 		return ctx, err
@@ -88,7 +88,7 @@ func (s *ConversationService) delegationRunContractSourceContext(ctx context.Con
 	if revision > max(1, d.AgreementRevision) {
 		return ctx, conversationFailure("forbidden", "delegation_source_not_released")
 	}
-	if contracts, ok := s.repo.(persistence.ConversationContractPublicationRepository); ok {
+	if contracts := s.repositoryCapabilities().sources.contracts; contracts != nil {
 		original, err := contracts.ConversationContractPublicationRecord(ctx, d.ID, revision, reader)
 		if err != nil {
 			return ctx, err
@@ -101,20 +101,20 @@ func (s *ConversationService) delegationRunContractSourceContext(ctx context.Con
 		if err != nil {
 			return ctx, err
 		}
-		if original.Agreement.Revision != revision || max(1, original.Agreement.Brief.Version) != max(1, task.BriefVersion) || conversationDigest(task.Requirements) != conversationDigest(original.Requirements) || conversationDigest(task.InputSource) != conversationDigest(original.Agreement.InputSource) || conversationDigest(frozen) != conversationDigest(dependencies) {
+		if original.Agreement.Revision != revision || max(1, original.Agreement.Brief.Version) != max(1, task.BriefVersion) || mustConversationDigest(task.Requirements) != mustConversationDigest(original.Requirements) || mustConversationDigest(task.InputSource) != mustConversationDigest(original.Agreement.InputSource) || mustConversationDigest(frozen) != mustConversationDigest(dependencies) {
 			return ctx, conversationFailure("forbidden", "delegation_source_not_released")
 		}
 		return context.WithValue(ctx, conversationPublishedSourceKey{}, conversationPublishedSource{purpose: "contract", delegationID: d.ID, roots: directContractSourceReferences(original)}), nil
 	}
 	// Repositories without immutable version evidence can check the current
 	// agreement only; they cannot interpret historical roots as today's grant.
-	if revision != max(1, d.AgreementRevision) || conversationDigest(task.Requirements.Sources) != conversationDigest(d.Requirements.Sources) {
+	if revision != max(1, d.AgreementRevision) || mustConversationDigest(task.Requirements.Sources) != mustConversationDigest(d.Requirements.Sources) {
 		return ctx, conversationFailure("forbidden", "delegation_source_not_released")
 	}
 	return s.delegationContractSourceContext(ctx, d, reader)
 }
 
-func (s *ConversationService) admittedDependencySourceContext(ctx context.Context, task *sdk.ConversationTaskExecution, dependencyID string, ref sdk.ConversationRunReference, reader sdk.ConversationAuthority) (context.Context, error) {
+func (s *conversationCollaborationUseCases) admittedDependencySourceContext(ctx context.Context, task *sdk.ConversationTaskExecution, dependencyID string, ref sdk.ConversationRunReference, reader sdk.ConversationAuthority) (context.Context, error) {
 	if !conversationKey(dependencyID) {
 		return ctx, conversationFailure("bad_request", "dependency_invalid")
 	}
@@ -139,7 +139,7 @@ func (s *ConversationService) admittedDependencySourceContext(ctx context.Contex
 	return ctx, conversationFailure("forbidden", "delegation_source_not_released")
 }
 
-func (s *ConversationService) delegationSourceResult(ctx context.Context, owner sdk.ConversationRunReference, ownerAuthority, reader sdk.ConversationAuthority, args sdk.ConversationDelegationSourceRead, parent *conversationSourceAudit) (persistence.ConversationToolExecution, []sdk.ConversationRunReference, error) {
+func (s *conversationCollaborationUseCases) delegationSourceResult(ctx context.Context, owner sdk.ConversationRunReference, ownerAuthority, reader sdk.ConversationAuthority, args sdk.ConversationDelegationSourceRead, parent *conversationSourceAudit) (persistence.ConversationToolExecution, []sdk.ConversationRunReference, error) {
 	var empty persistence.ConversationToolExecution
 	if !conversationKey(args.ID) || args.Reference.Step < 0 || args.Reference.Step > 255 {
 		return empty, nil, conversationFailure("bad_request", "result_reference_invalid")
@@ -178,15 +178,15 @@ func (s *ConversationService) delegationSourceResult(ctx context.Context, owner 
 			return empty, nil, conversationFailure("forbidden", "delegation_source_not_released")
 		}
 	}
-	subjectRepo, ok := s.repo.(persistence.ConversationDelegationExecutionRepository)
-	if !ok {
+	subjectRepo := s.repositoryCapabilities().collaboration.delegationExecution
+	if subjectRepo == nil {
 		return empty, nil, conversationFailure("unavailable", "delegation_execution_unavailable")
 	}
 	subjects, err := subjectRepo.ConversationDelegationAuthorities(ctx, d.ID, reader)
 	if err != nil {
 		return empty, nil, err
 	}
-	if origin, ok := s.repo.(persistence.ConversationSourceAuthorityRepository); ok {
+	if origin := s.repositoryCapabilities().sources.authorities; origin != nil {
 		ownerAuthority, err = origin.ConversationSourceAuthority(ctx, owner, ownerAuthority)
 		if err != nil {
 			return empty, nil, err
@@ -197,7 +197,7 @@ func (s *ConversationService) delegationSourceResult(ctx context.Context, owner 
 		if err := s.authorize(ownerAuthority); err != nil {
 			return empty, nil, err
 		}
-		if ownerAuthority.RuntimeID != reader.RuntimeID || ownerAuthority.WorkspaceID != reader.WorkspaceID || run.Agent != nil && run.Agent.DelegationRoleKey != "" && run.Agent.DelegationRoleKey != ownerAuthority.RoleKey {
+		if ownerAuthority.RuntimeID != reader.RuntimeID || ownerAuthority.TenantID != reader.TenantID || run.Agent != nil && run.Agent.DelegationRoleKey != "" && run.Agent.DelegationRoleKey != ownerAuthority.RoleKey {
 			return empty, nil, conversationFailure("forbidden", "execution_subject_mismatch")
 		}
 	} else if ownerAuthority != subjects.Executor {
@@ -209,15 +209,15 @@ func (s *ConversationService) delegationSourceResult(ctx context.Context, owner 
 	}
 	ctx = context.WithValue(ctx, conversationContractResultKey{}, true)
 	producer := releasedEvidenceAuthority(ctx, ref, reader)
-	results, ok := s.repo.(persistence.ConversationResultRepository)
-	if !ok {
+	results := s.repositoryCapabilities().sources.results
+	if results == nil {
 		return empty, nil, conversationFailure("unavailable", "result_read_unavailable")
 	}
 	record, err := results.ConversationResult(ctx, args.Reference, producer)
 	if err != nil {
 		return empty, nil, err
 	}
-	if record.State != "completed" || record.Result == nil || record.Result.Status != "completed" || record.Result.ErrorCode != "" || record.Step != args.Reference.Step || record.Call.ID != args.Reference.CallID || conversationDigest(record.Result) != args.Reference.SHA256 {
+	if record.State != "completed" || record.Result == nil || record.Result.Status != "completed" || record.Result.ErrorCode != "" || record.Step != args.Reference.Step || record.Call.ID != args.Reference.CallID || mustConversationDigest(record.Result) != args.Reference.SHA256 {
 		return empty, nil, conversationFailure("conflict", "result_reference_changed")
 	}
 	audit := s.sourceAudit(reader, owner.ConversationID)
@@ -235,7 +235,7 @@ func (s *ConversationService) delegationSourceResult(ctx context.Context, owner 
 	return record, mergeConversationSources(roots, part, []sdk.ConversationRunReference{ref}), err
 }
 
-func (s *ConversationService) readDelegationSource(ctx context.Context, in sdk.ConversationToolRequest, args sdk.ConversationDelegationSourceRead) (sdk.ConversationDelegationSourceSlice, error) {
+func (s *conversationCollaborationUseCases) readDelegationSource(ctx context.Context, in sdk.ConversationToolRequest, args sdk.ConversationDelegationSourceRead) (sdk.ConversationDelegationSourceSlice, error) {
 	var empty sdk.ConversationDelegationSourceSlice
 	repo, err := s.collaborationRepository()
 	if err != nil {
@@ -251,8 +251,8 @@ func (s *ConversationService) readDelegationSource(ctx context.Context, in sdk.C
 	if err := s.authorizeCollaboration(ctx, "receive", &d, in.Authority); err != nil {
 		return empty, err
 	}
-	subjects, ok := s.repo.(persistence.ConversationDelegationExecutionRepository)
-	if !ok {
+	subjects := s.repositoryCapabilities().collaboration.delegationExecution
+	if subjects == nil {
 		return empty, conversationFailure("unavailable", "delegation_execution_unavailable")
 	}
 	authorities, err := subjects.ConversationDelegationAuthorities(ctx, d.ID, in.Authority)
@@ -289,7 +289,7 @@ func verifyDelegationSourcePage(args sdk.ConversationDelegationSourceRead, saved
 
 func (audit *conversationSourceAudit) delegationSourceToolRecord(ctx context.Context, owner sdk.ConversationRunReference, record persistence.ConversationToolExecution) ([]sdk.ConversationRunReference, error) {
 	definition, known := sdk.ConversationDelegationSourceReadDefinition(record.Definition.Version)
-	if !known || conversationDigest(definition) != conversationDigest(record.Definition) {
+	if !known || !sameConversationToolDefinition(definition, record.Definition) {
 		return nil, conversationFailure("conflict", "tool_changed")
 	}
 	if err := audit.connectedTool(ctx, definition.Key); err != nil {

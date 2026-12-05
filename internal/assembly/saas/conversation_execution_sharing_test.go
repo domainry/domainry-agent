@@ -65,7 +65,7 @@ func (s *executionSharingRemoteFixture) ReadConversationDelegationExecutionResul
 
 func TestSaaSExecutionSharingPreservesActualAuthorityAndScopedRequestsAndCurrentDenial(t *testing.T) {
 	source := &executionSharingRemoteFixture{}
-	svc, err := server.New(server.Config{APIKey: "execution-sharing-fixture-key", Conversations: source, ConversationRuntimeID: "runtime", ConversationWorkspaceID: "workspace"})
+	svc, err := server.New(server.Config{APIKey: "execution-sharing-fixture-key", Conversations: source, ConversationRuntimeID: "runtime", ConversationTenantID: "tenant"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,7 +80,7 @@ func TestSaaSExecutionSharingPreservesActualAuthorityAndScopedRequestsAndCurrent
 	if !ok {
 		t.Fatal("SaaS omitted execution sharing")
 	}
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "actual-reader", RoleKey: "reading-role"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "actual-reader", RoleKey: "reading-role"}
 	ref := sdk.ConversationRunReference{ConversationID: "actual-execution", RunID: "original-run"}
 	in := sdk.ConversationExecutionShare{Reference: ref, ExpectedRevision: 7, ClientID: "publish-exact", Reason: "明确共享", Withdraw: true}
 	pub, err := sharing.PublishConversationDelegationExecution(t.Context(), "delegation", in, a)
@@ -119,8 +119,8 @@ func TestSaaSExecutionSharingPreservesActualAuthorityAndScopedRequestsAndCurrent
 		t.Fatal("current result denial hidden", page, err)
 	}
 	calls := source.calls
-	a.WorkspaceID = "foreign"
+	a.TenantID = "foreign"
 	if _, err := sharing.ConversationDelegationExecutions(t.Context(), "delegation", a); err == nil || source.calls != calls {
-		t.Fatal("foreign workspace reached source", err)
+		t.Fatal("foreign tenant reached source", err)
 	}
 }

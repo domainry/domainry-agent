@@ -1,86 +1,215 @@
-// Package databasetest runs the same acceptance contract on SQLite and opt-in
-// real MySQL/PostgreSQL servers. Every run creates and removes its own namespace.
+// Package databasetest owns real-database fixtures used by persistence,
+// recovery, concurrency, and performance acceptance tests.
 package databasetest
 
 import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/hex"
-	"github.com/domainry/domainry-orm/dialect"
-	mysqldriver "github.com/go-sql-driver/mysql"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"errors"
+	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/domainry/domainry-orm/dialect"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
-type Options struct{ Driver, DSN, Schema, Path, StoragePath string }
+const PostgreSQLDSNEnvironment = "DOMAINRY_TEST_POSTGRES_DSN"
 
-func ForEach(t *testing.T, verify func(*testing.T, Options)) {
-	t.Helper()
-	t.Run("sqlite", func(t *testing.T) { verify(t, Options{Driver: "sqlite", Path: filepath.Join(t.TempDir(), "host.db")}) })
-	t.Run("mysql", func(t *testing.T) {
-		dsn := os.Getenv("DOMAINRY_TEST_MYSQL_DSN")
-		if dsn == "" {
-			t.Skip("set DOMAINRY_TEST_MYSQL_DSN to enable real MySQL acceptance")
-		}
-		config, err := mysqldriver.ParseDSN(dsn)
-		if err != nil {
-			t.Fatal("invalid test MySQL DSN")
-		}
-		admin := open(t, "mysql", dsn)
-		name := namespace(t)
-		d, _ := dialect.New(dialect.MySQL)
-		if _, err = admin.ExecContext(t.Context(), "CREATE DATABASE "+d.Identifier(name)+" CHARACTER SET utf8mb4 COLLATE utf8mb4_bin"); err != nil {
-			t.Fatal(err)
-		}
-		cleanup(t, admin, "DROP DATABASE "+d.Identifier(name))
-		config.DBName = name
-		verify(t, Options{Driver: "mysql", DSN: config.FormatDSN(), Schema: name, StoragePath: filepath.Join(t.TempDir(), "files")})
-	})
-	t.Run("postgres", func(t *testing.T) {
-		dsn := os.Getenv("DOMAINRY_TEST_POSTGRES_DSN")
-		if dsn == "" {
-			t.Skip("set DOMAINRY_TEST_POSTGRES_DSN to enable real PostgreSQL acceptance")
-		}
-		admin := open(t, "pgx", dsn)
-		name := namespace(t)
-		d, _ := dialect.New(dialect.Postgres)
-		if _, err := admin.ExecContext(t.Context(), "CREATE SCHEMA "+d.Identifier(name)); err != nil {
-			t.Fatal(err)
-		}
-		cleanup(t, admin, "DROP SCHEMA "+d.Identifier(name)+" CASCADE")
-		verify(t, Options{Driver: "postgres", DSN: dsn, Schema: name, StoragePath: filepath.Join(t.TempDir(), "files")})
-	})
+// PostgreSQL is one isolated schema inside the single local test database.
+// The object owns neither another server nor another database: tests share one
+// pool target and isolate durable state by schema.
+type PostgreSQL struct {
+	database    *sql.DB
+	dsn         string
+	schema      string
+	storagePath string
+	statements  *statementCounter
 }
-func namespace(t *testing.T) string {
-	t.Helper()
-	var id [12]byte
-	if _, err := rand.Read(id[:]); err != nil {
-		t.Fatal(err)
+
+// OpenPostgreSQL requires the real local PostgreSQL test database. Persistence
+// acceptance must fail instead of silently falling back to SQLite or skipping.
+func OpenPostgreSQL(testingContext testing.TB) *PostgreSQL {
+	testingContext.Helper()
+	dsn := strings.TrimSpace(os.Getenv(PostgreSQLDSNEnvironment))
+	if dsn == "" {
+		testingContext.Fatalf("%s is required for PostgreSQL persistence acceptance", PostgreSQLDSNEnvironment)
 	}
-	return "domainry_test_" + hex.EncodeToString(id[:])
-}
-func open(t *testing.T, driver, dsn string) *sql.DB {
-	t.Helper()
-	db, err := sql.Open(driver, dsn)
+	database, statements := openPostgreSQL(testingContext, dsn)
+	schema := namespace(testingContext)
+	renderer, err := dialect.New(dialect.Postgres)
 	if err != nil {
-		t.Fatal(err)
+		testingContext.Fatalf("initialize PostgreSQL test dialect: %v", err)
 	}
-	t.Cleanup(func() { db.Close() })
-	if err = db.PingContext(t.Context()); err != nil {
-		t.Fatal(err)
+	if _, err = database.ExecContext(testingContext.Context(), "CREATE SCHEMA "+renderer.Identifier(schema)); err != nil {
+		testingContext.Fatalf("create PostgreSQL test schema %q: %v", schema, err)
 	}
-	return db
+	cleanupSchema(testingContext, database, renderer.Identifier(schema))
+	return &PostgreSQL{
+		database:    database,
+		dsn:         dsn,
+		schema:      schema,
+		storagePath: filepath.Join(testingContext.TempDir(), "files"),
+		statements:  statements,
+	}
 }
-func cleanup(t *testing.T, db *sql.DB, statement string) {
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-		defer cancel()
-		if _, err := db.ExecContext(ctx, statement); err != nil {
-			t.Errorf("clean test namespace: %v", err)
+
+func (database *PostgreSQL) Database() *sql.DB {
+	if database == nil {
+		return nil
+	}
+	return database.database
+}
+
+func (database *PostgreSQL) DSN() string {
+	if database == nil {
+		return ""
+	}
+	return database.dsn
+}
+
+func (database *PostgreSQL) Schema() string {
+	if database == nil {
+		return ""
+	}
+	return database.schema
+}
+
+func (database *PostgreSQL) StoragePath() string {
+	if database == nil {
+		return ""
+	}
+	return database.storagePath
+}
+
+// StatementCount returns actual Query, QueryRow, and Exec calls observed by
+// pgx. It therefore includes work issued inside database/sql transactions.
+func (database *PostgreSQL) StatementCount() int64 {
+	if database == nil || database.statements == nil {
+		return 0
+	}
+	return database.statements.total.Load()
+}
+
+func (database *PostgreSQL) ResetStatementCount() {
+	if database != nil && database.statements != nil {
+		database.statements.total.Store(0)
+	}
+}
+
+func namespace(testingContext testing.TB) string {
+	testingContext.Helper()
+	var identifier [12]byte
+	if _, err := rand.Read(identifier[:]); err != nil {
+		testingContext.Fatalf("generate PostgreSQL test schema identifier: %v", err)
+	}
+	return "domainry_test_" + hex.EncodeToString(identifier[:])
+}
+
+func openPostgreSQL(testingContext testing.TB, dsn string) (*sql.DB, *statementCounter) {
+	testingContext.Helper()
+	config, err := pgx.ParseConfig(dsn)
+	if err != nil {
+		testingContext.Fatalf("parse PostgreSQL test DSN: %v", err)
+	}
+	// Persistence acceptance must exercise the same bounded session and pool
+	// policy as the production adapter. Worker-count tests may intentionally
+	// exceed this limit to measure queueing; enlarging the fixture pool would
+	// hide production saturation and invalidate their conclusions.
+	config.ConnectTimeout = 5 * time.Second
+	if config.RuntimeParams == nil {
+		config.RuntimeParams = make(map[string]string, 4)
+	}
+	config.RuntimeParams["statement_timeout"] = "30000"
+	config.RuntimeParams["lock_timeout"] = "5000"
+	config.RuntimeParams["idle_in_transaction_session_timeout"] = "30000"
+	config.RuntimeParams["default_transaction_isolation"] = "read committed"
+	statements := &statementCounter{}
+	config.Tracer = statements
+	database := stdlib.OpenDB(*config)
+	database.SetMaxOpenConns(8)
+	database.SetMaxIdleConns(8)
+	database.SetConnMaxLifetime(5 * time.Minute)
+	database.SetConnMaxIdleTime(time.Minute)
+	testingContext.Cleanup(func() {
+		if closeErr := database.Close(); closeErr != nil {
+			testingContext.Errorf("close PostgreSQL test database: %v", closeErr)
 		}
 	})
+	if err = database.PingContext(testingContext.Context()); err != nil {
+		testingContext.Fatalf("connect to PostgreSQL test database: %v", err)
+	}
+	return database, statements
+}
+
+type statementCounter struct{ total atomic.Int64 }
+
+func (counter *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	counter.total.Add(1)
+	return ctx
+}
+
+func (*statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func cleanupSchema(testingContext testing.TB, database *sql.DB, quotedSchema string) {
+	testingContext.Helper()
+	testingContext.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		defer cancel()
+		statement := "DROP SCHEMA IF EXISTS " + quotedSchema + " CASCADE"
+		var lastError error
+		for {
+			if _, err := database.ExecContext(ctx, statement); err == nil {
+				return
+			} else {
+				lastError = fmt.Errorf("drop PostgreSQL test schema %s: %w", quotedSchema, err)
+				if !isTransientPostgreSQLCleanupError(err) {
+					testingContext.Errorf("%v", lastError)
+					return
+				}
+			}
+			timer := time.NewTimer(500 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				testingContext.Errorf("%v", errors.Join(lastError, fmt.Errorf("wait for PostgreSQL schema cleanup recovery: %w", ctx.Err())))
+				return
+			case <-timer.C:
+			}
+		}
+	})
+}
+
+func isTransientPostgreSQLCleanupError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var postgresError *pgconn.PgError
+	if errors.As(err, &postgresError) {
+		return strings.HasPrefix(postgresError.Code, "08") || postgresError.Code == "57P01" || postgresError.Code == "57P02" || postgresError.Code == "57P03"
+	}
+	return pgconn.SafeToRetry(err) || errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed)
+}
+
+func (database *PostgreSQL) String() string {
+	if database == nil {
+		return "PostgreSQL(<nil>)"
+	}
+	return fmt.Sprintf("PostgreSQL(schema=%s)", database.schema)
 }

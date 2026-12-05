@@ -14,9 +14,9 @@ import (
 
 func validConversationExecutionLimits(v agentsdk.ConversationExecutionLimits) bool {
 	return v.MaxQueuedPerUser >= 1 && v.MaxQueuedPerUser <= 1000 &&
-		v.MaxQueuedPerWorkspace >= v.MaxQueuedPerUser && v.MaxQueuedPerWorkspace <= 100000 &&
+		v.MaxQueuedPerTenant >= v.MaxQueuedPerUser && v.MaxQueuedPerTenant <= 100000 &&
 		v.MaxRunningPerUser >= 1 && v.MaxRunningPerUser <= 64 &&
-		v.MaxRunningPerWorkspace >= v.MaxRunningPerUser && v.MaxRunningPerWorkspace <= 1024
+		v.MaxRunningPerTenant >= v.MaxRunningPerUser && v.MaxRunningPerTenant <= 1024
 }
 
 func (s *ConversationStore) ConfigureConversationExecutionLimits(v agentsdk.ConversationExecutionLimits) error {
@@ -38,9 +38,9 @@ func (s *ConversationStore) conversationExecutionLimits() (agentsdk.Conversation
 	return s.capacityLimits, s.capacityConfigured
 }
 
-func (s *ConversationStore) lockConversationWorkspaceCapacity(ctx context.Context, tx *sql.Tx, a agentsdk.ConversationAuthority) error {
-	workspaceKey := conversationHash([]string{a.RuntimeID, a.WorkspaceID})
-	scopeKey := a.RuntimeID + ":" + workspaceKey
+func (s *ConversationStore) lockConversationTenantCapacity(ctx context.Context, tx *sql.Tx, a agentsdk.ConversationAuthority) error {
+	tenantKey := conversationStringsHash(a.RuntimeID, a.TenantID)
+	scopeKey := a.RuntimeID + ":" + tenantKey
 	return s.store.workerScopes.LockCapacity(ctx, tx, sharedworkerscope.NewIdentity(conversationCapacityOwner, scopeKey), time.Time{})
 }
 
@@ -49,7 +49,7 @@ func (s *ConversationStore) conversationExecutionCapacity(ctx context.Context, d
 	if err := conversationAuthority(a); err != nil {
 		return out, err
 	}
-	workspaceKey := conversationHash([]string{a.RuntimeID, a.WorkspaceID})
+	tenantKey := conversationStringsHash(a.RuntimeID, a.TenantID)
 	count := func(table string, predicates ...query.Predicate) (int, error) {
 		statement, args, err := query.NewSelectBuilder(s.store.Renderer(), table).
 			Projections(query.Project(query.CountAll())).Where(query.And(predicates...)).Build()
@@ -61,17 +61,18 @@ func (s *ConversationStore) conversationExecutionCapacity(ctx context.Context, d
 		return value, err
 	}
 	var err error
+	now := time.Now().UTC().UnixMilli()
 	runBase := []query.Predicate{agentRunKindPredicate(agentRunKindConversation), query.Equal("runtime_id", a.RuntimeID)}
 	if out.UserQueued, err = count(agentRunTable, append(runBase, query.Equal("owner_key", conversationOwner(a)), query.Equal("status", "queued"))...); err != nil {
 		return out, err
 	}
-	if out.UserRunning, err = count(agentRunTable, append(runBase, query.Equal("owner_key", conversationOwner(a)), query.Equal("status", "running"))...); err != nil {
+	if out.UserRunning, err = count(agentRunTable, append(runBase, query.Equal("owner_key", conversationOwner(a)), query.Equal("status", "running"), query.GreaterThan("lease_expires_at", now))...); err != nil {
 		return out, err
 	}
-	if out.WorkspaceQueued, err = count(agentRunTable, append(runBase, query.Equal("workspace_id", workspaceKey), query.Equal("status", "queued"))...); err != nil {
+	if out.TenantQueued, err = count(agentRunTable, append(runBase, query.Equal("tenant_id", tenantKey), query.Equal("status", "queued"))...); err != nil {
 		return out, err
 	}
-	if out.WorkspaceRunning, err = count(agentRunTable, append(runBase, query.Equal("workspace_id", workspaceKey), query.Equal("status", "running"))...); err != nil {
+	if out.TenantRunning, err = count(agentRunTable, append(runBase, query.Equal("tenant_id", tenantKey), query.Equal("status", "running"), query.GreaterThan("lease_expires_at", now))...); err != nil {
 		return out, err
 	}
 
@@ -82,12 +83,12 @@ func (s *ConversationStore) conversationExecutionCapacity(ctx context.Context, d
 	if err != nil {
 		return out, err
 	}
-	workspaceTasks, err := count(conversationTaskTable, append(taskBase, query.Equal("workspace_key", workspaceKey))...)
+	tenantTasks, err := count(conversationTaskTable, append(taskBase, query.Equal("tenant_key", tenantKey))...)
 	if err != nil {
 		return out, err
 	}
 	out.UserQueued += userTasks
-	out.WorkspaceQueued += workspaceTasks
+	out.TenantQueued += tenantTasks
 	return out, err
 }
 
@@ -100,7 +101,7 @@ func (s *ConversationStore) checkConversationQueueCapacity(ctx context.Context, 
 	if !configured {
 		return nil
 	}
-	if err := s.lockConversationWorkspaceCapacity(ctx, tx, a); err != nil {
+	if err := s.lockConversationTenantCapacity(ctx, tx, a); err != nil {
 		return err
 	}
 	capacity, err := s.conversationExecutionCapacity(ctx, tx, a)
@@ -110,8 +111,8 @@ func (s *ConversationStore) checkConversationQueueCapacity(ctx context.Context, 
 	if capacity.UserQueued >= limits.MaxQueuedPerUser {
 		return conversationError("rate_limited", "user_queue_full")
 	}
-	if capacity.WorkspaceQueued >= limits.MaxQueuedPerWorkspace {
-		return conversationError("rate_limited", "workspace_queue_full")
+	if capacity.TenantQueued >= limits.MaxQueuedPerTenant {
+		return conversationError("rate_limited", "tenant_queue_full")
 	}
 	return nil
 }
@@ -121,7 +122,7 @@ func (s *ConversationStore) checkConversationRunningCapacity(ctx context.Context
 	if !configured {
 		return nil
 	}
-	if err := s.lockConversationWorkspaceCapacity(ctx, tx, a); err != nil {
+	if err := s.lockConversationTenantCapacity(ctx, tx, a); err != nil {
 		return err
 	}
 	capacity, err := s.conversationExecutionCapacity(ctx, tx, a)
@@ -131,8 +132,8 @@ func (s *ConversationStore) checkConversationRunningCapacity(ctx context.Context
 	if capacity.UserRunning >= limits.MaxRunningPerUser {
 		return conversationError("rate_limited", "user_execution_quota")
 	}
-	if capacity.WorkspaceRunning >= limits.MaxRunningPerWorkspace {
-		return conversationError("rate_limited", "workspace_execution_quota")
+	if capacity.TenantRunning >= limits.MaxRunningPerTenant {
+		return conversationError("rate_limited", "tenant_execution_quota")
 	}
 	return nil
 }

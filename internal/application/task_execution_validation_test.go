@@ -31,6 +31,7 @@ func TestTaskCompletionValidatesTheFullOutputContract(t *testing.T) {
 	var schema map[string]any
 	_ = json.Unmarshal([]byte(`{"type":"object","properties":{"rows":{"type":"array","minItems":1,"items":{"type":"object","properties":{"amount":{"type":"integer","minimum":0},"currency":{"enum":["CNY","USD"]}},"required":["amount","currency"],"additionalProperties":false}},"day":{"type":"string","format":"date"}},"required":["rows","day"],"additionalProperties":false}`), &schema)
 	authority := modulehost.TaskAuthorization{Task: agentsdk.AgentTaskDefinition{OutputSchema: schema}, Evidence: agentmodel.AgentAuthorizationEvidence{AllowedOutcomes: []string{"success"}}}
+	projector := newTaskResultProjector()
 	for _, sample := range []struct {
 		name, raw string
 		valid     bool
@@ -46,7 +47,7 @@ func TestTaskCompletionValidatesTheFullOutputContract(t *testing.T) {
 		t.Run(sample.name, func(t *testing.T) {
 			var output map[string]any
 			_ = json.Unmarshal([]byte(sample.raw), &output)
-			_, err := taskCompletion(authority, agentsdk.TaskResult{Status: agentsdk.ProviderRunCompleted, Outcome: "success", Output: output}, "provider-run", agentmodel.AgentTaskExecutionEvidence{})
+			_, err := projector.Project(authority, agentsdk.TaskResult{Status: agentsdk.ProviderRunCompleted, Outcome: "success", Output: output}, "provider-run", "", agentmodel.AgentTaskExecutionEvidence{})
 			if (err == nil) != sample.valid {
 				t.Fatalf("valid=%t error=%v", sample.valid, err)
 			}
@@ -67,7 +68,7 @@ func TestTaskCompletionValidatesTheFullOutputContract(t *testing.T) {
 	}))
 	defer remote.Close()
 	authority.Task.OutputSchema = map[string]any{"type": "object", "properties": map[string]any{"amount": map[string]any{"$ref": remote.URL + "/changed-schema.json"}}}
-	if _, err := taskCompletion(authority, agentsdk.TaskResult{Status: agentsdk.ProviderRunCompleted, Outcome: "success", Output: map[string]any{"amount": 1}}, "provider-run", agentmodel.AgentTaskExecutionEvidence{}); err == nil {
+	if _, err := projector.Project(authority, agentsdk.TaskResult{Status: agentsdk.ProviderRunCompleted, Outcome: "success", Output: map[string]any{"amount": 1}}, "provider-run", "", agentmodel.AgentTaskExecutionEvidence{}); err == nil {
 		t.Fatal("execution accepted a remote mutable schema")
 	}
 	if fetched.Load() != 0 {

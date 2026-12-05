@@ -45,7 +45,7 @@ func TestRecordingToolHostReplaysCatalogAuthorizationAndResultWithoutEffect(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	definitions, err := recorder.ConversationTools(t.Context(), authority)
 	if err != nil || len(definitions) != 1 {
 		t.Fatalf("definitions=%+v err=%v", definitions, err)
@@ -180,7 +180,7 @@ func TestReplayToolHostRejectsRequestDriftAndTampering(t *testing.T) {
 
 func mustToolDefinition(t *testing.T, host *fixtureToolHost) agentsdk.ConversationToolDefinition {
 	t.Helper()
-	definitions, err := host.ConversationTools(t.Context(), agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"})
+	definitions, err := host.ConversationTools(t.Context(), agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"})
 	if err != nil || len(definitions) != 1 {
 		t.Fatalf("definitions=%+v err=%v", definitions, err)
 	}
@@ -189,7 +189,7 @@ func mustToolDefinition(t *testing.T, host *fixtureToolHost) agentsdk.Conversati
 
 func testToolRequest(definition agentsdk.ConversationToolDefinition, callID string) agentsdk.ConversationToolRequest {
 	return agentsdk.ConversationToolRequest{
-		Authority:      agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"},
+		Authority:      agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"},
 		ConversationID: "conversation", RunID: "run", Step: 1, Call: agentsdk.ConversationToolCall{ID: callID, Name: definition.Key, Arguments: `{"id":"fixture"}`}, Definition: definition,
 		IdempotencyKey: "fixture:" + callID, LeaseOwner: "recording-worker", Fence: 1,
 	}

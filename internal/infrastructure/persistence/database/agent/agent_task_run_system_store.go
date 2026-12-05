@@ -2,11 +2,15 @@ package agent
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
+	"github.com/domainry/domainry-orm/query"
 )
 
 func (s *AgentTaskRunStore) ListAgentTaskRunsForWorker(ctx context.Context, scope agentpersistence.SystemScope, filter agentpersistence.AgentTaskRunFilter) ([]agentmodel.AgentTaskRun, error) {
@@ -17,36 +21,112 @@ func (s *AgentTaskRunStore) ListAgentTaskRunsForWorker(ctx context.Context, scop
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	workspaces, err := s.store.workerScopePage(ctx, min(256, max(32, limit*2)))
+	predicates := agentTaskSystemFilterPredicates(filter)
+	builder := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).
+		Columns(agentTaskProjectionColumns()...).Where(query.And(predicates...)).
+		OrderBy(runReadyQueueOrder()...).Limit(limit)
+	statement, args, err := builder.Build()
 	if err != nil {
 		return nil, err
 	}
-	out := []agentmodel.AgentTaskRun{}
-	for _, workspaceID := range workspaces {
-		runs, err := s.List(ctx, workspaceID, filter)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, runs...)
+	rows, err := s.db.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return nil, err
 	}
-	return fairAgentRuns(out, limit), nil
+	out := make([]agentmodel.AgentTaskRun, 0, limit)
+	for rows.Next() {
+		run, _, scanErr := scanAgentTaskProjection(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, run)
+	}
+	rowsErr := rows.Err()
+	closeErr := rows.Close()
+	if rowsErr != nil || closeErr != nil {
+		return nil, errors.Join(rowsErr, closeErr)
+	}
+	if err = s.hydrateAgentTaskReadModel(ctx, s.db, out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *AgentTaskRunStore) ClaimNextAgentTaskRunForWorker(ctx context.Context, scope agentpersistence.SystemScope, owner string, now time.Time, duration time.Duration) (agentpersistence.AgentTaskClaim, bool, error) {
 	if err := requireAgentTaskWorkerScope(scope); err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	workspaces, err := s.store.workerScopePage(ctx, 64)
+	owner = strings.TrimSpace(owner)
+	if owner == "" || duration <= 0 {
+		return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("Agent Task system claim is invalid")
+	}
+	var lastErr error
+	for attempt := 0; attempt < 16; attempt++ {
+		claim, found, err := s.claimNextForWorkerOnce(ctx, owner, now, duration)
+		if err == nil {
+			return claim, found, nil
+		}
+		if !s.store.IsTransientError(err) {
+			return agentpersistence.AgentTaskClaim{}, false, err
+		}
+		lastErr = err
+		select {
+		case <-ctx.Done():
+			return agentpersistence.AgentTaskClaim{}, false, ctx.Err()
+		case <-time.After(time.Duration(attempt+1) * time.Millisecond):
+		}
+	}
+	return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("Agent Task system claim retry exhausted: %w", lastErr)
+}
+
+func (s *AgentTaskRunStore) claimNextForWorkerOnce(ctx context.Context, owner string, now time.Time, duration time.Duration) (claim agentpersistence.AgentTaskClaim, found bool, returnErr error) {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	for _, workspaceID := range workspaces {
-		claim, found, err := s.ClaimNext(ctx, workspaceID, owner, now, duration)
-		if err != nil || found {
-			return claim, found, err
-		}
+	defer rollbackSQLTransaction(tx, "system Agent Task claim", &returnErr)
+	if err = s.readyQueue.age(ctx, tx, agentTaskEligiblePredicate(now), now); err != nil {
+		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	return agentpersistence.AgentTaskClaim{}, false, nil
+	builder := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).
+		Columns(runClaimCandidateColumns...).Where(agentTaskEligiblePredicate(now)).OrderBy(runReadyQueueOrder()...).Limit(1)
+	locked, err := applyRunClaimLock(s.store, builder)
+	if err != nil {
+		return agentpersistence.AgentTaskClaim{}, false, err
+	}
+	statement, args, err := locked.Build()
+	if err != nil {
+		return agentpersistence.AgentTaskClaim{}, false, err
+	}
+	candidate, err := scanRunClaimCandidate(tx.QueryRowContext(ctx, statement, args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return agentpersistence.AgentTaskClaim{}, false, nil
+	}
+	if err != nil {
+		return agentpersistence.AgentTaskClaim{}, false, err
+	}
+	return s.claimAgentTaskCandidate(ctx, tx, candidate, owner, now, duration)
+}
+
+func agentTaskSystemFilterPredicates(filter agentpersistence.AgentTaskRunFilter) []query.Predicate {
+	predicates := []query.Predicate{agentRunKindPredicate(agentRunKindTask)}
+	if processID := strings.TrimSpace(filter.ProcessID); processID != "" {
+		predicates = append(predicates, query.Equal("process_id", processID))
+	}
+	if taskKey := strings.TrimSpace(filter.TaskKey); taskKey != "" {
+		predicates = append(predicates, query.Equal("task_key", taskKey))
+	}
+	if len(filter.Statuses) != 0 {
+		values := make([]any, len(filter.Statuses))
+		for index, status := range filter.Statuses {
+			values[index] = string(status)
+		}
+		predicates = append(predicates, query.In("status", values...))
+	}
+	if filter.MemoryCandidatesPending {
+		predicates = append(predicates, query.Equal("memory_candidate_state", memoryCandidateStatePending))
+	}
+	return predicates
 }
 
 func requireAgentTaskWorkerScope(scope agentpersistence.SystemScope) error {
@@ -54,39 +134,6 @@ func requireAgentTaskWorkerScope(scope agentpersistence.SystemScope) error {
 		return agentpersistence.ErrSystemScopeRequired
 	}
 	return nil
-}
-
-func fairAgentRuns(values []agentmodel.AgentTaskRun, limit int) []agentmodel.AgentTaskRun {
-	if len(values) <= 1 || limit <= 0 {
-		return values
-	}
-	queues := map[string][]agentmodel.AgentTaskRun{}
-	order := []string{}
-	for _, value := range values {
-		if _, found := queues[value.WorkspaceID]; !found {
-			order = append(order, value.WorkspaceID)
-		}
-		queues[value.WorkspaceID] = append(queues[value.WorkspaceID], value)
-	}
-	out := make([]agentmodel.AgentTaskRun, 0, min(limit, len(values)))
-	for len(out) < limit {
-		added := false
-		for _, key := range order {
-			if len(queues[key]) == 0 {
-				continue
-			}
-			out = append(out, queues[key][0])
-			queues[key] = queues[key][1:]
-			added = true
-			if len(out) == limit {
-				break
-			}
-		}
-		if !added {
-			break
-		}
-	}
-	return out
 }
 
 var _ agentpersistence.AgentTaskRunSystemWorkerRepository = (*AgentTaskRunStore)(nil)

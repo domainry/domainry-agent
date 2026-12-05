@@ -3,11 +3,82 @@ package agent
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
 )
+
+func TestSourceReleaseBatchInsertUsesChunkBoundedStatements(t *testing.T) {
+	store, _ := openAgentStore(t)
+	producer := conversationTestAuthority()
+	publisher := producer
+	for _, size := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("items_%d", size), func(t *testing.T) {
+			releases := make([]preparedConversationSourceRelease, size)
+			for index := range releases {
+				release := persistence.ConversationSourceRelease{
+					DelegationID: "delegation", Purpose: "contract",
+					Reference: sdk.ConversationRunReference{ConversationID: "conversation", RunID: fmt.Sprintf("run-%03d", index), BeforeStep: 2},
+					Producer:  producer, Publisher: &publisher,
+				}
+				releases[index] = preparedConversationSourceRelease{owner: conversationOwner(producer), releaseID: fmt.Sprintf("%064d", index+1), release: release}
+			}
+			statements, err := conversationSourceReleaseInsertStatements(store.Renderer(), releases)
+			wantStatements := (size + conversationSourceReleaseWriteChunk - 1) / conversationSourceReleaseWriteChunk
+			if err != nil || len(statements) != wantStatements {
+				t.Fatalf("items=%d statements=%d want=%d err=%v", size, len(statements), wantStatements, err)
+			}
+			args := 0
+			for _, statement := range statements {
+				args += len(statement.args)
+			}
+			if args != size*len(conversationSourceReleaseColumns) {
+				t.Fatalf("items=%d args=%d want=%d", size, args, size*len(conversationSourceReleaseColumns))
+			}
+		})
+	}
+}
+
+func TestSourceReleaseReadersUseTwoSetReadsAndChunkBoundedWrites(t *testing.T) {
+	for _, size := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("readers_%d", size), func(t *testing.T) {
+			fixture := newPostgresHarnessFixture(t)
+			store, database := fixture.store, fixture.postgresql.Database()
+			repository := newTestConversationStore(t, store)
+			producer := conversationTestAuthority()
+			conversation, err := repository.Create(t.Context(), sdk.ConversationCreate{ClientID: fmt.Sprintf("source-reader-batch-%d", size)}, producer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := repository.Enqueue(t.Context(), conversation.ID, sdk.ConversationSend{ClientMessageID: fmt.Sprintf("source-reader-batch-%d", size), Message: "batch source"}, producer)
+			if err != nil {
+				t.Fatal(err)
+			}
+			readers := make([]sdk.ConversationAuthority, size)
+			for index := range readers {
+				readers[index] = producer
+				readers[index].UserID = fmt.Sprintf("source-reader-%03d", index)
+				readers[index].RoleKey = ""
+			}
+			tx, err := database.BeginTx(t.Context(), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = tx.Rollback() })
+			counting := &countingConversationDB{conversationDB: tx}
+			fixture.postgresql.ResetStatementCount()
+			err = repository.saveSourceReleasesForReaders(t.Context(), counting, "delegation-reader-batch", "delivery", producer, readers, []sdk.ConversationRunReference{{ConversationID: conversation.ID, RunID: run.ID}})
+			wantExecs := (size + conversationSourceReleaseWriteChunk - 1) / conversationSourceReleaseWriteChunk
+			wantStatements := int64(2 + wantExecs)
+			if statements := fixture.postgresql.StatementCount(); err != nil || counting.queries != 2 || counting.execs != wantExecs || statements != wantStatements {
+				t.Fatalf("readers=%d queries=%d want=2 execs=%d want=%d PostgreSQL statements=%d want=%d err=%v", size, counting.queries, counting.execs, wantExecs, statements, wantStatements, err)
+			}
+		})
+	}
+}
 
 func TestSourceReleasesPersistOnlyExplicitReferencesAndBoundedPrefixes(t *testing.T) {
 	repo, producer, reader, in := delegationSubjectFixture(t)
@@ -52,12 +123,12 @@ func TestSourceReleasesPersistOnlyExplicitReferencesAndBoundedPrefixes(t *testin
 	}
 	// Removing the producer also removes releases held under another reader.
 	lifecycle := NewSubjectLifecycle(repo.store, producer.RuntimeID)
-	preview, err := lifecycle.PreviewSubject(t.Context(), producer.WorkspaceID, producer.UserID)
+	preview, err := lifecycle.PreviewSubject(t.Context(), producer.TenantID, producer.UserID)
 	var counts map[string]int64
 	if err != nil || unmarshalDurableJSON(preview, &counts) != nil || counts[conversationSourceReleaseTable] != 1 {
 		t.Fatal("producer preview omitted issued source releases", string(preview), err)
 	}
-	if _, err := lifecycle.EraseSubjectForRequest(t.Context(), "erase-source-producer", producer.WorkspaceID, producer.UserID, nil); err != nil {
+	if _, err := lifecycle.EraseSubjectForRequest(t.Context(), "erase-source-producer", producer.TenantID, producer.UserID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if items, err := repo.ConversationSourceReleases(t.Context(), *d.BriefSource, reader); err != nil || len(items) != 0 {
@@ -102,7 +173,7 @@ func TestSameIdentityDeliveryPersistsOwnRolePublisherForLaterReaders(t *testing.
 	if _, found, err := repo.delegationSubjects(t.Context(), repo.store.Database(), d.ID, actor); err != nil || found {
 		t.Fatal("fixture must exercise the unmapped same-identity assignment", found, err)
 	}
-	launch, ok, err := repo.LaunchConversationTask(t.Context(), actor.RuntimeID)
+	launch, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), actor.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !ok || launch.Authority != actor {
 		t.Fatal("original-role delivery run", launch, ok, err)
 	}
@@ -155,13 +226,13 @@ func TestSourceAuthorityResolvesUnpublishedOldRoleUnderExactOwnerScope(t *testin
 	if releases, err := repo.ConversationSourceReleases(t.Context(), ref, current); err != nil || len(releases) != 0 {
 		t.Fatal("metadata lookup created a publication", releases, err)
 	}
-	for _, change := range []string{"user", "workspace", "runtime", "unknown"} {
+	for _, change := range []string{"user", "tenant", "runtime", "unknown"} {
 		other := current
 		switch change {
 		case "user":
 			other.UserID = "unrelated"
-		case "workspace":
-			other.WorkspaceID = "unrelated"
+		case "tenant":
+			other.TenantID = "unrelated"
 		case "runtime":
 			other.RuntimeID = "unrelated"
 		case "unknown":
@@ -296,7 +367,7 @@ func TestSourceReleasesSameUserDifferentRolesPersistOriginalExecutionProvenance(
 	if raw, err := marshalDurableJSON(snapshot); err != nil || strings.Contains(string(raw), issuer.RoleKey) {
 		t.Fatal("internal routing authority leaked into snapshot JSON", string(raw), err)
 	}
-	launch, found, err := repo.LaunchConversationTask(t.Context(), issuer.RuntimeID)
+	launch, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), issuer.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || launch.Authority != executor {
 		t.Fatal("same-user task launch changed the selected execution role", launch, err)
 	}

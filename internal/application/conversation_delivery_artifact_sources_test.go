@@ -63,7 +63,7 @@ func (p *deliveryArtifactPolicy) ConversationToolAvailable(ctx context.Context, 
 func TestDeliveryArtifactsUseArtifactReadAccessAndExactSavedVersions(t *testing.T) {
 	for _, key := range []string{"artifact_create", "artifact_edit", "artifact_export", "artifact_read", "artifact_list", "artifact_versions"} {
 		t.Run(key, func(t *testing.T) {
-			a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+			a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 			content := sdk.ConversationArtifactContent{Kind: "markdown", Markdown: "已核对的原始成果正文"}
 			body, hash, err := artifact.Encode(content)
 			if err != nil {
@@ -72,7 +72,7 @@ func TestDeliveryArtifactsUseArtifactReadAccessAndExactSavedVersions(t *testing.
 			meta := sdk.ConversationArtifact{ID: "art_" + strings.Repeat("a", 32), Version: 2, Title: "成果", Kind: "markdown", Bytes: len(body), SHA256: hash}
 			repo := &deliveryArtifactRepository{authority: a, record: persistence.ConversationArtifactRecord{Artifact: meta, Body: body, Sources: &sdk.ConversationSources{Version: 1}}}
 			policy := &deliveryArtifactPolicy{denied: map[string]bool{"artifact_create": true, "artifact_edit": true, "artifact_export": true}, disabled: map[string]bool{}}
-			s := &ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{PersonalAuthorizer: policy, ToolAvailability: policy, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}}
+			s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{PersonalAuthorizer: policy, ToolAvailability: policy, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}})
 			// Deliberately empty producer profile: viewing the released resource
 			// must not require the producer's old execution configuration.
 			host := &deliveryReadTestHost{}

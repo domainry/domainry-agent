@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"io"
 	"strings"
 	"time"
 
@@ -11,20 +13,36 @@ import (
 	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
-func sameEffectArguments(a, b string) bool {
+func sameEffectArguments(a, b string) (bool, error) {
 	decode := func(raw string) (any, error) {
 		d := json.NewDecoder(strings.NewReader(raw))
 		d.UseNumber()
 		var v any
-		err := d.Decode(&v)
-		return v, err
+		if err := d.Decode(&v); err != nil {
+			return nil, err
+		}
+		var trailing any
+		if err := d.Decode(&trailing); err != io.EOF {
+			if err == nil {
+				return nil, fmt.Errorf("multiple JSON values")
+			}
+			return nil, err
+		}
+		return v, nil
 	}
 	x, e := decode(a)
 	if e != nil {
-		return false
+		return false, fmt.Errorf("decode original Effect arguments: %w", e)
 	}
 	y, e := decode(b)
-	return e == nil && conversationHash(x) == conversationHash(y)
+	if e != nil {
+		return false, fmt.Errorf("decode candidate Effect arguments: %w", e)
+	}
+	equal, err := conversationValuesEqual(x, y)
+	if err != nil {
+		return false, fmt.Errorf("compare Effect arguments: %w", err)
+	}
+	return equal, nil
 }
 func (s *ConversationStore) ReuseConversationDelegationEffect(ctx context.Context, claim persistence.ConversationClaim, number int, call sdk.ConversationToolCall, definition sdk.ConversationToolDefinition) (sdk.ConversationToolResult, bool, error) {
 	var out sdk.ConversationToolResult
@@ -39,7 +57,14 @@ func (s *ConversationStore) ReuseConversationDelegationEffect(ctx context.Contex
 			return nil
 		}
 		for _, effect := range task.Handoff.Effects {
-			if effect.Status != "completed" || effect.Tool != call.Name || !sameEffectArguments(effect.Arguments, call.Arguments) {
+			if effect.Status != "completed" || effect.Tool != call.Name {
+				continue
+			}
+			argumentsEqual, compareErr := sameEffectArguments(effect.Arguments, call.Arguments)
+			if compareErr != nil {
+				return compareErr
+			}
+			if !argumentsEqual {
 				continue
 			}
 			ref := effect.Reference
@@ -63,13 +88,28 @@ func (s *ConversationStore) ReuseConversationDelegationEffect(ctx context.Contex
 			if err != nil {
 				return err
 			}
-			if !exists || original.State != "completed" || original.Result == nil || conversationHash(original.Result) != ref.SHA256 {
+			if !exists || original.State != "completed" || original.Result == nil {
 				return conversationError("conflict", "delegation_handoff_changed")
 			}
-			if conversationHash(original.Definition) != conversationHash(definition) {
+			originalResultHash, hashErr := conversationValueHash(original.Result)
+			if hashErr != nil {
+				return fmt.Errorf("hash reusable Conversation Tool result: %w", hashErr)
+			}
+			if originalResultHash != ref.SHA256 {
+				return conversationError("conflict", "delegation_handoff_changed")
+			}
+			definitionEqual, compareErr := conversationValuesEqual(original.Definition, definition)
+			if compareErr != nil {
+				return fmt.Errorf("compare reusable Conversation Tool definition: %w", compareErr)
+			}
+			if !definitionEqual {
 				return conversationError("conflict", "delegation_effect_changed")
 			}
-			if !sameEffectArguments(original.Call.Arguments, call.Arguments) {
+			argumentsEqual, compareErr = sameEffectArguments(original.Call.Arguments, call.Arguments)
+			if compareErr != nil {
+				return compareErr
+			}
+			if !argumentsEqual {
 				return conversationError("conflict", "delegation_handoff_changed")
 			}
 			var step persistence.ConversationExecutionStep
@@ -83,11 +123,18 @@ func (s *ConversationStore) ReuseConversationDelegationEffect(ctx context.Contex
 			selected := false
 			frozen := false
 			for _, d := range step.Input.Tools {
-				frozen = frozen || conversationHash(d) == conversationHash(definition)
+				equal, compareErr := conversationValuesEqual(d, definition)
+				if compareErr != nil {
+					return fmt.Errorf("compare frozen reusable Conversation Tool definition: %w", compareErr)
+				}
+				frozen = frozen || equal
 			}
 			for _, c := range step.Result.Message.ToolCalls {
 				if c.ID == call.ID {
-					selected = conversationHash(c) == conversationHash(call)
+					selected, compareErr = conversationValuesEqual(c, call)
+					if compareErr != nil {
+						return fmt.Errorf("compare selected reusable Conversation Tool call: %w", compareErr)
+					}
 					break
 				}
 				var previous persistence.ConversationToolExecution
@@ -111,8 +158,12 @@ func (s *ConversationStore) ReuseConversationDelegationEffect(ctx context.Contex
 				if existing.State != "completed" || existing.Result == nil {
 					return conversationError("conflict", "delegation_reconciliation_required")
 				}
-				if conversationHash(existing.Result) != conversationHash(original.Result) {
-					return conversationError("conflict", "tool_result_conflict")
+				resultsEqual, compareErr := conversationValuesEqual(existing.Result, original.Result)
+				if compareErr != nil {
+					return fmt.Errorf("compare replayed reusable Conversation Tool result: %w", compareErr)
+				}
+				if !resultsEqual {
+					return conversationToolResultConflict("reuse Conversation Tool Effect", number, call.ID, existing.State, existing.Result, *original.Result)
 				}
 				out = *existing.Result
 				found = true

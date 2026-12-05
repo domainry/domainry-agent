@@ -32,37 +32,25 @@ func (s *ConversationStore) ExecutionHistory(ctx context.Context, claim persiste
 				return err
 			}
 			readErr := func() error {
-				defer rows.Close()
 				for rows.Next() {
-					var number int
-					var raw []byte
-					if err := rows.Scan(&number, &raw); err != nil {
-						return err
-					}
 					if table == conversationRunStepTable {
-						var value executionStepHeader
-						if err := unmarshalDurableJSON(raw, &value); err != nil {
-							return err
+						physical, value, scanErr := scanConversationStepRecord(rows)
+						if scanErr != nil {
+							return errorsJoinClose(scanErr, rows)
 						}
-						if value.Number != number {
-							return conversationError("conflict", "step_input_conflict")
-						}
-						steps = append(steps, persistence.ConversationExecutionStep{Number: number, Result: value.Result, CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt})
+						steps = append(steps, persistence.ConversationExecutionStep{Number: physical.step, Result: value.Result, CreatedAt: value.CreatedAt, UpdatedAt: value.UpdatedAt})
 						if value.InteractiveTerminal {
-							terminalSteps = append(terminalSteps, number)
+							terminalSteps = append(terminalSteps, physical.step)
 						}
 					} else {
-						var value persistence.ConversationToolExecution
-						if err := unmarshalDurableJSON(raw, &value); err != nil {
-							return err
-						}
-						if value.Step != number {
-							return conversationError("conflict", "tool_result_invalid")
+						value, scanErr := scanConversationToolRecord(rows)
+						if scanErr != nil {
+							return errorsJoinClose(scanErr, rows)
 						}
 						tools = append(tools, value)
 					}
 				}
-				return rows.Err()
+				return errorsJoinClose(rows.Err(), rows)
 			}()
 			if readErr != nil {
 				return readErr
@@ -80,7 +68,11 @@ func (s *ConversationStore) executionHistoryStatement(claim persistence.Conversa
 	if table != conversationRunStepTable && table != conversationToolCallTable {
 		return "", nil, conversationError("bad_request", "execution_kind_invalid")
 	}
-	return query.NewSelectBuilder(s.store.Renderer(), table).Columns("step_no", "payload_json").Where(query.And(
+	columns := conversationStepRecordColumns
+	if table == conversationToolCallTable {
+		columns = conversationToolRecordColumns
+	}
+	return query.NewSelectBuilder(s.store.Renderer(), table).Columns(columns...).Where(query.And(
 		conversationScope(claim.Authority, claim.Run.ConversationID), query.Equal("run_id", claim.Run.ID), query.LessThan("step_no", before),
 	)).OrderBy(query.Ascending("step_no")).Build()
 }

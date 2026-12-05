@@ -43,7 +43,7 @@ func (s *ConversationStore) artifactExport(ctx context.Context, db conversationD
 	if err := s.sharedArtifactsReady(); err != nil {
 		return out, err
 	}
-	value, found, err := s.artifactStore.ByID(sharedartifact.WithExecutor(ctx, db), a.WorkspaceID, id)
+	value, found, err := s.artifactStore.ByID(sharedartifact.WithExecutor(ctx, db), a.TenantID, id)
 	if err != nil {
 		return out, err
 	}
@@ -142,7 +142,7 @@ func (s *ConversationStore) saveArtifactExport(ctx context.Context, tx *sql.Tx, 
 	if err != nil {
 		return nil, err
 	}
-	info, err := s.artifactWriter.PutImmutable(ctx, a.WorkspaceID, "agent-generated:"+value.ID, in.Content)
+	info, err := s.artifactWriter.PutImmutable(ctx, a.TenantID, "agent-generated:"+value.ID, in.Content)
 	if err != nil {
 		return nil, err
 	}
@@ -151,9 +151,13 @@ func (s *ConversationStore) saveArtifactExport(ctx context.Context, tx *sql.Tx, 
 			return
 		}
 		cleanupContext := sharedartifact.WithExecutor(context.WithoutCancel(ctx), tx)
-		current, found, readErr := s.artifactStore.ByID(cleanupContext, a.WorkspaceID, value.ID)
+		current, found, readErr := s.artifactStore.ByID(cleanupContext, a.TenantID, value.ID)
 		if readErr == nil && (!found || current.StorageReference != info.Reference) {
-			_ = s.artifactContent.Delete(context.WithoutCancel(ctx), a.WorkspaceID, info.Reference)
+			if cleanupErr := s.artifactContent.Delete(context.WithoutCancel(ctx), a.TenantID, info.Reference); cleanupErr != nil {
+				err = errors.Join(err, fmt.Errorf("delete uncommitted Artifact export content: %w", cleanupErr))
+			}
+		} else if readErr != nil {
+			err = errors.Join(err, fmt.Errorf("inspect Artifact export cleanup ownership: %w", readErr))
 		}
 	}()
 	if strings.TrimSpace(info.Reference) == "" || !strings.EqualFold(info.SHA256, value.SHA256) || info.Size != int64(value.Bytes) {
@@ -162,7 +166,7 @@ func (s *ConversationStore) saveArtifactExport(ctx context.Context, tx *sql.Tx, 
 
 	artifactContext := sharedartifact.WithExecutor(ctx, tx)
 	registered, _, err := s.artifactStore.Register(artifactContext, sharedartifact.Artifact{
-		ArtifactID: value.ID, WorkspaceID: a.WorkspaceID, Owner: sharedartifact.OwnerAgent, Kind: generatedArtifactKind,
+		ArtifactID: value.ID, TenantID: a.TenantID, Owner: sharedartifact.OwnerAgent, Kind: generatedArtifactKind,
 		IdempotencyKey: generatedArtifactIdempotencyKey(a, in.ClientID), CreatedBy: a.UserID,
 		Filename: value.Filename, MediaType: value.ContentType, ContentSHA256: value.SHA256,
 		SizeBytes: int64(value.Bytes), StorageReference: info.Reference,
@@ -171,7 +175,7 @@ func (s *ConversationStore) saveArtifactExport(ctx context.Context, tx *sql.Tx, 
 		CreatedAt: value.CreatedAt, UpdatedAt: value.CreatedAt,
 	})
 	if err != nil {
-		current, found, readErr := s.artifactStore.ByID(artifactContext, a.WorkspaceID, value.ID)
+		current, found, readErr := s.artifactStore.ByID(artifactContext, a.TenantID, value.ID)
 		if readErr != nil || !found || !sameGeneratedArtifactRequest(current, value, a) {
 			return nil, err
 		}
@@ -191,14 +195,14 @@ func (s *ConversationStore) saveArtifactExport(ctx context.Context, tx *sql.Tx, 
 	return generatedArtifactExport(registered)
 }
 
-func (s *ConversationStore) ArtifactExportContent(ctx context.Context, id string, a agentsdk.ConversationAuthority) ([]byte, error) {
+func (s *ConversationStore) ArtifactExportContent(ctx context.Context, id string, a agentsdk.ConversationAuthority) (_ []byte, returnErr error) {
 	if err := conversationAuthority(a); err != nil {
 		return nil, err
 	}
 	if err := s.sharedArtifactsReady(); err != nil {
 		return nil, err
 	}
-	value, found, err := s.artifactStore.ByID(ctx, a.WorkspaceID, id)
+	value, found, err := s.artifactStore.ByID(ctx, a.TenantID, id)
 	if err != nil {
 		return nil, err
 	}
@@ -208,11 +212,11 @@ func (s *ConversationStore) ArtifactExportContent(ctx context.Context, id string
 	if !time.Now().UTC().Before(value.ExpiresAt) || value.Status != sharedartifact.StatusAvailable {
 		return nil, conversationError("conflict", "artifact_export_expired")
 	}
-	reader, err := s.artifactContent.Open(ctx, value.WorkspaceID, value.StorageReference)
+	reader, err := s.artifactContent.Open(ctx, value.TenantID, value.StorageReference)
 	if err != nil {
 		return nil, err
 	}
-	defer reader.Close()
+	defer func() { returnErr = errors.Join(returnErr, reader.Close()) }()
 	content, err := io.ReadAll(io.LimitReader(reader, value.SizeBytes+1))
 	if err != nil {
 		return nil, err
@@ -233,7 +237,7 @@ func (s *ConversationStore) RecordArtifactDownload(ctx context.Context, id strin
 	for attempt := 0; attempt < 16; attempt++ {
 		err := s.transaction(ctx, func(tx *sql.Tx) error {
 			artifactContext := sharedartifact.WithExecutor(ctx, tx)
-			value, found, err := s.artifactStore.ByID(artifactContext, a.WorkspaceID, id)
+			value, found, err := s.artifactStore.ByID(artifactContext, a.TenantID, id)
 			if err != nil {
 				return err
 			}
@@ -262,7 +266,7 @@ func (s *ConversationStore) RecordArtifactDownload(ctx context.Context, id strin
 				updatedAt = value.UpdatedAt.Add(time.Nanosecond)
 			}
 			changed, err := s.artifactStore.Update(artifactContext, sharedartifact.Mutation{
-				WorkspaceID: value.WorkspaceID, ArtifactID: value.ArtifactID, Owner: value.Owner, Kind: value.Kind,
+				TenantID: value.TenantID, ArtifactID: value.ArtifactID, Owner: value.Owner, Kind: value.Kind,
 				ExpectedStatus: value.Status, ExpectedScanStatus: value.ScanStatus, ExpectedUpdatedAt: value.UpdatedAt,
 				Status: value.Status, ScanStatus: value.ScanStatus, ExpiresAt: value.ExpiresAt,
 				Metadata: raw, UpdatedAt: updatedAt,
@@ -286,11 +290,11 @@ func (s *ConversationStore) RecordArtifactDownload(ctx context.Context, id strin
 }
 
 func generatedArtifactOwnedBy(value sharedartifact.Artifact, a agentsdk.ConversationAuthority) bool {
-	return value.Owner == sharedartifact.OwnerAgent && value.Kind == generatedArtifactKind && value.WorkspaceID == a.WorkspaceID && value.CreatedBy == a.UserID && value.AuthorizationScopeSHA256 == conversationOwner(a)
+	return value.Owner == sharedartifact.OwnerAgent && value.Kind == generatedArtifactKind && value.TenantID == a.TenantID && value.CreatedBy == a.UserID && value.AuthorizationScopeSHA256 == conversationOwner(a)
 }
 
 func generatedArtifactIdempotencyKey(a agentsdk.ConversationAuthority, clientID string) string {
-	return conversationHash([]string{"agent-generated", conversationOwner(a), clientID})
+	return conversationStringsHash("agent-generated", conversationOwner(a), clientID)
 }
 
 func decodeGeneratedArtifactMetadata(value sharedartifact.Artifact) (generatedArtifactMetadata, error) {
@@ -329,7 +333,7 @@ func sameGeneratedArtifactRequest(value sharedartifact.Artifact, expected agents
 
 func (s *ConversationStore) bindGeneratedArtifactSubject(ctx context.Context, value sharedartifact.Artifact, a agentsdk.ConversationAuthority) error {
 	_, _, err := s.artifactStore.Bind(ctx, sharedartifact.Binding{
-		WorkspaceID: value.WorkspaceID, ArtifactID: value.ArtifactID,
+		TenantID: value.TenantID, ArtifactID: value.ArtifactID,
 		Owner: sharedartifact.OwnerAgent, Kind: sharedartifact.BindingSubject,
 		ResourceType: "agent_user", ResourceID: a.UserID, CreatedAt: value.CreatedAt,
 	})
@@ -346,7 +350,7 @@ func (s *ConversationStore) bindGeneratedArtifactConversation(ctx context.Contex
 		return err
 	}
 	_, _, err = s.artifactStore.Bind(ctx, sharedartifact.Binding{
-		WorkspaceID: value.WorkspaceID, ArtifactID: value.ArtifactID,
+		TenantID: value.TenantID, ArtifactID: value.ArtifactID,
 		Owner: sharedartifact.OwnerAgent, Kind: sharedartifact.BindingConversation,
 		ResourceType: "agent_conversation", ResourceID: conversationID, Metadata: raw, CreatedAt: value.CreatedAt,
 	})
@@ -354,7 +358,7 @@ func (s *ConversationStore) bindGeneratedArtifactConversation(ctx context.Contex
 }
 
 func (s *ConversationStore) requireGeneratedArtifactSubjectBinding(ctx context.Context, db conversationDB, value sharedartifact.Artifact, a agentsdk.ConversationAuthority) error {
-	bindings, err := s.artifactStore.Bindings(sharedartifact.WithExecutor(ctx, db), value.WorkspaceID, value.ArtifactID)
+	bindings, err := s.artifactStore.Bindings(sharedartifact.WithExecutor(ctx, db), value.TenantID, value.ArtifactID)
 	if err != nil {
 		return err
 	}

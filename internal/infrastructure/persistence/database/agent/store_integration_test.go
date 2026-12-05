@@ -116,9 +116,30 @@ func (testModuleRegistrar) ApplyOwnedMigrations(context.Context, string, []migra
 	return nil
 }
 
-func newTestConversationStore(t *testing.T, store *Store) *ConversationStore {
+func newTestConversationStore(t testing.TB, store *Store) *ConversationStore {
 	t.Helper()
-	return NewConversationStore(store)
+	repository := NewConversationStore(store)
+	projectors, err := ConversationHarnessProjectionHandlers(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repository.BindHarnessProjectionHandlers(projectors...); err != nil {
+		t.Fatal(err)
+	}
+	return repository
+}
+
+func newTestAgentTaskRunStore(t *testing.T, store *Store) *AgentTaskRunStore {
+	t.Helper()
+	repository := NewAgentTaskRunStore(store)
+	projectors, err := TaskHarnessProjectionHandlers(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repository.BindHarnessProjectionHandlers(projectors...); err != nil {
+		t.Fatal(err)
+	}
+	return repository
 }
 
 func applyOperationMigrations(t *testing.T, database *sql.DB, dialect sharedoperation.Dialect) {
@@ -220,19 +241,19 @@ func TestPeerLinksReplaceCurrentMicroTablesAndIsolateKinds(t *testing.T) {
 func TestAgentStateStorePersistsAndComparesRevision(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repository := NewAgentStateStore(store)
-	value := agentmodel.AgentStateRecord{Kind: "session", Key: "one", WorkspaceID: "workspace-a", UserID: "user-a", RoleKey: "operator", Payload: []byte(`{"status":"open"}`), UpdatedAt: 1}
-	if err := repository.Put(t.Context(), value.WorkspaceID, value); err != nil {
+	value := agentmodel.AgentStateRecord{Kind: "session", Key: "one", TenantID: "tenant-a", UserID: "user-a", RoleKey: "operator", Payload: []byte(`{"status":"open"}`), UpdatedAt: 1}
+	if err := repository.Put(t.Context(), value.TenantID, value); err != nil {
 		t.Fatal(err)
 	}
-	loaded, found, err := repository.Get(t.Context(), value.WorkspaceID, value.Kind, value.Key)
+	loaded, found, err := repository.Get(t.Context(), value.TenantID, value.Kind, value.Key)
 	if err != nil || !found || loaded.UpdatedAt != 1 {
 		t.Fatalf("loaded=%+v found=%v err=%v", loaded, found, err)
 	}
 	value.UpdatedAt = 2
-	if updated, err := repository.CompareAndSwap(t.Context(), value.WorkspaceID, value, 0); err != nil || updated {
+	if updated, err := repository.CompareAndSwap(t.Context(), value.TenantID, value, 0); err != nil || updated {
 		t.Fatalf("stale CAS updated=%v err=%v", updated, err)
 	}
-	if updated, err := repository.CompareAndSwap(t.Context(), value.WorkspaceID, value, 1); err != nil || !updated {
+	if updated, err := repository.CompareAndSwap(t.Context(), value.TenantID, value, 1); err != nil || !updated {
 		t.Fatalf("CAS updated=%v err=%v", updated, err)
 	}
 }
@@ -241,25 +262,25 @@ func TestAgentTaskStoreOwnsIdempotencyClaimFenceAndWorkerScope(t *testing.T) {
 	store, database := openAgentStore(t)
 	repository := NewAgentTaskRunStore(store)
 	now := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
-	run := agentmodel.AgentTaskRun{ID: "run-a", WorkspaceID: "workspace-a", TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunPending, IdempotencyKey: "idem-a", MaxAttempts: 3, CreatedAt: now, UpdatedAt: now}
-	created, replay, err := repository.Create(t.Context(), run)
+	run := agentmodel.AgentTaskRun{ID: "run-a", TenantID: "tenant-a", TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunPending, IdempotencyKey: "idem-a", MaxAttempts: 3, CreatedAt: now, UpdatedAt: now}
+	created, replay, err := createAgentTestTaskRun(t, repository, run)
 	if err != nil || replay || created.ID != run.ID {
 		t.Fatalf("created=%+v replay=%v err=%v", created, replay, err)
 	}
-	created, replay, err = repository.Create(t.Context(), run)
+	created, replay, err = createAgentTestTaskRun(t, repository, run)
 	if err != nil || !replay || created.ID != run.ID {
 		t.Fatalf("replay=%+v replay=%v err=%v", created, replay, err)
 	}
 	scope := agentpersistence.SystemScope{Kind: agentpersistence.AgentSystemScopeKindGlobal, Purpose: "test worker"}
 	claim, found, err := repository.ClaimNextAgentTaskRunForWorker(t.Context(), scope, "worker-a", now, time.Minute)
-	if err != nil || !found || claim.Lease.FencingToken != 1 {
+	if err != nil || !found || claim.Lease.FencingToken != 2 {
 		t.Fatalf("claim=%+v found=%v err=%v", claim, found, err)
 	}
 	if _, found, err := repository.ClaimNextAgentTaskRunForWorker(t.Context(), scope, "worker-b", now, time.Minute); err != nil || found {
 		t.Fatalf("second found=%v err=%v", found, err)
 	}
 	var scopes int
-	if err := database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM _worker_scopes WHERE owner=? AND scope_key=?`, agentTaskWorkerQueueKind, run.WorkspaceID).Scan(&scopes); err != nil || scopes != 1 {
+	if err := database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM _worker_scopes WHERE owner=? AND scope_key=?`, agentTaskWorkerQueueKind, run.TenantID).Scan(&scopes); err != nil || scopes != 1 {
 		t.Fatalf("scopes=%d err=%v", scopes, err)
 	}
 }
@@ -268,8 +289,8 @@ func TestAgentTaskStoreSerializesConcurrentClaimsAndTerminalTransitions(t *testi
 	store, _ := openAgentStore(t)
 	repository := NewAgentTaskRunStore(store)
 	now := time.Date(2026, 8, 30, 13, 0, 0, 0, time.UTC)
-	run := agentmodel.AgentTaskRun{ID: "run-concurrent", WorkspaceID: "workspace-a", TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunPending, IdempotencyKey: "idem-concurrent", MaxAttempts: 3, CreatedAt: now, UpdatedAt: now, Revision: 1}
-	if _, replay, err := repository.Create(t.Context(), run); err != nil || replay {
+	run := agentmodel.AgentTaskRun{ID: "run-concurrent", TenantID: "tenant-a", TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunPending, IdempotencyKey: "idem-concurrent", MaxAttempts: 3, CreatedAt: now, UpdatedAt: now, Revision: 1}
+	if _, replay, err := createAgentTestTaskRun(t, repository, run); err != nil || replay {
 		t.Fatalf("create replay=%v err=%v", replay, err)
 	}
 
@@ -281,7 +302,7 @@ func TestAgentTaskStoreSerializesConcurrentClaimsAndTerminalTransitions(t *testi
 		wait.Add(1)
 		go func(index int) {
 			defer wait.Done()
-			claim, found, err := repository.ClaimAgentTaskRun(context.Background(), run.WorkspaceID, run.ID, "worker-"+strconv.Itoa(index), now, time.Minute)
+			claim, found, err := repository.ClaimAgentTaskRun(context.Background(), run.TenantID, run.ID, "worker-"+strconv.Itoa(index), now, time.Minute)
 			if err != nil {
 				errors <- err
 				return
@@ -301,7 +322,7 @@ func TestAgentTaskStoreSerializesConcurrentClaimsAndTerminalTransitions(t *testi
 	for claim := range claims {
 		claimed = append(claimed, claim)
 	}
-	if len(claimed) != 1 || claimed[0].Run.Attempt != 1 || claimed[0].Lease.FencingToken != 1 {
+	if len(claimed) != 1 || claimed[0].Run.Attempt != 1 || claimed[0].Lease.FencingToken != 2 {
 		t.Fatalf("claims=%+v", claimed)
 	}
 
@@ -333,7 +354,7 @@ func TestAgentTaskStoreSerializesConcurrentClaimsAndTerminalTransitions(t *testi
 	if succeeded != 1 || rejected != contenders-1 {
 		t.Fatalf("terminal transitions succeeded=%d rejected=%d", succeeded, rejected)
 	}
-	stored, found, err := repository.Get(t.Context(), run.WorkspaceID, run.ID)
+	stored, found, err := repository.Get(t.Context(), run.TenantID, run.ID)
 	if err != nil || !found || stored.Status != agentmodel.AgentTaskRunSucceeded || stored.Outcome != "success" {
 		t.Fatalf("stored=%+v found=%v err=%v", stored, found, err)
 	}
@@ -356,11 +377,11 @@ func TestAgentTaskStoreRetriesTransientResultCommitWithTheSameFence(t *testing.T
 	store, database := openAgentStore(t)
 	repository := NewAgentTaskRunStore(store)
 	now := time.Now().UTC()
-	run := agentmodel.AgentTaskRun{ID: "commit-once", WorkspaceID: "workspace-a", TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunPending, IdempotencyKey: "commit-once", MaxAttempts: 2, CreatedAt: now, UpdatedAt: now}
-	if _, _, err := repository.Create(t.Context(), run); err != nil {
+	run := agentmodel.AgentTaskRun{ID: "commit-once", TenantID: "tenant-a", TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunPending, IdempotencyKey: "commit-once", MaxAttempts: 2, CreatedAt: now, UpdatedAt: now}
+	if _, _, err := createAgentTestTaskRun(t, repository, run); err != nil {
 		t.Fatal(err)
 	}
-	claim, found, err := repository.ClaimAgentTaskRun(t.Context(), run.WorkspaceID, run.ID, "worker", now, time.Minute)
+	claim, found, err := repository.ClaimAgentTaskRun(t.Context(), run.TenantID, run.ID, "worker", now, time.Minute)
 	if err != nil || !found {
 		t.Fatalf("claim found=%v err=%v", found, err)
 	}
@@ -379,35 +400,33 @@ func TestAgentTaskStoreRetriesTransientResultCommitWithTheSameFence(t *testing.T
 	if busy.transactions != 2 {
 		t.Fatalf("expected two transactions, got %d", busy.transactions)
 	}
-	saved, found, err := repository.Get(t.Context(), run.WorkspaceID, run.ID)
+	saved, found, err := repository.Get(t.Context(), run.TenantID, run.ID)
 	if err != nil || !found || saved.Status != agentmodel.AgentTaskRunSucceeded || saved.Attempt != 1 || saved.Output["summary"] != "already generated" {
 		t.Fatalf("saved status=%s attempt=%d found=%v err=%v", saved.Status, saved.Attempt, found, err)
 	}
 }
 
-func TestAgentInteractiveHandoffCommitsTaskAtomically(t *testing.T) {
+func TestAgentInteractiveHandoffWithoutFrozenEnvelopeIsRejected(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repository := NewAgentTaskRunStore(store)
 	now := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
-	interactive := agentmodel.AgentInteractiveRun{ID: "interactive-a", SessionID: "session-a", WorkspaceID: "workspace-a", UserID: "user-a", RoleKey: "operator", AgentKey: "assistant", EntrypointKey: "chat", ContextRevision: "ctx-1", Status: agentmodel.AgentInteractiveRunRunning, IdempotencyKey: "interactive-idem", CreatedAt: now, UpdatedAt: now, Context: agentsdk.GlobalContext{ContextRevision: "ctx-1", EntrypointKey: "chat", AgentKey: "assistant"}}
-	if _, _, err := repository.CreateInteractiveRun(t.Context(), interactive); err != nil {
+	interactive := agentmodel.AgentInteractiveRun{ID: "interactive-a", SessionID: "session-a", TenantID: "tenant-a", UserID: "user-a", RoleKey: "operator", AgentKey: "assistant", EntrypointKey: "chat", ContextRevision: "ctx-1", Status: agentmodel.AgentInteractiveRunRunning, IdempotencyKey: "interactive-idem", CreatedAt: now, UpdatedAt: now, Context: agentsdk.GlobalContext{ContextRevision: "ctx-1", EntrypointKey: "chat", AgentKey: "assistant"}}
+	if _, _, err := createAgentTestInteractiveRun(t, repository, interactive); err != nil {
 		t.Fatal(err)
 	}
 	interactive.ExternalRunID = "provider-run-a"
 	interactive.Model = "model-a"
 	interactive.Usage = map[string]any{"human_interventions": 0, "model_calls": 1}
-	task := agentmodel.AgentTaskRun{ID: "task-a", WorkspaceID: interactive.WorkspaceID, InteractiveRunID: interactive.ID, TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunPending, IdempotencyKey: "task-idem", MaxAttempts: 2, CreatedAt: now, UpdatedAt: now}
-	handedOff, replay, err := repository.CommitInteractiveTaskHandoff(t.Context(), interactive, 0, task)
-	if err != nil || replay || handedOff.TaskRunID != task.ID || handedOff.Status != agentmodel.AgentInteractiveRunHandedOff || handedOff.ExternalRunID != "provider-run-a" || handedOff.Model != "model-a" || handedOff.Usage["human_interventions"] != 0 {
-		t.Fatalf("handoff=%+v replay=%v err=%v", handedOff, replay, err)
+	task := agentmodel.AgentTaskRun{ID: "task-a", TenantID: interactive.TenantID, InteractiveRunID: interactive.ID, TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunPending, IdempotencyKey: "task-idem", MaxAttempts: 2, CreatedAt: now, UpdatedAt: now}
+	if _, _, err := repository.CommitInteractiveTaskHandoff(t.Context(), interactive, 0, task); err == nil {
+		t.Fatal("legacy Interactive handoff without a frozen envelope unexpectedly succeeded")
 	}
-	if _, found, err := repository.Get(t.Context(), task.WorkspaceID, task.ID); err != nil || !found {
-		t.Fatalf("task found=%v err=%v", found, err)
+	if _, found, err := repository.Get(t.Context(), task.TenantID, task.ID); err != nil || found {
+		t.Fatalf("rejected handoff task found=%v err=%v", found, err)
 	}
-	persisted, found, err := repository.GetInteractiveRun(t.Context(), interactive.WorkspaceID, interactive.ID)
-	humanInterventions, humanInterventionsOK := persisted.Usage["human_interventions"].(float64)
-	if err != nil || !found || persisted.ExternalRunID != "provider-run-a" || persisted.Model != "model-a" || !humanInterventionsOK || humanInterventions != 0 {
-		t.Fatalf("persisted handoff=%+v found=%v err=%v", persisted, found, err)
+	persisted, found, err := repository.GetInteractiveRun(t.Context(), interactive.TenantID, interactive.ID)
+	if err != nil || !found || persisted.Status != agentmodel.AgentInteractiveRunRunning || persisted.TaskRunID != "" {
+		t.Fatalf("persisted rejected handoff=%+v found=%v err=%v", persisted, found, err)
 	}
 }
 
@@ -415,22 +434,22 @@ func TestUnifiedAgentRunTableIsolatesTaskInteractiveAndConversationKinds(t *test
 	store, database := openAgentStore(t)
 	runs := NewAgentTaskRunStore(store)
 	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
-	const workspaceID = "workspace-shared"
+	const tenantID = "tenant-shared"
 	const sharedRunID = "run-shared"
 	const sharedIdempotencyKey = "idempotency-shared"
 
-	task := agentmodel.AgentTaskRun{ID: sharedRunID, WorkspaceID: workspaceID, TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunPending, IdempotencyKey: sharedIdempotencyKey, MaxAttempts: 2, CreatedAt: now, UpdatedAt: now}
-	if _, replay, err := runs.Create(t.Context(), task); err != nil || replay {
+	task := agentmodel.AgentTaskRun{ID: sharedRunID, TenantID: tenantID, TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunPending, IdempotencyKey: sharedIdempotencyKey, MaxAttempts: 2, CreatedAt: now, UpdatedAt: now}
+	if _, replay, err := createAgentTestTaskRun(t, runs, task); err != nil || replay {
 		t.Fatalf("create task replay=%v err=%v", replay, err)
 	}
-	interactive := agentmodel.AgentInteractiveRun{ID: sharedRunID, SessionID: "session-shared", WorkspaceID: workspaceID, UserID: "user-shared", RoleKey: "operator", AgentKey: "assistant", EntrypointKey: "chat", ContextRevision: "ctx-1", Status: agentmodel.AgentInteractiveRunRunning, IdempotencyKey: sharedIdempotencyKey, CreatedAt: now, UpdatedAt: now, Context: agentsdk.GlobalContext{ContextRevision: "ctx-1", EntrypointKey: "chat", AgentKey: "assistant"}}
-	if _, replay, err := runs.CreateInteractiveRun(t.Context(), interactive); err != nil || replay {
+	interactive := agentmodel.AgentInteractiveRun{ID: sharedRunID, SessionID: "session-shared", TenantID: tenantID, UserID: "user-shared", RoleKey: "operator", AgentKey: "assistant", EntrypointKey: "chat", ContextRevision: "ctx-1", Status: agentmodel.AgentInteractiveRunRunning, IdempotencyKey: sharedIdempotencyKey, CreatedAt: now, UpdatedAt: now, Context: agentsdk.GlobalContext{ContextRevision: "ctx-1", EntrypointKey: "chat", AgentKey: "assistant"}}
+	if _, replay, err := createAgentTestInteractiveRun(t, runs, interactive); err != nil || replay {
 		t.Fatalf("create interactive replay=%v err=%v", replay, err)
 	}
 
 	conversations := newTestConversationStore(t, store)
 	authority := conversationTestAuthority()
-	authority.WorkspaceID = workspaceID
+	authority.TenantID = tenantID
 	conversation, err := conversations.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "unified-run-table", Title: "Unified runs"}, authority)
 	if err != nil {
 		t.Fatal(err)
@@ -439,10 +458,10 @@ func TestUnifiedAgentRunTableIsolatesTaskInteractiveAndConversationKinds(t *test
 		t.Fatal(err)
 	}
 
-	if loaded, found, err := runs.Get(t.Context(), workspaceID, sharedRunID); err != nil || !found || loaded.TaskKey != task.TaskKey {
+	if loaded, found, err := runs.Get(t.Context(), tenantID, sharedRunID); err != nil || !found || loaded.TaskKey != task.TaskKey {
 		t.Fatalf("task loaded=%+v found=%v err=%v", loaded, found, err)
 	}
-	if loaded, found, err := runs.GetInteractiveRun(t.Context(), workspaceID, sharedRunID); err != nil || !found || loaded.SessionID != interactive.SessionID {
+	if loaded, found, err := runs.GetInteractiveRun(t.Context(), tenantID, sharedRunID); err != nil || !found || loaded.SessionID != interactive.SessionID {
 		t.Fatalf("interactive loaded=%+v found=%v err=%v", loaded, found, err)
 	}
 
@@ -525,20 +544,20 @@ func TestAgentLifecycleStoreOwnsEligibilityReferencesAndDeleteFence(t *testing.T
 	now := time.Date(2026, 8, 30, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-2 * time.Hour).UnixNano()
 	values := []agentmodel.AgentStateRecord{
-		{Kind: "session", Key: "archived", WorkspaceID: "workspace-a", Payload: []byte(`{"archived":true}`), UpdatedAt: old},
-		{Kind: "session", Key: "active", WorkspaceID: "workspace-a", Payload: []byte(`{"archived":false}`), UpdatedAt: old},
-		{Kind: "proposal", Key: "decided", WorkspaceID: "workspace-a", Payload: []byte(`{"status":"approved"}`), UpdatedAt: old},
+		{Kind: "session", Key: "archived", TenantID: "tenant-a", Payload: []byte(`{"archived":true}`), UpdatedAt: old},
+		{Kind: "session", Key: "active", TenantID: "tenant-a", Payload: []byte(`{"archived":false}`), UpdatedAt: old},
+		{Kind: "proposal", Key: "decided", TenantID: "tenant-a", Payload: []byte(`{"status":"approved"}`), UpdatedAt: old},
 	}
-	if err := states.PutBatch(t.Context(), "workspace-a", values); err != nil {
+	if err := states.PutBatch(t.Context(), "tenant-a", values); err != nil {
 		t.Fatal(err)
 	}
-	candidates, err := lifecycle.ListLifecycleCandidates(t.Context(), "workspace-a", agentpersistence.LifecycleQuery{PolicyKey: "agent.dialog.v1", Now: now, Retention: time.Hour})
+	candidates, err := lifecycle.ListLifecycleCandidates(t.Context(), "tenant-a", agentpersistence.LifecycleQuery{PolicyKey: "agent.dialog.v1", Now: now, Retention: time.Hour})
 	if err != nil || len(candidates) != 2 {
 		t.Fatalf("candidates=%#v err=%v", candidates, err)
 	}
 	query := candidates[0]
 	query.State.UpdatedAt++
-	if deleted, err := lifecycle.DeleteLifecycleCandidate(t.Context(), "workspace-a", query); err != nil || deleted {
+	if deleted, err := lifecycle.DeleteLifecycleCandidate(t.Context(), "tenant-a", query); err != nil || deleted {
 		t.Fatalf("stale deleted=%v err=%v", deleted, err)
 	}
 }

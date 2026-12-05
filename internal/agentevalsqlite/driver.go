@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -25,6 +26,8 @@ import (
 type SeedRequest struct {
 	SuiteID string
 	Split   string
+	Repeat  int
+	Arm     agenteval.ArmPlan
 	Case    agenteval.Scenario
 }
 
@@ -32,15 +35,63 @@ type Environment struct {
 	Database        *sql.DB
 	Repository      *agentstore.ConversationStore
 	ArtifactContent *artifactkernel.ContentFiles
+	Models          *EvaluationModelSource
 	DatabasePath    string
+	DatabaseSchema  string
 	ArtifactPath    string
+}
+
+// SeedSnapshot separates the environment-local handles needed to execute one
+// arm from the arm-neutral business state used to prove that independently
+// seeded PostgreSQL arms started from the same scenario. RuntimeState may
+// contain generated database IDs; ComparableState must not.
+type SeedSnapshot struct {
+	RuntimeState    json.RawMessage
+	ComparableState json.RawMessage
+}
+
+func NewSeedSnapshot(runtimeState, comparableState any) (*SeedSnapshot, error) {
+	runtimeJSON, err := json.Marshal(runtimeState)
+	if err != nil {
+		return nil, fmt.Errorf("encode evaluation seed runtime state: %w", err)
+	}
+	comparableJSON, err := json.Marshal(comparableState)
+	if err != nil {
+		return nil, fmt.Errorf("encode evaluation seed comparable state: %w", err)
+	}
+	snapshot := &SeedSnapshot{RuntimeState: runtimeJSON, ComparableState: comparableJSON}
+	if err = snapshot.Validate(); err != nil {
+		return nil, err
+	}
+	return snapshot, nil
+}
+
+func (snapshot *SeedSnapshot) Validate() error {
+	if snapshot == nil {
+		return fmt.Errorf("evaluation seed snapshot is required")
+	}
+	if len(snapshot.RuntimeState) == 0 || !json.Valid(snapshot.RuntimeState) || string(snapshot.RuntimeState) == "null" {
+		return fmt.Errorf("evaluation seed runtime state is not valid JSON")
+	}
+	if len(snapshot.ComparableState) == 0 || !json.Valid(snapshot.ComparableState) || string(snapshot.ComparableState) == "null" {
+		return fmt.Errorf("evaluation seed comparable state is not valid JSON")
+	}
+	return nil
+}
+
+func (snapshot *SeedSnapshot) ComparisonSHA256() (string, error) {
+	if err := snapshot.Validate(); err != nil {
+		return "", err
+	}
+	digest := sha256.Sum256(snapshot.ComparableState)
+	return hex.EncodeToString(digest[:]), nil
 }
 
 // Adapter owns one category's product workflow. Seed must create only
 // arm-neutral pre-execution state. Run executes exactly one arm from a copy of
 // that state and returns ungraded facts for CoreChecker.
 type Adapter interface {
-	Seed(context.Context, *Environment, SeedRequest) (json.RawMessage, error)
+	Seed(context.Context, *Environment, SeedRequest) (*SeedSnapshot, error)
 	Run(context.Context, *Environment, agenteval.RunRequest, json.RawMessage) (agenteval.DriverResult, error)
 }
 
@@ -56,14 +107,19 @@ type seedState struct {
 type Driver struct {
 	root     string
 	adapters map[string]Adapter
+	models   *EvaluationModelSource
 	mu       sync.Mutex
 	seeds    map[string]seedState
 	runs     map[string]bool
 }
 
 func New(root string, adapters map[string]Adapter) (*Driver, error) {
+	return NewWithModelSource(root, adapters, NewSimulatedEvaluationModelSource())
+}
+
+func NewWithModelSource(root string, adapters map[string]Adapter, models *EvaluationModelSource) (*Driver, error) {
 	root = strings.TrimSpace(root)
-	if root == "" || len(adapters) == 0 {
+	if root == "" || len(adapters) == 0 || models == nil {
 		return nil, fmt.Errorf("SQLite evaluation root and adapters are required")
 	}
 	copyAdapters := make(map[string]Adapter, len(adapters))
@@ -77,16 +133,20 @@ func New(root string, adapters map[string]Adapter) (*Driver, error) {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return nil, fmt.Errorf("create SQLite evaluation root: %w", err)
 	}
-	return &Driver{root: root, adapters: copyAdapters, seeds: map[string]seedState{}, runs: map[string]bool{}}, nil
+	return &Driver{root: root, adapters: copyAdapters, models: models, seeds: map[string]seedState{}, runs: map[string]bool{}}, nil
 }
 
 func NewCore(root string, adapters map[string]Adapter) (*Driver, error) {
+	return NewCoreWithModelSource(root, adapters, NewSimulatedEvaluationModelSource())
+}
+
+func NewCoreWithModelSource(root string, adapters map[string]Adapter, models *EvaluationModelSource) (*Driver, error) {
 	for _, category := range agenteval.CoreCategories {
 		if adapters[category] == nil {
 			return nil, fmt.Errorf("core SQLite evaluation adapter %s is required", category)
 		}
 	}
-	return New(root, adapters)
+	return NewWithModelSource(root, adapters, models)
 }
 
 // NewCoreDriver assembles the complete seven-category development corpus from
@@ -94,6 +154,10 @@ func NewCore(root string, adapters map[string]Adapter) (*Driver, error) {
 // accidentally running a partial registry while believing it is a V01 core
 // evaluation.
 func NewCoreDriver(root string, authority agentsdk.ConversationAuthority) (*Driver, error) {
+	return NewCoreDriverWithModelSource(root, authority, NewSimulatedEvaluationModelSource())
+}
+
+func NewCoreDriverWithModelSource(root string, authority agentsdk.ConversationAuthority, models *EvaluationModelSource) (*Driver, error) {
 	constructors := map[string]func() (Adapter, error){
 		"task_contract":           func() (Adapter, error) { return NewTaskContractAdapter(authority) },
 		"delegation_selection":    func() (Adapter, error) { return NewDelegationSelectionAdapter(authority) },
@@ -115,7 +179,7 @@ func NewCoreDriver(root string, authority agentsdk.ConversationAuthority) (*Driv
 		}
 		adapters[category] = adapter
 	}
-	return NewCore(root, adapters)
+	return NewCoreWithModelSource(root, adapters, models)
 }
 
 func (driver *Driver) Run(ctx context.Context, request agenteval.RunRequest) (agenteval.DriverResult, error) {
@@ -141,7 +205,7 @@ func (driver *Driver) Run(ctx context.Context, request agenteval.RunRequest) (ag
 	seed, exists := driver.seeds[caseKey]
 	if !exists {
 		var err error
-		seed, err = driver.createSeed(ctx, caseKey, adapter, SeedRequest{SuiteID: request.SuiteID, Split: request.Split, Case: request.Case})
+		seed, err = driver.createSeed(ctx, caseKey, adapter, SeedRequest{SuiteID: request.SuiteID, Split: request.Split, Repeat: request.Repeat, Arm: request.Arm, Case: request.Case})
 		if err != nil {
 			return agenteval.DriverResult{}, err
 		}
@@ -162,13 +226,11 @@ func (driver *Driver) Run(ctx context.Context, request agenteval.RunRequest) (ag
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	environment.Models = driver.models
 	result, runErr := adapter.Run(ctx, environment, request, append(json.RawMessage(nil), seed.payload...))
 	closeErr := closeEnvironment()
-	if runErr != nil {
-		return agenteval.DriverResult{}, runErr
-	}
-	if closeErr != nil {
-		return agenteval.DriverResult{}, closeErr
+	if runErr != nil || closeErr != nil {
+		return agenteval.DriverResult{}, errors.Join(runErr, closeErr)
 	}
 	driver.runs[runKey] = true
 	return result, nil
@@ -184,21 +246,19 @@ func (driver *Driver) createSeed(ctx context.Context, caseKey string, adapter Ad
 	if err != nil {
 		return seedState{}, err
 	}
-	payload, seedErr := adapter.Seed(ctx, environment, request)
-	if seedErr == nil && !json.Valid(payload) {
-		seedErr = fmt.Errorf("SQLite evaluation seed payload is not valid JSON")
+	environment.Models = driver.models
+	snapshot, seedErr := adapter.Seed(ctx, environment, request)
+	if seedErr == nil {
+		seedErr = snapshot.Validate()
 	}
 	if seedErr == nil {
 		_, seedErr = environment.Database.ExecContext(ctx, "PRAGMA journal_mode=DELETE")
 	}
 	closeErr := closeEnvironment()
-	if seedErr != nil {
-		return seedState{}, seedErr
+	if seedErr != nil || closeErr != nil {
+		return seedState{}, errors.Join(seedErr, closeErr)
 	}
-	if closeErr != nil {
-		return seedState{}, closeErr
-	}
-	return seedState{databasePath: databasePath, artifactPath: artifactPath, payload: append(json.RawMessage(nil), payload...)}, nil
+	return seedState{databasePath: databasePath, artifactPath: artifactPath, payload: append(json.RawMessage(nil), snapshot.RuntimeState...)}, nil
 }
 
 func openEnvironment(ctx context.Context, databasePath, artifactPath string, initialize bool) (*Environment, func() error, error) {
@@ -208,8 +268,7 @@ func openEnvironment(ctx context.Context, databasePath, artifactPath string, ini
 	}
 	database.SetMaxOpenConns(1)
 	fail := func(cause error) (*Environment, func() error, error) {
-		_ = database.Close()
-		return nil, nil, cause
+		return nil, nil, errors.Join(cause, database.Close())
 	}
 	renderer, err := agentinfra.Renderer("sqlite", "")
 	if err != nil {
@@ -238,23 +297,25 @@ func openEnvironment(ctx context.Context, databasePath, artifactPath string, ini
 		return fail(err)
 	}
 	if err = store.BindArtifactPersistence(sharedartifact.NewSQLStore(database, renderer), content, content); err != nil {
-		_ = content.Close()
-		return fail(err)
+		return fail(errors.Join(err, content.Close()))
+	}
+	repository := agentstore.NewConversationStore(store)
+	projectors, err := agentstore.ConversationHarnessProjectionHandlers(repository)
+	if err != nil {
+		return fail(errors.Join(fmt.Errorf("compile evaluation Conversation Harness projectors: %w", err), content.Close()))
+	}
+	if err = repository.BindHarnessProjectionHandlers(projectors...); err != nil {
+		return fail(errors.Join(fmt.Errorf("bind evaluation Conversation Harness projectors: %w", err), content.Close()))
 	}
 	var once sync.Once
 	var closeErr error
 	closeEnvironment := func() error {
 		once.Do(func() {
-			if err := content.Close(); err != nil {
-				closeErr = err
-			}
-			if err := database.Close(); closeErr == nil && err != nil {
-				closeErr = err
-			}
+			closeErr = errors.Join(content.Close(), database.Close())
 		})
 		return closeErr
 	}
-	return &Environment{Database: database, Repository: agentstore.NewConversationStore(store), ArtifactContent: content, DatabasePath: databasePath, ArtifactPath: artifactPath}, closeEnvironment, nil
+	return &Environment{Database: database, Repository: repository, ArtifactContent: content, DatabasePath: databasePath, ArtifactPath: artifactPath}, closeEnvironment, nil
 }
 
 func stablePathKey(parts ...string) string {
@@ -262,27 +323,33 @@ func stablePathKey(parts ...string) string {
 	return hex.EncodeToString(digest[:16])
 }
 
-func copyFile(source, target string) error {
+func copyFile(source, target string) (returnErr error) {
 	input, err := os.Open(source)
 	if err != nil {
 		return fmt.Errorf("open SQLite evaluation seed: %w", err)
 	}
-	defer input.Close()
+	defer func() { returnErr = errors.Join(returnErr, input.Close()) }()
 	output, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return fmt.Errorf("create SQLite evaluation arm: %w", err)
 	}
+	outputOpen := true
+	defer func() {
+		if outputOpen {
+			returnErr = errors.Join(returnErr, output.Close())
+		}
+	}()
 	if _, err = io.Copy(output, input); err != nil {
-		_ = output.Close()
 		return fmt.Errorf("copy SQLite evaluation arm: %w", err)
 	}
 	if err = output.Sync(); err != nil {
-		_ = output.Close()
 		return fmt.Errorf("sync SQLite evaluation arm: %w", err)
 	}
 	if err = output.Close(); err != nil {
+		outputOpen = false
 		return fmt.Errorf("close SQLite evaluation arm: %w", err)
 	}
+	outputOpen = false
 	return nil
 }
 

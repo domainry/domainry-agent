@@ -5,12 +5,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-orm/query"
 )
 
@@ -57,7 +57,7 @@ func (s *ConversationStore) eraseSubjectCollaboration(ctx context.Context, tx *s
 		owned      bool
 	}
 	items := map[string]affected{}
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationPeerLinkTable).Columns("payload_json").Where(query.And(query.Equal("link_kind", conversationPeerLinkKindDelegation), query.Equal("owner_key", conversationOwner(a)))).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationPeerLinkTable).Columns(conversationDelegationProjectionColumns...).Where(query.And(query.Equal("link_kind", conversationPeerLinkKindDelegation), query.Equal("owner_key", conversationOwner(a)))).Build()
 	if err != nil {
 		return err
 	}
@@ -66,29 +66,29 @@ func (s *ConversationStore) eraseSubjectCollaboration(ctx context.Context, tx *s
 		return err
 	}
 	for rows.Next() {
-		var raw []byte
+		var projection conversationDelegationProjection
 		var d sdk.ConversationDelegation
-		if err = rows.Scan(&raw); err == nil {
-			err = unmarshalDurableJSON(raw, &d)
+		if err = rows.Scan(projection.scanDestinations()...); err == nil {
+			d, err = projection.delegation()
 		}
 		if err != nil {
 			break
 		}
-		if d.OwnerUserID != "" && d.OwnerUserID != a.UserID {
+		if d.OwnerUserID != a.UserID {
 			err = conversationError("unavailable", "execution_subject_mismatch")
 			break
 		}
-		d.OwnerUserID = a.UserID
 		items[d.ID] = affected{d, a, true}
 	}
 	if err == nil {
 		err = rows.Err()
 	}
-	rows.Close()
+	err = errorsJoinClose(err, rows)
 	if err != nil {
 		return err
 	}
-	q, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationDelegationSubjectTable).Columns("owner_key", "delegation_id", "source_authority_json", "execution_authority_json").Where(query.Equal("execution_owner_key", conversationOwner(a))).Build()
+	columns := append([]string{"delegation_id"}, conversationDelegationSubjectProjectionColumns...)
+	q, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationDelegationSubjectTable).Columns(columns...).Where(query.Equal("execution_owner_key", conversationOwner(a))).Build()
 	if err != nil {
 		return err
 	}
@@ -102,28 +102,23 @@ func (s *ConversationStore) eraseSubjectCollaboration(ctx context.Context, tx *s
 	}
 	bindings := []binding{}
 	for rows.Next() {
-		var ownerKey, id string
-		var sourceRaw, executionRaw []byte
-		var source, executor sdk.ConversationAuthority
-		if err = rows.Scan(&ownerKey, &id, &sourceRaw, &executionRaw); err == nil {
-			err = unmarshalDurableJSON(sourceRaw, &source)
-		}
-		if err == nil {
-			err = unmarshalDurableJSON(executionRaw, &executor)
-		}
-		if err != nil {
+		var id string
+		var projection conversationDelegationSubjectProjection
+		destinations := append([]any{&id}, projection.scanDestinations()...)
+		if err = rows.Scan(destinations...); err != nil {
 			break
 		}
-		if conversationAuthority(source) != nil || conversationAuthority(executor) != nil || !sameConversationWorkspace(a, source) || !sameConversationWorkspace(a, executor) || conversationOwner(source) != ownerKey || conversationOwner(executor) != conversationOwner(a) {
+		subjects, subjectErr := projection.subjects()
+		if subjectErr != nil || !sameConversationTenant(a, subjects.source) || !sameConversationTenant(a, subjects.execution) || projection.executionOwner != conversationOwner(a) {
 			err = conversationError("unavailable", "execution_subject_mismatch")
 			break
 		}
-		bindings = append(bindings, binding{id, source})
+		bindings = append(bindings, binding{id, subjects.source})
 	}
 	if err == nil {
 		err = rows.Err()
 	}
-	rows.Close()
+	err = errorsJoinClose(err, rows)
 	if err != nil {
 		return err
 	}
@@ -200,87 +195,48 @@ func (s *ConversationStore) eraseSubjectCollaboration(ctx context.Context, tx *s
 }
 
 func (s *ConversationStore) supersedeSubjectExitMessages(ctx context.Context, tx *sql.Tx, d sdk.ConversationDelegation, a sdk.ConversationAuthority, changed map[string]int64) error {
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns("owner_key", "message_id", "payload_json").Where(query.And(delegationMessageScope(d, a), query.Equal("consumed_run_id", ""))).Build()
+	q, args, err := query.NewUpdateBuilder(s.store.Renderer(), conversationAgentMessageTable).
+		Set("superseded", true).Set("delivery_status", peerMessageDeliverySuperseded).Set("terminal_code", "subject_exited").
+		Where(query.And(delegationMessageScope(d, a), query.Equal("delivery_status", peerMessageDeliveryPending))).Build()
 	if err != nil {
-		return err
+		return fmt.Errorf("build subject-exit peer message supersession: %w", err)
 	}
-	rows, err := tx.QueryContext(ctx, q, args...)
+	result, err := tx.ExecContext(ctx, q, args...)
 	if err != nil {
-		return err
+		return fmt.Errorf("supersede subject-exit peer messages: %w", err)
 	}
-	type pending struct {
-		owner, id string
-		message   sdk.ConversationAgentMessage
-	}
-	items := []pending{}
-	for rows.Next() {
-		var item pending
-		var raw []byte
-		if err = rows.Scan(&item.owner, &item.id, &raw); err == nil {
-			err = unmarshalDurableJSON(raw, &item.message)
-		}
-		if err != nil {
-			break
-		}
-		items = append(items, item)
-	}
-	if err == nil {
-		err = rows.Err()
-	}
-	rows.Close()
+	affected, err := result.RowsAffected()
 	if err != nil {
-		return err
+		return fmt.Errorf("read subject-exit peer message supersession result: %w", err)
 	}
-	for _, item := range items {
-		item.message.Superseded = true
-		q, args, err := query.NewUpdateBuilder(s.store.Renderer(), conversationAgentMessageTable).Set("consumed_run_id", "subject_exited").Set("payload_json", conversationJSON(item.message)).Where(query.And(query.Equal("owner_key", item.owner), query.Equal("message_id", item.id), query.Equal("consumed_run_id", ""))).Build()
-		if err := conversationCAS(ctx, tx, q, args, err); err != nil {
-			return err
-		}
-		changed["superseded_subject_exit_messages"]++
-	}
+	changed["superseded_subject_exit_messages"] += affected
 	return nil
 }
 
 func (s *ConversationStore) eraseSubjectDelegationReleases(ctx context.Context, tx *sql.Tx, id string, a sdk.ConversationAuthority, all bool, changed map[string]int64) error {
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationSourceReleaseTable).Columns("owner_key", "release_id", "payload_json").Where(query.Equal("delegation_id", id)).Build()
+	predicate := query.Equal("delegation_id", id)
+	if !all {
+		predicate = query.And(
+			predicate,
+			query.Equal("publisher_present", true),
+			query.Equal("publisher_runtime_id", a.RuntimeID),
+			query.Equal("publisher_tenant_id", a.TenantID),
+			query.Equal("publisher_user_id", a.UserID),
+		)
+	}
+	q, args, err := query.NewDeleteBuilder(s.store.Renderer(), conversationSourceReleaseTable).Where(predicate).Build()
 	if err != nil {
-		return err
+		return fmt.Errorf("build subject Conversation Source release erase: %w", err)
 	}
-	rows, err := tx.QueryContext(ctx, q, args...)
+	result, err := tx.ExecContext(ctx, q, args...)
 	if err != nil {
-		return err
+		return fmt.Errorf("erase subject Conversation Source releases: %w", err)
 	}
-	type key struct{ owner, id string }
-	keys := []key{}
-	for rows.Next() {
-		var k key
-		var raw []byte
-		var release persistence.ConversationSourceRelease
-		if err = rows.Scan(&k.owner, &k.id, &raw); err == nil {
-			err = unmarshalDurableJSON(raw, &release)
-		}
-		if err != nil {
-			break
-		}
-		if all || release.Publisher != nil && sameConversationWorkspace(a, *release.Publisher) && release.Publisher.UserID == a.UserID {
-			keys = append(keys, k)
-		}
-	}
-	if err == nil {
-		err = rows.Err()
-	}
-	rows.Close()
+	count, err := result.RowsAffected()
 	if err != nil {
-		return err
+		return fmt.Errorf("read erased Conversation Source release count: %w", err)
 	}
-	for _, k := range keys {
-		q, args, err := query.NewDeleteBuilder(s.store.Renderer(), conversationSourceReleaseTable).Where(query.And(query.Equal("owner_key", k.owner), query.Equal("release_id", k.id))).Build()
-		if err := conversationExec(ctx, tx, q, args, err); err != nil {
-			return err
-		}
-		changed["collaboration_source_releases"]++
-	}
+	changed["collaboration_source_releases"] += count
 	return nil
 }
 
@@ -293,21 +249,20 @@ func (s *ConversationStore) subjectForeignGrants(ctx context.Context, tx *sql.Tx
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	items := map[string]sdk.ConversationAuthority{}
 	for rows.Next() {
 		var id, owner, user string
 		if err := rows.Scan(&id, &owner, &user); err != nil {
-			return nil, err
+			return nil, errorsJoinClose(err, rows)
 		}
 		authority := a
 		authority.UserID = user
 		if conversationAuthority(authority) != nil || conversationOwner(authority) != owner {
-			return nil, conversationError("unavailable", "execution_subject_mismatch")
+			return nil, errorsJoinClose(conversationError("unavailable", "execution_subject_mismatch"), rows)
 		}
 		items[id] = authority
 	}
-	return items, rows.Err()
+	return items, errorsJoinClose(rows.Err(), rows)
 }
 
 func (s *ConversationStore) removeSubjectParticipation(ctx context.Context, tx *sql.Tx, a sdk.ConversationAuthority, changed map[string]int64) error {
@@ -353,7 +308,7 @@ func (s *ConversationStore) removeSubjectAgentGrants(ctx context.Context, tx *sq
 		agent.SharedWithUserIDs = slices.DeleteFunc(agent.SharedWithUserIDs, func(user string) bool { return user == a.UserID })
 		agent.Revision++
 		agent.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
-		q, args, err := query.NewUpdateBuilder(s.store.Renderer(), conversationPeerLinkTable).Set("revision", agent.Revision).Set("updated_at", agent.UpdatedAt.UnixMilli()).Set("payload_json", conversationJSON(agent)).Where(query.And(query.Equal("link_kind", conversationPeerLinkKindInstance), query.Equal("owner_key", conversationOwner(owner)), query.Equal("link_id", id), query.Equal("peer_key", ""), query.Equal("revision", previous))).Build()
+		q, args, err := query.NewUpdateBuilder(s.store.Renderer(), conversationPeerLinkTable).Set("revision", agent.Revision).Set("updated_at", agent.UpdatedAt.UnixMilli()).Where(query.And(query.Equal("link_kind", conversationPeerLinkKindInstance), query.Equal("owner_key", conversationOwner(owner)), query.Equal("link_id", id), query.Equal("peer_key", ""), query.Equal("revision", previous))).Build()
 		if err := conversationCAS(ctx, tx, q, args, err); err != nil {
 			return err
 		}

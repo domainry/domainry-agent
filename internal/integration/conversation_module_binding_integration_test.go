@@ -11,7 +11,6 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/modulehost"
 	agentinfra "github.com/domainry/domainry-agent/internal/infrastructure/persistence"
-	agentstore "github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/agent"
 	agentmodule "github.com/domainry/domainry-agent/module"
 	"github.com/domainry/domainry-foundation/modulehttp"
 )
@@ -131,7 +130,7 @@ func TestConversationOnlyBindingRecoversWithAuthorizationAndSharedBudget(t *test
 				}
 				return resultToolCall("create_item", fmt.Sprintf("call-%d", n), map[string]any{"title": fmt.Sprintf("item-%d", n)}), nil
 			}}
-			options := agentmodule.Options{ConversationProvider: model, ConversationOptions: agentmodule.ConversationOptions{ToolHost: toolHost, MaxToolCalls: 2, Poll: 5 * time.Millisecond}}
+			options := agentmodule.Options{ConversationProvider: model, ConversationOptions: agentmodule.ConversationOptions{ToolHost: toolHost, ToolDefinitions: registeredConversationToolDefinitions(t, toolHost), MaxToolCalls: 2, Poll: 5 * time.Millisecond}}
 			open := func() agentsdk.Binding {
 				b, err := newAgentModuleFactory(options).OpenModule(t.Context(), agentsdk.ApplicationRef{RuntimeID: a.RuntimeID}, deferredModuleHost{database})
 				if err != nil {
@@ -145,7 +144,7 @@ func TestConversationOnlyBindingRecoversWithAuthorizationAndSharedBudget(t *test
 			if err != nil {
 				t.Fatal(err)
 			}
-			repo := agentstore.NewConversationStore(store)
+			repo := assembleConversationRepository(t, store)
 			c, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "thin-host"}, a)
 			if err != nil {
 				t.Fatal(err)

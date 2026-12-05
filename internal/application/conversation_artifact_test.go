@@ -7,11 +7,10 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/artifact"
-	"github.com/domainry/domainry-agent/internal/execution"
 )
 
 func TestArtifactToolSchemasKeepAuthorityAndStorageHostOwned(t *testing.T) {
-	catalog, err := compileConversationTools(agentsdk.ArtifactConversationTools())
+	catalog, err := compileConversationTools(standardConversationToolProtocolRegistry(), agentsdk.ArtifactConversationTools())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +32,7 @@ func TestArtifactToolSchemasKeepAuthorityAndStorageHostOwned(t *testing.T) {
 		{"artifact_export", `{"id":"art_123","version":0,"format":"markdown"}`, false},
 		{"artifact_export", `{"id":"art_123","version":1,"format":"csv","path":"/tmp/file"}`, false},
 	} {
-		err := execution.ValidateJSON(catalog[sample.tool].input, []byte(sample.input))
+		err := catalog[sample.tool].validateInput([]byte(sample.input), 1<<20)
 		if (err == nil) != sample.valid {
 			t.Errorf("%s valid=%v: %s: %v", sample.tool, sample.valid, sample.input, err)
 		}

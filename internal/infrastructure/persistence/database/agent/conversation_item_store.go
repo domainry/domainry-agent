@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"fmt"
 	"strconv"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
@@ -30,11 +31,11 @@ func delegationHistorySubject(delegationID, discriminator string) string {
 	if discriminator == "" {
 		return delegationID
 	}
-	return conversationHash([]string{delegationID, discriminator})
+	return conversationStringsHash(delegationID, discriminator)
 }
 
 func delegationHistoryReference(kind, delegationID, discriminator string, sequence int64) string {
-	return conversationHash([]string{kind, delegationID, discriminator, strconv.FormatInt(sequence, 10)})
+	return conversationStringsHash(kind, delegationID, discriminator, strconv.FormatInt(sequence, 10))
 }
 
 func delegationHistoryPredicate(owner, kind, delegationID, discriminator string) query.Predicate {
@@ -57,7 +58,7 @@ func (s *ConversationStore) insertDelegationHistory(ctx context.Context, tx *sql
 	}
 	statement, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationItemTable).
 		Columns("owner_key", "conversation_id", "item_kind", "item_key", "reference_id", "subject_id", "run_id", "seq", "payload_json").
-		Values(conversationOwner(record), d.SourceConversationID, kind, reference, reference, delegationHistorySubject(d.ID, discriminator), runID, sequence, conversationJSON(value)).
+		Values(conversationOwner(record), d.SourceConversationID, kind, reference, reference, delegationHistorySubject(d.ID, discriminator), runID, sequence, conversationJSONParam(value)).
 		OnConflictDoNothing("owner_key", "item_kind", "reference_id").Build()
 	if err = conversationExec(ctx, tx, statement, args, err); err != nil {
 		return err
@@ -74,7 +75,11 @@ func (s *ConversationStore) insertDelegationHistory(ctx context.Context, tx *sql
 	if err = tx.QueryRowContext(ctx, statement, args...).Scan(&raw); err != nil {
 		return err
 	}
-	if !bytes.Equal(raw, conversationJSON(value)) {
+	expected, err := marshalDurableJSON(value)
+	if err != nil {
+		return fmt.Errorf("encode delegation history value: %w", err)
+	}
+	if !bytes.Equal(raw, expected) {
 		return conversationError("conflict", "delegation_history_conflict")
 	}
 	return nil

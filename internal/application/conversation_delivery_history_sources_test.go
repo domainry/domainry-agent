@@ -70,7 +70,7 @@ func (r *historyReceiptRepository) ConversationSourceSnapshot(_ context.Context,
 func TestDeliveredHistoryAndExecutionReadOriginalSourcesWithoutReaderTools(t *testing.T) {
 	for _, key := range []string{"history_search", "history_read", "execution_read", "tool_result_read"} {
 		t.Run(key, func(t *testing.T) {
-			a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader"}
+			a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
 			now := time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC)
 			originalDef, _ := personalResultReadDefinition("ask_user")
 			answer := strings.Repeat("原始答复", 120)
@@ -80,7 +80,7 @@ func TestDeliveredHistoryAndExecutionReadOriginalSourcesWithoutReaderTools(t *te
 			repo := &historyReceiptRepository{personalReceiptRepository: &personalReceiptRepository{a: a}, original: original, message: message, snapshot: persistence.ConversationSourceSnapshot{Run: sdk.ConversationRun{ID: "source-run", ConversationID: "source"}, Calls: []persistence.ConversationToolExecution{original}}}
 			policy := &deliveryArtifactPolicy{denied: map[string]bool{}, disabled: map[string]bool{}}
 			host := &deliveryReadTestHost{}
-			s := &ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolHost: &profileToolHost{base: host, allowed: map[string]bool{}}, ToolAvailability: policy, PersonalAuthorizer: policy, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}}
+			s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolHost: &profileToolHost{base: host, allowed: map[string]bool{}}, ToolAvailability: policy, PersonalAuthorizer: policy, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}})
 			def, _ := historyResultReadDefinition(key)
 			var args, value any
 			switch key {
@@ -95,7 +95,7 @@ func TestDeliveredHistoryAndExecutionReadOriginalSourcesWithoutReaderTools(t *te
 				args = sdk.ConversationExecutionRead{ConversationID: "source", RunID: "source-run"}
 				value = sdk.ConversationExecutionReadResult{ConversationID: "source", RunID: "source-run", RunStatus: "completed", Items: []sdk.ConversationExecutionEntry{conversationExecutionEntry("source", "source-run", original)}, Complete: true}
 			case "tool_result_read":
-				ref := sdk.ConversationResultReference{ConversationID: "source", RunID: "source-run", Step: 0, CallID: original.Call.ID, SHA256: conversationDigest(original.Result)}
+				ref := sdk.ConversationResultReference{ConversationID: "source", RunID: "source-run", Step: 0, CallID: original.Call.ID, SHA256: mustConversationDigest(original.Result)}
 				args = sdk.ConversationResultRead{Reference: ref, MaxBytes: 256}
 				raw, _ := json.Marshal(original.Result)
 				text := truncateUTF8(string(raw), 256)

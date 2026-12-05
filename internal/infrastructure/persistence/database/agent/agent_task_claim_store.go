@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -12,10 +13,10 @@ import (
 	"github.com/domainry/domainry-orm/query"
 )
 
-func (s *AgentTaskRunStore) ClaimNext(ctx context.Context, workspaceID string, owner string, now time.Time, duration time.Duration) (agentpersistence.AgentTaskClaim, bool, error) {
+func (s *AgentTaskRunStore) ClaimNext(ctx context.Context, tenantID string, owner string, now time.Time, duration time.Duration) (agentpersistence.AgentTaskClaim, bool, error) {
 	var lastErr error
 	for attempt := 0; attempt < 16; attempt++ {
-		claim, found, err := s.claimNextOnce(ctx, workspaceID, owner, now, duration)
+		claim, found, err := s.claimNextOnce(ctx, tenantID, owner, now, duration)
 		if err == nil {
 			return claim, found, nil
 		}
@@ -33,9 +34,9 @@ func (s *AgentTaskRunStore) ClaimNext(ctx context.Context, workspaceID string, o
 	return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("agent task claim retry exhausted: %w", lastErr)
 }
 
-func (s *AgentTaskRunStore) ClaimAgentTaskRun(ctx context.Context, workspaceID, runID, owner string, now time.Time, duration time.Duration) (agentpersistence.AgentTaskClaim, bool, error) {
-	workspaceID, runID, owner = strings.TrimSpace(workspaceID), strings.TrimSpace(runID), strings.TrimSpace(owner)
-	if len(workspaceID) == 0 {
+func (s *AgentTaskRunStore) ClaimAgentTaskRun(ctx context.Context, tenantID, runID, owner string, now time.Time, duration time.Duration) (agentpersistence.AgentTaskClaim, bool, error) {
+	tenantID, runID, owner = strings.TrimSpace(tenantID), strings.TrimSpace(runID), strings.TrimSpace(owner)
+	if len(tenantID) == 0 {
 		return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("agent task direct claim is invalid")
 	}
 	if runID == "" || owner == "" || duration <= 0 {
@@ -43,7 +44,7 @@ func (s *AgentTaskRunStore) ClaimAgentTaskRun(ctx context.Context, workspaceID, 
 	}
 	var lastErr error
 	for attempt := 0; attempt < 16; attempt++ {
-		claim, found, err := s.claimAgentTaskRunOnce(ctx, workspaceID, runID, owner, now, duration)
+		claim, found, err := s.claimAgentTaskRunOnce(ctx, tenantID, runID, owner, now, duration)
 		if err == nil {
 			return claim, found, nil
 		}
@@ -62,102 +63,93 @@ func (s *AgentTaskRunStore) ClaimAgentTaskRun(ctx context.Context, workspaceID, 
 
 var _ agentpersistence.AgentTaskRunDirectClaimRepository = (*AgentTaskRunStore)(nil)
 
-func (s *AgentTaskRunStore) claimAgentTaskRunOnce(ctx context.Context, workspaceID, runID, owner string, now time.Time, duration time.Duration) (agentpersistence.AgentTaskClaim, bool, error) {
+func (s *AgentTaskRunStore) claimAgentTaskRunOnce(ctx context.Context, tenantID, runID, owner string, now time.Time, duration time.Duration) (claim agentpersistence.AgentTaskClaim, found bool, returnErr error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	queryValue, queryArgs, buildErr := query.NewWorkspaceSelectBuilder(s.store.Renderer(), agentRunTable, workspaceID).
-		Columns("payload_json", "fencing_token").Where(query.And(
-		query.Equal("run_id", runID), agentTaskEligiblePredicate(now),
-	)).Limit(1).Build()
-	if buildErr != nil {
-		return agentpersistence.AgentTaskClaim{}, false, buildErr
-	}
-	var payload []byte
-	var priorToken int64
-	err = tx.QueryRowContext(ctx, queryValue, queryArgs...).Scan(&payload, &priorToken)
-	if err == sql.ErrNoRows {
-		return agentpersistence.AgentTaskClaim{}, false, nil
-	}
-	if err != nil {
+	defer rollbackSQLTransaction(tx, "direct Agent Task claim", &returnErr)
+	candidate, candidateFound, err := s.selectAgentTaskClaimCandidate(ctx, tx, tenantID, runID, now)
+	if err != nil || !candidateFound {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	var run agentmodel.AgentTaskRun
-	if err := unmarshalDurableJSON(payload, &run); err != nil {
-		return agentpersistence.AgentTaskClaim{}, false, err
-	}
-	token, expires := priorToken+1, now.Add(duration)
-	run.Status, run.Attempt, run.Revision, run.UpdatedAt = agentmodel.AgentTaskRunRunning, run.Attempt+1, run.Revision+1, now
-	run.Lease = agentmodel.AgentTaskLease{Owner: owner, FencingToken: token, ExpiresAt: expires}
-	run.Attempts = append(run.Attempts, agentmodel.AgentTaskAttempt{Number: run.Attempt, StartedAt: now})
-	updatedPayload, _ := marshalDurableJSON(run)
-	update, updateArgs, buildErr := agentTaskClaimUpdate(s.store, workspaceID, runID, owner, token, priorToken, expires, now, updatedPayload)
-	if buildErr != nil {
-		return agentpersistence.AgentTaskClaim{}, false, buildErr
-	}
-	result, err := tx.ExecContext(ctx, update, updateArgs...)
-	if err != nil {
-		return agentpersistence.AgentTaskClaim{}, false, err
-	}
-	oneRow, rowsErr := agentTaskExactlyOneRow(result)
-	if rowsErr != nil || !oneRow {
-		return agentpersistence.AgentTaskClaim{}, false, rowsErr
-	}
-	if err := tx.Commit(); err != nil {
-		return agentpersistence.AgentTaskClaim{}, false, err
-	}
-	return agentpersistence.AgentTaskClaim{Run: run, Lease: run.Lease}, true, nil
+	return s.claimAgentTaskCandidate(ctx, tx, candidate, owner, now, duration)
 }
 
-func (s *AgentTaskRunStore) claimNextOnce(ctx context.Context, workspaceID string, owner string, now time.Time, duration time.Duration) (agentpersistence.AgentTaskClaim, bool, error) {
+func (s *AgentTaskRunStore) claimNextOnce(ctx context.Context, tenantID string, owner string, now time.Time, duration time.Duration) (claim agentpersistence.AgentTaskClaim, found bool, returnErr error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	defer func() { _ = tx.Rollback() }()
-	queryValue, queryArgs, buildErr := query.NewWorkspaceSelectBuilder(s.store.Renderer(), agentRunTable, workspaceID).
-		Columns("run_id", "payload_json", "fencing_token").Where(agentTaskEligiblePredicate(now)).
-		OrderBy(query.Ascending("created_at")).Limit(1).Build()
-	if buildErr != nil {
-		return agentpersistence.AgentTaskClaim{}, false, buildErr
+	defer rollbackSQLTransaction(tx, "next Agent Task claim", &returnErr)
+	if err = s.readyQueue.age(ctx, tx, query.And(agentTaskEligiblePredicate(now), query.Equal("tenant_id", tenantID)), now); err != nil {
+		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	var runID string
-	var payload []byte
-	var priorToken int64
-	err = tx.QueryRowContext(ctx, queryValue, queryArgs...).Scan(&runID, &payload, &priorToken)
-	if err == sql.ErrNoRows {
-		return agentpersistence.AgentTaskClaim{}, false, nil
+	candidate, candidateFound, err := s.selectAgentTaskClaimCandidate(ctx, tx, tenantID, "", now)
+	if err != nil || !candidateFound {
+		return agentpersistence.AgentTaskClaim{}, false, err
 	}
+	return s.claimAgentTaskCandidate(ctx, tx, candidate, owner, now, duration)
+}
+
+func (s *AgentTaskRunStore) selectAgentTaskClaimCandidate(ctx context.Context, tx *sql.Tx, tenantID, runID string, now time.Time) (runClaimCandidate, bool, error) {
+	predicate := agentTaskEligiblePredicate(now)
+	if runID != "" {
+		predicate = query.And(predicate, query.Equal("run_id", runID))
+	}
+	builder := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, tenantID).
+		Columns(runClaimCandidateColumns...).Where(predicate).OrderBy(runReadyQueueOrder()...).Limit(1)
+	locked, err := applyRunClaimLock(s.store, builder)
+	if err != nil {
+		return runClaimCandidate{}, false, err
+	}
+	statement, args, err := locked.Build()
+	if err != nil {
+		return runClaimCandidate{}, false, err
+	}
+	candidate, err := scanRunClaimCandidate(tx.QueryRowContext(ctx, statement, args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return runClaimCandidate{}, false, nil
+	}
+	return candidate, err == nil, err
+}
+
+func (s *AgentTaskRunStore) claimAgentTaskCandidate(ctx context.Context, tx *sql.Tx, candidate runClaimCandidate, owner string, now time.Time, duration time.Duration) (agentpersistence.AgentTaskClaim, bool, error) {
+	token, expires := candidate.fence+1, now.Add(duration)
+	statement, args, err := agentTaskClaimUpdate(s.store, candidate.scopeKey, candidate.runID, owner, token, candidate.fence, expires, now)
 	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	var run agentmodel.AgentTaskRun
-	if err := unmarshalDurableJSON(payload, &run); err != nil {
+	result, err := tx.ExecContext(ctx, statement, args...)
+	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	token, expires := priorToken+1, now.Add(duration)
-	run.Status, run.Attempt, run.Revision, run.UpdatedAt = agentmodel.AgentTaskRunRunning, run.Attempt+1, run.Revision+1, now
-	run.Lease = agentmodel.AgentTaskLease{Owner: owner, FencingToken: token, ExpiresAt: expires}
+	updated, err := agentTaskExactlyOneRow(result)
+	if err != nil || !updated {
+		return agentpersistence.AgentTaskClaim{}, false, err
+	}
+	if err = s.readyQueue.advanceTurns(ctx, tx, agentRunKindTask, "", candidate.scopeKey, "", "", now); err != nil {
+		return agentpersistence.AgentTaskClaim{}, false, err
+	}
+	load, loadArgs, err := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, candidate.scopeKey).
+		Columns(agentTaskProjectionColumns()...).Where(query.And(agentRunKindPredicate(agentRunKindTask), query.Equal("run_id", candidate.runID))).Limit(1).Build()
+	if err != nil {
+		return agentpersistence.AgentTaskClaim{}, false, err
+	}
+	run, physical, err := scanAgentTaskProjection(tx.QueryRowContext(ctx, load, loadArgs...))
+	if err != nil {
+		return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("load claimed Agent Task Run: %w", err)
+	}
+	if physical.fence != token || run.Lease.Owner != owner || timeMillisValue(run.Lease.ExpiresAt) != expires.UnixMilli() || run.Status != agentmodel.AgentTaskRunRunning {
+		return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("claimed Agent Task Run %q physical lease projection drift", candidate.runID)
+	}
+	claimed := []agentmodel.AgentTaskRun{run}
+	if err = s.hydrateAgentTaskReadModel(ctx, tx, claimed); err != nil {
+		return agentpersistence.AgentTaskClaim{}, false, err
+	}
+	run = claimed[0]
 	run.Attempts = append(run.Attempts, agentmodel.AgentTaskAttempt{Number: run.Attempt, StartedAt: now})
-	updatedPayload, _ := marshalDurableJSON(run)
-	update, updateArgs, buildErr := agentTaskClaimUpdate(s.store, workspaceID, runID, owner, token, priorToken, expires, now, updatedPayload)
-	if buildErr != nil {
-		return agentpersistence.AgentTaskClaim{}, false, buildErr
-	}
-	result, err := tx.ExecContext(ctx, update, updateArgs...)
-	if err != nil {
-		return agentpersistence.AgentTaskClaim{}, false, err
-	}
-	oneRow, rowsErr := agentTaskExactlyOneRow(result)
-	if rowsErr != nil {
-		return agentpersistence.AgentTaskClaim{}, false, rowsErr
-	}
-	if !oneRow {
-		return agentpersistence.AgentTaskClaim{}, false, nil
-	}
-	if err := tx.Commit(); err != nil {
+	if err = tx.Commit(); err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
 	return agentpersistence.AgentTaskClaim{Run: run, Lease: run.Lease}, true, nil

@@ -88,10 +88,10 @@ func TestHistoricalContractRunReadsItsOriginalRootsAfterRequirementsAndAssignmen
 }
 
 func TestHistoricalRunWithoutImmutableContractPortCannotUseCurrentContract(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	root := sdk.ConversationRunReference{ConversationID: "root", RunID: "root", BeforeStep: 1}
 	r := &delegationSourcesTestRepository{d: sdk.ConversationDelegation{ID: "delegation", ConversationID: "receiver", TaskID: "task", AgreementRevision: 2, Requirements: sdk.ConversationAgentRequirements{Sources: []sdk.ConversationRunReference{root}}}}
-	s := &ConversationService{runtimeID: a.RuntimeID, repo: r}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: r})
 	run := sdk.ConversationRun{ConversationID: "receiver", BackgroundTask: &sdk.ConversationTaskExecution{TaskID: "task", DelegationID: r.d.ID, AgreementRevision: 1, Requirements: r.d.Requirements}}
 	if _, err := s.delegationRunSourceContext(t.Context(), run, a); !collaborationDenied(err) {
 		t.Fatal("historical run without original version evidence used current requirements", err)

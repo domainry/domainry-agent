@@ -32,7 +32,7 @@ func (s *remotePublicationService) ConversationDeliveryPublicationCandidates(_ c
 
 func TestSaaSDeliveryPublicationForwardsSelectedHistoryAndActualAuthority(t *testing.T) {
 	source := &remotePublicationService{}
-	svc, err := server.New(server.Config{APIKey: "publication-runtime-secret", Conversations: source, ConversationRuntimeID: "runtime", ConversationWorkspaceID: "workspace"})
+	svc, err := server.New(server.Config{APIKey: "publication-runtime-secret", Conversations: source, ConversationRuntimeID: "runtime", ConversationTenantID: "tenant"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestSaaSDeliveryPublicationForwardsSelectedHistoryAndActualAuthority(t *tes
 	if !ok {
 		t.Fatal("SaaS binding omitted publication preparation")
 	}
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "executor", RoleKey: "selected-publisher"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "executor", RoleKey: "selected-publisher"}
 	in := sdk.ConversationDeliveryPublicationRequest{DeliveryRevision: 7}
 	preview, err := reader.PreviewConversationDeliveryPublication(t.Context(), "delegation", in, a)
 	if err != nil || preview.Record.Revision != 7 || preview.Publisher != a || source.publication != in || source.actor != a || source.id != "delegation" {

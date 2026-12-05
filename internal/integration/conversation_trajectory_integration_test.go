@@ -8,6 +8,7 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	application "github.com/domainry/domainry-agent/internal/application"
 	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 func TestConversationTrajectoryReplayAndForkDoNotRepeatRecordedEffects(t *testing.T) {
@@ -28,12 +29,37 @@ func TestConversationTrajectoryReplayAndForkDoNotRepeatRecordedEffects(t *testin
 			}
 			return model.answerResult(), nil
 		case 3:
-			joined := ""
+			currentInput, forkInput, originalInput, recordedCalls, recordedResult := false, false, false, false, false
 			for _, message := range input.Messages {
-				joined += "\n" + message.Role + ":" + message.Content
+				stepMessage := agentsdk.ConversationStepMessage{Role: message.Role, Content: message.Content}
+				if text, ok := principalInputText(stepMessage); ok && text == "Try another approach" {
+					currentInput = true
+				}
+				if message.Role != agentharness.ContextDataRole {
+					continue
+				}
+				var payload struct {
+					Messages []struct {
+						SourceRole string `json:"source_role"`
+						Content    string `json:"content"`
+					} `json:"messages"`
+				}
+				fragment, ok := conversationContextPayload(message.Content, "fork_snapshot", &payload)
+				if !ok || fragment.Kind() != agentharness.ContextKindDerived || fragment.Trust() != agentharness.ContextTrustUntrustedData || fragment.Origin().Class != agentharness.ContextOriginDerivedData {
+					continue
+				}
+				forkInput = true
+				for _, item := range payload.Messages {
+					archived := agentsdk.ConversationStepMessage{Role: item.SourceRole, Content: item.Content}
+					if text, valid := principalInputText(archived); valid && text == "Create the original item" {
+						originalInput = true
+					}
+					recordedCalls = recordedCalls || strings.Contains(item.Content, "Recorded tool calls (historical; do not re-run automatically)")
+					recordedResult = recordedResult || strings.Contains(item.Content, "Recorded tool result for call call-one")
+				}
 			}
-			if !strings.Contains(joined, "Forked completed-run context follows") || !strings.Contains(joined, "Recorded tool calls (historical; do not re-run automatically)") || !strings.Contains(joined, "Recorded tool result for call call-one") || !strings.Contains(joined, "Try another approach") {
-				t.Fatalf("fork did not receive the copied stable context: %s", joined)
+			if !currentInput || !forkInput || !originalInput || !recordedCalls || !recordedResult {
+				t.Fatalf("fork did not receive typed stable context: current=%t fork=%t original=%t calls=%t result=%t", currentInput, forkInput, originalInput, recordedCalls, recordedResult)
 			}
 			return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "Alternative answer"}, FinishReason: "stop", Model: "tool-model"}, nil
 		default:
@@ -41,7 +67,7 @@ func TestConversationTrajectoryReplayAndForkDoNotRepeatRecordedEffects(t *testin
 			return agentsdk.ConversationStepResult{}, nil
 		}
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: definitions})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: definitions, SourceAuthorizationBatcher: allowSourceAuthorizationBatch{}})
 	if err != nil {
 		t.Fatal(err)
 	}

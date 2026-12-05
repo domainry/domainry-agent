@@ -3,16 +3,56 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
 
+type sourceAuthorityBatchProbe struct {
+	persistence.ConversationRepository
+	authority                           sdk.ConversationAuthority
+	batchCalls, batchItems, singleCalls int
+}
+
+func (p *sourceAuthorityBatchProbe) ConversationSourceAuthority(context.Context, sdk.ConversationRunReference, sdk.ConversationAuthority) (sdk.ConversationAuthority, error) {
+	p.singleCalls++
+	return p.authority, nil
+}
+
+func (p *sourceAuthorityBatchProbe) ConversationSourceAuthorities(_ context.Context, queries []dataaccess.ConversationSourceAuthorityQuery) ([]dataaccess.ConversationSourceAuthorityResult, error) {
+	p.batchCalls++
+	p.batchItems += len(queries)
+	results := make([]dataaccess.ConversationSourceAuthorityResult, len(queries))
+	for index, query := range queries {
+		results[index] = dataaccess.ConversationSourceAuthorityResult{Query: query, Authority: p.authority}
+	}
+	return results, nil
+}
+
+func TestSourceReleaseBatchesImmutableAuthorityLookup(t *testing.T) {
+	for _, count := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("roots_%d", count), func(t *testing.T) {
+			authority := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "owner", RoleKey: "owner"}
+			probe := &sourceAuthorityBatchProbe{authority: authority}
+			service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: probe, sourceAuthorities: probe})
+			roots := make([]sdk.ConversationRunReference, count)
+			for index := range roots {
+				roots[index] = sdk.ConversationRunReference{ConversationID: fmt.Sprintf("conversation-%d", index), RunID: fmt.Sprintf("run-%d", index)}
+			}
+			if _, err := service.sourceReleaseContext(t.Context(), "contract", "", authority, authority, roots); err != nil || probe.batchCalls != 1 || probe.batchItems != count || probe.singleCalls != 0 {
+				t.Fatalf("count=%d err=%v batch_calls=%d batch_items=%d single_calls=%d", count, err, probe.batchCalls, probe.batchItems, probe.singleCalls)
+			}
+		})
+	}
+}
+
 func TestCurrentRoleExecutionReleasePreservesOnlyTheAlreadyVerifiedDelegationReadScope(t *testing.T) {
-	owner := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "owner", RoleKey: "owner-role"}
-	s := &ConversationService{runtimeID: owner.RuntimeID}
+	owner := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "owner", RoleKey: "owner-role"}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: owner.RuntimeID})
 	root := sdk.ConversationRunReference{ConversationID: "original", RunID: "run"}
 	for _, test := range []struct {
 		name, purpose, delegation, existingScope, want string
@@ -37,7 +77,7 @@ func TestCurrentRoleExecutionReleasePreservesOnlyTheAlreadyVerifiedDelegationRea
 }
 
 func TestSourceReleaseUsesProducerOnlyForImmutableEvidenceAndKeepsActualDataReader(t *testing.T) {
-	producer := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "producer", RoleKey: "producer-role"}
+	producer := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "producer", RoleKey: "producer-role"}
 	reader := producer
 	reader.UserID, reader.RoleKey = "reader", "reader-role"
 	owner := sdk.ConversationRunReference{ConversationID: "producer", RunID: "run", BeforeStep: 2}
@@ -53,7 +93,7 @@ func TestSourceReleaseUsesProducerOnlyForImmutableEvidenceAndKeepsActualDataRead
 	now := time.Date(2026, 9, 14, 0, 0, 0, 0, time.UTC)
 	record := persistence.ConversationToolExecution{State: "completed", Definition: definition, Call: sdk.ConversationToolCall{ID: "call", Name: "calculate", Arguments: args}, Result: &sdk.ConversationToolResult{Status: "completed", Content: raw}, IdempotencyKey: "original", CreatedAt: now, UpdatedAt: now}
 	repo := &personalReceiptRepository{a: producer, record: record}
-	s := &ConversationService{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: policy, PersonalAuthorizer: availability, ToolAvailability: availability}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: policy, PersonalAuthorizer: availability, ToolAvailability: availability}})
 	ctx, err := s.sourceReleaseContext(t.Context(), "contract", "", producer, reader, []sdk.ConversationRunReference{owner})
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +136,7 @@ func (r *publisherRoleSourceGraph) ConversationSourceReleases(context.Context, s
 }
 
 func TestSourceReleasePersistentPublisherRoleRecheckedSeparatelyFromOriginalProof(t *testing.T) {
-	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user", RoleKey: "reader"}
+	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "reader"}
 	publisher, original := reader, reader
 	publisher.RoleKey, original.RoleKey = "publishing-role", "old-proof-role"
 	root := sdk.ConversationRunReference{ConversationID: "source", RunID: "old-run", BeforeStep: 2}
@@ -104,7 +144,7 @@ func TestSourceReleasePersistentPublisherRoleRecheckedSeparatelyFromOriginalProo
 	r.snapshots = map[string]persistence.ConversationSourceSnapshot{root.RunID: {Authority: original}}
 	r.reads = map[string][]sdk.ConversationAuthority{}
 	policy := &executionBindingTestPolicy{deniedRole: "revoked"}
-	s := &ConversationService{runtimeID: reader.RuntimeID, repo: r, options: ConversationOptions{CollaborationAuthorizer: policy}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, repo: r, options: ConversationOptions{CollaborationAuthorizer: policy}})
 	ctx, found, err := s.sourceAudit(reader).publishedSourceContext(t.Context(), root)
 	if err != nil || !found || releasedEvidenceAuthority(ctx, root, reader) != original {
 		t.Fatal("publisher replaced immutable proof identity", found, err)
@@ -136,7 +176,7 @@ func TestSourceReleasePersistentPublisherRoleRecheckedSeparatelyFromOriginalProo
 }
 
 func TestOwnRoleDeliveryPublicationRequiresCurrentPublisherAndReaderPermission(t *testing.T) {
-	actor := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user", RoleKey: "original-executor"}
+	actor := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "original-executor"}
 	reader := actor
 	reader.RoleKey = "later-manager"
 	root := sdk.ConversationRunReference{ConversationID: "execution", RunID: "delivering-run", BeforeStep: 2}
@@ -144,7 +184,7 @@ func TestOwnRoleDeliveryPublicationRequiresCurrentPublisherAndReaderPermission(t
 	r.snapshots = map[string]persistence.ConversationSourceSnapshot{root.RunID: {Authority: actor}}
 	r.reads = map[string][]sdk.ConversationAuthority{}
 	policy := &executionBindingTestPolicy{deniedRole: "revoked"}
-	s := &ConversationService{runtimeID: actor.RuntimeID, repo: r, options: ConversationOptions{CollaborationAuthorizer: policy}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: actor.RuntimeID, repo: r, options: ConversationOptions{CollaborationAuthorizer: policy}})
 	ctx := context.WithValue(t.Context(), conversationPublishedSourceKey{}, conversationPublishedSource{purpose: "delivery", delegationID: r.release.DelegationID, roots: []sdk.ConversationRunReference{root}})
 	granted, err := s.publishedReferenceContext(ctx, root, reader)
 	if err != nil || releasedEvidenceAuthority(granted, root, reader) != actor {
@@ -170,7 +210,7 @@ func TestOwnRoleDeliveryPublicationRequiresCurrentPublisherAndReaderPermission(t
 }
 
 func TestPublishedSourceContextUsesExactPublicationPurposeAndActualRole(t *testing.T) {
-	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user", RoleKey: "reader"}
+	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "reader"}
 	original, publisher, admitted := reader, reader, reader
 	original.RoleKey, publisher.RoleKey, admitted.RoleKey = "old-proof", "actual-publisher", "admission-role"
 	root := sdk.ConversationRunReference{ConversationID: "source", RunID: "old-run", BeforeStep: 2}
@@ -178,7 +218,7 @@ func TestPublishedSourceContextUsesExactPublicationPurposeAndActualRole(t *testi
 	r.snapshots = map[string]persistence.ConversationSourceSnapshot{root.RunID: {Authority: original}}
 	r.reads = map[string][]sdk.ConversationAuthority{}
 	policy := &executionBindingTestPolicy{deniedRole: admitted.RoleKey}
-	s := &ConversationService{runtimeID: reader.RuntimeID, repo: r, options: ConversationOptions{CollaborationAuthorizer: policy}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, repo: r, options: ConversationOptions{CollaborationAuthorizer: policy}})
 	ctx := context.WithValue(t.Context(), conversationPublishedSourceKey{}, conversationPublishedSource{purpose: "delivery", delegationID: r.release.DelegationID, roots: []sdk.ConversationRunReference{root}})
 	if _, err := s.publishedReferenceContext(ctx, root, reader); !collaborationDenied(err) {
 		t.Fatal("persisted context inferred an unknown publisher from admission", err)
@@ -219,7 +259,7 @@ func (r *sameUserRoleSourceGraph) ConversationSourceAuthority(_ context.Context,
 }
 
 func TestSourceReleaseSameUserGraphRestoresEachRunsOriginalRoleWithoutWideningScope(t *testing.T) {
-	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "same-user", RoleKey: "reader-role"}
+	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "same-user", RoleKey: "reader-role"}
 	producer := reader
 	producer.RoleKey = "professional-role"
 	root := sdk.ConversationRunReference{ConversationID: "delivery", RunID: "professional-run", BeforeStep: 3}
@@ -228,7 +268,7 @@ func TestSourceReleaseSameUserGraphRestoresEachRunsOriginalRoleWithoutWideningSc
 		root.RunID:  {Authority: producer, StepSources: []persistence.ConversationStepSources{{Step: 0, Sources: []sdk.ConversationRunReference{input}}}},
 		input.RunID: {Authority: reader},
 	}, reads: map[string][]sdk.ConversationAuthority{}}
-	s := &ConversationService{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: &executionBindingTestPolicy{deniedRole: "unassigned-role"}}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: &executionBindingTestPolicy{deniedRole: "unassigned-role"}}})
 	ctx, err := s.sourceReleaseContext(t.Context(), "contract", "", producer, reader, []sdk.ConversationRunReference{root})
 	if err != nil {
 		t.Fatal(err)
@@ -253,7 +293,7 @@ func TestSourceReleaseSameUserGraphRestoresEachRunsOriginalRoleWithoutWideningSc
 	if _, err := direct.run(ctx, input); !collaborationDenied(err) {
 		t.Fatal("a shared root authorized an unrelated direct reference", err)
 	}
-	for _, change := range []string{"unassigned-role", "wrong-user", "wrong-workspace"} {
+	for _, change := range []string{"unassigned-role", "wrong-user", "wrong-tenant"} {
 		t.Run(change, func(t *testing.T) {
 			original := reader
 			switch change {
@@ -261,8 +301,8 @@ func TestSourceReleaseSameUserGraphRestoresEachRunsOriginalRoleWithoutWideningSc
 				original.RoleKey = "unassigned-role"
 			case "wrong-user":
 				original.UserID = "unrelated"
-			case "wrong-workspace":
-				original.WorkspaceID = "foreign"
+			case "wrong-tenant":
+				original.TenantID = "foreign"
 			}
 			repo.snapshots[input.RunID] = persistence.ConversationSourceSnapshot{Authority: original}
 			if _, err := s.sourceAudit(reader).run(ctx, root); !collaborationDenied(err) {
@@ -273,7 +313,7 @@ func TestSourceReleaseSameUserGraphRestoresEachRunsOriginalRoleWithoutWideningSc
 }
 
 func TestSourceReleaseFirstSharingOfMixedOldRoleRootsUsesEachImmutableAuthority(t *testing.T) {
-	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "same-user", RoleKey: "current-role"}
+	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "same-user", RoleKey: "current-role"}
 	first, second := reader, reader
 	first.RoleKey, second.RoleKey = "old-report-role", "old-analysis-role"
 	refs := []sdk.ConversationRunReference{{ConversationID: "report", RunID: "old-report", BeforeStep: 3}, {ConversationID: "analysis", RunID: "old-analysis", BeforeStep: 2}, {ConversationID: "current", RunID: "current-run", BeforeStep: 1}}
@@ -281,7 +321,7 @@ func TestSourceReleaseFirstSharingOfMixedOldRoleRootsUsesEachImmutableAuthority(
 		refs[0].RunID: {Authority: first}, refs[1].RunID: {Authority: second}, refs[2].RunID: {Authority: reader},
 	}, reads: map[string][]sdk.ConversationAuthority{}}
 	policy := &executionBindingTestPolicy{deniedRole: "unassigned-role"}
-	s := &ConversationService{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: policy}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: policy}})
 	ctx, err := s.sourceReleaseContext(t.Context(), "contract", "", reader, reader, refs)
 	if err != nil {
 		t.Fatal(err)
@@ -312,13 +352,13 @@ func TestSourceReleaseFirstSharingOfMixedOldRoleRootsUsesEachImmutableAuthority(
 		}
 	}
 	policy.deniedRole = "unassigned-role"
-	for _, change := range []string{"user", "workspace", "runtime", "unknown"} {
+	for _, change := range []string{"user", "tenant", "runtime", "unknown"} {
 		foreign := first
 		switch change {
 		case "user":
 			foreign.UserID = "unrelated"
-		case "workspace":
-			foreign.WorkspaceID = "unrelated"
+		case "tenant":
+			foreign.TenantID = "unrelated"
 		case "runtime":
 			foreign.RuntimeID = "unrelated"
 		case "unknown":
@@ -332,7 +372,7 @@ func TestSourceReleaseFirstSharingOfMixedOldRoleRootsUsesEachImmutableAuthority(
 }
 
 func TestSourceReleaseCurrentRoleRootCanFirstShareInheritedOldRoleWithoutGrantingRawScope(t *testing.T) {
-	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "same-user", RoleKey: "current-role"}
+	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "same-user", RoleKey: "current-role"}
 	old := reader
 	old.RoleKey = "old-role"
 	root := sdk.ConversationRunReference{ConversationID: "current", RunID: "current-run", BeforeStep: 2}
@@ -341,7 +381,7 @@ func TestSourceReleaseCurrentRoleRootCanFirstShareInheritedOldRoleWithoutGrantin
 		root.RunID: {Authority: reader, StepSources: []persistence.ConversationStepSources{{Sources: []sdk.ConversationRunReference{inherited}}}}, inherited.RunID: {Authority: old},
 	}, reads: map[string][]sdk.ConversationAuthority{}}
 	policy := &executionBindingTestPolicy{deniedRole: "unassigned-role"}
-	s := &ConversationService{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: policy}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: policy}})
 	ctx, err := s.sourceReleaseContext(t.Context(), "contract", "", reader, reader, []sdk.ConversationRunReference{root})
 	if err != nil {
 		t.Fatal(err)
@@ -370,11 +410,11 @@ func TestSourceReleaseCurrentRoleRootCanFirstShareInheritedOldRoleWithoutGrantin
 }
 
 func TestSourceReleasePrefixCannotExpandToUnpublishedRunOrSteps(t *testing.T) {
-	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader"}
+	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
 	producer := reader
 	producer.UserID = "producer"
 	root := sdk.ConversationRunReference{ConversationID: "source", RunID: "run", BeforeStep: 3}
-	s := &ConversationService{runtimeID: reader.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: sharingSubjectTestPolicy{}}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: sharingSubjectTestPolicy{}}})
 	ctx, err := s.sourceReleaseContext(t.Context(), "contract", "", producer, reader, []sdk.ConversationRunReference{root})
 	if err != nil {
 		t.Fatal(err)
@@ -388,22 +428,22 @@ func TestSourceReleasePrefixCannotExpandToUnpublishedRunOrSteps(t *testing.T) {
 		t.Fatal("published prefix did not locate producer's evidence", got)
 	}
 	foreign := producer
-	foreign.WorkspaceID = "other-workspace"
+	foreign.TenantID = "other-tenant"
 	if _, err := s.sourceReleaseContext(t.Context(), "contract", "", foreign, reader, []sdk.ConversationRunReference{root}); !collaborationDenied(err) {
-		t.Fatal("cross-workspace source release admitted", err)
+		t.Fatal("cross-tenant source release admitted", err)
 	}
 	foreign.UserID = reader.UserID
 	if _, err := s.sourceReleaseContext(t.Context(), "contract", "", foreign, reader, []sdk.ConversationRunReference{root}); !collaborationDenied(err) {
-		t.Fatal("same user bypassed source workspace boundary", err)
+		t.Fatal("same user bypassed source tenant boundary", err)
 	}
 }
 
 func TestSourceReleaseSameUserDifferentRolesPreservesOriginalProofAndCurrentReader(t *testing.T) {
-	producer := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "same-user", RoleKey: "professional-role"}
+	producer := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "same-user", RoleKey: "professional-role"}
 	reader := producer
 	reader.RoleKey = "reader-role"
 	policy := &executionBindingTestPolicy{deniedRole: "unassigned-role"}
-	s := &ConversationService{runtimeID: reader.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: policy}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: policy}})
 	root := sdk.ConversationRunReference{ConversationID: "source", RunID: "run", BeforeStep: 3}
 	ctx, err := s.sourceReleaseContext(t.Context(), "contract", "", producer, reader, []sdk.ConversationRunReference{root})
 	if err != nil {

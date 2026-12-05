@@ -3,21 +3,45 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
-	"github.com/domainry/domainry-foundation/logging"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 )
 
 type conversationCodingAuthorizer struct{ s *ConversationService }
+
+type conversationCodingEffectAuthorizer struct {
+	service *ConversationService
+	base    conversationCodingAuthorizer
+}
+
+func (authorizer conversationCodingEffectAuthorizer) AuthorizeConversationTool(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
+	if authorizer.service == nil {
+		return agentsdk.ConversationToolAuthorization{}, conversationFailure("unavailable", "coding_runtime_unavailable")
+	}
+	bound, err := authorizer.service.bindConversationToolEffectClaim(ctx, in)
+	if err != nil {
+		return agentsdk.ConversationToolAuthorization{}, err
+	}
+	return authorizer.base.AuthorizeConversationTool(ctx, bound)
+}
 
 func (authorizer conversationCodingAuthorizer) AuthorizeConversationTool(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
 	if authorizer.s == nil || authorizer.s.options.PersonalAuthorizer == nil || !agentsdk.IsConversationCodingTool(in.Definition.Key) {
 		return agentsdk.ConversationToolAuthorization{}, nil
 	}
+	actualDigest, err := enterpriseconversation.ToolDefinitionDigest(in.Definition)
+	if err != nil {
+		return agentsdk.ConversationToolAuthorization{}, fmt.Errorf("compile Coding Tool authorization identity: %w", err)
+	}
 	known := false
 	for _, definition := range agentsdk.ConversationCodingTools() {
-		if conversationDigest(definition) == conversationDigest(in.Definition) {
+		expectedDigest, digestErr := enterpriseconversation.ToolDefinitionDigest(definition)
+		if digestErr != nil {
+			return agentsdk.ConversationToolAuthorization{}, fmt.Errorf("compile registered Coding Tool identity %q: %w", definition.Key, digestErr)
+		}
+		if expectedDigest == actualDigest {
 			known = true
 			break
 		}
@@ -45,22 +69,26 @@ func (authorizer conversationCodingAuthorizer) AuthorizeConversationTool(ctx con
 		return auth, nil
 	}
 	claim := personalToolClaim(in)
-	record, found, err := authorizer.s.repo.(persistence.ConversationInteractionRepository).ExecutionInteraction(ctx, claim, in.Step, in.Call.ID, "confirmation")
+	record, found, err := authorizer.s.repositoryCapabilities().execution.interactions.ExecutionInteraction(ctx, claim, in.Step, in.Call.ID, "confirmation")
 	if err != nil {
 		return auth, err
 	}
 	receipt := confirmationReceipt(record.Interaction, in.Authority)
-	if found && receipt != nil && conversationDigest(receipt) == conversationDigest(in.Confirmation) && receipt.ID == in.ConfirmationID && record.Interaction.DefinitionHash == conversationDigest(in.Definition) && record.Interaction.ArgumentsHash == conversationDigest(in.Call.Arguments) {
+	argumentsHash, hashErr := conversationJSONStringDigest(in.Call.Arguments)
+	if hashErr != nil {
+		return auth, fmt.Errorf("hash Coding Tool confirmation arguments: %w", hashErr)
+	}
+	if found && receipt != nil && mustConversationDigest(receipt) == mustConversationDigest(in.Confirmation) && receipt.ID == in.ConfirmationID && record.Interaction.DefinitionHash == conversationToolDefinitionDigest(in.Definition) && record.Interaction.ArgumentsHash == argumentsHash {
 		auth.ConfirmationRequired = false
 	}
 	return auth, nil
 }
 
 func conversationCodingScope(a agentsdk.ConversationAuthority, conversationID, runID string) agentsdk.ConversationCodingScope {
-	return agentsdk.ConversationCodingScope{RuntimeID: a.RuntimeID, WorkspaceID: a.WorkspaceID, UserID: a.UserID, ConversationID: conversationID, RunID: runID}
+	return agentsdk.ConversationCodingScope{RuntimeID: a.RuntimeID, TenantID: a.TenantID, UserID: a.UserID, ConversationID: conversationID, RunID: runID}
 }
 
-func (s *ConversationService) executeConversationCoding(ctx context.Context, request agentsdk.ConversationToolRequest, reconcile bool) (agentsdk.ConversationToolResult, error) {
+func (s *conversationToolUseCases) executeConversationCoding(ctx context.Context, request agentsdk.ConversationToolRequest, reconcile bool) (agentsdk.ConversationToolResult, error) {
 	if s.options.CodingRuntime == nil || !agentsdk.IsConversationCodingTool(request.Call.Name) {
 		return personalToolFailure("coding_runtime_unavailable"), nil
 	}
@@ -70,10 +98,12 @@ func (s *ConversationService) executeConversationCoding(ctx context.Context, req
 	})
 }
 
-func (s *ConversationService) closeConversationCodingScope(ctx context.Context, a agentsdk.ConversationAuthority, conversationID, runID string) {
-	if s.options.CodingRuntime != nil {
-		if err := s.options.CodingRuntime.CloseConversationCodingScope(ctx, conversationCodingScope(a, conversationID, runID)); err != nil {
-			logging.RecordFailure(ctx, "agent_coding_scope_close_failed", err, logging.Failure{Stage: "coding_scope_close", Dependency: "coding_runtime"})
-		}
+func (s *conversationToolUseCases) closeConversationCodingScope(ctx context.Context, a agentsdk.ConversationAuthority, conversationID, runID string) error {
+	if s.options.CodingRuntime == nil {
+		return nil
 	}
+	if err := s.options.CodingRuntime.CloseConversationCodingScope(ctx, conversationCodingScope(a, conversationID, runID)); err != nil {
+		return fmt.Errorf("close Conversation Coding scope: %w", err)
+	}
+	return nil
 }

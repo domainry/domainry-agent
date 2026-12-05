@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/artifact"
@@ -13,8 +14,11 @@ import (
 func (s *ConversationStore) ApplyArtifactTool(ctx context.Context, in agentsdk.ConversationToolRequest, prepared persistence.ConversationArtifactToolMutation) (agentsdk.ConversationToolResult, error) {
 	return s.applyLocalTool(ctx, in, agentsdk.ArtifactConversationTools(), func(tx *sql.Tx, claim persistence.ConversationClaim, call persistence.ConversationToolExecution) (agentsdk.ConversationToolResult, error) {
 		var zero agentsdk.ConversationToolResult
-		clientID := "tool_" + conversationHash(call.IdempotencyKey)
-		digest := conversationHash([]any{call.Definition, call.Call})
+		clientID := "tool_" + conversationStringHash(call.IdempotencyKey)
+		digest, err := conversationValueHash([]any{call.Definition, call.Call})
+		if err != nil {
+			return zero, fmt.Errorf("hash Artifact Tool request: %w", err)
+		}
 		if call.Call.Name == "artifact_export" {
 			var args struct {
 				ID      string `json:"id"`
@@ -32,7 +36,11 @@ func (s *ConversationStore) ApplyArtifactTool(ctx context.Context, in agentsdk.C
 			if err != nil {
 				return zero, err
 			}
-			return agentsdk.ConversationToolResult{Status: "completed", ResourceID: args.ID, Content: conversationAPIJSON(map[string]any{"export": value})}, nil
+			content, err := conversationAPIJSON(map[string]any{"export": value})
+			if err != nil {
+				return zero, err
+			}
+			return agentsdk.ConversationToolResult{Status: "completed", ResourceID: args.ID, Content: content}, nil
 		}
 		if prepared.Write == nil || prepared.Export != nil {
 			return zero, conversationError("conflict", "tool_input_conflict")
@@ -101,7 +109,11 @@ func (s *ConversationStore) ApplyArtifactTool(ctx context.Context, in agentsdk.C
 		if err != nil {
 			return zero, err
 		}
-		return agentsdk.ConversationToolResult{Status: "completed", ResourceID: saved.Artifact.ID, Content: conversationAPIJSON(map[string]any{"artifact": saved.Artifact})}, nil
+		content, err := conversationAPIJSON(map[string]any{"artifact": saved.Artifact})
+		if err != nil {
+			return zero, err
+		}
+		return agentsdk.ConversationToolResult{Status: "completed", ResourceID: saved.Artifact.ID, Content: content}, nil
 	})
 }
 

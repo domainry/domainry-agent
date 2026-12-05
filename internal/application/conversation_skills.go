@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -47,7 +48,7 @@ func (h *skillToolHost) AuthorizeConversationTool(ctx context.Context, in agents
 	if in.Definition.Key != "skill_load" {
 		return h.ConversationToolHost.AuthorizeConversationTool(ctx, in)
 	}
-	if conversationDigest(in.Definition) != conversationDigest(agentsdk.ConversationSkillLoadTool()) || in.Call.Name != "skill_load" {
+	if !sameConversationToolDefinition(in.Definition, agentsdk.ConversationSkillLoadTool()) || in.Call.Name != "skill_load" {
 		return agentsdk.ConversationToolAuthorization{}, nil
 	}
 	var args agentsdk.ConversationSkillLoadRequest
@@ -67,7 +68,7 @@ func (h *skillToolHost) AuthorizeConversationTool(ctx context.Context, in agents
 			return agentsdk.ConversationToolAuthorization{}, nil
 		}
 	}
-	return agentsdk.ConversationToolAuthorization{Granted: true, Revision: conversationDigest(skill)}, nil
+	return agentsdk.ConversationToolAuthorization{Granted: true, Revision: mustConversationDigest(skill)}, nil
 }
 
 func (h *skillToolHost) InvokeConversationTool(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
@@ -82,8 +83,13 @@ func (h *skillToolHost) InvokeConversationTool(ctx context.Context, in agentsdk.
 		return personalToolFailure("skill_unavailable"), nil
 	}
 	var args agentsdk.ConversationSkillLoadRequest
-	_ = json.Unmarshal([]byte(in.Call.Arguments), &args)
-	skill, _ := selectedConversationSkill(ctx, args.Key, args.Version)
+	if err := json.Unmarshal([]byte(in.Call.Arguments), &args); err != nil {
+		return personalToolFailure("arguments_invalid"), nil
+	}
+	skill, ok := selectedConversationSkill(ctx, args.Key, args.Version)
+	if !ok {
+		return personalToolFailure("skill_unavailable"), nil
+	}
 	out := agentsdk.ConversationSkillLoadResult{Summary: agentsdk.ConversationSkillSummaryFor(skill)}
 	if args.ResourceKey == "" {
 		out.Instructions = skill.Instructions
@@ -132,7 +138,7 @@ func (h *skillToolHost) AuthorizeConversationInteraction(ctx context.Context, a 
 	return agentsdk.ConversationToolAuthorization{}, conversationFailure("unavailable", "interaction_unavailable")
 }
 
-func (s *ConversationService) ConversationSkills(ctx context.Context, a agentsdk.ConversationAuthority) (agentsdk.ConversationSkillPage, error) {
+func (s *conversationAgentUseCases) ConversationSkills(ctx context.Context, a agentsdk.ConversationAuthority) (agentsdk.ConversationSkillPage, error) {
 	out := agentsdk.ConversationSkillPage{Items: []agentsdk.ConversationSkillSummary{}, Complete: true}
 	if err := s.authorizeCollaboration(ctx, "discover", nil, a); err != nil {
 		return out, err
@@ -148,7 +154,7 @@ func (s *ConversationService) ConversationSkills(ctx context.Context, a agentsdk
 	return out, nil
 }
 
-func (s *ConversationService) ConversationSkill(ctx context.Context, key, version string, a agentsdk.ConversationAuthority) (agentsdk.ConversationSkillVersion, error) {
+func (s *conversationAgentUseCases) ConversationSkill(ctx context.Context, key, version string, a agentsdk.ConversationAuthority) (agentsdk.ConversationSkillVersion, error) {
 	var out agentsdk.ConversationSkillVersion
 	if err := s.authorizeCollaboration(ctx, "discover", nil, a); err != nil {
 		return out, err
@@ -164,21 +170,21 @@ func (s *ConversationService) ConversationSkill(ctx context.Context, key, versio
 	return out, nil
 }
 
-func (s *ConversationService) conversationSkillVersion(ctx context.Context, key, version string, a agentsdk.ConversationAuthority) (agentsdk.ConversationSkillVersion, error) {
+func (s *conversationAgentUseCases) conversationSkillVersion(ctx context.Context, key, version string, a agentsdk.ConversationAuthority) (agentsdk.ConversationSkillVersion, error) {
 	var out agentsdk.ConversationSkillVersion
 	for _, skill := range s.options.Skills {
 		if skill.Key == key && skill.Version == version {
 			now := s.skillDefinitionPublishedAt()
-			return agentsdk.ConversationSkillVersion{Definition: skill, Digest: conversationDigest(skill), State: "published", Revision: 1, PublishedAt: &now, CreatedAt: now}, nil
+			return agentsdk.ConversationSkillVersion{Definition: skill, Digest: mustConversationDigest(skill), State: "published", Revision: 1, PublishedAt: &now, CreatedAt: now}, nil
 		}
 	}
-	if repo, ok := s.repo.(persistence.ConversationImprovementRepository); ok {
+	if repo := s.repositoryCapabilities().content.improvements; repo != nil {
 		return repo.ConversationSkillVersion(ctx, key, version, a)
 	}
 	return out, conversationFailure("not_found", "skill_not_found")
 }
 
-func (s *ConversationService) ConversationSkillResource(ctx context.Context, key, version, resourceKey string, a agentsdk.ConversationAuthority) (agentsdk.SkillResource, error) {
+func (s *conversationAgentUseCases) ConversationSkillResource(ctx context.Context, key, version, resourceKey string, a agentsdk.ConversationAuthority) (agentsdk.SkillResource, error) {
 	var out agentsdk.SkillResource
 	if err := s.authorizeCollaboration(ctx, "discover", nil, a); err != nil {
 		return out, err
@@ -198,7 +204,7 @@ func (s *ConversationService) ConversationSkillResource(ctx context.Context, key
 	return out, conversationFailure("not_found", "skill_resource_not_found")
 }
 
-func (s *ConversationService) skillDefinitionPublishedAt() (out time.Time) {
+func (s *conversationAgentUseCases) skillDefinitionPublishedAt() (out time.Time) {
 	return time.Unix(0, 0).UTC()
 }
 
@@ -208,19 +214,23 @@ func skillOwnerAuthority(a agentsdk.ConversationAuthority, owner string) agentsd
 	return out
 }
 
-func (s *ConversationService) effectiveConversationSkills(ctx context.Context, a agentsdk.ConversationAuthority, owner string) ([]agentsdk.SkillSchema, error) {
+func (s *conversationAgentUseCases) effectiveConversationSkills(ctx context.Context, a agentsdk.ConversationAuthority, owner string) ([]agentsdk.SkillSchema, error) {
 	byKey := map[string]agentsdk.SkillSchema{}
 	for _, skill := range s.options.Skills {
 		byKey[skill.Key] = skill
 	}
-	if repo, ok := s.repo.(persistence.ConversationImprovementRepository); ok {
+	if repo := s.repositoryCapabilities().content.improvements; repo != nil {
 		versions, err := repo.PublishedConversationSkills(ctx, skillOwnerAuthority(a, owner))
 		if err != nil {
 			return nil, err
 		}
 		for _, version := range versions {
-			if version.State != "published" || version.Definition.Key == "" || version.Definition.Version == "" || version.Digest != conversationDigest(version.Definition) {
-				return nil, conversationFailure("unavailable", "skill_configuration_invalid")
+			expectedDigest := mustConversationDigest(version.Definition)
+			if version.State != "published" || version.Definition.Key == "" || version.Definition.Version == "" || version.Digest != expectedDigest {
+				return nil, errors.Join(
+					conversationFailure("unavailable", "skill_configuration_invalid"),
+					fmt.Errorf("published Skill %q version %q is inconsistent: state=%q stored_digest=%q expected_digest=%q", version.Definition.Key, version.Definition.Version, version.State, version.Digest, expectedDigest),
+				)
 			}
 			byKey[version.Definition.Key] = version.Definition
 		}
@@ -233,15 +243,15 @@ func (s *ConversationService) effectiveConversationSkills(ctx context.Context, a
 	return out, nil
 }
 
-func (s *ConversationService) capabilityConfiguration(ctx context.Context, kind, target string, a agentsdk.ConversationAuthority) (agentsdk.ConversationCapabilityConfiguration, bool, error) {
-	repo, ok := s.repo.(persistence.ConversationImprovementRepository)
-	if !ok {
+func (s *conversationAgentUseCases) capabilityConfiguration(ctx context.Context, kind, target string, a agentsdk.ConversationAuthority) (agentsdk.ConversationCapabilityConfiguration, bool, error) {
+	repo := s.repositoryCapabilities().content.improvements
+	if repo == nil {
 		return agentsdk.ConversationCapabilityConfiguration{}, false, nil
 	}
 	return repo.ConversationCapabilityConfiguration(ctx, kind, target, a)
 }
 
-func (s *ConversationService) applyConversationPromptConfiguration(ctx context.Context, a agentsdk.ConversationAuthority, snapshot *agentsdk.ConversationAgentSnapshot) error {
+func (s *conversationAgentUseCases) applyConversationPromptConfiguration(ctx context.Context, a agentsdk.ConversationAuthority, snapshot *agentsdk.ConversationAgentSnapshot) error {
 	config, found, err := s.capabilityConfiguration(ctx, "agent_prompt", snapshot.ID, skillOwnerAuthority(a, snapshot.OwnerUserID))
 	if err != nil || !found {
 		return err
@@ -271,15 +281,15 @@ func conversationAgentPromptVersion(snapshot *agentsdk.ConversationAgentSnapshot
 	return fmt.Sprintf("agent-revision-%d", snapshot.Revision)
 }
 
-func (s *ConversationService) improvementRepository() (persistence.ConversationImprovementRepository, error) {
-	repo, ok := s.repo.(persistence.ConversationImprovementRepository)
-	if !ok {
+func (s *conversationAgentUseCases) improvementRepository() (persistence.ConversationImprovementRepository, error) {
+	repo := s.repositoryCapabilities().content.improvements
+	if repo == nil {
 		return nil, conversationFailure("unavailable", "improvements_unavailable")
 	}
 	return repo, nil
 }
 
-func (s *ConversationService) CreateConversationCapabilityFeedback(ctx context.Context, in agentsdk.ConversationCapabilityFeedbackCreate, a agentsdk.ConversationAuthority) (agentsdk.ConversationCapabilityFeedback, error) {
+func (s *conversationAgentUseCases) CreateConversationCapabilityFeedback(ctx context.Context, in agentsdk.ConversationCapabilityFeedbackCreate, a agentsdk.ConversationAuthority) (agentsdk.ConversationCapabilityFeedback, error) {
 	var out agentsdk.ConversationCapabilityFeedback
 	if err := s.authorizeCollaboration(ctx, "configure", nil, a); err != nil {
 		return out, err
@@ -325,7 +335,7 @@ func (s *ConversationService) CreateConversationCapabilityFeedback(ctx context.C
 		seen[key] = true
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	out = agentsdk.ConversationCapabilityFeedback{ID: "feedback_" + conversationDigest([]string{a.RuntimeID, a.WorkspaceID, a.UserID, in.ClientID})[:32], TaskID: task.ID, RunID: task.ExecutionRunID, ArtifactID: in.ArtifactID, ArtifactVersion: in.ArtifactVersion, Outcome: in.Outcome, Reason: strings.TrimSpace(in.Reason), Uncertainty: strings.TrimSpace(in.Uncertainty), AgentID: task.Agent.ID, AgentRevision: task.Agent.Revision, AgentPromptVersion: conversationAgentPromptVersion(task.Agent), TargetSkillKeys: append([]string(nil), in.SkillKeys...), SkillVersions: selected, CreatedAt: now}
+	out = agentsdk.ConversationCapabilityFeedback{ID: "feedback_" + mustConversationDigest([]string{a.RuntimeID, a.TenantID, a.UserID, in.ClientID})[:32], TaskID: task.ID, RunID: task.ExecutionRunID, ArtifactID: in.ArtifactID, ArtifactVersion: in.ArtifactVersion, Outcome: in.Outcome, Reason: strings.TrimSpace(in.Reason), Uncertainty: strings.TrimSpace(in.Uncertainty), AgentID: task.Agent.ID, AgentRevision: task.Agent.Revision, AgentPromptVersion: conversationAgentPromptVersion(task.Agent), TargetSkillKeys: append([]string(nil), in.SkillKeys...), SkillVersions: selected, CreatedAt: now}
 	repo, err := s.improvementRepository()
 	if err != nil {
 		return agentsdk.ConversationCapabilityFeedback{}, err
@@ -354,7 +364,7 @@ type conversationDelegationStrategy struct {
 	PreferDuration            bool `json:"prefer_duration"`
 }
 
-func (s *ConversationService) currentDelegationStrategy(ctx context.Context, a agentsdk.ConversationAuthority) (conversationDelegationStrategy, error) {
+func (s *conversationAgentUseCases) currentDelegationStrategy(ctx context.Context, a agentsdk.ConversationAuthority) (conversationDelegationStrategy, error) {
 	out := conversationDelegationStrategy{MinimumReviewedDeliveries: 3, PreferCost: true, PreferCoordination: true, PreferDuration: true}
 	config, found, err := s.capabilityConfiguration(ctx, "delegation_strategy", "default", a)
 	if err != nil || !found {
@@ -367,7 +377,7 @@ func (s *ConversationService) currentDelegationStrategy(ctx context.Context, a a
 	return out, nil
 }
 
-func (s *ConversationService) currentImprovementConfiguration(ctx context.Context, kind, target string, a agentsdk.ConversationAuthority) (string, json.RawMessage, error) {
+func (s *conversationAgentUseCases) currentImprovementConfiguration(ctx context.Context, kind, target string, a agentsdk.ConversationAuthority) (string, json.RawMessage, error) {
 	if config, found, err := s.capabilityConfiguration(ctx, kind, target, a); err != nil || found {
 		return config.Version, append(json.RawMessage(nil), config.Payload...), err
 	}
@@ -404,12 +414,12 @@ func (s *ConversationService) currentImprovementConfiguration(ctx context.Contex
 	return "", nil, conversationFailure("not_found", "improvement_target_not_found")
 }
 
-func (s *ConversationService) currentImprovementBaseline(ctx context.Context, kind, target string, a agentsdk.ConversationAuthority) (string, error) {
+func (s *conversationAgentUseCases) currentImprovementBaseline(ctx context.Context, kind, target string, a agentsdk.ConversationAuthority) (string, error) {
 	version, _, err := s.currentImprovementConfiguration(ctx, kind, target, a)
 	return version, err
 }
 
-func (s *ConversationService) validateImprovementProposal(ctx context.Context, in agentsdk.ConversationImprovementCandidateCreate, a agentsdk.ConversationAuthority) error {
+func (s *conversationAgentUseCases) validateImprovementProposal(ctx context.Context, in agentsdk.ConversationImprovementCandidateCreate, a agentsdk.ConversationAuthority) error {
 	if len(in.Proposal) == 0 || len(in.Proposal) > 262144 || !json.Valid(in.Proposal) {
 		return conversationFailure("bad_request", "improvement_proposal_invalid")
 	}
@@ -476,7 +486,7 @@ func (s *ConversationService) validateImprovementProposal(ctx context.Context, i
 	return nil
 }
 
-func (s *ConversationService) CreateConversationImprovementCandidate(ctx context.Context, in agentsdk.ConversationImprovementCandidateCreate, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidate, error) {
+func (s *conversationAgentUseCases) CreateConversationImprovementCandidate(ctx context.Context, in agentsdk.ConversationImprovementCandidateCreate, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidate, error) {
 	var out agentsdk.ConversationImprovementCandidate
 	if err := s.authorizeCollaboration(ctx, "configure", nil, a); err != nil {
 		return out, err
@@ -506,7 +516,7 @@ func (s *ConversationService) CreateConversationImprovementCandidate(ctx context
 		return out, conversationFailure("conflict", "improvement_feedback_mismatch")
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
-	out = agentsdk.ConversationImprovementCandidate{ID: "improvement_" + conversationDigest([]string{a.RuntimeID, a.WorkspaceID, a.UserID, in.ClientID})[:32], Kind: in.Kind, TargetKey: in.TargetKey, Version: in.Version, BaselineVersion: baseline, BaselineProposal: append(json.RawMessage(nil), baselineProposal...), FeedbackIDs: append([]string(nil), in.FeedbackIDs...), Proposal: append(json.RawMessage(nil), in.Proposal...), Reason: strings.TrimSpace(in.Reason), Status: "candidate", Revision: 1, CreatedAt: now, UpdatedAt: now}
+	out = agentsdk.ConversationImprovementCandidate{ID: "improvement_" + mustConversationDigest([]string{a.RuntimeID, a.TenantID, a.UserID, in.ClientID})[:32], Kind: in.Kind, TargetKey: in.TargetKey, Version: in.Version, BaselineVersion: baseline, BaselineProposal: append(json.RawMessage(nil), baselineProposal...), FeedbackIDs: append([]string(nil), in.FeedbackIDs...), Proposal: append(json.RawMessage(nil), in.Proposal...), Reason: strings.TrimSpace(in.Reason), Status: "candidate", Revision: 1, CreatedAt: now, UpdatedAt: now}
 	return repo.CreateConversationImprovementCandidate(ctx, in.ClientID, out, in, a)
 }
 
@@ -531,7 +541,7 @@ func conversationImprovementFeedbackMatches(kind, target, baseline string, feedb
 			}
 		case "delegation_strategy":
 			// Delegation strategy feedback is derived from reviewed task outcomes;
-			// the configured target is the single workspace default strategy.
+			// the configured target is the single tenant default strategy.
 			if target == "default" && feedback.TaskID != "" && feedback.RunID != "" {
 				return true
 			}
@@ -540,7 +550,7 @@ func conversationImprovementFeedbackMatches(kind, target, baseline string, feedb
 	return false
 }
 
-func (s *ConversationService) ConversationImprovementCandidates(ctx context.Context, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidatePage, error) {
+func (s *conversationAgentUseCases) ConversationImprovementCandidates(ctx context.Context, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidatePage, error) {
 	out := agentsdk.ConversationImprovementCandidatePage{Items: []agentsdk.ConversationImprovementCandidate{}, Complete: true}
 	if err := s.authorizeCollaboration(ctx, "configure", nil, a); err != nil {
 		return out, err
@@ -553,7 +563,7 @@ func (s *ConversationService) ConversationImprovementCandidates(ctx context.Cont
 	return out, err
 }
 
-func (s *ConversationService) EvaluateConversationImprovementCandidate(ctx context.Context, id string, in agentsdk.ConversationImprovementEvaluationWrite, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidate, error) {
+func (s *conversationAgentUseCases) EvaluateConversationImprovementCandidate(ctx context.Context, id string, in agentsdk.ConversationImprovementEvaluationWrite, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidate, error) {
 	var out agentsdk.ConversationImprovementCandidate
 	if err := s.authorizeCollaboration(ctx, "configure", nil, a); err != nil {
 		return out, err
@@ -568,7 +578,7 @@ func (s *ConversationService) EvaluateConversationImprovementCandidate(ctx conte
 	return repo.EvaluateConversationImprovementCandidate(ctx, id, in, a)
 }
 
-func (s *ConversationService) PublishConversationImprovementCandidate(ctx context.Context, id string, in agentsdk.ConversationImprovementPublish, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidate, error) {
+func (s *conversationAgentUseCases) PublishConversationImprovementCandidate(ctx context.Context, id string, in agentsdk.ConversationImprovementPublish, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidate, error) {
 	var out agentsdk.ConversationImprovementCandidate
 	if err := s.authorizeCollaboration(ctx, "configure", nil, a); err != nil {
 		return out, err
@@ -585,7 +595,7 @@ func (s *ConversationService) PublishConversationImprovementCandidate(ctx contex
 		return out, err
 	}
 	baseline, baselineProposal, err := s.currentImprovementConfiguration(ctx, candidate.Kind, candidate.TargetKey, a)
-	if err != nil || baseline != candidate.BaselineVersion || conversationDigest(baselineProposal) != conversationDigest(candidate.BaselineProposal) {
+	if err != nil || baseline != candidate.BaselineVersion || mustConversationDigest(baselineProposal) != mustConversationDigest(candidate.BaselineProposal) {
 		if err != nil {
 			return out, err
 		}
@@ -597,7 +607,7 @@ func (s *ConversationService) PublishConversationImprovementCandidate(ctx contex
 	return repo.PublishConversationImprovementCandidate(ctx, id, in, a)
 }
 
-func (s *ConversationService) RollbackConversationImprovement(ctx context.Context, id string, in agentsdk.ConversationImprovementRollback, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidate, error) {
+func (s *conversationAgentUseCases) RollbackConversationImprovement(ctx context.Context, id string, in agentsdk.ConversationImprovementRollback, a agentsdk.ConversationAuthority) (agentsdk.ConversationImprovementCandidate, error) {
 	var out agentsdk.ConversationImprovementCandidate
 	if err := s.authorizeCollaboration(ctx, "configure", nil, a); err != nil {
 		return out, err

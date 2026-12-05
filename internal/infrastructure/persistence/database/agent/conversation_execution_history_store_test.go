@@ -13,7 +13,8 @@ import (
 )
 
 func TestExecutionHistoryBatchPreservesCallsAndChecksCurrentLease(t *testing.T) {
-	store, _ := openAgentStore(t)
+	fixture := newPostgresHarnessFixture(t)
+	store := fixture.store
 	repo := newTestConversationStore(t, store)
 	a := conversationTestAuthority()
 	c, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "history-batch", Title: "History"}, a)
@@ -63,13 +64,21 @@ func TestExecutionHistoryBatchPreservesCallsAndChecksCurrentLease(t *testing.T) 
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var number int
-		var raw []byte
-		if err := rows.Scan(&number, &raw); err != nil {
+		physical, _, scanErr := scanConversationStepRecord(rows)
+		if scanErr != nil {
+			t.Fatal(scanErr)
+		}
+		if len(physical.payload) > 2048 || strings.Contains(string(physical.payload), "unused-input-transcript") || strings.Contains(string(physical.payload), `"input"`) {
+			t.Fatalf("unused frozen input crossed the database boundary: %d bytes", len(physical.payload))
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(physical.payload, &payload); err != nil {
 			t.Fatal(err)
 		}
-		if len(raw) > 2048 || strings.Contains(string(raw), "unused-input-transcript") || strings.Contains(string(raw), `"input"`) {
-			t.Fatalf("unused frozen input crossed the database boundary: %d bytes", len(raw))
+		for _, hot := range []string{"number", "finish_reason", "interactive_terminal", "input_hash", "tools_hash", "max_output_bytes", "max_argument_bytes", "max_tool_calls", "max_parallel_tools", "created_at", "updated_at"} {
+			if _, duplicated := payload[hot]; duplicated {
+				t.Fatalf("step hot field %q leaked into payload_json", hot)
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -84,9 +93,21 @@ func TestExecutionHistoryBatchPreservesCallsAndChecksCurrentLease(t *testing.T) 
 	if err := store.Database().QueryRowContext(t.Context(), lookup, lookupArgs...).Scan(&savedTool); err != nil {
 		t.Fatal("history projection changed the opaque tool receipt bytes", err)
 	}
-	encoded, err := marshalDurableJSON(tools[0])
-	if err != nil || string(encoded) != string(savedTool) {
-		t.Fatal("opaque receipt changed on history read", err)
+	var savedPayload conversationToolPayload
+	if err := unmarshalDurableJSON(savedTool, &savedPayload); err != nil {
+		t.Fatal("decode cold Tool payload", err)
+	}
+	if savedPayload.Arguments != call.Arguments || savedPayload.Result == nil || string(savedPayload.Result.Content) != string(result.Content) {
+		t.Fatal("cold Tool payload lost replay values")
+	}
+	var payloadKeys map[string]any
+	if err := json.Unmarshal(savedTool, &payloadKeys); err != nil {
+		t.Fatal(err)
+	}
+	for _, hot := range []string{"step", "parent_call_id", "dispatch_index", "call", "idempotency_key", "state", "lease_owner", "fence", "created_at", "updated_at"} {
+		if _, duplicated := payloadKeys[hot]; duplicated {
+			t.Fatalf("Tool hot field %q leaked into payload_json", hot)
+		}
 	}
 	empty, emptyTools, emptyTerminals, err := repo.ExecutionHistory(t.Context(), claim, 0)
 	if err != nil || len(empty) != 0 || len(emptyTools) != 0 || len(emptyTerminals) != 0 {

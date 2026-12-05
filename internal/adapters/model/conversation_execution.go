@@ -1,0 +1,563 @@
+package model
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"mime"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
+)
+
+var conversationFunctionName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+func (m *ConversationModel) ConversationModelIdentity() agentsdk.ConversationModelIdentity {
+	// The credential and HTTP client are deliberately excluded. Credential
+	// rotation does not change the meaning of an already frozen model step.
+	capabilities := m.ConversationModelCapabilities()
+	parts := []string{
+		m.config.Provider, m.config.Protocol, m.config.URL, m.config.Model,
+		strconv.Itoa(m.config.MaxOutputTokens), strconv.Itoa(capabilities.ContextTokenLimit),
+		strconv.FormatBool(capabilities.ImageInput), strconv.FormatBool(capabilities.StructuredOutput),
+		strconv.FormatBool(capabilities.ProtocolContinuation), m.config.DefaultReasoningEffort, m.config.ToolChoiceMode, "conversation-step-v5",
+	}
+	parts = append(parts, capabilities.ReasoningEfforts...)
+	var identity strings.Builder
+	for _, part := range parts {
+		identity.WriteString(strconv.Itoa(len(part)))
+		identity.WriteByte(':')
+		identity.WriteString(part)
+	}
+	fingerprint := sha256.Sum256([]byte(identity.String()))
+	return agentsdk.ConversationModelIdentity{Provider: m.config.Provider, Protocol: m.config.Protocol, Model: m.config.Model, Fingerprint: hex.EncodeToString(fingerprint[:])}
+}
+
+// ConversationModelRequiredToolChoice reports whether this concrete provider
+// contract can enforce a non-auto Tool choice. The application uses it only to
+// decide whether RequireToolCall is representable on the wire; authorization
+// and execution remain independent server-side boundaries.
+func (m *ConversationModel) ConversationModelRequiredToolChoice() bool {
+	return m != nil && m.config.ToolChoiceMode != ConversationToolChoiceAuto
+}
+
+// ConversationModelExternalEndpointSHA256 attests that this concrete model
+// boundary is backed by the configured HTTP transport. Evaluation evidence can
+// bind the endpoint without persisting the URL or any credential.
+func (m *ConversationModel) ConversationModelExternalEndpointSHA256() string {
+	digest := sha256.Sum256([]byte(m.config.URL))
+	return hex.EncodeToString(digest[:])
+}
+
+func (m *ConversationModel) ConversationModelCapabilities() agentsdk.ConversationModelCapabilities {
+	return agentsdk.ConversationModelCapabilities{
+		ContextTokenLimit: m.config.ContextTokenLimit, ImageInput: m.config.ImageInput,
+		StructuredOutput: m.config.StructuredOutput, ProtocolContinuation: !m.config.DisableProtocolContinuation,
+		ReasoningEfforts: append([]string(nil), m.config.ReasoningEfforts...),
+	}
+}
+
+func (m *ConversationModel) ConversationModelDefaultReasoningEffort() string {
+	return m.config.DefaultReasoningEffort
+}
+
+func validReasoningEffort(value string) bool {
+	if value == "" || len(value) > 32 {
+		return false
+	}
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *ConversationModel) supportsReasoningEffort(value string) bool {
+	if value == "" {
+		value = m.config.DefaultReasoningEffort
+	}
+	return value == "" || slices.Contains(m.config.ReasoningEfforts, value)
+}
+
+func (m *ConversationModel) compatibleCapabilities(value agentsdk.ConversationModelCapabilities) bool {
+	if emptyConversationCapabilities(value) {
+		return true
+	}
+	want, got := m.ConversationModelCapabilities(), value
+	return want.ContextTokenLimit == got.ContextTokenLimit && want.ImageInput == got.ImageInput && want.StructuredOutput == got.StructuredOutput && want.ProtocolContinuation == got.ProtocolContinuation && slices.Equal(want.ReasoningEfforts, got.ReasoningEfforts)
+}
+
+func emptyConversationCapabilities(value agentsdk.ConversationModelCapabilities) bool {
+	return value.ContextTokenLimit == 0 && !value.ImageInput && !value.StructuredOutput && !value.ProtocolContinuation && len(value.ReasoningEfforts) == 0
+}
+
+func (m *ConversationModel) applyReasoning(payload map[string]any, requested string) {
+	if requested == "" {
+		requested = m.config.DefaultReasoningEffort
+	}
+	if requested == "" {
+		return
+	}
+	switch m.config.Protocol {
+	case ConversationProtocolChat:
+		payload["reasoning_effort"] = requested
+	case ConversationProtocolMessages:
+		payload["output_config"] = map[string]any{"effort": requested}
+	case ConversationProtocolResponses:
+		payload["reasoning"] = map[string]any{"effort": requested}
+	}
+}
+
+func (m *ConversationModel) ConversationModelMaxOutputTokens() int {
+	return m.config.MaxOutputTokens
+}
+
+func (m *ConversationModel) ConversationStepInputBytes(in agentsdk.ConversationStepRequest) (int, error) {
+	estimate, err := m.EstimateConversationStepInputTokens(in)
+	return estimate.SerializedBytes(), err
+}
+
+// Uses the actual protocol encoder; source proofs, output schemas and policy
+// fields omitted by that encoder remain available in the execution snapshot.
+func ConversationStepInputBytes(config ConversationModelConfig, in agentsdk.ConversationStepRequest) (int, error) {
+	if config.Protocol != ConversationProtocolChat && config.Protocol != ConversationProtocolMessages && config.Protocol != ConversationProtocolResponses {
+		return 0, fmt.Errorf("unknown conversation protocol")
+	}
+	payload, err := (&ConversationModel{config: config}).stepPayloadForSizing(in)
+	if err != nil {
+		return 0, err
+	}
+	raw, err := json.Marshal(payload)
+	return len(raw), err
+}
+
+func (m *ConversationModel) EstimateConversationInputTokens(in agentsdk.ConversationModelRequest) (harnessports.TokenEstimate, error) {
+	if (in.ModelIdentity.Fingerprint != "" && in.ModelIdentity != m.ConversationModelIdentity()) || !m.compatibleCapabilities(in.ModelCapabilities) || !m.supportsReasoningEffort(in.ReasoningEffort) {
+		return harnessports.TokenEstimate{}, &agentsdk.Error{Class: "conflict", Code: "agent.conversation.model_changed"}
+	}
+	payload, err := m.conversationPayloadForSizing(in)
+	if err != nil {
+		return harnessports.TokenEstimate{}, err
+	}
+	return conservativePayloadTokenEstimate(payload)
+}
+
+func (m *ConversationModel) EstimateConversationStepInputTokens(in agentsdk.ConversationStepRequest) (harnessports.TokenEstimate, error) {
+	if in.ModelIdentity != m.ConversationModelIdentity() || !m.compatibleCapabilities(in.ModelCapabilities) || !m.supportsReasoningEffort(in.ReasoningEffort) {
+		return harnessports.TokenEstimate{}, &agentsdk.Error{Class: "conflict", Code: "agent.conversation.model_changed"}
+	}
+	payload, err := m.stepPayloadForSizing(in)
+	if err != nil {
+		return harnessports.TokenEstimate{}, err
+	}
+	return conservativePayloadTokenEstimate(payload)
+}
+
+func conservativePayloadTokenEstimate(payload map[string]any) (harnessports.TokenEstimate, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return harnessports.TokenEstimate{}, fmt.Errorf("encode model payload for token estimate: %w", err)
+	}
+	// Without a local provider tokenizer, UTF-8/JSON payload bytes are a strict
+	// upper bound: no tokenizer can emit more tokens than the non-empty byte
+	// sequences it consumes. This intentionally over-reserves base64 images and
+	// files instead of guessing a provider-specific image-token formula.
+	estimate, err := harnessports.NewTokenEstimate(len(raw), len(raw), false)
+	if err != nil {
+		return harnessports.TokenEstimate{}, fmt.Errorf("compile model token estimate: %w", err)
+	}
+	return estimate, nil
+}
+
+func (m *ConversationModel) StreamConversationStep(ctx context.Context, in agentsdk.ConversationStepRequest, emit func(agentsdk.ConversationModelEvent) error) (_ agentsdk.ConversationStepResult, returnErr error) {
+	if emit == nil {
+		return agentsdk.ConversationStepResult{}, fmt.Errorf("model step callback required")
+	}
+	if in.ModelIdentity != m.ConversationModelIdentity() || !m.compatibleCapabilities(in.ModelCapabilities) || !m.supportsReasoningEffort(in.ReasoningEffort) {
+		return agentsdk.ConversationStepResult{}, &agentsdk.Error{Class: "conflict", Code: "agent.conversation.model_changed"}
+	}
+	payload, err := m.stepPayload(in)
+	if err != nil {
+		return agentsdk.ConversationStepResult{}, err
+	}
+	resp, err := m.sendConversationPayload(ctx, payload, in.IdempotencyKey, in.ConversationID, true)
+	if err != nil {
+		return agentsdk.ConversationStepResult{}, err
+	}
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, conversationNetworkError(fmt.Errorf("close model stream response: %w", closeErr)))
+		}
+	}()
+	kind, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if err != nil || kind != "text/event-stream" {
+		return agentsdk.ConversationStepResult{}, fmt.Errorf("model step did not return SSE")
+	}
+	state := newExecutionStream(in, func(event agentsdk.ConversationModelEvent) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		return emit(event)
+	})
+	var callbackErr error
+	state.emit = func(event agentsdk.ConversationModelEvent) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		callbackErr = emit(event)
+		return callbackErr
+	}
+	err = readConversationSSE(ctx, resp.Body, func(event string, raw []byte) (bool, error) {
+		switch m.config.Protocol {
+		case ConversationProtocolChat:
+			return state.chat(event, raw)
+		case ConversationProtocolMessages:
+			return state.messages(event, raw)
+		default:
+			return state.responses(event, raw)
+		}
+	})
+	if err != nil {
+		if callbackErr == nil && ctx.Err() == nil {
+			err = conversationProtocolError(err)
+		}
+		priceErr := m.priceUsage(state.usage, false)
+		return agentsdk.ConversationStepResult{}, withConversationFailureUsage(errors.Join(err, priceErr), state.usage)
+	}
+	result, err := state.result(m.config.Protocol)
+	if err == nil {
+		priceErr := m.priceUsage(result.Usage, true)
+		if priceErr != nil {
+			priceErr = fmt.Errorf("price streamed Conversation step usage: %w", priceErr)
+		}
+		if in.RequireToolCall && m.ConversationModelRequiredToolChoice() && (result.FinishReason != "tool_calls" || len(result.Message.ToolCalls) == 0) {
+			protocolErr := conversationProtocolError(fmt.Errorf("provider ignored required Tool choice"))
+			err = withConversationFailureUsage(errors.Join(protocolErr, priceErr), result.Usage)
+		} else {
+			err = priceErr
+		}
+	}
+	if err == nil && m.config.DisableProtocolContinuation {
+		result.Message.ProviderState = nil
+	}
+	return result, err
+}
+
+func (m *ConversationModel) stepPayload(in agentsdk.ConversationStepRequest) (map[string]any, error) {
+	return m.stepPayloadMode(in, false)
+}
+
+func (m *ConversationModel) stepPayloadForSizing(in agentsdk.ConversationStepRequest) (map[string]any, error) {
+	return m.stepPayloadMode(in, true)
+}
+
+func (m *ConversationModel) stepPayloadMode(in agentsdk.ConversationStepRequest, sizing bool) (map[string]any, error) {
+	if err := validateStepRequestMode(in, !sizing); err != nil {
+		return nil, err
+	}
+	validateContent := validateModelContent
+	encodeContent := encodeModelContent
+	if sizing {
+		validateContent = validateModelContentForSizing
+		encodeContent = encodeModelContentForSizing
+	}
+	payload := map[string]any{"model": m.config.Model, "stream": true}
+	m.applyReasoning(payload, in.ReasoningEffort)
+	maxOutputTokens := m.config.MaxOutputTokens
+	if in.MaxOutputTokens > 0 {
+		maxOutputTokens = min(maxOutputTokens, in.MaxOutputTokens)
+	}
+	tools := make([]any, 0, len(in.Tools))
+	for _, tool := range in.Tools {
+		fn := map[string]any{"name": tool.Key, "description": tool.Description, "parameters": tool.InputSchema}
+		switch m.config.Protocol {
+		case ConversationProtocolChat:
+			tools = append(tools, map[string]any{"type": "function", "function": fn})
+		case ConversationProtocolMessages:
+			tools = append(tools, map[string]any{"name": tool.Key, "description": tool.Description, "input_schema": tool.InputSchema})
+		case ConversationProtocolResponses:
+			fn["type"], fn["strict"] = "function", false
+			tools = append(tools, fn)
+		}
+	}
+	if len(tools) > 0 {
+		if m.config.Protocol == ConversationProtocolMessages {
+			tools[len(tools)-1].(map[string]any)["cache_control"] = map[string]any{"type": "ephemeral"}
+		}
+		payload["tools"] = tools
+	}
+	if in.RequireToolCall {
+		if m.config.ToolChoiceMode == ConversationToolChoiceAuto {
+			payload["tool_choice"] = "auto"
+		} else if len(in.Tools) == 1 {
+			// A code-owned plan narrows the catalog to one next Tool. Bind the
+			// provider to that exact function instead of relying on a prose
+			// instruction or a generic "required" choice.
+			switch m.config.Protocol {
+			case ConversationProtocolChat:
+				payload["tool_choice"] = map[string]any{"type": "function", "function": map[string]any{"name": in.Tools[0].Key}}
+			case ConversationProtocolMessages:
+				payload["tool_choice"] = map[string]any{"type": "tool", "name": in.Tools[0].Key}
+			case ConversationProtocolResponses:
+				payload["tool_choice"] = map[string]any{"type": "function", "name": in.Tools[0].Key}
+			}
+		} else {
+			switch m.config.Protocol {
+			case ConversationProtocolMessages:
+				// Messages uses "any" as a tool-selection policy: the model must
+				// choose one declared tool. It is not a JSON Schema type; every
+				// selected tool argument still passes the server-side JSONContract.
+				payload["tool_choice"] = map[string]any{"type": "any"}
+			default:
+				payload["tool_choice"] = "required"
+			}
+		}
+	}
+	items := make([]any, 0, len(in.Messages))
+	system := []string{}
+	systemBlocks := []any{}
+	stableSystemEnd := -1
+	prefixOpen := true
+	stableSources := map[string]bool{}
+	if in.Context != nil {
+		for _, reference := range in.Context.Sources {
+			stableSources[reference.Key] = reference.StablePrefix
+		}
+	}
+	definitions := map[string]agentsdk.ConversationToolDefinition{}
+	for _, tool := range in.Tools {
+		definitions[tool.Key] = tool
+	}
+	callNames := map[string]string{}
+	for _, message := range in.Messages {
+		providerRole, roleErr := conversationProviderRole(message.Role, true)
+		if roleErr != nil {
+			return nil, roleErr
+		}
+		for _, call := range message.ToolCalls {
+			callNames[call.ID] = call.Name
+		}
+		if message.Role == "tool" {
+			if definition, exists := definitions[callNames[message.ToolCallID]]; exists {
+				var projectionErr error
+				message.Content, projectionErr = projectModelToolContent(message.Content, definition)
+				if projectionErr != nil {
+					return nil, projectionErr
+				}
+			}
+		}
+		if err := validateContent(providerRole, message.Content, message.ContentBlocks, in.ModelCapabilities.ImageInput); err != nil {
+			return nil, err
+		}
+		switch m.config.Protocol {
+		case ConversationProtocolChat:
+			item := map[string]any{"role": providerRole, "content": encodeContent(m.config.Protocol, message.Content, message.ContentBlocks)}
+			if message.ToolCallID != "" {
+				item["tool_call_id"] = message.ToolCallID
+			}
+			if len(message.ToolCalls) > 0 {
+				calls := make([]any, 0, len(message.ToolCalls))
+				for _, call := range message.ToolCalls {
+					calls = append(calls, map[string]any{"id": call.ID, "type": "function", "function": map[string]any{"name": call.Name, "arguments": call.Arguments}})
+				}
+				item["tool_calls"] = calls
+			}
+			if len(message.ProviderState) > 0 {
+				var continuation map[string]json.RawMessage
+				if json.Unmarshal(message.ProviderState, &continuation) != nil {
+					return nil, fmt.Errorf("invalid chat continuation")
+				}
+				for key, value := range continuation {
+					if key != "reasoning_content" && key != "reasoning" {
+						return nil, fmt.Errorf("unsupported chat continuation field")
+					}
+					item[key] = value
+				}
+			}
+			items = append(items, item)
+		case ConversationProtocolMessages:
+			if providerRole == "system" {
+				if len(items) != 0 {
+					return nil, fmt.Errorf("Messages requires leading system instructions")
+				}
+				system = append(system, message.Content)
+				systemBlocks = append(systemBlocks, map[string]any{"type": "text", "text": message.Content})
+				stable, registered := stableSources[message.ContextSourceKey]
+				if prefixOpen && (!registered || stable) {
+					stableSystemEnd = len(systemBlocks) - 1
+				} else {
+					prefixOpen = false
+				}
+				continue
+			}
+			prefixOpen = false
+			role := providerRole
+			blocks := []any{}
+			if message.Role == "tool" {
+				role = "user"
+				blocks = append(blocks, map[string]any{"type": "tool_result", "tool_use_id": message.ToolCallID, "content": message.Content, "is_error": message.IsError})
+			} else if len(message.ProviderState) > 0 {
+				if err := validateContinuation(message, ConversationProtocolMessages); err != nil {
+					return nil, err
+				}
+				if err := json.Unmarshal(message.ProviderState, &blocks); err != nil {
+					return nil, fmt.Errorf("decode Messages continuation: %w", err)
+				}
+			} else {
+				if message.Content != "" || len(message.ContentBlocks) > 0 {
+					if encoded, ok := encodeContent(m.config.Protocol, message.Content, message.ContentBlocks).([]any); ok {
+						blocks = append(blocks, encoded...)
+					} else if message.Content != "" {
+						blocks = append(blocks, map[string]any{"type": "text", "text": message.Content})
+					}
+				}
+				for _, call := range message.ToolCalls {
+					blocks = append(blocks, map[string]any{"type": "tool_use", "id": call.ID, "name": call.Name, "input": json.RawMessage(call.Arguments)})
+				}
+			}
+			// Adjacent tool results must be in one user message immediately
+			// following the assistant's tool_use blocks.
+			if len(items) > 0 && items[len(items)-1].(map[string]any)["role"] == role {
+				last := items[len(items)-1].(map[string]any)
+				last["content"] = append(last["content"].([]any), blocks...)
+			} else {
+				items = append(items, map[string]any{"role": role, "content": blocks})
+			}
+		case ConversationProtocolResponses:
+			if message.Role == "tool" {
+				items = append(items, map[string]any{"type": "function_call_output", "call_id": message.ToolCallID, "output": message.Content})
+			} else if len(message.ProviderState) > 0 {
+				if err := validateContinuation(message, ConversationProtocolResponses); err != nil {
+					return nil, err
+				}
+				var output []any
+				if err := json.Unmarshal(message.ProviderState, &output); err != nil {
+					return nil, fmt.Errorf("decode Responses continuation: %w", err)
+				}
+				items = append(items, output...)
+			} else {
+				if message.Content != "" || len(message.ContentBlocks) > 0 {
+					items = append(items, map[string]any{"role": providerRole, "content": encodeContent(m.config.Protocol, message.Content, message.ContentBlocks)})
+				}
+				for _, call := range message.ToolCalls {
+					items = append(items, map[string]any{"type": "function_call", "call_id": call.ID, "name": call.Name, "arguments": call.Arguments})
+				}
+			}
+		}
+	}
+	switch m.config.Protocol {
+	case ConversationProtocolChat:
+		payload["messages"], payload["stream_options"] = items, map[string]any{"include_usage": true}
+		key := "max_tokens"
+		if m.config.Provider == ConversationProviderGateway {
+			key = "max_completion_tokens"
+		}
+		payload[key] = maxOutputTokens
+	case ConversationProtocolMessages:
+		payload["messages"], payload["max_tokens"] = items, maxOutputTokens
+		if len(system) > 0 {
+			if stableSystemEnd >= 0 {
+				systemBlocks[stableSystemEnd].(map[string]any)["cache_control"] = map[string]any{"type": "ephemeral"}
+			}
+			payload["system"] = systemBlocks
+		}
+	case ConversationProtocolResponses:
+		payload["input"], payload["max_output_tokens"], payload["store"] = items, maxOutputTokens, false
+		if !m.config.DisableProtocolContinuation {
+			payload["include"] = []string{"reasoning.encrypted_content"}
+		}
+	}
+	return payload, nil
+}
+
+func validateStepRequest(in agentsdk.ConversationStepRequest) error {
+	return validateStepRequestMode(in, true)
+}
+
+func validateStepRequestMode(in agentsdk.ConversationStepRequest, requireData bool) error {
+	if len(in.Messages) == 0 || len(in.Messages) > 4096 || len(in.Tools) > 128 || in.RequireToolCall && len(in.Tools) == 0 || in.MaxOutputBytes < 1 || in.MaxOutputBytes > maxResponseBytes || in.MaxArgumentBytes < 1 || in.MaxArgumentBytes > maxResponseBytes || in.MaxToolCalls < 1 || in.MaxToolCalls > 64 || in.MaxParallelTools < 0 || in.MaxParallelTools > 16 || len(in.IdempotencyKey) > 512 {
+		return fmt.Errorf("invalid model step limits")
+	}
+	if in.ReasoningEffort != "" && !validReasoningEffort(in.ReasoningEffort) {
+		return fmt.Errorf("invalid reasoning effort")
+	}
+	if !emptyConversationCapabilities(in.ModelCapabilities) && !in.ModelCapabilities.ProtocolContinuation {
+		for _, message := range in.Messages {
+			if len(message.ProviderState) > 0 {
+				return fmt.Errorf("model does not support protocol continuation")
+			}
+		}
+	}
+	names := map[string]bool{}
+	for _, tool := range in.Tools {
+		var schema map[string]any
+		if !conversationFunctionName.MatchString(tool.Key) || names[tool.Key] || strings.TrimSpace(tool.Version) == "" || !validModelText(tool.Description) || json.Unmarshal(tool.InputSchema, &schema) != nil || schema["type"] != "object" {
+			return fmt.Errorf("invalid model step tool definition")
+		}
+		names[tool.Key] = true
+	}
+	pending, seen := map[string]bool{}, map[string]bool{}
+	for _, message := range in.Messages {
+		validateContent := validateModelContent
+		if !requireData {
+			validateContent = validateModelContentForSizing
+		}
+		if err := validateConversationPrincipalContext(message.Role, message.Content); err != nil {
+			return fmt.Errorf("invalid model step content: %w", err)
+		}
+		if err := validateConversationDataContext(message.Role, message.Content); err != nil {
+			return fmt.Errorf("invalid model step content: %w", err)
+		}
+		if err := validateConversationControlContext(message.Role, message.Content); err != nil {
+			return fmt.Errorf("invalid model step content: %w", err)
+		}
+		if err := validateConversationToolContext(message.Role, message.Content); err != nil {
+			return fmt.Errorf("invalid model step content: %w", err)
+		}
+		providerRole, roleErr := conversationProviderRole(message.Role, true)
+		if roleErr != nil {
+			return fmt.Errorf("invalid model step content: %w", roleErr)
+		}
+		if err := validateContent(providerRole, message.Content, message.ContentBlocks, in.ModelCapabilities.ImageInput); err != nil {
+			return fmt.Errorf("invalid model step content: %w", err)
+		}
+		if len(message.ProviderState) > 0 && (message.Role != "assistant" || !json.Valid(message.ProviderState)) {
+			return fmt.Errorf("invalid model step continuation")
+		}
+		if message.Role == "tool" {
+			if !pending[message.ToolCallID] || len(message.ToolCalls) != 0 {
+				return fmt.Errorf("tool result without pending call")
+			}
+			delete(pending, message.ToolCallID)
+			continue
+		}
+		if len(pending) > 0 || (providerRole != "system" && providerRole != "user" && providerRole != "assistant") || message.ToolCallID != "" || message.IsError || (len(message.ToolCalls) > 0 && message.Role != "assistant") {
+			return fmt.Errorf("invalid model step message order")
+		}
+		for _, call := range message.ToolCalls {
+			if !validStepCall(call, in.MaxArgumentBytes) || seen[call.ID] {
+				return fmt.Errorf("invalid or duplicate prior tool call")
+			}
+			pending[call.ID], seen[call.ID] = true, true
+		}
+	}
+	if len(pending) != 0 {
+		return fmt.Errorf("tool results missing")
+	}
+	return nil
+}
+
+func validStepCall(call agentsdk.ConversationToolCall, maxBytes int) bool {
+	var args map[string]json.RawMessage
+	return call.ID != "" && len(call.ID) <= 256 && validModelText(call.ID) && conversationFunctionName.MatchString(call.Name) && len(call.Arguments) <= maxBytes && json.Unmarshal([]byte(call.Arguments), &args) == nil && args != nil
+}
+
+var _ agentsdk.ConversationAgentModel = (*ConversationModel)(nil)

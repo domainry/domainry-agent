@@ -1,0 +1,170 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "generated_at": "2026-12-04T18:52:43.831612Z",
+  "duration_ms": 611,
+  "postgresql_version": "16.16 (Debian 16.16-1.pgdg13+1)",
+  "batch_size": 10,
+  "single_service_sequential": true,
+  "stages": [
+    {
+      "stage": "dispatch",
+      "before_crash": {
+        "kernel_revision": 2,
+        "prepared_effects": 10,
+        "executing_effects": 0,
+        "succeeded_effects": 0,
+        "dispatch_journal_rows": 1,
+        "started_journal_rows": 0,
+        "settled_journal_rows": 0,
+        "execute_batch_calls": 0,
+        "reconcile_batch_calls": 0,
+        "external_receipts": 0
+      },
+      "after_crash": {
+        "kernel_revision": 2,
+        "prepared_effects": 10,
+        "executing_effects": 0,
+        "succeeded_effects": 0,
+        "dispatch_journal_rows": 1,
+        "started_journal_rows": 0,
+        "settled_journal_rows": 0,
+        "execute_batch_calls": 0,
+        "reconcile_batch_calls": 0,
+        "external_receipts": 0
+      },
+      "after_recovery": {
+        "kernel_revision": 4,
+        "prepared_effects": 0,
+        "executing_effects": 0,
+        "succeeded_effects": 10,
+        "dispatch_journal_rows": 1,
+        "started_journal_rows": 1,
+        "settled_journal_rows": 1,
+        "execute_batch_calls": 1,
+        "reconcile_batch_calls": 0,
+        "external_receipts": 10
+      },
+      "before_log": {
+        "name": "batch_dispatch_before",
+        "bytes": 47,
+        "error_entries": 0,
+        "warning_entries": 0,
+        "sha256": "4d13948138dbb09ee28f359f489d7af32846417a7b0d2f744046faa34de6366a"
+      },
+      "after_log": {
+        "name": "batch_dispatch_after",
+        "bytes": 107,
+        "error_entries": 0,
+        "warning_entries": 0,
+        "sha256": "6ec9b2a6b7d2144bbdf1f05179307063a692877dcdca9375e5b7d12a55070f43"
+      }
+    },
+    {
+      "stage": "started",
+      "before_crash": {
+        "kernel_revision": 3,
+        "prepared_effects": 0,
+        "executing_effects": 10,
+        "succeeded_effects": 0,
+        "dispatch_journal_rows": 1,
+        "started_journal_rows": 1,
+        "settled_journal_rows": 0,
+        "execute_batch_calls": 1,
+        "reconcile_batch_calls": 0,
+        "external_receipts": 10
+      },
+      "after_crash": {
+        "kernel_revision": 3,
+        "prepared_effects": 0,
+        "executing_effects": 10,
+        "succeeded_effects": 0,
+        "dispatch_journal_rows": 1,
+        "started_journal_rows": 1,
+        "settled_journal_rows": 0,
+        "execute_batch_calls": 1,
+        "reconcile_batch_calls": 0,
+        "external_receipts": 10
+      },
+      "after_recovery": {
+        "kernel_revision": 4,
+        "prepared_effects": 0,
+        "executing_effects": 0,
+        "succeeded_effects": 10,
+        "dispatch_journal_rows": 1,
+        "started_journal_rows": 1,
+        "settled_journal_rows": 1,
+        "execute_batch_calls": 1,
+        "reconcile_batch_calls": 1,
+        "external_receipts": 10
+      },
+      "before_log": {
+        "name": "batch_started_before",
+        "bytes": 47,
+        "error_entries": 0,
+        "warning_entries": 0,
+        "sha256": "4d13948138dbb09ee28f359f489d7af32846417a7b0d2f744046faa34de6366a"
+      },
+      "after_log": {
+        "name": "batch_started_after",
+        "bytes": 107,
+        "error_entries": 0,
+        "warning_entries": 0,
+        "sha256": "1244bb45bb7f9e34729eda09f55e99763b1145ff1b943f0ab5c9c3b94932f318"
+      }
+    },
+    {
+      "stage": "settled",
+      "before_crash": {
+        "kernel_revision": 4,
+        "prepared_effects": 0,
+        "executing_effects": 0,
+        "succeeded_effects": 10,
+        "dispatch_journal_rows": 1,
+        "started_journal_rows": 1,
+        "settled_journal_rows": 1,
+        "execute_batch_calls": 1,
+        "reconcile_batch_calls": 0,
+        "external_receipts": 10
+      },
+      "after_crash": {
+        "kernel_revision": 4,
+        "prepared_effects": 0,
+        "executing_effects": 0,
+        "succeeded_effects": 10,
+        "dispatch_journal_rows": 1,
+        "started_journal_rows": 1,
+        "settled_journal_rows": 1,
+        "execute_batch_calls": 1,
+        "reconcile_batch_calls": 0,
+        "external_receipts": 10
+      },
+      "after_recovery": {
+        "kernel_revision": 4,
+        "prepared_effects": 0,
+        "executing_effects": 0,
+        "succeeded_effects": 10,
+        "dispatch_journal_rows": 1,
+        "started_journal_rows": 1,
+        "settled_journal_rows": 1,
+        "execute_batch_calls": 1,
+        "reconcile_batch_calls": 0,
+        "external_receipts": 10
+      },
+      "before_log": {
+        "name": "batch_settled_before",
+        "bytes": 47,
+        "error_entries": 0,
+        "warning_entries": 0,
+        "sha256": "4d13948138dbb09ee28f359f489d7af32846417a7b0d2f744046faa34de6366a"
+      },
+      "after_log": {
+        "name": "batch_settled_after",
+        "bytes": 107,
+        "error_entries": 0,
+        "warning_entries": 0,
+        "sha256": "92c6d492e8d584b6027426b4d79a5244695a4381cfbf1e3d8fbdbeef91edb747"
+      }
+    }
+  ]
+}

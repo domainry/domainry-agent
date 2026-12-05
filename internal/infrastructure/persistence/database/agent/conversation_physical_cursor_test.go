@@ -55,8 +55,39 @@ func TestConversationArtifactsUsePhysicalIDCursor(t *testing.T) {
 	}
 }
 
+func TestConversationArtifactSearchUsesPhysicalProjectionAndRejectsInvalidRows(t *testing.T) {
+	store, database := openAgentStore(t)
+	repository := newTestConversationStore(t, store)
+	authority := conversationTestAuthority()
+	write := func(client, title string) agentsdk.ConversationArtifact {
+		t.Helper()
+		var value agentsdk.ConversationArtifact
+		if err := repository.transaction(t.Context(), func(tx *sql.Tx) error {
+			record, saveErr := repository.saveArtifact(t.Context(), tx, artifactWrite(t, client, "", 0, title, title), authority)
+			value = record.Artifact
+			return saveErr
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	wanted := write("artifact-search-wanted", "预算 100%_DONE")
+	write("artifact-search-other", "其他产物")
+
+	page, err := repository.Artifacts(t.Context(), agentsdk.ConversationArtifactQuery{Query: "100%_done", Limit: 10}, authority)
+	if err != nil || len(page.Items) != 1 || page.Items[0].ID != wanted.ID || !page.Complete {
+		t.Fatalf("physical Artifact search page=%+v err=%v", page, err)
+	}
+	if _, err = database.ExecContext(t.Context(), `UPDATE _agent_artifacts SET kind='invalid' WHERE artifact_id=?`, wanted.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repository.ArtifactRecord(t.Context(), wanted.ID, 0, authority); err == nil || !strings.Contains(err.Error(), "artifact_projection_drift") {
+		t.Fatalf("invalid physical Artifact row was accepted: %v", err)
+	}
+}
+
 func TestConversationHistoryUsesPhysicalIDCursor(t *testing.T) {
-	store, _ := openAgentStore(t)
+	store, database := openAgentStore(t)
 	repository := newTestConversationStore(t, store)
 	authority := conversationTestAuthority()
 	conversation, err := repository.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "history-physical-cursor"}, authority)
@@ -67,7 +98,7 @@ func TestConversationHistoryUsesPhysicalIDCursor(t *testing.T) {
 	insert := func(id string, seq int64) {
 		t.Helper()
 		message := agentsdk.ConversationMessage{ID: id, ConversationID: conversation.ID, Seq: seq, Role: "user", Content: "physical cursor", CreatedAt: now.Add(time.Duration(seq) * time.Millisecond)}
-		_, insertErr := store.Database().ExecContext(t.Context(), `INSERT INTO _agent_conversation_items(owner_key, conversation_id, item_kind, item_key, reference_id, run_id, seq, payload_json) VALUES (?, ?, 'message', ?, ?, '', ?, ?)`, conversationOwner(authority), conversation.ID, id, id, seq, conversationJSON(message))
+		_, insertErr := store.Database().ExecContext(t.Context(), `INSERT INTO _agent_conversation_items(owner_key, conversation_id, item_kind, item_key, reference_id, run_id, seq, message_role, message_has_content, created_at, search_text, payload_json) VALUES (?, ?, 'message', ?, ?, '', ?, ?, ?, ?, ?, ?)`, conversationOwner(authority), conversation.ID, id, id, seq, message.Role, true, message.CreatedAt.UnixMilli(), conversationMessageSearchText(message), conversationMessagePayloadParam(message))
 		if insertErr != nil {
 			t.Fatal(insertErr)
 		}
@@ -88,6 +119,12 @@ func TestConversationHistoryUsesPhysicalIDCursor(t *testing.T) {
 	if err != nil || len(secondPage.Items) != 1 || secondPage.Items[0].MessageID != "message_z" || !secondPage.Complete || secondPage.NextCursor != "" {
 		t.Fatalf("second history page mismatch: page=%+v err=%v", secondPage, err)
 	}
+	if _, err = database.ExecContext(t.Context(), `UPDATE _agent_conversation_items SET message_role='assistant' WHERE reference_id='message_z'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repository.HistoryMessage(t.Context(), conversation.ID, "message_z", authority); err == nil || !strings.Contains(err.Error(), "conversation_message_projection_drift") {
+		t.Fatalf("Message projection drift was accepted: %v", err)
+	}
 }
 
 func TestRecentMemoryHistoryIsOwnerScopedIncludesAssistantAndExcludesCurrentConversation(t *testing.T) {
@@ -106,7 +143,7 @@ func TestRecentMemoryHistoryIsOwnerScopedIncludesAssistantAndExcludesCurrentConv
 	insert := func(owner string, conversationID, id, role, content string, seq int64) {
 		t.Helper()
 		message := agentsdk.ConversationMessage{ID: id, ConversationID: conversationID, Seq: seq, Role: role, Content: content, CreatedAt: now.Add(time.Duration(seq) * time.Millisecond)}
-		if _, insertErr := store.Database().ExecContext(t.Context(), `INSERT INTO _agent_conversation_items(owner_key, conversation_id, item_kind, item_key, reference_id, run_id, seq, payload_json) VALUES (?, ?, 'message', ?, ?, '', ?, ?)`, owner, conversationID, id, id, seq, conversationJSON(message)); insertErr != nil {
+		if _, insertErr := store.Database().ExecContext(t.Context(), `INSERT INTO _agent_conversation_items(owner_key, conversation_id, item_kind, item_key, reference_id, run_id, seq, message_role, message_has_content, created_at, search_text, payload_json) VALUES (?, ?, 'message', ?, ?, '', ?, ?, ?, ?, ?, ?)`, owner, conversationID, id, id, seq, message.Role, strings.TrimSpace(message.Content) != "", message.CreatedAt.UnixMilli(), conversationMessageSearchText(message), conversationMessagePayloadParam(message)); insertErr != nil {
 			t.Fatal(insertErr)
 		}
 	}

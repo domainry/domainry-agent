@@ -10,13 +10,15 @@ import (
 	"github.com/domainry/domainry-agent-sdk/modulehost"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
+	"github.com/domainry/domainry-agent/internal/definition"
 	"github.com/domainry/domainry-agent/internal/execution"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-foundation/logging"
 )
 
 type TaskToolInvocation struct {
-	Credential, WorkspaceID, TaskRunID, Tool, IdempotencyKey string
-	Input                                                    map[string]any
+	Credential, TenantID, TaskRunID, Tool, IdempotencyKey string
+	Input                                                 map[string]any
 }
 
 type TaskToolResult struct {
@@ -43,16 +45,20 @@ type TaskToolService struct {
 func DeriveTaskToolIdempotencyKey(request agentsdk.TaskRequest, tool string, input map[string]any) (string, error) {
 	intent := strings.TrimSpace(request.IdempotencyKey)
 	tool = strings.TrimSpace(tool)
-	if strings.TrimSpace(request.WorkspaceID) == "" || strings.TrimSpace(request.TaskRunID) == "" || intent == "" || tool == "" {
+	if strings.TrimSpace(request.TenantID) == "" || strings.TrimSpace(request.TaskRunID) == "" || intent == "" || tool == "" {
 		return "", fmt.Errorf("Agent task tool operation identity is incomplete")
 	}
-	return "agent-task-tool:" + stableHash(map[string]any{
-		"workspace_id": request.WorkspaceID,
-		"task_run_id":  request.TaskRunID,
-		"intent_key":   intent,
-		"tool":         tool,
-		"input":        input,
-	}), nil
+	digest, err := stableHash(map[string]any{
+		"tenant_id":   request.TenantID,
+		"task_run_id": request.TaskRunID,
+		"intent_key":  intent,
+		"tool":        tool,
+		"input":       input,
+	})
+	if err != nil {
+		return "", fmt.Errorf("hash Agent Task Tool operation: %w", err)
+	}
+	return "agent-task-tool:" + digest, nil
 }
 
 func NewTaskToolService(state agentpersistence.AgentTaskStateService, ledger agentpersistence.AgentToolCallLedger, host modulehost.TaskHost, proposals ...*ProposalService) *TaskToolService {
@@ -78,7 +84,7 @@ func (s *TaskToolService) invoke(ctx context.Context, request TaskToolInvocation
 	if s == nil || s.state == nil || s.ledger == nil || s.host == nil {
 		return TaskToolResult{}, unavailable("agent.tool.gateway_unavailable")
 	}
-	run, found, err := s.state.Get(ctx, request.WorkspaceID, request.TaskRunID)
+	run, found, err := s.state.Get(ctx, request.TenantID, request.TaskRunID)
 	if err != nil {
 		return TaskToolResult{}, err
 	}
@@ -94,10 +100,14 @@ func (s *TaskToolService) invoke(ctx context.Context, request TaskToolInvocation
 		return TaskToolResult{}, forbidden("agent.tool.tool_scope_denied")
 	}
 	authorization := current.Evidence
+	inputHash, err := stableHash(request.Input)
+	if err != nil {
+		return TaskToolResult{}, fmt.Errorf("hash Agent Task Tool input: %w", err)
+	}
 	callRef, _, err := s.ledger.BeginAgentToolCall(ctx, agentpersistence.AgentToolCallStart{
-		WorkspaceID: run.WorkspaceID, ProcessID: run.ProcessID, TaskRunID: run.ID,
-		Tool: tool, InputHash: stableHash(request.Input), Owner: run.Lease.Owner, FencingToken: run.Lease.FencingToken,
-		MaxToolCalls: agentTaskMaxToolCalls(run.MaxToolCalls), CostUnits: execution.TaskToolCostUnits(tool), MaxCostUnits: agentTaskMaxCostUnits(run.MaxCostUnits),
+		TenantID: run.TenantID, ProcessID: run.ProcessID, TaskRunID: run.ID,
+		Tool: tool, InputHash: inputHash, Owner: run.Lease.Owner, FencingToken: run.Lease.FencingToken,
+		MaxToolCalls: agentTaskMaxToolCalls(run.MaxToolCalls), CostUnits: definition.TaskToolCostUnits(tool), MaxCostUnits: agentTaskMaxCostUnits(run.MaxCostUnits),
 		Authorization: authorization,
 	})
 	if err != nil {
@@ -105,7 +115,7 @@ func (s *TaskToolService) invoke(ctx context.Context, request TaskToolInvocation
 		return TaskToolResult{}, err
 	}
 	hostResult, err := s.host.InvokeTaskTool(ctx, modulehost.TaskToolRequest{
-		Credential: request.Credential, WorkspaceID: run.WorkspaceID, ProcessID: run.ProcessID, TaskRunID: run.ID,
+		Credential: request.Credential, TenantID: run.TenantID, ProcessID: run.ProcessID, TaskRunID: run.ID,
 		Owner: run.Lease.Owner, FencingToken: run.Lease.FencingToken, Identity: current.Identity,
 		TaskKey: run.TaskKey, TaskVersion: run.TaskVersion, Tool: tool, Input: cloneTaskMap(request.Input),
 		IdempotencyKey: strings.TrimSpace(request.IdempotencyKey), PreviousEvidence: append(append([]agentmodel.AgentAuthorizationEvidence(nil), run.Evidence.Authorization...), current.Evidence),
@@ -172,11 +182,15 @@ func (s *TaskToolService) finishToolCall(ctx context.Context, run agentmodel.Age
 	// from retry and workflow diagnostics.
 	receiptCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
+	outputHash, err := stableHash(map[string]any{"output": result.Output, "proposal": result.Proposal})
+	if err != nil {
+		return fmt.Errorf("hash Agent Task Tool receipt: %w", err)
+	}
 	return s.ledger.FinishAgentToolCall(receiptCtx, agentpersistence.AgentToolCallFinish{
-		Knowledge:   result.knowledge.Clone(),
-		WorkspaceID: run.WorkspaceID, TaskRunID: run.ID, CallRef: callRef, Status: status, ErrorCode: code,
+		Knowledge: result.knowledge.Clone(),
+		TenantID:  run.TenantID, TaskRunID: run.ID, CallRef: callRef, Status: status, ErrorCode: code,
 		Owner: run.Lease.Owner, FencingToken: run.Lease.FencingToken,
-		Evidence: map[string]any{"output_hash": stableHash(map[string]any{"output": result.Output, "proposal": result.Proposal})}, Authorization: result.Authorization,
+		Evidence: map[string]any{"output_hash": outputHash}, Authorization: result.Authorization,
 	})
 }
 
@@ -184,7 +198,7 @@ func agentTaskMaxToolCalls(value int) int {
 	if value > 0 {
 		return value
 	}
-	return execution.DefaultMaxToolCalls
+	return agentharness.DefaultMaxToolCalls
 }
 
 func agentTaskMaxCostUnits(value int) int {

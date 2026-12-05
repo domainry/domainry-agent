@@ -18,11 +18,11 @@ func (p userToolGrantPolicy) AuthorizeConversationTool(_ context.Context, in sdk
 func TestPermissionScopedCatalogDoesNotExposeOtherUsersToolDefinitions(t *testing.T) {
 	policy := userToolGrantPolicy{"alice": {"time_now": true}, "bob": {"calculate": true}}
 	h := &PersonalConversationHost{repo: privatePeerSources{}, authorizer: policy}
-	s := &ConversationService{options: ConversationOptions{ToolHost: h}}
+	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: h, ToolDefinitions: append(agentPersonalConversationTools(), sdk.ArtifactConversationTools()...)}})
 	ctx, finish := s.beginCatalogEvaluation(t.Context())
 	defer finish()
 	for _, user := range []string{"alice", "bob", "alice"} {
-		a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: user}
+		a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: user}
 		definitions, _, err := s.executionCatalog(ctx, a)
 		if err != nil || len(definitions) != 1 || !policy[user][definitions[0].Key] {
 			t.Fatal("catalog crossed user grants", user, definitions, err)
@@ -41,8 +41,8 @@ func TestPermissionScopedCatalogDoesNotExposeOtherUsersToolDefinitions(t *testin
 func TestPreviouslyLoadedToolIsStillRejectedAfterGrantRevocation(t *testing.T) {
 	policy := userToolGrantPolicy{"alice": {"time_now": true}}
 	h := &PersonalConversationHost{repo: privatePeerSources{}, authorizer: policy}
-	s := &ConversationService{options: ConversationOptions{ToolHost: h}}
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "alice"}
+	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: h, ToolDefinitions: append(agentPersonalConversationTools(), sdk.ArtifactConversationTools()...)}})
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "alice"}
 	definitions, _, err := s.executionCatalog(t.Context(), a)
 	if err != nil || len(definitions) != 1 {
 		t.Fatal(definitions, err)

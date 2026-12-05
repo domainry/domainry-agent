@@ -19,7 +19,7 @@ func taskAgreementBrief(version int64, goal string) sdk.ConversationTaskBrief {
 func TestConversationTaskAgreementPersistsCurrentGoalAndStartsANewRun(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
-	authority := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	authority := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	conversation, err := repo.Create(t.Context(), sdk.ConversationCreate{ClientID: "goal-agreement-conversation", Title: "发布核对"}, authority)
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +71,7 @@ func TestConversationTaskAgreementPersistsCurrentGoalAndStartsANewRun(t *testing
 		t.Fatalf("stale agreement accepted: %v", err)
 	}
 
-	launch, launched, err := repo.LaunchConversationTask(t.Context(), authority.RuntimeID)
+	launch, launched, err := repo.LaunchConversationTaskWithHarness(t.Context(), authority.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !launched || launch.Run.BackgroundTask == nil || launch.Run.BackgroundTask.BriefVersion != 2 || launch.Run.BackgroundTask.AgreementRevision != 2 || !strings.Contains(sdk.ConversationTaskPrompt(launch.Task), `"version":2`) {
 		t.Fatalf("versioned launch=%+v launched=%v err=%v", launch, launched, err)
 	}
@@ -103,7 +103,7 @@ func TestConversationTaskAgreementPersistsCurrentGoalAndStartsANewRun(t *testing
 	if _, err = repo.ResumeQueuedConversationTask(t.Context(), receipt.Task.ID, authority); err != nil {
 		t.Fatal(err)
 	}
-	second, launched, err := repo.LaunchConversationTask(t.Context(), authority.RuntimeID)
+	second, launched, err := repo.LaunchConversationTaskWithHarness(t.Context(), authority.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !launched || second.Run.ID == launch.Run.ID || second.Run.BackgroundTask == nil || second.Run.BackgroundTask.BriefVersion != 3 || second.Run.BackgroundTask.AgreementRevision != 3 || len(second.Task.PreviousExecutionRuns) != 1 {
 		t.Fatalf("new attempt=%+v launched=%v err=%v", second, launched, err)
 	}

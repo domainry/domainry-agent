@@ -23,7 +23,7 @@ func (s *adapter) queryAnalysis(w http.ResponseWriter, r *http.Request) {
 	}
 	principal, ok := proposalPrincipal(r)
 	if !ok {
-		writeCode(w, http.StatusForbidden, "backend.workspace_scope_required")
+		writeCode(w, http.StatusForbidden, "backend.tenant_scope_required")
 		return
 	}
 	result, err := s.analysis.Query(r.Context(), agentapplication.AnalysisQuery{
@@ -44,7 +44,7 @@ func (s *adapter) inspectDiagnostics(w http.ResponseWriter, r *http.Request) {
 	}
 	values := r.URL.Query()
 	result, err := s.diagnostics.Inspect(r.Context(), agentapplication.DiagnosticsRequest{
-		Principal: principal, Workspace: values.Get("workspace"), ModuleKey: values.Get("module_key"), ViewKey: values.Get("view_key"),
+		Principal: principal, Tenant: values.Get("tenant"), ModuleKey: values.Get("module_key"), ViewKey: values.Get("view_key"),
 		ObjectKey: strings.TrimSpace(values.Get("object_key")), RecordID: values.Get("record_id"), DataScopeNote: values.Get("data_scope_note"),
 		AgentMode: values.Get("agent_mode"), RunMode: values.Get("run_mode"), RiskLevel: values.Get("risk_level"),
 		InteractiveConfigured: s.execution != nil, ExecutionState: s.tasks != nil && s.interactive != nil,

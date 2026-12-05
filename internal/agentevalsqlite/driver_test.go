@@ -16,7 +16,7 @@ type isolationAdapter struct {
 	seeds   int
 }
 
-func (adapter *isolationAdapter) Seed(ctx context.Context, environment *Environment, _ SeedRequest) (json.RawMessage, error) {
+func (adapter *isolationAdapter) Seed(ctx context.Context, environment *Environment, request SeedRequest) (*SeedSnapshot, error) {
 	adapter.mu.Lock()
 	adapter.seeds++
 	adapter.mu.Unlock()
@@ -24,7 +24,7 @@ func (adapter *isolationAdapter) Seed(ctx context.Context, environment *Environm
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(map[string]string{"conversation_id": conversation.ID})
+	return NewSeedSnapshot(map[string]string{"conversation_id": conversation.ID}, request.Case)
 }
 
 func (adapter *isolationAdapter) Run(ctx context.Context, environment *Environment, request agenteval.RunRequest, state json.RawMessage) (agenteval.DriverResult, error) {
@@ -84,5 +84,5 @@ func TestNewCoreRequiresEveryCategoryAdapter(t *testing.T) {
 }
 
 func driverAuthority() agentsdk.ConversationAuthority {
-	return agentsdk.ConversationAuthority{Known: true, RuntimeID: "eval-runtime", WorkspaceID: "eval-workspace", UserID: "eval-user"}
+	return agentsdk.ConversationAuthority{Known: true, RuntimeID: "eval-runtime", TenantID: "eval-tenant", UserID: "eval-user"}
 }

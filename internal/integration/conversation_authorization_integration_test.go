@@ -16,9 +16,9 @@ import (
 	agentmodule "github.com/domainry/domainry-agent/module"
 )
 
-type conversationExecutionPolicyFunc func(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (bool, error)
+type conversationExecutionPolicyFunc func(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error)
 
-func (f conversationExecutionPolicyFunc) AuthorizeConversationExecution(ctx context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
+func (f conversationExecutionPolicyFunc) AuthorizeConversationExecution(ctx context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
 	return f(ctx, in)
 }
 
@@ -36,8 +36,8 @@ func TestConversationApplicationBindingRequiresExecutionPolicy(t *testing.T) {
 				return agentsdk.ConversationModelResult{}, nil
 			})}
 			if explicit {
-				options.ConversationOptions.ExecutionAuthorizer = conversationExecutionPolicyFunc(func(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
-					return false, nil
+				options.ConversationOptions.ExecutionAuthorizer = conversationExecutionPolicyFunc(func(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
+					return agentsdk.ConversationExecutionAuthorization{Revision: "explicit-deny-v1"}, nil
 				})
 			}
 			opened, err := newAgentModuleFactory(options).OpenModule(t.Context(), agentsdk.ApplicationRef{RuntimeID: a.RuntimeID}, deferredModuleHost{newSQLiteModuleHost(t, a.RuntimeID)})
@@ -91,7 +91,7 @@ func TestConversationExecutionAuthorizationAtEveryModelBoundary(t *testing.T) {
 			repo := conversationRepository(t)
 			var models, summaries, checked atomic.Int32
 			options := conversationOptions()
-			options.ExecutionAuthorizer = conversationExecutionPolicyFunc(func(ctx context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
+			options.ExecutionAuthorizer = conversationExecutionPolicyFunc(func(ctx context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
 				if in.Authority != conversationAuthority() || in.ConversationID == "" || in.Stage != "send" && in.RunID == "" {
 					t.Error("execution policy received untrusted or incomplete identity")
 				}
@@ -99,13 +99,13 @@ func TestConversationExecutionAuthorizationAtEveryModelBoundary(t *testing.T) {
 					t.Error("authorization is not bounded")
 				}
 				if stage == "unavailable" && in.Stage == "execute" {
-					return true, errors.New("private-identity-secret must not be persisted")
+					return agentsdk.ConversationExecutionAuthorization{}, errors.New("private-identity-secret must not be persisted")
 				}
 				if stage == in.Stage {
 					checked.Add(1)
-					return false, nil
+					return agentsdk.ConversationExecutionAuthorization{Revision: "integration-policy-v1"}, nil
 				}
-				return true, nil
+				return agentsdk.ConversationExecutionAuthorization{Granted: true, Revision: "integration-policy-v1"}, nil
 			})
 			model := conversationModelFunc(func(_ context.Context, in agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
 				models.Add(1)
@@ -115,7 +115,7 @@ func TestConversationExecutionAuthorizationAtEveryModelBoundary(t *testing.T) {
 				}
 				return agentsdk.ConversationModelResult{Content: strings.Repeat("r", 330), Model: "authorization-fixture"}, nil
 			})
-			service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+			service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -186,11 +186,11 @@ func TestConversationExecutionAuthorizationRechecksRecoveryAndResume(t *testing.
 		return agentsdk.ConversationModelResult{Content: "explicitly resumed", Model: "authorization-fixture"}, nil
 	})
 	options := conversationOptions()
-	options.ExecutionAuthorizer = conversationExecutionPolicyFunc(func(_ context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
-		return !denied.Load() && (!currentRoleRequired.Load() || in.Authority.RoleKey == "current-role"), nil
+	options.ExecutionAuthorizer = conversationExecutionPolicyFunc(func(_ context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
+		return agentsdk.ConversationExecutionAuthorization{Granted: !denied.Load() && (!currentRoleRequired.Load() || in.Authority.RoleKey == "current-role"), Revision: "recovery-policy-v1"}, nil
 	})
 	a := conversationAuthority()
-	service, err := conversationassembly.NewService(repo, model, a.RuntimeID, options)
+	service, err := conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func TestConversationExecutionAuthorizationRechecksRecoveryAndResume(t *testing.
 	}
 	service.Close()
 	denied.Store(true)
-	service, err = conversationassembly.NewService(repo, model, a.RuntimeID, options)
+	service, err = conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,12 +248,12 @@ func TestConversationConfirmationPersistsCurrentRoleForWorker(t *testing.T) {
 		return model.answerResult(), nil
 	}
 	var currentRoleRequired atomic.Bool
-	options := application.ConversationOptions{ToolHost: host, Workers: 1, Poll: 5 * time.Millisecond}
-	options.ExecutionAuthorizer = conversationExecutionPolicyFunc(func(_ context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
-		return !currentRoleRequired.Load() || in.Authority.RoleKey == "current-role", nil
+	options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Workers: 1, Poll: 5 * time.Millisecond}
+	options.ExecutionAuthorizer = conversationExecutionPolicyFunc(func(_ context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
+		return agentsdk.ConversationExecutionAuthorization{Granted: !currentRoleRequired.Load() || in.Authority.RoleKey == "current-role", Revision: "role-policy-v1"}, nil
 	})
 	a := conversationAuthority()
-	service, err := conversationassembly.NewService(repo, model, a.RuntimeID, options)
+	service, err := conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -308,11 +308,11 @@ func TestConversationExecutionAuthorizationRechecksAfterConfirmation(t *testing.
 				return model.answerResult(), nil
 			}
 			var revoke atomic.Bool
-			options := application.ConversationOptions{ToolHost: host, Workers: 1, Poll: 5 * time.Millisecond}
-			options.ExecutionAuthorizer = conversationExecutionPolicyFunc(func(_ context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
-				return !(revoke.Load() && in.Stage == stage), nil
+			options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Workers: 1, Poll: 5 * time.Millisecond}
+			options.ExecutionAuthorizer = conversationExecutionPolicyFunc(func(_ context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
+				return agentsdk.ConversationExecutionAuthorization{Granted: !(revoke.Load() && in.Stage == stage), Revision: "effect-policy-v1"}, nil
 			})
-			service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+			service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 			if err != nil {
 				t.Fatal(err)
 			}

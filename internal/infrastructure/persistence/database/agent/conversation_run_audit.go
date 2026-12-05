@@ -2,7 +2,10 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -107,12 +110,30 @@ func auditDuration(started map[string]time.Time, key string, completed time.Time
 	return completed.Sub(start).Milliseconds()
 }
 
-func (s *ConversationStore) projectConversationRunAudit(ctx context.Context, run *agentsdk.ConversationRun, a agentsdk.ConversationAuthority) error {
+func conversationAuditStepAttemptKey(step, attempt int) string {
+	return conversationStringsHash(strconv.Itoa(step), strconv.Itoa(attempt))
+}
+
+func conversationAuditToolKey(step int, callID string) string {
+	return conversationStringsHash(strconv.Itoa(step), callID)
+}
+
+func conversationAuditToolAttemptKey(attempt, step int, callID string) string {
+	return conversationStringsHash(strconv.Itoa(attempt), strconv.Itoa(step), callID)
+}
+
+func conversationAuditParallelBatchKey(attempt, step, batch int) string {
+	return conversationStringsHash(strconv.Itoa(attempt), strconv.Itoa(step), strconv.Itoa(batch))
+}
+
+func (s *ConversationStore) projectConversationRunAudit(ctx context.Context, run *agentsdk.ConversationRun, a agentsdk.ConversationAuthority) (err error) {
 	run.Metrics = agentsdk.ConversationRunMetrics{Steps: len(run.Steps)}
 	run.Audit = []agentsdk.ConversationRunAuditEvent{}
 	run.Compactions = []agentsdk.ConversationCompactionNotice{}
 	run.AuditComplete = true
-	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns("payload_json").
+	columns := []string{"payload_json"}
+	columns = append(columns, conversationCompactionProjectionColumns...)
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns(columns...).
 		Where(query.And(conversationItemScope(a, run.ConversationID, conversationItemRunEvent), query.Equal("run_id", run.ID))).OrderBy(query.Ascending("seq")).Build()
 	if err != nil {
 		return err
@@ -121,7 +142,9 @@ func (s *ConversationStore) projectConversationRunAudit(ctx context.Context, run
 	if err != nil {
 		return err
 	}
-	defer rows.Close()
+	defer func() {
+		err = errors.Join(err, rows.Close())
+	}()
 	stepStarted, toolStarted := map[string]time.Time{}, map[string]time.Time{}
 	toolSeen, parallelCallSeen, parallelBatchSeen := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	parallelBatchByCall := map[string]string{}
@@ -129,15 +152,26 @@ func (s *ConversationStore) projectConversationRunAudit(ctx context.Context, run
 	for rows.Next() {
 		var raw []byte
 		var event agentsdk.ConversationEvent
-		if err = rows.Scan(&raw); err != nil {
-			return err
+		var compaction conversationCompactionProjection
+		targets := []any{&raw}
+		targets = append(targets, compaction.scanTargets()...)
+		if err = rows.Scan(targets...); err != nil {
+			return fmt.Errorf("scan conversation audit event: %w", err)
 		}
 		if err = unmarshalDurableJSON(raw, &event); err != nil {
+			return fmt.Errorf("decode conversation audit event: %w", err)
+		}
+		if err = compaction.verify(event); err != nil {
 			return err
 		}
 		var data conversationRunAuditData
-		encoded, _ := marshalDurableJSON(event.Data)
-		_ = unmarshalDurableJSON(encoded, &data)
+		encoded, encodeErr := marshalDurableJSON(event.Data)
+		if encodeErr != nil {
+			return fmt.Errorf("encode conversation audit event %d data: %w", event.Seq, encodeErr)
+		}
+		if decodeErr := unmarshalDurableJSON(encoded, &data); decodeErr != nil {
+			return fmt.Errorf("decode conversation audit event %d data: %w", event.Seq, decodeErr)
+		}
 		entry := agentsdk.ConversationRunAuditEvent{Seq: event.Seq, Step: data.Step, Attempt: data.Attempt, ModelAttempt: data.ModelAttempt, RetryDelayMilliseconds: data.RetryDelay, CallID: data.CallID, Tool: data.Tool, ActionKey: data.ActionKey, AuthorizationRevision: data.Revision, ErrorCode: data.ErrorCode, OccurredAt: event.CreatedAt}
 		include := true
 		switch {
@@ -152,25 +186,31 @@ func (s *ConversationStore) projectConversationRunAudit(ctx context.Context, run
 			}
 		case event.Type == "context.compacted":
 			entry.Type, entry.Step = "context", -1
-			kind := data.Kind
-			if kind == agentsdk.ConversationCompactionKindHistoryRebuild {
+			notice, noticeErr := compaction.notice(event.CreatedAt)
+			if noticeErr != nil {
+				return fmt.Errorf("project conversation audit event %d compaction: %w", event.Seq, noticeErr)
+			}
+			if notice.Kind == agentsdk.ConversationCompactionKindHistoryRebuild {
 				entry.Status = "history_rebuilt"
 				run.Metrics.HistoryRebuilds++
-				run.Metrics.RebuiltMessages += data.Messages
+				run.Metrics.RebuiltMessages += notice.Messages
 			} else {
-				kind = agentsdk.ConversationCompactionKindHistorySummary
 				entry.Status = "history_compacted"
 				run.Metrics.ContextCompactions++
 				run.Metrics.HistoryCompactions++
-				run.Metrics.CompactedMessages += data.Messages
+				run.Metrics.CompactedMessages += notice.Messages
 			}
-			run.Compactions = append(run.Compactions, agentsdk.ConversationCompactionNotice{Kind: kind, Step: -1, FromSeq: data.FromSeq, ThroughSeq: data.ThroughSeq, Messages: data.Messages, BeforeBytes: data.BeforeBytes, AfterBytes: data.AfterBytes, Rebuild: data.Rebuild, OccurredAt: event.CreatedAt})
+			run.Compactions = append(run.Compactions, notice)
 		case event.Type == "context.tools_compacted":
-			entry.Type, entry.Status = "context", "execution_compacted"
-			run.Compactions = append(run.Compactions, agentsdk.ConversationCompactionNotice{Kind: agentsdk.ConversationCompactionKindExecutionContext, Step: data.Step, Results: data.Results, Intervals: data.Intervals, BeforeBytes: data.BeforeBytes, AfterBytes: data.AfterBytes, OccurredAt: event.CreatedAt})
+			notice, noticeErr := compaction.notice(event.CreatedAt)
+			if noticeErr != nil {
+				return fmt.Errorf("project conversation audit event %d compaction: %w", event.Seq, noticeErr)
+			}
+			entry.Type, entry.Status, entry.Step = "context", "execution_compacted", notice.Step
+			run.Compactions = append(run.Compactions, notice)
 			run.Metrics.ContextCompactions++
-			run.Metrics.CompactedResults += data.Results
-			run.Metrics.CompactedIntervals += data.Intervals
+			run.Metrics.CompactedResults += notice.Results
+			run.Metrics.CompactedIntervals += notice.Intervals
 		case event.Type == "run.queued":
 			entry.Type, entry.Status = "run", "queued"
 		case event.Type == "run.started":
@@ -204,37 +244,31 @@ func (s *ConversationStore) projectConversationRunAudit(ctx context.Context, run
 		case event.Type == "step.attempt.started":
 			entry.Type, entry.Status = "model", "started"
 			run.Metrics.ModelCalls++
-			key := conversationHash([]any{data.Step, data.Attempt})
+			key := conversationAuditStepAttemptKey(data.Step, data.Attempt)
 			stepStarted[key] = event.CreatedAt
 			if step := conversationRunStep(run, data.Step); step != nil {
 				started := event.CreatedAt
 				step.StartedAt = &started
 			}
-		case event.Type == "model.attempt.started":
+		case event.Type == "model.generation.started":
 			entry.Type, entry.Status = "model", "started"
 			run.Metrics.ModelCalls++
 			if data.ModelAttempt > 1 {
 				run.Metrics.ModelRetries++
 			}
-			key := conversationHash([]any{data.Step, data.Attempt})
+			key := conversationAuditStepAttemptKey(data.Step, data.Attempt)
 			stepStarted[key] = event.CreatedAt
 			if step := conversationRunStep(run, data.Step); step != nil && step.StartedAt == nil {
 				started := event.CreatedAt
 				step.StartedAt = &started
 			}
-		case event.Type == "model.retry.scheduled":
-			entry.Type, entry.Status = "model", "retry_scheduled"
-		case event.Type == "model.attempt.failed":
+		case event.Type == "model.generation.failed":
 			entry.Type, entry.Status = "model", "failed"
-			key := conversationHash([]any{data.Step, data.Attempt})
-			entry.DurationMilliseconds = auditDuration(stepStarted, key, event.CreatedAt)
-		case event.Type == "model.attempt.completed":
-			entry.Type, entry.Status = "model", "completed"
-			key := conversationHash([]any{data.Step, data.Attempt})
+			key := conversationAuditStepAttemptKey(data.Step, data.Attempt)
 			entry.DurationMilliseconds = auditDuration(stepStarted, key, event.CreatedAt)
 		case event.Type == "step.completed":
 			entry.Type, entry.Status = "model", "completed"
-			key := conversationHash([]any{data.Step, data.Attempt})
+			key := conversationAuditStepAttemptKey(data.Step, data.Attempt)
 			entry.DurationMilliseconds = auditDuration(stepStarted, key, event.CreatedAt)
 			if step := conversationRunStep(run, data.Step); step != nil {
 				completed := event.CreatedAt
@@ -262,15 +296,15 @@ func (s *ConversationStore) projectConversationRunAudit(ctx context.Context, run
 		case event.Type == "tool.started":
 			entry.Type, entry.Status = "tool", "started"
 			run.Metrics.ToolAttempts++
-			key := conversationHash([]any{data.Step, data.CallID})
-			attemptKey := conversationHash([]any{data.Attempt, data.Step, data.CallID})
+			key := conversationAuditToolKey(data.Step, data.CallID)
+			attemptKey := conversationAuditToolAttemptKey(data.Attempt, data.Step, data.CallID)
 			toolStarted[key] = event.CreatedAt
 			if !toolSeen[key] {
 				toolSeen[key] = true
 				run.Metrics.ToolCalls++
 			}
 			if data.ParallelWidth > 1 {
-				batchKey := conversationHash([]any{data.Attempt, data.Step, data.ParallelBatch})
+				batchKey := conversationAuditParallelBatchKey(data.Attempt, data.Step, data.ParallelBatch)
 				if _, active := parallelBatchByCall[attemptKey]; !active {
 					parallelBatchByCall[attemptKey] = batchKey
 					parallelActive++
@@ -289,9 +323,61 @@ func (s *ConversationStore) projectConversationRunAudit(ctx context.Context, run
 				started := event.CreatedAt
 				tool.StartedAt = &started
 			}
+		case event.Type == "tool.rejected":
+			entry.Type, entry.Status = "tool", "rejected"
+			key := conversationAuditToolKey(data.Step, data.CallID)
+			if !toolSeen[key] {
+				toolSeen[key] = true
+				run.Metrics.ToolCalls++
+			}
+			if tool := conversationRunTool(run, data.Step, data.CallID); tool != nil {
+				completed := event.CreatedAt
+				tool.CompletedAt = &completed
+			}
+		case event.Type == "tools.started":
+			batch, batchErr := decodeConversationToolBatchEvent(event.Data)
+			if batchErr != nil {
+				return fmt.Errorf("decode conversation audit Tool batch at event %d: %w", event.Seq, batchErr)
+			}
+			entry.Type, entry.Status, entry.Step, entry.Attempt = "tool_batch", "started", batch.Step, batch.Attempt
+			for _, item := range batch.Items {
+				run.Metrics.ToolAttempts++
+				run.Metrics.AuthorizationChecks++
+				key := conversationAuditToolKey(batch.Step, item.CallID)
+				toolStarted[key] = event.CreatedAt
+				if !toolSeen[key] {
+					toolSeen[key] = true
+					run.Metrics.ToolCalls++
+				}
+				if tool := conversationRunTool(run, batch.Step, item.CallID); tool != nil {
+					started := event.CreatedAt
+					tool.StartedAt = &started
+					if tool.Authorization == nil {
+						tool.Authorization = &agentsdk.ConversationAuthorizationView{}
+					}
+					tool.Authorization.Status = item.AuthorizationStatus
+					tool.Authorization.Revision = item.AuthorizationRevision
+					tool.Authorization.Checks++
+				}
+			}
+		case event.Type == "tools.settled":
+			batch, batchErr := decodeConversationToolBatchEvent(event.Data)
+			if batchErr != nil {
+				return fmt.Errorf("decode conversation audit Tool batch at event %d: %w", event.Seq, batchErr)
+			}
+			entry.Type, entry.Status, entry.Step, entry.Attempt = "tool_batch", "settled", batch.Step, batch.Attempt
+			for _, item := range batch.Items {
+				key := conversationAuditToolKey(batch.Step, item.CallID)
+				duration := auditDuration(toolStarted, key, event.CreatedAt)
+				entry.DurationMilliseconds = max(entry.DurationMilliseconds, duration)
+				if tool := conversationRunTool(run, batch.Step, item.CallID); tool != nil {
+					completed := event.CreatedAt
+					tool.CompletedAt, tool.DurationMilliseconds = &completed, duration
+				}
+			}
 		case event.Type == "tool.receipt.reused":
 			entry.Type, entry.Status = "outcome_receipt", "reused"
-			key := conversationHash([]any{data.Step, data.CallID})
+			key := conversationAuditToolKey(data.Step, data.CallID)
 			if !toolSeen[key] {
 				toolSeen[key] = true
 				run.Metrics.ToolCalls++
@@ -307,8 +393,8 @@ func (s *ConversationStore) projectConversationRunAudit(ctx context.Context, run
 			if data.Status != "" {
 				entry.Status = data.Status
 			}
-			key := conversationHash([]any{data.Step, data.CallID})
-			attemptKey := conversationHash([]any{data.Attempt, data.Step, data.CallID})
+			key := conversationAuditToolKey(data.Step, data.CallID)
+			attemptKey := conversationAuditToolAttemptKey(data.Attempt, data.Step, data.CallID)
 			if _, parallel := parallelBatchByCall[attemptKey]; parallel && event.Type != "tool.waiting" {
 				delete(parallelBatchByCall, attemptKey)
 				parallelActive = max(0, parallelActive-1)
@@ -352,7 +438,7 @@ func (s *ConversationStore) projectConversationRunAudit(ctx context.Context, run
 		}
 	}
 	if err = rows.Err(); err != nil {
-		return err
+		return fmt.Errorf("iterate conversation run audit events: %w", err)
 	}
 	if run.Metrics.ModelCalls == 0 && run.Model != "" {
 		run.Metrics.ModelCalls = 1

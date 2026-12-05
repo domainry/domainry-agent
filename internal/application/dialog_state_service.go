@@ -30,7 +30,7 @@ func (s *DialogStateService) ListSessions(ctx context.Context, query agentsdk.Ag
 	if s == nil || s.repository == nil {
 		return nil, unavailable("agent.dialog_state.unavailable")
 	}
-	states, err := s.repository.List(ctx, strings.TrimSpace(authority.WorkspaceID), "session", strings.TrimSpace(authority.UserID), strings.TrimSpace(authority.RoleKey))
+	states, err := s.repository.List(ctx, strings.TrimSpace(authority.TenantID), "session", strings.TrimSpace(authority.UserID), strings.TrimSpace(authority.RoleKey))
 	if err != nil {
 		return nil, err
 	}
@@ -72,10 +72,10 @@ func (s *DialogStateService) UpsertSession(ctx context.Context, request agentsdk
 	if externalID == "" {
 		externalID = "session:" + statePart(authority.UserID) + ":" + strconv.FormatInt(now, 36)
 	}
-	record := agentsdk.AgentSession{ExternalSessionID: externalID, AgentSessionID: strings.TrimSpace(request.AgentSessionID), Title: sessionTitle(request.Title, request.LastSummary), LastSummary: sessionSummary(request.LastSummary), Mode: strings.TrimSpace(request.Mode), WorkspaceID: strings.TrimSpace(authority.WorkspaceID), UserID: strings.TrimSpace(authority.UserID), Role: strings.TrimSpace(authority.RoleKey), Archived: request.Archived, Context: cloneMap(request.Context), CreatedAt: now, UpdatedAt: now}
+	record := agentsdk.AgentSession{ExternalSessionID: externalID, AgentSessionID: strings.TrimSpace(request.AgentSessionID), Title: sessionTitle(request.Title, request.LastSummary), LastSummary: sessionSummary(request.LastSummary), Mode: strings.TrimSpace(request.Mode), TenantID: strings.TrimSpace(authority.TenantID), UserID: strings.TrimSpace(authority.UserID), Role: strings.TrimSpace(authority.RoleKey), Archived: request.Archived, Context: cloneMap(request.Context), CreatedAt: now, UpdatedAt: now}
 	record.ObjectKey, record.RecordID = contextString(record.Context, "object_key"), contextString(record.Context, "record_id")
-	key := stateKey(record.WorkspaceID, record.UserID, record.Role, externalID)
-	previousState, exists, err := s.repository.Get(ctx, record.WorkspaceID, "session", key)
+	key := stateKey(record.TenantID, record.UserID, record.Role, externalID)
+	previousState, exists, err := s.repository.Get(ctx, record.TenantID, "session", key)
 	if err != nil {
 		return agentsdk.AgentSession{}, err
 	}
@@ -93,14 +93,14 @@ func (s *DialogStateService) UpsertSession(ctx context.Context, request agentsdk
 	if err != nil {
 		return agentsdk.AgentSession{}, err
 	}
-	value := agentmodel.AgentStateRecord{Kind: "session", Key: key, WorkspaceID: record.WorkspaceID, UserID: record.UserID, RoleKey: record.Role, Payload: payload, UpdatedAt: record.UpdatedAt}
+	value := agentmodel.AgentStateRecord{Kind: "session", Key: key, TenantID: record.TenantID, UserID: record.UserID, RoleKey: record.Role, Payload: payload, UpdatedAt: record.UpdatedAt}
 	if !exists {
-		if err := s.repository.Put(ctx, record.WorkspaceID, value); err != nil {
+		if err := s.repository.Put(ctx, record.TenantID, value); err != nil {
 			return agentsdk.AgentSession{}, err
 		}
 		return record, nil
 	}
-	updated, err := s.repository.CompareAndSwap(ctx, record.WorkspaceID, value, previousState.UpdatedAt)
+	updated, err := s.repository.CompareAndSwap(ctx, record.TenantID, value, previousState.UpdatedAt)
 	if err != nil {
 		return agentsdk.AgentSession{}, err
 	}
@@ -121,9 +121,9 @@ func (s *DialogStateService) SetSessionArchived(ctx context.Context, externalID 
 	if externalID == "" {
 		return agentsdk.AgentSession{}, badRequest("agent_dialog.session_id_required")
 	}
-	workspaceID := strings.TrimSpace(authority.WorkspaceID)
-	key := stateKey(workspaceID, authority.UserID, authority.RoleKey, externalID)
-	state, ok, err := s.repository.Get(ctx, workspaceID, "session", key)
+	tenantID := strings.TrimSpace(authority.TenantID)
+	key := stateKey(tenantID, authority.UserID, authority.RoleKey, externalID)
+	state, ok, err := s.repository.Get(ctx, tenantID, "session", key)
 	if err != nil {
 		return agentsdk.AgentSession{}, err
 	}
@@ -139,7 +139,7 @@ func (s *DialogStateService) SetSessionArchived(ctx context.Context, externalID 
 	if err != nil {
 		return agentsdk.AgentSession{}, err
 	}
-	updated, err := s.repository.CompareAndSwap(ctx, workspaceID, agentmodel.AgentStateRecord{Kind: "session", Key: key, WorkspaceID: record.WorkspaceID, UserID: record.UserID, RoleKey: record.Role, Payload: payload, UpdatedAt: record.UpdatedAt}, state.UpdatedAt)
+	updated, err := s.repository.CompareAndSwap(ctx, tenantID, agentmodel.AgentStateRecord{Kind: "session", Key: key, TenantID: record.TenantID, UserID: record.UserID, RoleKey: record.Role, Payload: payload, UpdatedAt: record.UpdatedAt}, state.UpdatedAt)
 	if err != nil {
 		return agentsdk.AgentSession{}, err
 	}
@@ -156,7 +156,7 @@ func (s *DialogStateService) ListProposals(ctx context.Context, status string, a
 	if s == nil || s.repository == nil {
 		return nil, unavailable("agent.dialog_state.unavailable")
 	}
-	states, err := s.repository.List(ctx, strings.TrimSpace(authority.WorkspaceID), "proposal", strings.TrimSpace(authority.UserID), strings.TrimSpace(authority.RoleKey))
+	states, err := s.repository.List(ctx, strings.TrimSpace(authority.TenantID), "proposal", strings.TrimSpace(authority.UserID), strings.TrimSpace(authority.RoleKey))
 	if err != nil {
 		return nil, err
 	}
@@ -180,8 +180,8 @@ func (s *DialogStateService) GetProposal(ctx context.Context, proposalID string,
 	if s == nil || s.repository == nil {
 		return agentsdk.AgentProposal{}, unavailable("agent.dialog_state.unavailable")
 	}
-	workspaceID := strings.TrimSpace(authority.WorkspaceID)
-	state, ok, err := s.repository.Get(ctx, workspaceID, "proposal", stateKey(workspaceID, authority.UserID, authority.RoleKey, statePart(proposalID)))
+	tenantID := strings.TrimSpace(authority.TenantID)
+	state, ok, err := s.repository.Get(ctx, tenantID, "proposal", stateKey(tenantID, authority.UserID, authority.RoleKey, statePart(proposalID)))
 	if err != nil {
 		return agentsdk.AgentProposal{}, err
 	}
@@ -196,9 +196,9 @@ func (s *DialogStateService) GetProposal(ctx context.Context, proposalID string,
 }
 
 func (s *DialogStateService) StoreProposal(ctx context.Context, record agentsdk.AgentProposal) (agentsdk.AgentProposal, error) {
-	workspaceID := strings.TrimSpace(record.WorkspaceID)
-	if workspaceID == "" {
-		return agentsdk.AgentProposal{}, forbidden("backend.workspace_scope_required")
+	tenantID := strings.TrimSpace(record.TenantID)
+	if tenantID == "" {
+		return agentsdk.AgentProposal{}, forbidden("backend.tenant_scope_required")
 	}
 	if s == nil || s.repository == nil {
 		return agentsdk.AgentProposal{}, unavailable("agent.dialog_state.unavailable")
@@ -218,8 +218,8 @@ func (s *DialogStateService) StoreProposal(ctx context.Context, record agentsdk.
 	if err != nil {
 		return record, err
 	}
-	key := stateKey(workspaceID, record.UserID, record.Role, statePart(record.ProposalID))
-	err = s.repository.Put(ctx, workspaceID, agentmodel.AgentStateRecord{Kind: "proposal", Key: key, WorkspaceID: workspaceID, UserID: record.UserID, RoleKey: record.Role, Payload: payload, UpdatedAt: record.UpdatedAt})
+	key := stateKey(tenantID, record.UserID, record.Role, statePart(record.ProposalID))
+	err = s.repository.Put(ctx, tenantID, agentmodel.AgentStateRecord{Kind: "proposal", Key: key, TenantID: tenantID, UserID: record.UserID, RoleKey: record.Role, Payload: payload, UpdatedAt: record.UpdatedAt})
 	return record, err
 }
 
@@ -247,8 +247,8 @@ func (s *DialogStateService) DecideProposal(ctx context.Context, decision agents
 	if err != nil {
 		return value, err
 	}
-	key := stateKey(value.WorkspaceID, value.UserID, value.Role, statePart(value.ProposalID))
-	updated, err := s.repository.CompareAndSwap(ctx, value.WorkspaceID, agentmodel.AgentStateRecord{Kind: "proposal", Key: key, WorkspaceID: value.WorkspaceID, UserID: value.UserID, RoleKey: value.Role, Payload: payload, UpdatedAt: value.UpdatedAt}, expectedUpdatedAt)
+	key := stateKey(value.TenantID, value.UserID, value.Role, statePart(value.ProposalID))
+	updated, err := s.repository.CompareAndSwap(ctx, value.TenantID, agentmodel.AgentStateRecord{Kind: "proposal", Key: key, TenantID: value.TenantID, UserID: value.UserID, RoleKey: value.Role, Payload: payload, UpdatedAt: value.UpdatedAt}, expectedUpdatedAt)
 	if err != nil {
 		return value, err
 	}
@@ -259,8 +259,8 @@ func (s *DialogStateService) DecideProposal(ctx context.Context, decision agents
 }
 
 func validateAuthority(authority agentsdk.AgentAuthority) error {
-	if strings.TrimSpace(authority.WorkspaceID) == "" {
-		return forbidden("backend.workspace_scope_required")
+	if strings.TrimSpace(authority.TenantID) == "" {
+		return forbidden("backend.tenant_scope_required")
 	}
 	return nil
 }
@@ -273,16 +273,16 @@ func statePart(value string) string {
 	return strings.ReplaceAll(value, ":", "_")
 }
 
-func stateKey(workspaceID, userID, role, id string) string {
-	return statePart(workspaceID) + ":" + statePart(userID) + ":" + statePart(role) + ":" + id
+func stateKey(tenantID, userID, role, id string) string {
+	return statePart(tenantID) + ":" + statePart(userID) + ":" + statePart(role) + ":" + id
 }
 
 func sessionVisible(record agentsdk.AgentSession, authority agentsdk.AgentAuthority) bool {
-	return statePart(record.WorkspaceID) == statePart(authority.WorkspaceID) && statePart(record.UserID) == statePart(authority.UserID) && statePart(record.Role) == statePart(authority.RoleKey)
+	return statePart(record.TenantID) == statePart(authority.TenantID) && statePart(record.UserID) == statePart(authority.UserID) && statePart(record.Role) == statePart(authority.RoleKey)
 }
 
 func proposalVisible(record agentsdk.AgentProposal, authority agentsdk.AgentAuthority) bool {
-	return strings.TrimSpace(record.WorkspaceID) == strings.TrimSpace(authority.WorkspaceID) && strings.TrimSpace(record.UserID) == strings.TrimSpace(authority.UserID) && strings.TrimSpace(record.Role) == strings.TrimSpace(authority.RoleKey)
+	return strings.TrimSpace(record.TenantID) == strings.TrimSpace(authority.TenantID) && strings.TrimSpace(record.UserID) == strings.TrimSpace(authority.UserID) && strings.TrimSpace(record.Role) == strings.TrimSpace(authority.RoleKey)
 }
 
 func sessionMatches(record agentsdk.AgentSession, search string) bool {

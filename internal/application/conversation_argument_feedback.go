@@ -3,23 +3,19 @@ package application
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 )
 
 // Explain correctable schema failures without echoing argument values,
 // arbitrary validator messages, or unbounded schema error trees.
-func conversationArgumentFailure(err error) agentsdk.ConversationToolResult {
-	type issue struct {
-		Path       string   `json:"path"`
-		Keyword    string   `json:"keyword"`
-		Properties []string `json:"properties,omitempty"`
-		Expected   []string `json:"expected,omitempty"`
-	}
+func conversationArgumentFailure(err error) (agentsdk.ConversationToolResult, error) {
 	clip := func(s string, max int) string {
 		if len(s) <= max {
 			return s
@@ -40,7 +36,7 @@ func conversationArgumentFailure(err error) agentsdk.ConversationToolResult {
 		}
 		return out
 	}
-	issues := []issue{}
+	issues := []agentharness.SanitizedErrorIssue{}
 	var validation *jsonschema.ValidationError
 	if errors.As(err, &validation) {
 		var walk func(*jsonschema.ValidationError, int)
@@ -65,7 +61,7 @@ func conversationArgumentFailure(err error) agentsdk.ConversationToolResult {
 			if len(parts) > 0 {
 				path = "/" + strings.Join(parts, "/")
 			}
-			value := issue{Path: clip(path, 256), Keyword: "schema"}
+			value := agentharness.SanitizedErrorIssue{Path: clip(path, 256), Keyword: "schema"}
 			if node.ErrorKind != nil && len(node.ErrorKind.KeywordPath()) > 0 {
 				value.Keyword = clip(strings.Join(node.ErrorKind.KeywordPath(), "/"), 128)
 			}
@@ -82,8 +78,20 @@ func conversationArgumentFailure(err error) agentsdk.ConversationToolResult {
 		walk(validation, 0)
 	}
 	if len(issues) == 0 {
-		issues = append(issues, issue{Keyword: "json_or_schema"})
+		issues = append(issues, agentharness.SanitizedErrorIssue{Keyword: "json_or_schema"})
 	}
-	raw, _ := json.Marshal(map[string]any{"error": "arguments_invalid", "message": "No operation was performed. Correct these fields using the registered tool schema; do not repeat unchanged arguments.", "issues": issues})
-	return agentsdk.ConversationToolResult{Status: "failed", ErrorCode: "arguments_invalid", Content: raw}
+	failure, freezeErr := agentharness.NewSanitizedError(agentharness.SanitizedErrorSpec{
+		Code:        "arguments_invalid",
+		Disposition: agentharness.ErrorDispositionFailed,
+		Recovery:    agentharness.ErrorRecoveryCorrectArguments,
+		Issues:      issues,
+	})
+	if freezeErr != nil {
+		return agentsdk.ConversationToolResult{}, fmt.Errorf("freeze argument failure: %w", freezeErr)
+	}
+	raw, marshalErr := json.Marshal(failure)
+	if marshalErr != nil {
+		return agentsdk.ConversationToolResult{}, fmt.Errorf("encode argument failure: %w", marshalErr)
+	}
+	return agentsdk.ConversationToolResult{Status: "failed", ErrorCode: failure.Code(), Content: raw}, nil
 }

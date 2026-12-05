@@ -21,7 +21,7 @@ Do not give a model a database connection, provider credential, generic Runtime 
 
 ## How to use
 
-Expose named, typed host capabilities. Resolve the Identity principal and Workspace on every call, apply normal operation permission/data scope, set budgets and idempotency, and record the result through Audit.
+Expose named, typed host capabilities. Resolve the Identity principal and Tenant on every call, apply normal operation permission/data scope, set budgets and idempotency, and record the result through Audit.
 
 ## Adaptation cookbook
 
@@ -37,7 +37,7 @@ An account-manager copilot calls `invoice.list` under the initiating manager's e
 
 ## Permissions and scope
 
-Missing permission means deny. `all` remains all matching rows in one Workspace, while `owner`, `org`, `org_child`, and `target_org` retain their normal Runtime meanings.
+Missing permission means deny. `all` remains all matching rows in one Tenant, while `owner`, `org`, `org_child`, and `target_org` retain their normal Runtime meanings.
 
 ## Boundaries
 

@@ -30,7 +30,7 @@ func waitConversationForAuthority(t *testing.T, service agentsdk.ConversationSer
 	return agentsdk.ConversationRun{}
 }
 
-func TestConversationExternalModelTimeoutReleasesWorkerForAnotherWorkspace(t *testing.T) {
+func TestConversationExternalModelTimeoutReleasesWorkerForAnotherTenant(t *testing.T) {
 	repo := conversationRepository(t)
 	entered := make(chan struct{}, 1)
 	model := conversationModelFunc(func(ctx context.Context, in agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
@@ -48,21 +48,21 @@ func TestConversationExternalModelTimeoutReleasesWorkerForAnotherWorkspace(t *te
 	options := conversationOptions()
 	options.ExternalCallTimeout = 40 * time.Millisecond
 	options.RunTimeout = 2 * time.Second
-	options.MaxQueuedPerUser, options.MaxQueuedPerWorkspace = 2, 2
-	options.MaxRunningPerUser, options.MaxRunningPerWorkspace = 1, 1
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+	options.MaxQueuedPerUser, options.MaxQueuedPerTenant = 2, 2
+	options.MaxRunningPerUser, options.MaxRunningPerTenant = 1, 1
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer service.Close()
 	a := conversationAuthority()
 	b := a
-	b.WorkspaceID, b.UserID = "workspace-b", "user-b"
-	firstConversation, err := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "slow-workspace"}, a)
+	b.TenantID, b.UserID = "tenant-b", "user-b"
+	firstConversation, err := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "slow-tenant"}, a)
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondConversation, err := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "fast-workspace"}, b)
+	secondConversation, err := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "fast-tenant"}, b)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,6 +131,9 @@ type slowToolHost struct {
 func (*slowToolHost) ConversationTools(context.Context, agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
 	return []agentsdk.ConversationToolDefinition{{Key: "slow_read", Version: "1", Description: "Bounded slow read", InputSchema: json.RawMessage(`{"type":"object","additionalProperties":false}`), OutputSchema: json.RawMessage(`{"type":"object"}`), ActionKey: "slow.read", Effect: "read", Idempotency: "natural", TimeoutMillis: 5000, MaxOutputBytes: 1024}}, nil
 }
+func (*slowToolHost) AuthorizeConversationSourceRecords(ctx context.Context, ids []string, requests []agentsdk.ConversationToolRequest, results []agentsdk.ConversationToolResult) ([]string, []bool, []agentsdk.ConversationToolAuthorization, []error, error) {
+	return (allowSourceAuthorizationBatch{}).AuthorizeConversationSourceRecords(ctx, ids, requests, results)
+}
 func (*slowToolHost) AuthorizeConversationTool(context.Context, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
 	return agentsdk.ConversationToolAuthorization{Granted: true, Revision: "allowed-v1"}, nil
 }
@@ -151,9 +154,10 @@ func TestConversationExternalToolTimeoutOverridesLongToolDefinition(t *testing.T
 	host := &slowToolHost{}
 	options := conversationOptions()
 	options.ToolHost = host
+	options.ToolDefinitions = registeredConversationToolDefinitions(t, host)
 	options.ExternalCallTimeout = 250 * time.Millisecond
 	options.RunTimeout = 2 * time.Second
-	service, err := conversationassembly.NewService(repo, &slowToolModel{}, conversationAuthority().RuntimeID, options)
+	service, err := conversationassembly.NewService(t.Context(), repo, &slowToolModel{}, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}

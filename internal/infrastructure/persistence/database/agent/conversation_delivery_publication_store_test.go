@@ -35,7 +35,7 @@ func TestRepublishAcceptedDeliveryPreservesOriginalTaskAndHistory(t *testing.T) 
 	}
 	publisher := executor
 	publisher.RoleKey = "current-explicit-publisher"
-	in := sdk.ConversationDelegationUpdate{ClientID: "republish-original", Action: "republish_delivery", ExpectedRevision: d.Revision, Reason: "Explicitly share this immutable original", Publication: &sdk.ConversationDeliveryPublication{DeliveryRevision: deliveredRevision, RecordDigest: conversationHash(original)}}
+	in := sdk.ConversationDelegationUpdate{ClientID: "republish-original", Action: "republish_delivery", ExpectedRevision: d.Revision, Reason: "Explicitly share this immutable original", Publication: &sdk.ConversationDeliveryPublication{DeliveryRevision: deliveredRevision, RecordDigest: requireConversationValueHash(t, original)}}
 	for _, kind := range []string{"digest", "revision", "actor", "body", "missing"} {
 		bad, actor := in, publisher
 		publication := *in.Publication
@@ -80,7 +80,7 @@ func TestRepublishAcceptedDeliveryPreservesOriginalTaskAndHistory(t *testing.T) 
 		}
 	}
 	audit, err := NewConversationStore(repo.store).ConversationDeliveryPublicationRecord(t.Context(), d.ID, out.Revision, executor)
-	if err != nil || audit.Kind != "republish_delivery" || audit.Publication == nil || audit.Publication.Publisher != publisher || audit.Publication.DeliveryRevision != deliveredRevision || audit.Publication.RecordDigest != conversationHash(original) || conversationHash(audit.Delivery) != conversationHash(original.Delivery) || conversationHash(audit.Verification) != conversationHash(original.Verification) {
+	if err != nil || audit.Kind != "republish_delivery" || audit.Publication == nil || audit.Publication.Publisher != publisher || audit.Publication.DeliveryRevision != deliveredRevision || audit.Publication.RecordDigest != requireConversationValueHash(t, original) || conversationHash(audit.Delivery) != conversationHash(original.Delivery) || conversationHash(audit.Verification) != conversationHash(original.Verification) {
 		t.Fatal("publication audit lost actual actor or selected original", audit, err)
 	}
 	releases, err := NewConversationStore(repo.store).ConversationSourceReleases(t.Context(), root, issuer)

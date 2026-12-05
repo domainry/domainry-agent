@@ -42,6 +42,9 @@ func (h *resultHost) ConversationTools(context.Context, agentsdk.ConversationAut
 	}
 	return tools, nil
 }
+func (*resultHost) AuthorizeConversationSourceRecords(ctx context.Context, ids []string, requests []agentsdk.ConversationToolRequest, results []agentsdk.ConversationToolResult) ([]string, []bool, []agentsdk.ConversationToolAuthorization, []error, error) {
+	return (allowSourceAuthorizationBatch{}).AuthorizeConversationSourceRecords(ctx, ids, requests, results)
+}
 func (h *resultHost) AuthorizeConversationTool(_ context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -58,6 +61,27 @@ func (h *resultHost) AuthorizeConversationTool(_ context.Context, in agentsdk.Co
 	}
 	return agentsdk.ConversationToolAuthorization{Granted: granted && in.Authority.UserID == conversationAuthority().UserID, Revision: "live-result-policy"}, nil
 }
+func (h *resultHost) AuthorizeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	authorizations := make([]agentsdk.ConversationToolAuthorization, len(requests))
+	itemErrors := make([]error, len(requests))
+	for index, request := range requests {
+		granted := h.allowed
+		if request.Definition.Key == "execution_read" {
+			granted = h.index
+		}
+		if request.Definition.Key == "tool_result_read" {
+			granted = h.reader
+		}
+		authorizations[index] = agentsdk.ConversationToolAuthorization{Granted: granted && request.Authority.UserID == conversationAuthority().UserID, Revision: "live-result-policy"}
+		if request.Definition.Key == "large_operation" && h.revokeOnSourceRead {
+			h.allowed = false
+			h.revokeOnSourceRead = false
+		}
+	}
+	return authorizations, itemErrors, nil
+}
 func (h *resultHost) InvokeConversationTool(_ context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -68,8 +92,27 @@ func (h *resultHost) InvokeConversationTool(_ context.Context, in agentsdk.Conve
 	content, _ := json.Marshal(map[string]any{"body": h.payload, "open_items": []string{"仍需核对费用"}, "tail_evidence": "END-VERIFIED-83"})
 	return agentsdk.ConversationToolResult{Status: "completed", ResourceID: "work-item-awaiting-review", Content: content}, nil
 }
+func (h *resultHost) InvokeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	results := make([]agentsdk.ConversationToolResult, len(requests))
+	itemErrors := make([]error, len(requests))
+	content, _ := json.Marshal(map[string]any{"body": h.payload, "open_items": []string{"仍需核对费用"}, "tail_evidence": "END-VERIFIED-83"})
+	for index, request := range requests {
+		if request.Definition.Key != "large_operation" {
+			itemErrors[index] = fmt.Errorf("built-in result reader must run in the executor")
+			continue
+		}
+		results[index] = agentsdk.ConversationToolResult{Status: "completed", ResourceID: "work-item-awaiting-review", Content: append(json.RawMessage(nil), content...)}
+		h.invokes++
+	}
+	return results, itemErrors, nil
+}
 func (h *resultHost) ReconcileConversationTool(context.Context, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
 	return agentsdk.ConversationToolResult{}, fmt.Errorf("unexpected reconcile")
+}
+func (*resultHost) ReconcileConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error) {
+	return make([]agentsdk.ConversationToolResult, len(requests)), nil, fmt.Errorf("unexpected reconcile")
 }
 
 func resultToolCall(name, id string, input any) agentsdk.ConversationStepResult {
@@ -111,7 +154,7 @@ func TestExecutionCompactsStoredResultsAndResumesExactInput(t *testing.T) {
 			}
 			previous := in.Messages[len(in.Messages)-2]
 			if in.Compaction == nil || in.Compaction.AfterBytes != len(raw) || in.Compaction.BeforeBytes <= in.Compaction.AfterBytes || preview.Representation != "stored_result_preview" || preview.ContentComplete || preview.Status != "completed" || preview.ResourceID != "work-item-awaiting-review" || last.ToolCallID != "large" || previous.ToolCalls[0].ID != "large" || string(previous.ProviderState) != string(native) || previous.Content != "工作仍需复核。" {
-				t.Error("compaction lost pairing/status/references/native state")
+				t.Errorf("compaction lost pairing/status/references/native state: compaction=%+v bytes=%d preview=%+v last_call=%q previous=%+v", in.Compaction, len(raw), preview, last.ToolCallID, previous)
 			}
 			ref = preview.Reference
 			if number == 2 {
@@ -157,8 +200,8 @@ func TestExecutionCompactsStoredResultsAndResumesExactInput(t *testing.T) {
 		}
 		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "已核对完整结果中的尾部证据，费用仍待复核。"}, FinishReason: "stop"}, nil
 	}
-	options := application.ConversationOptions{ToolHost: host, ContextBytes: 32768, Poll: 5 * time.Millisecond}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+	options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), ContextBytes: 32768, Poll: 5 * time.Millisecond}
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +218,7 @@ func TestExecutionCompactsStoredResultsAndResumesExactInput(t *testing.T) {
 		t.Fatal("injected disconnect not observed")
 	}
 	service.Close()
-	service, err = conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+	service, err = conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,7 +283,7 @@ func TestResultReadPreservesOriginalAndNestedOwnerSnapshots(t *testing.T) {
 					ref = *last.ResultReference
 					return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "已保存供后续核对。"}, FinishReason: "stop"}, nil
 				}
-				service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, Poll: 5 * time.Millisecond})
+				service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Poll: 5 * time.Millisecond})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -277,7 +320,7 @@ func TestResultReadPreservesOriginalAndNestedOwnerSnapshots(t *testing.T) {
 				}
 				return resultToolCall("tool_result_read", "read-private", agentsdk.ConversationResultRead{Reference: ref, MaxBytes: 256}), nil
 			}
-			service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, Poll: 5 * time.Millisecond})
+			service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Poll: 5 * time.Millisecond})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -316,7 +359,7 @@ func TestResultReadKeepsReferenceIntegrityAndDoesNotReexecuteOriginalPermission(
 		ref = *in.Messages[len(in.Messages)-1].ResultReference
 		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "已保存结果。"}, FinishReason: "stop"}, nil
 	}
-	service, err := conversationassembly.NewService(repo, seedModel, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, Poll: 5 * time.Millisecond})
+	service, err := conversationassembly.NewService(t.Context(), repo, seedModel, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Poll: 5 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +419,7 @@ func TestResultReadKeepsReferenceIntegrityAndDoesNotReexecuteOriginalPermission(
 				}
 				return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "本次未读取到资料。"}, FinishReason: "stop"}, nil
 			}
-			reader, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, Poll: 5 * time.Millisecond})
+			reader, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Poll: 5 * time.Millisecond})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -406,7 +449,7 @@ func TestLargeResultWithoutReaderPreservesLedgerAndFailsBudget(t *testing.T) {
 		}
 		return resultToolCall("large_operation", "large", map[string]string{"title": "source"}), nil
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ContextBytes: 32768, Poll: 5 * time.Millisecond})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), ContextBytes: 32768, Poll: 5 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -461,7 +504,7 @@ func TestHistoryCompactionReservesToolCatalogAndStepFraming(t *testing.T) {
 		}
 		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: strings.Repeat("资料整理中。", 350)}, FinishReason: "stop"}, nil
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ContextBytes: 16384, MaxInputBytes: 512, SummaryBytes: 512, Poll: 5 * time.Millisecond})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), ContextBytes: 16384, MaxInputBytes: 512, SummaryBytes: 512, Poll: 5 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,7 +576,7 @@ func TestResultBytePagesReconstructCompleteJSON(t *testing.T) {
 		}
 		return resultToolCall("tool_result_read", fmt.Sprintf("all-page-%d", pages), agentsdk.ConversationResultRead{Reference: ref, Offset: next, MaxBytes: 4096}), nil
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ContextBytes: 32768, MaxSteps: 32, MaxToolCalls: 32, Poll: 5 * time.Millisecond})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), ContextBytes: 32768, MaxSteps: 32, MaxToolCalls: 32, Poll: 5 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}

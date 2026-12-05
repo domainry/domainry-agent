@@ -16,8 +16,8 @@ func (allowCollaborationTestPolicy) AuthorizeConversationCollaboration(_ context
 }
 
 func TestCollaborationRequiresAnExplicitCurrentHostPolicy(t *testing.T) {
-	s := &ConversationService{runtimeID: "runtime"}
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime"})
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	if err := s.authorizeCollaboration(t.Context(), "manage", nil, a); err == nil {
 		t.Fatal("missing policy granted management")
 	}
@@ -36,8 +36,8 @@ func (p fixedCollaborationTestPolicy) AuthorizeConversationCollaboration(_ conte
 	return sdk.ConversationCollaborationAuthorization{Allowed: append([]string{}, p...), Revision: "current"}, nil
 }
 func TestCollaborationDeliverySourcePurposeCannotAuthorizeRawReplay(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
-	s := &ConversationService{runtimeID: "runtime", options: ConversationOptions{CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", options: ConversationOptions{CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}})
 	audit := s.sourceAudit(a)
 	d := sdk.ConversationDelegationDetail{ConversationDelegation: sdk.ConversationDelegation{ID: "released"}, Task: &sdk.ConversationTaskDetail{}, Messages: []sdk.ConversationAgentMessage{{Content: "private working context"}}}
 	if err := audit.collaborationResult(t.Context(), d); !collaborationDenied(err) {
@@ -65,8 +65,8 @@ func TestCollaborationDeliverySourcePurposeCannotAuthorizeRawReplay(t *testing.T
 }
 
 func TestCollaborationInboxRequiresCommunicationButServerStateNoticesDoNot(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
-	s := &ConversationService{runtimeID: "runtime", options: ConversationOptions{CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "receive"}}}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", options: ConversationOptions{CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "receive"}}})
 	message := sdk.ConversationAgentMessage{DelegationID: "d", FromAgentID: "peer", Kind: "message", Content: "private correspondence"}
 	if err := s.sourceAudit(a).peerMessage(t.Context(), message); !collaborationDenied(err) {
 		t.Fatalf("receive grant exposed correspondence: %v", err)

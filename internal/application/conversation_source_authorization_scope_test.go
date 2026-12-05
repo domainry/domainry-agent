@@ -14,11 +14,11 @@ func TestSourceAuthorizationScopeRejectsLateOwnerRevisionChange(t *testing.T) {
 	denied := errors.New("current owner revision changed")
 	definition := sdk.ConversationToolDefinition{Key: "crm_fixture_read", Version: "1", Effect: "read"}
 	host := &productSourceReadProbe{}
-	s := &ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, BeginSourceAuthorizationScope: func(ctx context.Context) (context.Context, func() error) {
+	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, BeginSourceAuthorizationScope: func(ctx context.Context) (context.Context, func() error) {
 		starts++
 		return ctx, func() error { finishes++; return denied }
-	}}}
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	}}})
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	record := persistence.ConversationToolExecution{State: "completed", Definition: definition, Call: sdk.ConversationToolCall{ID: "call", Name: definition.Key, Arguments: `{}`}, Result: &sdk.ConversationToolResult{Status: "completed", Content: []byte(`{}`)}}
 	audit := s.sourceAudit(a)
 	owner := sdk.ConversationRunReference{ConversationID: "conversation", RunID: "run"}

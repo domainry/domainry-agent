@@ -4,10 +4,12 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"time"
+
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-orm/query"
-	"time"
 )
 
 // Effects and idempotency receipts share a transaction. The trusted invocation
@@ -29,7 +31,15 @@ func (s *ConversationStore) validatePeerMutation(ctx context.Context, tx *sql.Tx
 	if err != nil {
 		return err
 	}
-	if !found || in.IdempotencyKey == "" || in.IdempotencyKey != call.IdempotencyKey || conversationHash(in.Call) != conversationHash(call.Call) || conversationHash(in.Definition) != conversationHash(call.Definition) {
+	callEqual, compareErr := conversationValuesEqual(in.Call, call.Call)
+	if compareErr != nil {
+		return fmt.Errorf("compare Conversation collaboration Tool call: %w", compareErr)
+	}
+	definitionEqual, compareErr := conversationValuesEqual(in.Definition, call.Definition)
+	if compareErr != nil {
+		return fmt.Errorf("compare Conversation collaboration Tool definition: %w", compareErr)
+	}
+	if !found || in.IdempotencyKey == "" || in.IdempotencyKey != call.IdempotencyKey || !callEqual || !definitionEqual {
 		return conversationError("conflict", "tool_input_conflict")
 	}
 	identity, known := agentsdk.ConversationCollaborationToolPermissionIdentity(call.Definition)
@@ -42,7 +52,11 @@ func (s *ConversationStore) validatePeerMutation(ctx context.Context, tx *sql.Tx
 			return err
 		}
 		i := record.Interaction
-		if !found || i.Status != "approved" || i.RespondedBy != a.UserID || i.RespondedAt == nil || i.DefinitionHash != conversationHash(call.Definition) || i.ArgumentsHash != conversationHash(call.Call.Arguments) {
+		argumentsHash, hashErr := conversationJSONStringHash(call.Call.Arguments)
+		if hashErr != nil {
+			return fmt.Errorf("hash collaboration Tool confirmation arguments: %w", hashErr)
+		}
+		if !found || i.Status != "approved" || i.RespondedBy != a.UserID || i.RespondedAt == nil || i.DefinitionHash != conversationToolDefinitionHash(call.Definition) || i.ArgumentsHash != argumentsHash {
 			return conversationError("forbidden", "tool_confirmation_required")
 		}
 	}
@@ -92,19 +106,18 @@ func (s *ConversationStore) conversationDelegationRoot(ctx context.Context, tx *
 		if receiver != "" && agent == receiver {
 			return "", conversationError("conflict", "delegation_cycle")
 		}
-		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationPeerLinkTable).Columns("payload_json").Where(query.And(query.Equal("link_kind", conversationPeerLinkKindDelegation), query.Equal("owner_key", conversationOwner(a)), query.Equal("conversation_id", current))).Build()
+		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationPeerLinkTable).Columns(conversationDelegationProjectionColumns...).Where(query.And(query.Equal("link_kind", conversationPeerLinkKindDelegation), query.Equal("owner_key", conversationOwner(a)), query.Equal("conversation_id", current))).Build()
 		if err != nil {
 			return "", err
 		}
-		var raw []byte
-		if err = tx.QueryRowContext(ctx, q, args...).Scan(&raw); errors.Is(err, sql.ErrNoRows) {
+		d, scanErr := scanConversationDelegation(tx.QueryRowContext(ctx, q, args...))
+		if errors.Is(scanErr, sql.ErrNoRows) {
 			return current, nil
-		} else if err != nil {
-			return "", err
+		} else if scanErr != nil {
+			return "", scanErr
 		}
-		var d agentsdk.ConversationDelegation
-		if err = unmarshalDurableJSON(raw, &d); err != nil {
-			return "", err
+		if d.OwnerUserID != a.UserID {
+			return "", conversationError("conflict", "delegation_projection_drift")
 		}
 		if len(ancestry) > 0 {
 			ancestry[0][d.ToAgentID] = true
@@ -158,7 +171,7 @@ func (s *ConversationStore) controlDelegationTask(ctx context.Context, tx *sql.T
 			return err
 		}
 		task.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
-		q, args, err = query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable).Set("updated_at", task.UpdatedAt.UnixMilli()).Set("payload_json", conversationJSON(task)).Where(query.And(conversationTaskPredicate(conversationOwner(a), task.ID), query.Equal("status", row.task.Status), query.Equal("updated_at", previousUpdated.UnixMilli()))).Build()
+		q, args, err = setConversationTaskPhysical(query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable), task).Set("updated_at", task.UpdatedAt.UnixMilli()).Set("payload_json", conversationTaskPayloadParam(task)).Where(query.And(conversationTaskPredicate(conversationOwner(a), task.ID), query.Equal("status", row.task.Status), query.Equal("updated_at", previousUpdated.UnixMilli()))).Build()
 		return conversationCAS(ctx, tx, q, args, err)
 	}
 	if action != "resume" && task.ExternalExecution == nil && task.ExecutionRunID != "" && !task.Terminal() {
@@ -206,7 +219,7 @@ func (s *ConversationStore) controlDelegationTask(ctx context.Context, tx *sql.T
 				return conversationError("conflict", "delegation_reconciliation_required")
 			}
 		} else {
-			q, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).Columns("payload_json").Where(conversationScope(a, d.ConversationID)).Build()
+			q, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).Columns(conversationToolRecordColumns...).Where(conversationScope(a, d.ConversationID)).Build()
 			if err != nil {
 				return err
 			}
@@ -215,22 +228,15 @@ func (s *ConversationStore) controlDelegationTask(ctx context.Context, tx *sql.T
 				return queryErr
 			}
 			for rows.Next() {
-				var raw []byte
-				var call persistence.ConversationToolExecution
-				if err = rows.Scan(&raw); err == nil {
-					err = unmarshalDurableJSON(raw, &call)
-				}
-				if err != nil {
-					rows.Close()
-					return err
+				call, scanErr := scanConversationToolRecord(rows)
+				if scanErr != nil {
+					return errorsJoinClose(scanErr, rows)
 				}
 				if call.Definition.Effect == "write" && (call.State != "completed" || call.Result == nil || call.Result.Status == "uncertain") {
-					rows.Close()
-					return conversationError("conflict", "delegation_reconciliation_required")
+					return errorsJoinClose(conversationError("conflict", "delegation_reconciliation_required"), rows)
 				}
 			}
-			err = rows.Err()
-			rows.Close()
+			err = errorsJoinClose(rows.Err(), rows)
 			if err != nil {
 				return err
 			}
@@ -240,7 +246,7 @@ func (s *ConversationStore) controlDelegationTask(ctx context.Context, tx *sql.T
 			return err
 		}
 		if remaining.MaxSteps < 1 || remaining.MaxToolCalls < 1 {
-			return conversationError("rate_limited", "delegation_budget_exhausted")
+			return conversationError("conflict", "delegation_budget_exhausted")
 		}
 		if err = s.checkConversationQueueCapacity(ctx, tx, a); err != nil {
 			return err
@@ -268,16 +274,18 @@ func (s *ConversationStore) controlDelegationTask(ctx context.Context, tx *sql.T
 			task.ExternalExecution.UpdatedAt = now
 		}
 	}
-	q, args, err = query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable).Set("status", task.Status).Set("updated_at", now.UnixMilli()).Set("authority_json", conversationJSON(a)).Set("payload_json", conversationJSON(task)).Where(conversationTaskPredicate(conversationOwner(a), task.ID)).Build()
+	builder := setConversationTaskPhysical(query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable), task)
+	builder = setConversationTaskAuthorityPhysical(builder, a)
+	q, args, err = builder.Set("updated_at", now.UnixMilli()).Set("payload_json", conversationTaskPayloadParam(task)).Where(conversationTaskPredicate(conversationOwner(a), task.ID)).Build()
 	return conversationCAS(ctx, tx, q, args, err)
 }
 
-func (s *ConversationStore) peerAgentCapacity(ctx context.Context, tx *sql.Tx, run conversationRunRow) (bool, error) {
+func (s *ConversationStore) peerAgentCapacity(ctx context.Context, tx *sql.Tx, run conversationRunRow) (bool, int64, error) {
 	if run.Run.Agent == nil || run.Run.Agent.ID == "default" {
-		return true, nil
+		return true, 0, nil
 	}
-	if err := s.lockConversationWorkspaceCapacity(ctx, tx, run.Authority); err != nil {
-		return false, err
+	if err := s.lockConversationTenantCapacity(ctx, tx, run.Authority); err != nil {
+		return false, 0, err
 	}
 	agent, err := s.conversationAgent(ctx, tx, run.Run.Agent.ID, run.Authority)
 	if err != nil {
@@ -285,38 +293,32 @@ func (s *ConversationStore) peerAgentCapacity(ctx context.Context, tx *sql.Tx, r
 		if errors.As(err, &coded) && coded.Code == "agent.conversation.agent_not_found" {
 			// Let the application claim and terminate a revoked configuration;
 			// a missing grant must not poison the queue for unrelated work.
-			return true, nil
+			return true, 0, nil
 		}
-		return false, err
+		return false, 0, err
 	}
 	if !agent.Enabled || agent.Revision != run.Run.Agent.Revision {
-		return true, nil
+		return true, 0, nil
 	}
 	// A shared Agent remains one identity. Count its leases across callers in
-	// this workspace while exposing none of those callers' execution details.
-	scope := query.Or(query.Equal("owner_key", conversationOwner(run.Authority)), query.And(query.Equal("runtime_id", run.Authority.RuntimeID), query.Equal("workspace_id", conversationRunWorkspaceKey(run.Authority))))
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Columns("payload_json").Where(query.And(agentRunKindPredicate(agentRunKindConversation), scope, query.Equal("status", "running"), query.GreaterThan("lease_expires_at", time.Now().UnixMilli()))).Build()
+	// this tenant while exposing none of those callers' execution details.
+	scope := query.Or(query.Equal("owner_key", conversationOwner(run.Authority)), query.And(query.Equal("runtime_id", run.Authority.RuntimeID), query.Equal("tenant_id", conversationRunTenantKey(run.Authority))))
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Projections(
+		query.Project(query.CountAll()), query.Project(query.Func("MIN", query.Column("lease_expires_at"))),
+	).Where(query.And(
+		agentRunKindPredicate(agentRunKindConversation), scope, query.Equal("conversation_agent_id", agent.ID),
+		query.Equal("status", "running"), query.GreaterThan("lease_expires_at", time.Now().UnixMilli()),
+	)).Build()
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
-	rows, err := tx.QueryContext(ctx, q, args...)
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
 	count := 0
-	for rows.Next() {
-		var raw []byte
-		var item agentsdk.ConversationRun
-		if err = rows.Scan(&raw); err != nil {
-			return false, err
-		}
-		if err = unmarshalDurableJSON(raw, &item); err != nil {
-			return false, err
-		}
-		if item.Agent != nil && item.Agent.ID == agent.ID {
-			count++
-		}
+	var earliest sql.NullInt64
+	if err = tx.QueryRowContext(ctx, q, args...).Scan(&count, &earliest); err != nil {
+		return false, 0, err
 	}
-	return count < agent.MaxConcurrent, rows.Err()
+	if count < agent.MaxConcurrent {
+		return true, 0, nil
+	}
+	return false, earliest.Int64, nil
 }

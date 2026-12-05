@@ -120,13 +120,16 @@ func (s DefinitionStore) DefinitionSnapshot(ctx context.Context) (agentpersisten
 			return result, fmt.Errorf("unsupported Agent definition kind %q", value.ResourceType)
 		}
 	}
-	raw, _ := marshalDurableJSON(struct {
+	raw, err := marshalDurableJSON(struct {
 		Skills      []agentsdk.SkillSchema
 		Agents      []agentsdk.AgentSchema
 		Tasks       []agentsdk.AgentTaskDefinition
 		Entrypoints []agentsdk.AgentEntrypointAssignment
 		Principals  []agentsdk.AgentServicePrincipalBinding
 	}{result.Skills, result.Agents, result.Tasks, result.Entrypoints, result.Principals})
+	if err != nil {
+		return result, fmt.Errorf("encode Agent definition snapshot hash input: %w", err)
+	}
 	hash := sha256.Sum256(raw)
 	result.SchemaHash = hex.EncodeToString(hash[:])
 	return result, nil

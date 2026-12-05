@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 func interactiveTerminalTestInput(t *testing.T, request agentsdk.InteractiveRequest) agentsdk.ConversationStepRequest {
@@ -14,11 +15,14 @@ func interactiveTerminalTestInput(t *testing.T, request agentsdk.InteractiveRequ
 		Version: 1, Context: request.Context, Candidates: request.Candidates, ReadableFields: request.ReadableFields, OutputSchema: request.OutputSchema,
 	})
 	definition := agentsdk.ConversationContextSourceDefinition{Key: interactiveConversationRequestSourceKey, Kind: agentsdk.ConversationContextKindHostData, Scope: agentsdk.ConversationContextScopeConversation, Trust: agentsdk.ConversationContextTrustData}
-	requestMessage := conversationContextSourceMessage(definition, agentsdk.ConversationContextSourceContent{Version: "one", Content: conversationJSONText(projection)})
+	requestMessage, err := conversationContextSourceMessage(definition, agentsdk.ConversationContextSourceContent{Version: "one", Content: conversationJSONText(projection)}, contextSourceMessageTestRequest(definition.Scope))
+	if err != nil {
+		t.Fatal(err)
+	}
 	return agentsdk.ConversationStepRequest{
 		Messages: []agentsdk.ConversationStepMessage{
 			{Role: "system", Content: interactiveConversationProtocol, ContextSourceKey: interactiveConversationProtocolSourceKey},
-			{Role: "system", Content: requestMessage, ContextSourceKey: interactiveConversationRequestSourceKey},
+			{Role: agentharness.ContextDataRole, Content: requestMessage, ContextSourceKey: interactiveConversationRequestSourceKey},
 		},
 		Context: &agentsdk.ConversationContextManifest{Sources: []agentsdk.ConversationContextSourceReference{
 			{Key: interactiveConversationProtocolSourceKey, MessageIndex: 0},
@@ -29,7 +33,7 @@ func interactiveTerminalTestInput(t *testing.T, request agentsdk.InteractiveRequ
 
 func interactiveTerminalTestContract(t *testing.T, request agentsdk.InteractiveRequest, run agentsdk.ConversationRun) (interactiveTerminalContract, error) {
 	t.Helper()
-	return interactiveConversationTerminalContract(interactiveTerminalTestInput(t, request), run, interactiveConversationReferencePayload{
+	return interactiveConversationTerminalContract(standardConversationToolProtocolRegistry(), interactiveTerminalTestInput(t, request), run, interactiveConversationReferencePayload{
 		Version: 1, Context: request.Context, Candidates: request.Candidates, ReadableFields: request.ReadableFields, OutputSchema: request.OutputSchema,
 	})
 }

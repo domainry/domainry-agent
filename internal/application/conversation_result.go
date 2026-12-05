@@ -22,7 +22,7 @@ func resultReadAvailable(in agentsdk.ConversationStepRequest) bool {
 
 // Read the exact immutable receipt under conversation ownership. Cross-
 // conversation releases retain their separate sharing and attachment boundary.
-func (s *ConversationService) authorizedConversationResult(ctx context.Context, ref agentsdk.ConversationResultReference, a agentsdk.ConversationAuthority, current map[string]conversationCompiledTool, seen map[string]bool, recipient string) (agentsdk.ConversationToolResult, error) {
+func (s *conversationContentUseCases) authorizedConversationResult(ctx context.Context, ref agentsdk.ConversationResultReference, a agentsdk.ConversationAuthority, current map[string]conversationCompiledTool, seen map[string]bool, recipient string) (agentsdk.ConversationToolResult, error) {
 	var empty agentsdk.ConversationToolResult
 	source, err := s.conversationResultRecord(ctx, ref, a)
 	if err != nil {
@@ -34,23 +34,23 @@ func (s *ConversationService) authorizedConversationResult(ctx context.Context, 
 	return *source.Result, nil
 }
 
-func (s *ConversationService) conversationResultRecord(ctx context.Context, ref agentsdk.ConversationResultReference, a agentsdk.ConversationAuthority) (persistence.ConversationToolExecution, error) {
+func (s *conversationContentUseCases) conversationResultRecord(ctx context.Context, ref agentsdk.ConversationResultReference, a agentsdk.ConversationAuthority) (persistence.ConversationToolExecution, error) {
 	var empty persistence.ConversationToolExecution
-	repo, ok := s.repo.(persistence.ConversationResultRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().sources.results
+	if repo == nil {
 		return empty, conversationFailure("unavailable", "result_read_unavailable")
 	}
 	source, err := repo.ConversationResult(ctx, ref, a)
 	if err != nil {
 		return empty, err
 	}
-	if source.Result == nil || source.State != "completed" || source.Call.ID != ref.CallID || source.Step != ref.Step || conversationDigest(source.Result) != ref.SHA256 {
+	if source.Result == nil || source.State != "completed" || source.Call.ID != ref.CallID || source.Step != ref.Step || mustConversationDigest(source.Result) != ref.SHA256 {
 		return empty, conversationFailure("conflict", "result_reference_changed")
 	}
 	return source, nil
 }
 
-func (s *ConversationService) readConversationToolResult(ctx context.Context, in agentsdk.ConversationToolRequest) agentsdk.ConversationToolResult {
+func (s *conversationContentUseCases) readConversationToolResult(ctx context.Context, in agentsdk.ConversationToolRequest) agentsdk.ConversationToolResult {
 	var args agentsdk.ConversationResultRead
 	if json.Unmarshal([]byte(in.Call.Arguments), &args) != nil {
 		return personalToolFailure("result_reference_invalid")
@@ -74,7 +74,7 @@ func (s *ConversationService) readConversationToolResult(ctx context.Context, in
 }
 
 // ReadResult is a generic read of already executed data, never a tool invocation.
-func (s *ConversationService) ReadResult(ctx context.Context, conversation, run string, args agentsdk.ConversationResultRead, a agentsdk.ConversationAuthority) (agentsdk.ConversationResultSlice, error) {
+func (s *conversationContentUseCases) ReadResult(ctx context.Context, conversation, run string, args agentsdk.ConversationResultRead, a agentsdk.ConversationAuthority) (agentsdk.ConversationResultSlice, error) {
 	if err := s.authorize(a); err != nil {
 		return agentsdk.ConversationResultSlice{}, err
 	}
@@ -89,7 +89,7 @@ func (s *ConversationService) ReadResult(ctx context.Context, conversation, run 
 	return s.readResultSlice(ctx, args, a, conversation)
 }
 
-func (s *ConversationService) readResultSlice(ctx context.Context, args agentsdk.ConversationResultRead, a agentsdk.ConversationAuthority, recipient string) (agentsdk.ConversationResultSlice, error) {
+func (s *conversationContentUseCases) readResultSlice(ctx context.Context, args agentsdk.ConversationResultRead, a agentsdk.ConversationAuthority, recipient string) (agentsdk.ConversationResultSlice, error) {
 	if recipient != args.Reference.ConversationID {
 		if err := s.authorizeCollaborationConversation(ctx, args.Reference.ConversationID, "execution_read", a); err != nil {
 			return agentsdk.ConversationResultSlice{}, err
@@ -107,11 +107,15 @@ func (s *ConversationService) readResultSlice(ctx context.Context, args agentsdk
 
 // Shared pagination for ordinary execution readers and released deliveries.
 // Callers must authorize the exact immutable result before slicing any bytes.
-func (s *ConversationService) conversationResultSlice(args agentsdk.ConversationResultRead, result agentsdk.ConversationToolResult) (agentsdk.ConversationResultSlice, error) {
+func (s *conversationContentUseCases) conversationResultSlice(args agentsdk.ConversationResultRead, result agentsdk.ConversationToolResult) (agentsdk.ConversationResultSlice, error) {
 	fail := func(code string) (agentsdk.ConversationResultSlice, error) {
 		return agentsdk.ConversationResultSlice{}, conversationFailure("bad_request", code)
 	}
-	raw, err := json.Marshal(result)
+	projected, err := conversationToolErrorProjection(result)
+	if err != nil {
+		return fail("result_read_failed")
+	}
+	raw, err := json.Marshal(projected)
 	if err != nil {
 		return fail("result_read_failed")
 	}

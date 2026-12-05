@@ -40,7 +40,7 @@ func TestExecutionPublicationOwnerMetadataRequiresOnlyViewAndRejectsForeignProof
 		func(p *persistence.ConversationSourceRelease) { p.Reference.BeforeStep = 2 },
 		func(p *persistence.ConversationSourceRelease) { p.Reference.RunID = "" },
 		func(p *persistence.ConversationSourceRelease) { p.Producer.UserID = "other-user" },
-		func(p *persistence.ConversationSourceRelease) { p.Producer.WorkspaceID = "other-workspace" },
+		func(p *persistence.ConversationSourceRelease) { p.Producer.TenantID = "other-tenant" },
 		func(p *persistence.ConversationSourceRelease) { p.Publisher = nil },
 		func(p *persistence.ConversationSourceRelease) {
 			foreign := owner

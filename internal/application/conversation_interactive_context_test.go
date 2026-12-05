@@ -14,7 +14,7 @@ func TestInteractiveConversationContextSeparatesProtocolDataAndAuthority(t *test
 			ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "revision-one",
 			EntrypointKey: "assistant.global", AgentKey: "assistant", RouteKey: "quota.detail",
 			ObjectKey: "quota_account", RecordID: "account-one", AvailableOperations: []string{"action:quota.topup"},
-			Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user", RoleKey: "workspace_admin"},
+			Principal: agentsdk.PrincipalReference{TenantID: "tenant", UserID: "user", RoleKey: "tenant_admin"},
 		},
 		ReadableFields: []string{"limit", "account"},
 		Candidates: []agentsdk.RouteCandidate{{
@@ -32,7 +32,7 @@ func TestInteractiveConversationContextSeparatesProtocolDataAndAuthority(t *test
 		t.Fatal(err)
 	}
 	sourceRequest := agentsdk.ConversationContextSourceRequest{
-		Authority:  agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user", RoleKey: "workspace_admin"},
+		Authority:  agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "tenant_admin"},
 		References: []agentsdk.ConversationReference{reference},
 	}
 	sources := InteractiveConversationContextSources(8192)
@@ -54,7 +54,7 @@ func TestInteractiveConversationContextSeparatesProtocolDataAndAuthority(t *test
 		t.Fatalf("protocol source uses an invalid manifest timestamp: %s", protocol.UpdatedAt)
 	}
 	data, err := sources[1].ReadConversationContext(t.Context(), sourceRequest)
-	if err != nil || !strings.Contains(data.Content, `"record_id":"account-one"`) || !strings.Contains(data.Content, `"object_key":"quota_account"`) || !strings.Contains(data.Content, `"readable_fields":["account","limit"]`) || !strings.Contains(data.Content, `"route_contract_sha256":"`) || !strings.Contains(data.Content, `"interactive_output_contract"`) || !strings.Contains(data.Content, "approved") || strings.Contains(data.Content, `"target_key":"quota.topup"`) || strings.Contains(data.Content, `"input_schema"`) || strings.Contains(data.Content, `"amount"`) || strings.Contains(data.Content, `"interactive_output_schema"`) || strings.Contains(data.Content, "workspace_admin") {
+	if err != nil || !strings.Contains(data.Content, `"record_id":"account-one"`) || !strings.Contains(data.Content, `"object_key":"quota_account"`) || !strings.Contains(data.Content, `"readable_fields":["account","limit"]`) || !strings.Contains(data.Content, `"terminal_routes":[{"route_type":"proposal","target_key":"quota.topup","target_version":"v2"}]`) || !strings.Contains(data.Content, `"route_contract_sha256":"`) || !strings.Contains(data.Content, `"interactive_output_contract"`) || !strings.Contains(data.Content, "approved") || strings.Contains(data.Content, `"input_schema"`) || strings.Contains(data.Content, `"amount"`) || strings.Contains(data.Content, `"interactive_output_schema"`) || strings.Contains(data.Content, "tenant_admin") {
 		t.Fatalf("data=%#v err=%v", data, err)
 	}
 	if data.UpdatedAt != protocol.UpdatedAt {
@@ -64,7 +64,7 @@ func TestInteractiveConversationContextSeparatesProtocolDataAndAuthority(t *test
 	if definition.Trust != agentsdk.ConversationContextTrustData || definition.Kind != agentsdk.ConversationContextKindHostData {
 		t.Fatalf("dynamic context became trusted instructions: %#v", definition)
 	}
-	manifest := agentsdk.ConversationContextSourceReference{Version: data.Version, ContentHash: conversationDigest(data.Content)}
+	manifest := agentsdk.ConversationContextSourceReference{Version: data.Version, ContentHash: mustConversationDigest(data.Content)}
 	if err = sources[1].AuthorizeConversationContext(t.Context(), sourceRequest, manifest); err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestInteractiveConversationContextRejectsInvalidReadableFields(t *testing.T
 	base := agentsdk.InteractiveRequest{
 		Context: agentsdk.GlobalContext{
 			EntrypointKey: "assistant.global", AgentKey: "assistant", ObjectKey: "quota_account",
-			Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user"},
+			Principal: agentsdk.PrincipalReference{TenantID: "tenant", UserID: "user"},
 		},
 	}
 	for _, test := range []struct {

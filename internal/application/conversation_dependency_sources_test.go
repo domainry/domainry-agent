@@ -3,12 +3,51 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	"github.com/domainry/domainry-agent/internal/execution"
 )
+
+type dependencyContractBatchProbe struct {
+	calls  int
+	widths []int
+}
+
+func (probe *dependencyContractBatchProbe) ConversationContractPublications(_ context.Context, queries []dataaccess.ConversationContractPublicationQuery) ([]dataaccess.ConversationContractPublicationResult, error) {
+	probe.calls++
+	probe.widths = append(probe.widths, len(queries))
+	results := make([]dataaccess.ConversationContractPublicationResult, len(queries))
+	for index, query := range queries {
+		brief := sdk.ConversationTaskBrief{Version: 1, Goal: query.DelegationID}
+		results[index] = dataaccess.ConversationContractPublicationResult{
+			Query: query, Delegation: sdk.ConversationDelegation{ID: query.DelegationID, OwnerUserID: query.Reader.UserID},
+			Record: persistence.ConversationContractPublicationRecord{Agreement: sdk.ConversationAgreementRevision{Revision: query.Revision, Brief: brief, Requirements: &sdk.ConversationAgentRequirements{}}, Requirements: sdk.ConversationAgentRequirements{}},
+		}
+	}
+	return results, nil
+}
+
+func TestAdmittedDependencyLayerUsesOneBatchForOneTenAndOneHundredEdges(t *testing.T) {
+	for _, width := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("width_%d", width), func(t *testing.T) {
+			s, _, _, reader, _ := contractPublicationServiceFixture()
+			probe := &dependencyContractBatchProbe{}
+			s.contractSources = probe
+			edges := make([]sdk.ConversationTaskDependency, width)
+			for index := range edges {
+				edges[index] = sdk.ConversationTaskDependency{ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: fmt.Sprintf("dependency-%03d", index), AgreementRevision: 1, BriefVersion: 1}}
+			}
+			out, err := s.admittedContractDependencies(t.Context(), edges, reader)
+			if err != nil || len(out) != width || probe.calls != 1 || len(probe.widths) != 1 || probe.widths[0] != width {
+				t.Fatalf("dependencies=%d/%d calls=%d widths=%v err=%v", len(out), width, probe.calls, probe.widths, err)
+			}
+		})
+	}
+}
 
 type dependencySourceTestRepository struct {
 	*contractPublicationTestRepository
@@ -80,13 +119,13 @@ func TestAdmittedDependencyGraphUsesOriginalVersionsAndExactDuplicateEvidence(t 
 	}}
 	s.repo = r
 	expected, err := s.admittedContractDependencies(t.Context(), []sdk.ConversationTaskDependency{b}, reader)
-	if err != nil || conversationDigest(expected) != conversationDigest([]sdk.ConversationTaskDependency{b, a}) {
+	if err != nil || mustConversationDigest(expected) != mustConversationDigest([]sdk.ConversationTaskDependency{b, a}) {
 		t.Fatal("frozen graph followed today's upstream instead of its adopted version", expected, err)
 	}
 	duplicate := a
 	duplicate.Fields = []string{}
 	frozen, err := canonicalFrozenDependencies([]sdk.ConversationTaskDependency{b, a, duplicate})
-	if err != nil || conversationDigest(frozen) != conversationDigest(expected) {
+	if err != nil || mustConversationDigest(frozen) != mustConversationDigest(expected) {
 		t.Fatal("exact legacy duplicates changed the adopted graph", frozen, err)
 	}
 	duplicate.Digest = "substituted-proof"
@@ -106,7 +145,7 @@ func TestAdmittedDependencyGraphUsesOriginalVersionsAndExactDuplicateEvidence(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if conversationDigest(nilGraph) != conversationDigest(emptyGraph) {
+	if mustConversationDigest(nilGraph) != mustConversationDigest(emptyGraph) {
 		t.Fatal("empty dependency graphs changed after storage round-trip")
 	}
 }
@@ -140,7 +179,7 @@ func TestMultipleDependencyOwnersKeepIndependentOriginalPublishersAndRecipientSc
 		if err != nil {
 			t.Fatal(err)
 		}
-		edges = append(edges, sdk.ConversationTaskDependency{ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: id, BriefVersion: 1, AgreementRevision: 1, Fields: []string{"goal"}}, Source: &root, Values: values, Digest: conversationDigest(values)})
+		edges = append(edges, sdk.ConversationTaskDependency{ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: id, BriefVersion: 1, AgreementRevision: 1, Fields: []string{"goal"}}, Source: &root, Values: values, Digest: mustConversationDigest(values)})
 	}
 	base.original.Agreement.Dependencies = edges
 	preview := func() error {
@@ -176,7 +215,7 @@ func TestMultipleDependencyOwnersKeepIndependentOriginalPublishersAndRecipientSc
 		r.contracts[edge.DelegationID] = record
 		original := persistence.ConversationToolExecution{State: "completed", Step: 0, Definition: definition, Call: sdk.ConversationToolCall{ID: "original", Name: definition.Key, Arguments: `{}`}, Result: &sdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"total":70}`)}}
 		readRepo.records[edge.Source.RunID] = original
-		args := sdk.ConversationDelegationSourceRead{ID: r.d.ID, DependencyID: edge.DelegationID, ConversationResultRead: sdk.ConversationResultRead{Reference: sdk.ConversationResultReference{ConversationID: edge.Source.ConversationID, RunID: edge.Source.RunID, Step: 0, CallID: original.Call.ID, SHA256: conversationDigest(original.Result)}, MaxBytes: 8192}}
+		args := sdk.ConversationDelegationSourceRead{ID: r.d.ID, DependencyID: edge.DelegationID, ConversationResultRead: sdk.ConversationResultRead{Reference: sdk.ConversationResultReference{ConversationID: edge.Source.ConversationID, RunID: edge.Source.RunID, Step: 0, CallID: original.Call.ID, SHA256: mustConversationDigest(original.Result)}, MaxBytes: 8192}}
 		requests = append(requests, args)
 		page, err := s.readDelegationSource(t.Context(), request, args)
 		if err != nil || !page.Complete || page.DependencyID != args.DependencyID || host.executionChecks != 0 {
@@ -291,7 +330,7 @@ func TestDependencySourceUsesOriginalAgreementPublisherAndCurrentAudience(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	edge := sdk.ConversationTaskDependency{ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: r.upstream.ID, AgreementRevision: 1, BriefVersion: 1, Fields: []string{"goal"}}, Values: values, Digest: conversationDigest(values), Source: &root}
+	edge := sdk.ConversationTaskDependency{ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: r.upstream.ID, AgreementRevision: 1, BriefVersion: 1, Fields: []string{"goal"}}, Values: values, Digest: mustConversationDigest(values), Source: &root}
 	if _, err = s.sourceAudit(reader).dependency(t.Context(), edge); err != nil {
 		t.Fatal("original dependency replaced by today's agreement or caller ownership", err)
 	}

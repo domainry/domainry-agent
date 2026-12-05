@@ -16,7 +16,7 @@ func receiverManagementFixture(t *testing.T) (*ConversationStore, sdk.Conversati
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch, found, err := repo.LaunchConversationTask(t.Context(), issuer.RuntimeID)
+	launch, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), issuer.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || launch.Authority != receiver {
 		t.Fatal("wrong original executor", launch, err)
 	}

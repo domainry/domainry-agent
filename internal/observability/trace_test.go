@@ -1,8 +1,10 @@
 package observability
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +34,10 @@ func TestAgentConsumerContinuesDurableProducerWithPerAttemptQueueWait(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, consumer := StartAgentConsumer(WithThread(t.Context(), "conversation-durable"), "agent.conversation.run", "run-durable", 2, raw, time.Now().Add(-250*time.Millisecond))
+	_, consumer, err := StartAgentConsumer(WithThread(t.Context(), "conversation-durable"), "agent.conversation.run", "run-durable", 2, raw, time.Now().Add(-250*time.Millisecond))
+	if err != nil {
+		t.Fatal(err)
+	}
 	Finish(consumer, "completed", "", nil)
 	producer.End()
 
@@ -50,6 +55,13 @@ func TestAgentConsumerContinuesDurableProducerWithPerAttemptQueueWait(t *testing
 	wait, ok := attributes["domainry.queue.wait_ms"].(float64)
 	if !ok || wait < 0 || wait > 5_000 || attributes["domainry.attempt"] != int64(2) || attributes["domainry.execution_id"] != "run-durable" || attributes["domainry.operation.kind"] != "execute" {
 		t.Fatalf("attributes=%v", attributes)
+	}
+}
+
+func TestAgentConsumerRejectsCorruptDurableTraceContext(t *testing.T) {
+	_, span, err := StartAgentConsumer(t.Context(), "agent.conversation.run", "run-corrupt", 1, json.RawMessage(`{"trace":`), time.Time{})
+	if err == nil || span != nil || !strings.Contains(err.Error(), "decode durable Agent trace context") {
+		t.Fatalf("corrupt durable trace context span=%v err=%v", span, err)
 	}
 }
 
@@ -80,12 +92,15 @@ func TestAgentModelTracePublishesSafeOperationalFacts(t *testing.T) {
 	Finish(root, "completed", "", nil)
 
 	spans := recorder.Ended()
-	if len(spans) != 2 {
+	if len(spans) != 3 {
 		t.Fatalf("ended spans=%d", len(spans))
 	}
 	modelSpan := spans[0]
-	if modelSpan.Name() != "agent.conversation.model" || modelSpan.Parent().SpanID() != spans[1].SpanContext().SpanID() || modelSpan.SpanContext().TraceID() != spans[1].SpanContext().TraceID() {
-		t.Fatalf("model/root hierarchy is invalid")
+	stepSpan, rootSpan := spans[1], spans[2]
+	if modelSpan.Name() != "agent.conversation.model" || stepSpan.Name() != "agent.conversation.model.step" ||
+		modelSpan.Parent().SpanID() != stepSpan.SpanContext().SpanID() || stepSpan.Parent().SpanID() != rootSpan.SpanContext().SpanID() ||
+		modelSpan.SpanContext().TraceID() != rootSpan.SpanContext().TraceID() {
+		t.Fatalf("Run/Step/Attempt hierarchy is invalid")
 	}
 	attributes := spanAttributes(modelSpan.Attributes())
 	for key, expected := range map[string]any{
@@ -144,6 +159,89 @@ func TestUnknownModelFactsStayUnknown(t *testing.T) {
 	}
 	if attributes["domainry.error.code"] != "provider_busy" || attributes["domainry.outcome"] != "failed" {
 		t.Fatalf("failure attributes=%#v", attributes)
+	}
+}
+
+func TestEffectTraceUsesRunStepEffectHierarchyAndSafeEvidence(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		_ = provider.Shutdown(t.Context())
+		otel.SetTracerProvider(previous)
+	})
+
+	digest := strings.Repeat("a", 64)
+	ctx, err := WithEffectBoundary(t.Context(), "write_tool", "business.workflow.start", digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	evidence, err := NewTraceEvidence(TraceEvidenceSpec{
+		SpecDigest: digest, ToolDigest: strings.Repeat("b", 64), PolicyDigest: strings.Repeat("c", 64),
+		SourceLineageDigest: strings.Repeat("d", 64), AuthorizationDecisionID: "authorization_123", Fence: 7,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = WithTraceEvidence(ctx, evidence)
+	ctx, err = WithContextCompaction(ctx, 4096, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, span := StartTool(ctx, "agent.conversation.tool", "run-1", ContentReference("tool", "run-1", 1), "workflow_start", 1, 1)
+	Finish(span, "completed", "", nil)
+
+	spans := recorder.Ended()
+	if len(spans) != 2 || spans[0].Name() != "agent.conversation.tool" || spans[1].Name() != "agent.conversation.tool.step" || spans[0].Parent().SpanID() != spans[1].SpanContext().SpanID() {
+		t.Fatalf("Step/Effect hierarchy=%v", spans)
+	}
+	attributes := spanAttributes(spans[0].Attributes())
+	if attributes["domainry.effect.resource_pool"] != "write_tool" || attributes["domainry.effect.resource_class"] != "business.workflow.start" || attributes["domainry.effect.authorization_digest"] != digest {
+		t.Fatalf("Effect trace attributes=%v", attributes)
+	}
+	for key, expected := range map[string]any{
+		"domainry.spec.digest":                     digest,
+		"domainry.tool.digest":                     strings.Repeat("b", 64),
+		"domainry.policy.digest":                   strings.Repeat("c", 64),
+		"domainry.source.lineage_digest":           strings.Repeat("d", 64),
+		"domainry.authorization.decision_id":       "authorization_123",
+		"domainry.fence":                           int64(7),
+		"domainry.context.compaction.before_bytes": int64(4096),
+		"domainry.context.compaction.after_bytes":  int64(1024),
+		"domainry.context.compaction.saved_bytes":  int64(3072),
+	} {
+		if attributes[key] != expected {
+			t.Fatalf("safe evidence %s=%v want=%v", key, attributes[key], expected)
+		}
+	}
+	for key, value := range attributes {
+		if strings.Contains(strings.ToLower(key), "credential") || strings.Contains(fmt.Sprint(value), "private-credential") {
+			t.Fatalf("Effect trace leaked credential material: %s=%v", key, value)
+		}
+	}
+}
+
+func TestTraceEvidenceRejectsPayloadShapedValuesAndRecordsCancellationCode(t *testing.T) {
+	if _, err := NewTraceEvidence(TraceEvidenceSpec{AuthorizationDecisionID: "secret value with spaces"}); err == nil {
+		t.Fatal("payload-shaped authorization value entered telemetry")
+	}
+	if _, err := WithEffectBoundary(t.Context(), "write_tool", "business workflow with spaces", "private authorization body"); err == nil {
+		t.Fatal("payload-shaped Effect boundary entered telemetry")
+	}
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	previous := otel.GetTracerProvider()
+	otel.SetTracerProvider(provider)
+	t.Cleanup(func() {
+		_ = provider.Shutdown(t.Context())
+		otel.SetTracerProvider(previous)
+	})
+	_, span := StartTool(t.Context(), "agent.task.tool", "run-1", ContentReference("tool", "run-1", 1), "safe_tool", 1, 1)
+	Finish(span, "cancelled", "tool_cancelled", context.Canceled)
+	attributes := spanAttributes(recorder.Ended()[0].Attributes())
+	if attributes["domainry.cancellation.cause"] != "cancelled" {
+		t.Fatalf("cancellation attributes=%v", attributes)
 	}
 }
 

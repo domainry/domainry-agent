@@ -13,9 +13,9 @@ import (
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	agentprovider "github.com/domainry/domainry-agent/internal/adapters/model"
 	application "github.com/domainry/domainry-agent/internal/application"
 	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
-	agentprovider "github.com/domainry/domainry-agent/internal/infrastructure/provider"
 )
 
 const compactionComparisonFinalMarker = "DOMAINRY_COMPACTION_FINAL_READER"
@@ -347,7 +347,7 @@ func TestCodexLiveConversationRecallComparison(t *testing.T) {
 				})
 				options.MemoryRanker = agentprovider.NewModelMemoryContextRanker(rankModel)
 			}
-			service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+			service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -430,7 +430,7 @@ func runCompactionComparisonMode(t *testing.T, mode string) compactionComparison
 	if mode == "full" {
 		contextBytes = 2 * 1024 * 1024
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ContextBytes: contextBytes, MaxInputBytes: 16 * 1024, MaxOutputBytes: 4096, SummaryBytes: 4096, Poll: 5 * time.Millisecond})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ContextBytes: contextBytes, MaxInputBytes: 16 * 1024, MaxOutputBytes: 4096, SummaryBytes: 4096, Poll: 5 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}

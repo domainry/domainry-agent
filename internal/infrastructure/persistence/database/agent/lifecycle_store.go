@@ -18,8 +18,8 @@ type LifecycleStore struct{ store *Store }
 
 func NewLifecycleStore(store *Store) LifecycleStore { return LifecycleStore{store: store} }
 
-func (s LifecycleStore) ListLifecycleCandidates(ctx context.Context, workspaceID string, queryValue agentpersistence.LifecycleQuery) ([]agentpersistence.LifecycleCandidate, error) {
-	workspaceID, err := normalizeWorkspaceID(workspaceID)
+func (s LifecycleStore) ListLifecycleCandidates(ctx context.Context, tenantID string, queryValue agentpersistence.LifecycleQuery) ([]agentpersistence.LifecycleCandidate, error) {
+	tenantID, err := normalizeTenantID(tenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -34,7 +34,7 @@ func (s LifecycleStore) ListLifecycleCandidates(ctx context.Context, workspaceID
 	}
 	result := []agentpersistence.LifecycleCandidate{}
 	if strings.TrimSpace(queryValue.PolicyKey) == "agent.dialog.v1" {
-		conversations, conversationErr := s.listConversationLifecycleCandidates(ctx, workspaceID, queryValue)
+		conversations, conversationErr := s.listConversationLifecycleCandidates(ctx, tenantID, queryValue)
 		if conversationErr != nil {
 			return nil, conversationErr
 		}
@@ -44,7 +44,7 @@ func (s LifecycleStore) ListLifecycleCandidates(ctx context.Context, workspaceID
 		}
 	}
 	for _, item := range kinds {
-		builder := query.NewWorkspaceSelectBuilder(s.store.Renderer(), "_agent_runtime_states", workspaceID).
+		builder := query.NewTenantSelectBuilder(s.store.Renderer(), "_agent_runtime_states", tenantID).
 			Columns("state_key", "user_id", "role_key", "payload_json", "updated_at").
 			Where(query.And(query.Equal("kind", item.kind), query.LessThanOrEqual("updated_at", queryValue.Now.Add(-item.retention).UTC().UnixNano()))).
 			OrderBy(query.Ascending("updated_at"), query.Ascending("state_key"))
@@ -57,11 +57,10 @@ func (s LifecycleStore) ListLifecycleCandidates(ctx context.Context, workspaceID
 			return nil, queryErr
 		}
 		for rows.Next() {
-			value := agentstate.AgentStateRecord{WorkspaceID: workspaceID, Kind: item.kind}
+			value := agentstate.AgentStateRecord{TenantID: tenantID, Kind: item.kind}
 			var payload []byte
 			if scanErr := rows.Scan(&value.Key, &value.UserID, &value.RoleKey, &payload, &value.UpdatedAt); scanErr != nil {
-				_ = rows.Close()
-				return nil, scanErr
+				return nil, errorsJoinClose(scanErr, rows)
 			}
 			value.Payload = payload
 			if !agentLifecycleEligible(value.Kind, payload) {
@@ -69,26 +68,30 @@ func (s LifecycleStore) ListLifecycleCandidates(ctx context.Context, workspaceID
 			}
 			result = append(result, agentpersistence.LifecycleCandidate{State: value, ResourceType: "agent.state", ResourceID: value.Kind + ":" + value.Key, UpdatedAt: time.Unix(0, value.UpdatedAt).UTC(), Payload: append(json.RawMessage(nil), payload...)})
 			if queryValue.Limit > 0 && len(result) >= queryValue.Limit {
-				_ = rows.Close()
+				if closeErr := rows.Close(); closeErr != nil {
+					return nil, closeErr
+				}
 				return result, nil
 			}
 		}
 		if rowsErr := rows.Err(); rowsErr != nil {
-			_ = rows.Close()
-			return nil, rowsErr
+			return nil, errorsJoinClose(rowsErr, rows)
 		}
-		_ = rows.Close()
+		if closeErr := rows.Close(); closeErr != nil {
+			return nil, closeErr
+		}
 	}
 	return result, nil
 }
 
-func (s LifecycleStore) listConversationLifecycleCandidates(ctx context.Context, workspaceID string, queryValue agentpersistence.LifecycleQuery) ([]agentpersistence.LifecycleCandidate, error) {
+func (s LifecycleStore) listConversationLifecycleCandidates(ctx context.Context, tenantID string, queryValue agentpersistence.LifecycleQuery) ([]agentpersistence.LifecycleCandidate, error) {
 	retention := queryValue.Retention
 	if value := queryValue.StatusRetention["archived"]; value > 0 {
 		retention = value
 	}
 	cutoff := queryValue.Now.Add(-retention).UTC().UnixMilli()
-	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), "_agent_conversations").Columns("owner_key", "conversation_id", "revision", "updated_at", "payload_json").Where(query.And(query.Equal("archived", 1), query.LessThanOrEqual("updated_at", cutoff))).OrderBy(query.Ascending("updated_at"), query.Ascending("conversation_id")).Build()
+	columns := append([]string{"owner_key"}, conversationProjectionColumns...)
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), "_agent_conversations").Columns(columns...).Where(query.And(query.Equal("authority_tenant_id", tenantID), query.Equal("archived", 1), query.LessThanOrEqual("updated_at", cutoff))).OrderBy(query.Ascending("updated_at"), query.Ascending("conversation_id")).Build()
 	if err != nil {
 		return nil, err
 	}
@@ -104,21 +107,19 @@ func (s LifecycleStore) listConversationLifecycleCandidates(ctx context.Context,
 	scanned := []conversationRow{}
 	for rows.Next() {
 		var row conversationRow
-		var conversation struct {
-			WorkspaceID string `json:"workspace_id"`
+		conversation, _, scanErr := scanConversationProjection(rows, &row.owner)
+		if scanErr != nil {
+			return nil, errorsJoinClose(scanErr, rows)
 		}
-		if err := rows.Scan(&row.owner, &row.id, &row.revision, &row.updated, &row.raw); err != nil {
-			_ = rows.Close()
-			return nil, err
-		}
-		if unmarshalDurableJSON(row.raw, &conversation) != nil || conversation.WorkspaceID != workspaceID {
-			continue
+		row.id, row.revision, row.updated = conversation.ID, conversation.Revision, conversation.UpdatedAt.UnixMilli()
+		row.raw, err = marshalDurableJSON(conversation)
+		if err != nil {
+			return nil, errorsJoinClose(fmt.Errorf("encode Conversation lifecycle projection %q: %w", conversation.ID, err), rows)
 		}
 		scanned = append(scanned, row)
 	}
 	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return nil, err
+		return nil, errorsJoinClose(err, rows)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
@@ -153,18 +154,17 @@ func (s LifecycleStore) conversationLifecycleActive(ctx context.Context, owner, 
 	if err != nil {
 		return false, err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var status string
 		if err := rows.Scan(&status); err != nil {
-			return false, err
+			return false, errorsJoinClose(err, rows)
 		}
 		switch strings.ToLower(strings.TrimSpace(status)) {
 		case "queued", "running", "waiting", "pending", "uncertain":
-			return true, nil
+			return true, rows.Close()
 		}
 	}
-	return false, rows.Err()
+	return false, errorsJoinClose(rows.Err(), rows)
 }
 
 func (s LifecycleStore) conversationLifecyclePayload(ctx context.Context, owner, id string, conversation []byte) (json.RawMessage, error) {
@@ -189,8 +189,7 @@ func (s LifecycleStore) conversationLifecyclePayload(ctx context.Context, owner,
 		for rows.Next() {
 			var raw json.RawMessage
 			if err := rows.Scan(&raw); err != nil {
-				rows.Close()
-				return nil, err
+				return nil, errorsJoinClose(err, rows)
 			}
 			items = append(items, append(json.RawMessage(nil), raw...))
 		}
@@ -235,11 +234,11 @@ func agentLifecycleEligible(kind string, payload []byte) bool {
 	}
 }
 
-func (s LifecycleStore) DeleteLifecycleCandidate(ctx context.Context, workspaceID string, candidate agentpersistence.LifecycleCandidate) (bool, error) {
+func (s LifecycleStore) DeleteLifecycleCandidate(ctx context.Context, tenantID string, candidate agentpersistence.LifecycleCandidate) (bool, error) {
 	if candidate.ResourceType == "agent.conversation" {
-		return s.deleteConversationLifecycleCandidate(ctx, workspaceID, candidate)
+		return s.deleteConversationLifecycleCandidate(ctx, tenantID, candidate)
 	}
-	statement, args, err := query.NewWorkspaceDeleteBuilder(s.store.Renderer(), "_agent_runtime_states", workspaceID).
+	statement, args, err := query.NewTenantDeleteBuilder(s.store.Renderer(), "_agent_runtime_states", tenantID).
 		Where(query.And(query.Equal("kind", candidate.State.Kind), query.Equal("state_key", candidate.State.Key), query.Equal("updated_at", candidate.State.UpdatedAt))).Build()
 	if err != nil {
 		return false, err
@@ -252,27 +251,24 @@ func (s LifecycleStore) DeleteLifecycleCandidate(ctx context.Context, workspaceI
 	return rows == 1, err
 }
 
-func (s LifecycleStore) deleteConversationLifecycleCandidate(ctx context.Context, workspaceID string, candidate agentpersistence.LifecycleCandidate) (bool, error) {
-	workspaceID, err := normalizeWorkspaceID(workspaceID)
+func (s LifecycleStore) deleteConversationLifecycleCandidate(ctx context.Context, tenantID string, candidate agentpersistence.LifecycleCandidate) (bool, error) {
+	tenantID, err := normalizeTenantID(tenantID)
 	if err != nil || candidate.OwnerKey == "" || candidate.ResourceID == "" || candidate.Revision < 1 {
 		return false, err
 	}
 	var deleted bool
 	err = (&ConversationStore{store: s.store}).transaction(ctx, func(tx *sql.Tx) error {
-		lookup, lookupArgs, buildErr := query.NewSelectBuilder(s.store.Renderer(), "_agent_conversations").Columns("payload_json").Where(query.And(query.Equal("owner_key", candidate.OwnerKey), query.Equal("conversation_id", candidate.ResourceID), query.Equal("revision", candidate.Revision))).Build()
+		lookup, lookupArgs, buildErr := query.NewSelectBuilder(s.store.Renderer(), "_agent_conversations").Columns("authority_tenant_id").Where(query.And(query.Equal("owner_key", candidate.OwnerKey), query.Equal("conversation_id", candidate.ResourceID), query.Equal("revision", candidate.Revision))).Build()
 		if buildErr != nil {
 			return buildErr
 		}
-		var raw []byte
-		if scanErr := tx.QueryRowContext(ctx, lookup, lookupArgs...).Scan(&raw); errors.Is(scanErr, sql.ErrNoRows) {
+		var storedTenantID string
+		if scanErr := tx.QueryRowContext(ctx, lookup, lookupArgs...).Scan(&storedTenantID); errors.Is(scanErr, sql.ErrNoRows) {
 			return nil
 		} else if scanErr != nil {
 			return scanErr
 		}
-		var conversation struct {
-			WorkspaceID string `json:"workspace_id"`
-		}
-		if unmarshalDurableJSON(raw, &conversation) != nil || conversation.WorkspaceID != workspaceID {
+		if storedTenantID != tenantID {
 			return nil
 		}
 		statement, args, buildErr := query.NewDeleteBuilder(s.store.Renderer(), "_agent_conversations").Where(query.And(query.Equal("owner_key", candidate.OwnerKey), query.Equal("conversation_id", candidate.ResourceID), query.Equal("revision", candidate.Revision))).Build()
@@ -288,7 +284,7 @@ func (s LifecycleStore) deleteConversationLifecycleCandidate(ctx context.Context
 			return execErr
 		}
 		deleted = true
-		for _, table := range []string{conversationItemTable, agentRunTable, conversationRunStepTable, conversationStepInputTable, conversationToolCallTable, conversationStepSourceTable, conversationToolCatalogTable, interactionTable, conversationForkTable} {
+		for _, table := range []string{conversationItemTable, agentRunTable, conversationRunStepTable, conversationStepInputTable, conversationContextParentTable, conversationContextFragmentTable, conversationToolCallTable, conversationStepSourceTable, conversationToolCatalogTable, interactionTable, conversationForkTable} {
 			predicate := query.And(query.Equal("owner_key", candidate.OwnerKey), query.Equal("conversation_id", candidate.ResourceID))
 			if table == agentRunTable {
 				predicate = query.And(agentRunKindPredicate(agentRunKindConversation), predicate)
@@ -312,12 +308,10 @@ func (s LifecycleStore) deleteConversationLifecycleCandidate(ctx context.Context
 		if execErr != nil {
 			return execErr
 		}
-		statement, args, buildErr = query.NewWorkspaceDeleteBuilder(s.store.Renderer(), conversationWorkBudgetTable, workspaceID).
-			Where(query.Equal("root_conversation_id", candidate.ResourceID)).Build()
-		if buildErr != nil {
-			return buildErr
-		}
-		_, execErr = tx.ExecContext(ctx, statement, args...)
+		_, execErr = (&ConversationStore{store: s.store}).deleteConversationWorkRows(ctx, tx, query.And(
+			query.Equal("tenant_id", tenantID),
+			query.Equal("root_conversation_id", candidate.ResourceID),
+		))
 		return execErr
 	})
 	return deleted, err

@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"math"
 	"time"
 
@@ -71,7 +72,11 @@ func (s *ConversationStore) republishDelivery(ctx context.Context, tx *sql.Tx, d
 	if err != nil {
 		return d, err
 	}
-	if conversationHash(original) != in.Publication.RecordDigest {
+	recordDigest, err := conversationValueHash(original)
+	if err != nil {
+		return d, fmt.Errorf("hash Conversation Delivery publication record: %w", err)
+	}
+	if recordDigest != in.Publication.RecordDigest {
 		return d, conversationError("conflict", "delivery_record_changed")
 	}
 	refs := append([]sdk.ConversationRunReference{}, original.Delivery.Evidence...)
@@ -88,10 +93,7 @@ func (s *ConversationStore) republishDelivery(ctx context.Context, tx *sql.Tx, d
 	if original.Verification.Source != nil && original.Verification.ActorID == a.UserID {
 		refs = append(refs, *original.Verification.Source)
 	}
-	if err = s.saveSourceReleases(ctx, tx, d.ID, "delivery", a, subjects.source, refs); err != nil {
-		return d, err
-	}
-	if err = s.publishDeliveryToParticipants(ctx, tx, d, a, refs); err != nil {
+	if err = s.saveSourceReleasesForReaders(ctx, tx, d.ID, "delivery", a, deliveryReleaseReaders(d, a, subjects.source), refs); err != nil {
 		return d, err
 	}
 	d.Revision++

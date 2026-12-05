@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
 func participantOperations(d sdk.ConversationDelegation, user string) []string {
@@ -18,7 +17,7 @@ func participantOperations(d sdk.ConversationDelegation, user string) []string {
 	return nil
 }
 
-func (s *ConversationService) authorizeParticipantPublisher(ctx context.Context, d sdk.ConversationDelegation, reader sdk.ConversationAuthority) error {
+func (s *conversationCollaborationUseCases) authorizeParticipantPublisher(ctx context.Context, d sdk.ConversationDelegation, reader sdk.ConversationAuthority) error {
 	for _, grant := range d.Participants {
 		if grant.UserID != reader.UserID || grant.Revision < 1 {
 			continue
@@ -35,7 +34,7 @@ func (s *ConversationService) authorizeParticipantPublisher(ctx context.Context,
 	return conversationFailure("forbidden", "collaboration_access_denied")
 }
 
-func (s *ConversationService) authorizePendingParticipantMessage(ctx context.Context, m sdk.ConversationAgentMessage, receiver sdk.ConversationAuthority) error {
+func (s *conversationCollaborationUseCases) authorizePendingParticipantMessage(ctx context.Context, m sdk.ConversationAgentMessage, receiver sdk.ConversationAuthority) error {
 	if m.ParticipantUserID == "" {
 		if m.SenderUserID == "" {
 			return nil // Server notices and legacy messages have no sender binding.
@@ -53,7 +52,7 @@ func (s *ConversationService) authorizePendingParticipantMessage(ctx context.Con
 				return err
 			}
 		}
-		sender := sdk.ConversationAuthority{Known: true, RuntimeID: receiver.RuntimeID, WorkspaceID: receiver.WorkspaceID, UserID: m.SenderUserID, RoleKey: m.SenderRoleKey}
+		sender := sdk.ConversationAuthority{Known: true, RuntimeID: receiver.RuntimeID, TenantID: receiver.TenantID, UserID: m.SenderUserID, RoleKey: m.SenderRoleKey}
 		return s.authorizeCollaboration(delegationExecutorContext(ctx), "communicate", &d, sender)
 	}
 	repo, err := s.collaborationRepository()
@@ -76,11 +75,11 @@ func (s *ConversationService) authorizePendingParticipantMessage(ctx context.Con
 	}
 	// This principal is used only for a current sender-policy check. Execution
 	// remains the receiving task's persisted subject, never the participant.
-	sender := sdk.ConversationAuthority{Known: true, RuntimeID: receiver.RuntimeID, WorkspaceID: receiver.WorkspaceID, UserID: m.ParticipantUserID, RoleKey: m.ParticipantRoleKey}
+	sender := sdk.ConversationAuthority{Known: true, RuntimeID: receiver.RuntimeID, TenantID: receiver.TenantID, UserID: m.ParticipantUserID, RoleKey: m.ParticipantRoleKey}
 	return s.authorizeCollaboration(ctx, "communicate", &d, sender)
 }
 
-func (s *ConversationService) updateDelegationParticipants(ctx context.Context, d sdk.ConversationDelegation, in sdk.ConversationDelegationUpdate, a sdk.ConversationAuthority) (sdk.ConversationDelegationDetail, error) {
+func (s *conversationCollaborationUseCases) updateDelegationParticipants(ctx context.Context, d sdk.ConversationDelegation, in sdk.ConversationDelegationUpdate, a sdk.ConversationAuthority) (sdk.ConversationDelegationDetail, error) {
 	var out sdk.ConversationDelegationDetail
 	if d.OwnerUserID != "" && d.OwnerUserID != a.UserID {
 		return out, conversationFailure("forbidden", "delegation_owner_required")
@@ -118,7 +117,7 @@ func (s *ConversationService) updateDelegationParticipants(ctx context.Context, 
 			if err := s.authorizeCollaboration(ctx, "execution_read", &d, a); err != nil {
 				return sdk.ConversationDelegationDetail{}, err
 			}
-			if repo, ok := s.repo.(persistence.ConversationExecutionSharingRepository); ok {
+			if repo := s.repositoryCapabilities().execution.sharing; repo != nil {
 				releases, err := repo.ConversationDelegationExecutions(ctx, d.ID, a)
 				if err != nil {
 					return sdk.ConversationDelegationDetail{}, err
@@ -168,8 +167,8 @@ func (s *ConversationService) updateDelegationParticipants(ctx context.Context, 
 		return out, conversationFailure("forbidden", "delegation_actor_invalid")
 	}
 	in.ToolRequest = peer.ToolRequest
-	repo, ok := s.repo.(persistence.ConversationDelegationParticipantRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().collaboration.delegationParticipants
+	if repo == nil {
 		return out, conversationFailure("unavailable", "delegation_participants_unavailable")
 	}
 	updated, err := repo.SetConversationDelegationParticipants(ctx, d.ID, in, a)
@@ -184,7 +183,7 @@ func (s *ConversationService) updateDelegationParticipants(ctx context.Context, 
 	}}, nil
 }
 
-func (s *ConversationService) projectParticipantDelegation(ctx context.Context, d sdk.ConversationDelegation, access sdk.ConversationCollaborationAccess, a sdk.ConversationAuthority) (sdk.ConversationDelegationDetail, error) {
+func (s *conversationCollaborationUseCases) projectParticipantDelegation(ctx context.Context, d sdk.ConversationDelegation, access sdk.ConversationCollaborationAccess, a sdk.ConversationAuthority) (sdk.ConversationDelegationDetail, error) {
 	var out sdk.ConversationDelegationDetail
 	if err := s.validateAgentSharingSubjects(ctx, a, []string{d.OwnerUserID}); err != nil {
 		return out, err

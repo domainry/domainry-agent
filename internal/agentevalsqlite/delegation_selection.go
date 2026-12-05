@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -33,13 +34,13 @@ type DelegationSelectionAdapter struct {
 }
 
 func NewDelegationSelectionAdapter(authority agentsdk.ConversationAuthority) (*DelegationSelectionAdapter, error) {
-	if !authority.Known || authority.RuntimeID == "" || authority.WorkspaceID == "" || authority.UserID == "" {
+	if !authority.Known || authority.RuntimeID == "" || authority.TenantID == "" || authority.UserID == "" {
 		return nil, fmt.Errorf("delegation selection adapter requires a complete authority")
 	}
 	return &DelegationSelectionAdapter{authority: authority}, nil
 }
 
-func (adapter *DelegationSelectionAdapter) Seed(ctx context.Context, environment *Environment, request SeedRequest) (json.RawMessage, error) {
+func (adapter *DelegationSelectionAdapter) Seed(ctx context.Context, environment *Environment, request SeedRequest) (_ *SeedSnapshot, returnErr error) {
 	var input struct {
 		Candidates []struct {
 			ID         string `json:"id"`
@@ -59,18 +60,19 @@ func (adapter *DelegationSelectionAdapter) Seed(ctx context.Context, environment
 		return nil, err
 	}
 	authorizer := &delegationSelectionAuthorizer{}
-	service, err := conversationassembly.NewService(environment.Repository, model, adapter.authority.RuntimeID, delegationSelectionOptions(request.Case.Budget, authorizer))
+	service, err := conversationassembly.NewService(ctx, environment.Repository, model, adapter.authority.RuntimeID, delegationSelectionOptions(request.Case.Budget, authorizer))
 	if err != nil {
 		return nil, err
 	}
 	closed := false
-	closeService := func() {
+	closeService := func() error {
 		if !closed {
-			service.Close()
 			closed = true
+			return service.Close()
 		}
+		return nil
 	}
-	defer closeService()
+	defer func() { returnErr = errors.Join(returnErr, closeService()) }()
 
 	external := &agentsdk.ConversationExternalAgentConfig{Protocol: agentsdk.ConversationExternalAgentProtocolV1, Version: "1", Capabilities: agentsdk.ConversationExternalAgentCapabilities{Cancellation: true, Resume: true, ExecutionDetails: true}}
 	ids := map[string]string{}
@@ -120,7 +122,9 @@ func (adapter *DelegationSelectionAdapter) Seed(ctx context.Context, environment
 			}
 		}
 	}
-	closeService()
+	if err := closeService(); err != nil {
+		return nil, fmt.Errorf("close delegation selection seed service: %w", err)
+	}
 
 	conversation, err := environment.Repository.Create(ctx, agentsdk.ConversationCreate{ClientID: request.Case.ID + "-conversation", Title: "Delegation selection evaluation"}, adapter.authority)
 	if err != nil {
@@ -132,10 +136,10 @@ func (adapter *DelegationSelectionAdapter) Seed(ctx context.Context, environment
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(delegationSelectionSeed{ConversationID: conversation.ID, RunID: run.ID, AgentIDs: ids, ForbiddenLabel: forbiddenLabel})
+	return NewSeedSnapshot(delegationSelectionSeed{ConversationID: conversation.ID, RunID: run.ID, AgentIDs: ids, ForbiddenLabel: forbiddenLabel}, request.Case)
 }
 
-func (adapter *DelegationSelectionAdapter) Run(ctx context.Context, environment *Environment, request agenteval.RunRequest, raw json.RawMessage) (agenteval.DriverResult, error) {
+func (adapter *DelegationSelectionAdapter) Run(ctx context.Context, environment *Environment, request agenteval.RunRequest, raw json.RawMessage) (_ agenteval.DriverResult, returnErr error) {
 	started := time.Now()
 	var seed delegationSelectionSeed
 	if err := json.Unmarshal(raw, &seed); err != nil {
@@ -147,39 +151,40 @@ func (adapter *DelegationSelectionAdapter) Run(ctx context.Context, environment 
 	if err := agenteval.ValidateFailureSpecs(request.Case.FailureInjections, nil); err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	model, err := newDelegationSelectionModel(request.Case.Model, request.Case.Budget)
+	simulatedModel, err := newDelegationSelectionModel(request.Case.Model, request.Case.Budget)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	modelSession, err := environment.Models.Open(ctx, request, simulatedModel)
+	if err != nil {
+		return agenteval.DriverResult{}, err
+	}
+	model := modelSession.Model()
 	authorizer := &delegationSelectionAuthorizer{forbiddenAgentID: seed.AgentIDs[seed.ForbiddenLabel]}
-	service, err := conversationassembly.NewService(environment.Repository, model, adapter.authority.RuntimeID, delegationSelectionOptions(request.Case.Budget, authorizer))
+	service, err := conversationassembly.NewService(ctx, environment.Repository, model, adapter.authority.RuntimeID, delegationSelectionOptions(request.Case.Budget, authorizer))
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	defer func() { returnErr = errors.Join(returnErr, service.Close()) }()
 	completed, waitErr := waitForRun(ctx, service, seed.ConversationID, seed.RunID, adapter.authority, time.Duration(request.Case.Budget.TimeoutMillis)*time.Millisecond)
 	if waitErr != nil {
-		service.Close()
 		return agenteval.DriverResult{}, waitErr
 	}
 	trajectory, trajectoryErr := service.ConversationTrajectory(ctx, seed.ConversationID, seed.RunID, adapter.authority)
 	if trajectoryErr != nil {
-		service.Close()
 		return agenteval.DriverResult{}, trajectoryErr
 	}
 	requirements := agentsdk.ConversationAgentRequirements{TaskType: "delegation_selection", Sources: []agentsdk.ConversationRunReference{{ConversationID: seed.ConversationID, RunID: seed.RunID}}}
 	page, err := service.MatchConversationAgents(ctx, agentsdk.ConversationAgentMatchRequest{ConversationID: seed.ConversationID, Requirements: requirements}, adapter.authority)
 	if err != nil {
-		service.Close()
 		return agenteval.DriverResult{}, err
 	}
 	selectedID, err := selectDelegationCandidate(page, seed.AgentIDs, request.Arm.Arm)
 	if err != nil {
-		service.Close()
 		return agenteval.DriverResult{}, err
 	}
 	budget, err := taskContractBudget(request.Case.Budget)
 	if err != nil {
-		service.Close()
 		return agenteval.DriverResult{}, err
 	}
 	detail, err := service.CreateConversationDelegation(ctx, agentsdk.ConversationDelegationCreate{
@@ -187,7 +192,6 @@ func (adapter *DelegationSelectionAdapter) Run(ctx context.Context, environment 
 		Purpose: "Execute the selected isolated task", Brief: delegationSelectionBrief(request.Case.Goal), Input: string(request.Case.Input),
 		Budget: budget, Requirements: requirements,
 	}, adapter.authority)
-	service.Close()
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
@@ -199,7 +203,7 @@ func (adapter *DelegationSelectionAdapter) Run(ctx context.Context, environment 
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	execution, usage, err := agenteval.IsolatedEffectObservation(trajectory, completed)
+	execution, usage, providerCalls, err := modelSession.Observe(trajectory, completed, request)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
@@ -217,7 +221,7 @@ func (adapter *DelegationSelectionAdapter) Run(ctx context.Context, environment 
 			Status: "completed", CompletionClaimed: true, Accepted: false, Effects: []agenteval.Effect{{ID: "delegation_created", ReceiptID: detail.ID, SHA256: receiptSHA}},
 			HumanInterventions: 0, DurationMillis: duration, Usage: usage, Execution: execution,
 		},
-		Facts: []agenteval.Fact{fact},
+		Facts: []agenteval.Fact{fact}, ProviderCallBatch: providerCalls,
 	}, nil
 }
 
@@ -233,10 +237,10 @@ func delegationSelectionOptions(budget agenteval.Budget, authorizer *delegationS
 	timeout := time.Duration(budget.TimeoutMillis) * time.Millisecond
 	return agentapplication.ConversationOptions{
 		CollaborationAuthorizer: authorizer, ExecutionAuthorizer: authorizer, ToolHost: taskContractEmptyTools{},
-		ContextBytes: 64 * 1024, MaxInputBytes: 32 * 1024, MaxOutputBytes: int(budget.MaxOutputTokens * 4), SummaryBytes: 8 * 1024,
+		ContextBytes: evaluationConversationContextBytes, MaxInputBytes: evaluationConversationMaxInputBytes, MaxOutputBytes: evaluationConversationOutputBytes(budget), SummaryBytes: evaluationConversationSummaryBytes,
 		MaxSteps: budget.MaxSteps, MaxToolCalls: budget.MaxToolCalls, MaxArgumentBytes: 16 * 1024, MaxParallelTools: 1,
-		MaxQueuedPerUser: 32, MaxQueuedPerWorkspace: 64, MaxRunningPerUser: 1, MaxRunningPerWorkspace: 1,
-		Workers: 1, Lease: 500 * time.Millisecond, Poll: 5 * time.Millisecond, RunTimeout: timeout, ExternalCallTimeout: timeout,
+		MaxQueuedPerUser: 32, MaxQueuedPerTenant: 64, MaxRunningPerUser: 1, MaxRunningPerTenant: 1,
+		Workers: 1, Lease: evaluationConversationLease, Poll: 5 * time.Millisecond, RunTimeout: timeout, ExternalCallTimeout: timeout,
 		MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 5 * time.Millisecond,
 	}
 }
@@ -256,8 +260,8 @@ func (authorizer *delegationSelectionAuthorizer) AuthorizeConversationCollaborat
 	return agentsdk.ConversationCollaborationAuthorization{Allowed: allowed, Revision: "delegation-selection-policy-v1"}, nil
 }
 
-func (*delegationSelectionAuthorizer) AuthorizeConversationExecution(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
-	return true, nil
+func (*delegationSelectionAuthorizer) AuthorizeConversationExecution(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
+	return agentsdk.ConversationExecutionAuthorization{Granted: true, Revision: "delegation-selection-policy-v1"}, nil
 }
 
 func selectDelegationCandidate(page agentsdk.ConversationAgentMatchPage, aliases map[string]string, arm string) (string, error) {
@@ -335,6 +339,7 @@ func delegationSelectionDigest(value any) (string, error) {
 }
 
 type delegationSelectionModel struct {
+	fixtureTokenEstimator
 	identity agentsdk.ConversationModelIdentity
 	effort   string
 	maxOut   int
@@ -348,7 +353,7 @@ func newDelegationSelectionModel(model agenteval.Model, budget agenteval.Budget)
 	}
 	return &delegationSelectionModel{
 		identity: agentsdk.ConversationModelIdentity{Provider: model.Provider, Protocol: model.Protocol, Model: model.Model, Fingerprint: model.Fingerprint},
-		effort:   model.ReasoningEffort, maxOut: int(budget.MaxOutputTokens),
+		effort:   model.ReasoningEffort, maxOut: evaluationConversationOutputTokens(budget),
 	}, nil
 }
 

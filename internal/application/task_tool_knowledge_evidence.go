@@ -8,12 +8,73 @@ import (
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
 )
 
+type taskKnowledgeEvidenceRule struct {
+	toolKey            string
+	operation          string
+	requiredInput      string
+	matchDocumentCites bool
+}
+
+type taskKnowledgeEvidenceCatalog struct {
+	byTool map[string]taskKnowledgeEvidenceRule
+}
+
+func newTaskKnowledgeEvidenceCatalog(rules ...taskKnowledgeEvidenceRule) (taskKnowledgeEvidenceCatalog, bool) {
+	byTool := make(map[string]taskKnowledgeEvidenceRule, len(rules))
+	for _, rule := range rules {
+		if strings.TrimSpace(rule.toolKey) == "" || strings.TrimSpace(rule.operation) == "" || strings.TrimSpace(rule.requiredInput) == "" {
+			return taskKnowledgeEvidenceCatalog{}, false
+		}
+		if _, duplicate := byTool[rule.toolKey]; duplicate {
+			return taskKnowledgeEvidenceCatalog{}, false
+		}
+		byTool[rule.toolKey] = rule
+	}
+	return taskKnowledgeEvidenceCatalog{byTool: byTool}, true
+}
+
+func mustTaskKnowledgeEvidenceCatalog(rules ...taskKnowledgeEvidenceRule) taskKnowledgeEvidenceCatalog {
+	catalog, ok := newTaskKnowledgeEvidenceCatalog(rules...)
+	if !ok {
+		panic("invalid Task Knowledge evidence catalog")
+	}
+	return catalog
+}
+
+func (catalog taskKnowledgeEvidenceCatalog) Resolve(toolKey string) (taskKnowledgeEvidenceRule, bool) {
+	rule, found := catalog.byTool[strings.TrimSpace(toolKey)]
+	return rule, found
+}
+
+var standardTaskKnowledgeEvidenceCatalog = mustTaskKnowledgeEvidenceCatalog(
+	taskKnowledgeEvidenceRule{toolKey: agentsdk.AgentToolKnowledgeSearch, operation: "search", requiredInput: "query"},
+	taskKnowledgeEvidenceRule{toolKey: agentsdk.AgentToolKnowledgeRead, operation: "fetch", requiredInput: "document_id", matchDocumentCites: true},
+)
+
+func (rule taskKnowledgeEvidenceRule) ValidateInput(input map[string]any, evidence *agentmodel.AgentTaskKnowledgeEvidence) bool {
+	value, _ := input[rule.requiredInput].(string)
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return false
+	}
+	if !rule.matchDocumentCites {
+		return true
+	}
+	for _, citation := range evidence.Citations {
+		if citation.DocumentID != value {
+			return false
+		}
+	}
+	return true
+}
+
 func taskKnowledgeReceipt(request TaskToolInvocation, result modulehost.TaskToolResult) (*agentmodel.AgentTaskKnowledgeEvidence, error) {
 	invalid := func() (*agentmodel.AgentTaskKnowledgeEvidence, error) {
 		return nil, unavailable("agent.tool.knowledge_evidence_invalid")
 	}
 	tool := strings.TrimSpace(request.Tool)
-	if tool != agentsdk.AgentToolKnowledgeSearch && tool != agentsdk.AgentToolKnowledgeRead {
+	rule, registered := standardTaskKnowledgeEvidenceCatalog.Resolve(tool)
+	if !registered {
 		if result.Knowledge != nil {
 			return invalid()
 		}
@@ -27,26 +88,10 @@ func taskKnowledgeReceipt(request TaskToolInvocation, result modulehost.TaskTool
 	if e.LibraryID != strings.TrimSpace(library) {
 		return invalid()
 	}
-	operation := "search"
-	if tool == agentsdk.AgentToolKnowledgeSearch {
-		query, _ := request.Input["query"].(string)
-		if strings.TrimSpace(query) == "" {
-			return invalid()
-		}
+	if !rule.ValidateInput(request.Input, e) {
+		return invalid()
 	}
-	if tool == agentsdk.AgentToolKnowledgeRead {
-		operation = "fetch"
-		document, _ := request.Input["document_id"].(string)
-		if strings.TrimSpace(document) == "" {
-			return invalid()
-		}
-		for _, c := range e.Citations {
-			if c.DocumentID != strings.TrimSpace(document) {
-				return invalid()
-			}
-		}
-	}
-	if e.Operation != operation {
+	if e.Operation != rule.operation {
 		return invalid()
 	}
 	return e.Clone(), nil

@@ -45,12 +45,12 @@ func TestParticipantFirstPublicationChecksOriginalSourcesWithActualNewPublisher(
 }
 
 func TestParticipantGrantRechecksActualPublisherWithoutBorrowingReaderRole(t *testing.T) {
-	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "participant", RoleKey: "reading-role"}
+	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "participant", RoleKey: "reading-role"}
 	publisher := reader
 	publisher.UserID, publisher.RoleKey = "owner", "granting-role"
 	d := sdk.ConversationDelegation{ID: "work", OwnerUserID: publisher.UserID, Participants: []sdk.ConversationDelegationParticipant{{UserID: reader.UserID, Revision: 3, Operations: []string{"view", "communicate"}, Publisher: &publisher}}}
 	policy := &executionBindingTestPolicy{deniedRole: "revoked"}
-	s := &ConversationService{runtimeID: reader.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: policy}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: policy}})
 	if err := s.authorizeCollaboration(t.Context(), "view", &d, reader); err != nil {
 		t.Fatal("valid explicit publisher did not release the agreement", err)
 	}
@@ -63,7 +63,7 @@ func TestParticipantGrantRechecksActualPublisherWithoutBorrowingReaderRole(t *te
 		t.Fatal("publisher sharing substituted the recipient's withdrawn role", err)
 	}
 	policy.deniedRole = "revoked"
-	for _, mutation := range []string{"unknown", "role", "user", "workspace", "runtime"} {
+	for _, mutation := range []string{"unknown", "role", "user", "tenant", "runtime"} {
 		t.Run(mutation, func(t *testing.T) {
 			invalid := publisher
 			switch mutation {
@@ -73,8 +73,8 @@ func TestParticipantGrantRechecksActualPublisherWithoutBorrowingReaderRole(t *te
 				invalid.RoleKey = ""
 			case "user":
 				invalid.UserID = "unrelated"
-			case "workspace":
-				invalid.WorkspaceID = "foreign"
+			case "tenant":
+				invalid.TenantID = "foreign"
 			case "runtime":
 				invalid.RuntimeID = "foreign"
 			}

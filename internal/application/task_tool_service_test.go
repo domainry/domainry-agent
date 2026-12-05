@@ -3,7 +3,6 @@ package application
 import (
 	"context"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -15,7 +14,7 @@ import (
 
 func TestTaskToolIdempotencySeparatesProviderAttemptsFromBusinessOperations(t *testing.T) {
 	first := agentsdk.TaskRequest{
-		WorkspaceID: "workspace-1", TaskRunID: "task-1",
+		TenantID: "tenant-1", TaskRunID: "task-1",
 		IdempotencyKey: "vendor-review-VND-318", ProviderAttemptIdempotencyKey: "provider-attempt-1",
 	}
 	second := first
@@ -45,6 +44,8 @@ type taskToolStateStub struct {
 	agentpersistence.AgentTaskStateService
 	run        agentmodel.AgentTaskRun
 	marked     bool
+	markCalls  int
+	markErr    error
 	waited     bool
 	proposalID string
 }
@@ -55,7 +56,8 @@ func (s taskToolStateStub) Get(context.Context, string, string) (agentmodel.Agen
 
 func (s *taskToolStateStub) MarkWorkflowCompletionDelivered(context.Context, string, string) (agentmodel.AgentTaskRun, error) {
 	s.marked = true
-	return s.run, nil
+	s.markCalls++
+	return s.run, s.markErr
 }
 
 func (s *taskToolStateStub) WaitForApproval(_ context.Context, run agentmodel.AgentTaskRun, owner string, token int64, proposalID string, evidence agentmodel.AgentTaskExecutionEvidence) (agentmodel.AgentTaskRun, error) {
@@ -115,7 +117,7 @@ func (h *taskToolHostStub) AuthorizeTask(_ context.Context, in modulehost.TaskAu
 	if h.authorization != nil {
 		return *h.authorization, nil
 	}
-	return modulehost.TaskAuthorization{Principal: modulehost.Principal{Known: true, UserID: "user", WorkspaceID: in.WorkspaceID}, Identity: in.Identity, Task: agentsdk.AgentTaskDefinition{Key: in.TaskKey, Version: in.TaskVersion}, AllowedTools: []string{agentsdk.AgentToolQueryRecords}, Evidence: agentmodel.AgentAuthorizationEvidence{AuthorizationRevision: "fresh-auth", AllowedTools: []string{agentsdk.AgentToolQueryRecords}}}, nil
+	return modulehost.TaskAuthorization{Principal: modulehost.Principal{Known: true, UserID: "user", TenantID: in.TenantID}, Identity: in.Identity, Task: agentsdk.AgentTaskDefinition{Key: in.TaskKey, Version: in.TaskVersion}, AllowedTools: []string{agentsdk.AgentToolQueryRecords}, Evidence: agentmodel.AgentAuthorizationEvidence{AuthorizationRevision: "fresh-auth", AllowedTools: []string{agentsdk.AgentToolQueryRecords}}}, nil
 }
 func (taskToolHostStub) IssueTaskCredential(context.Context, modulehost.TaskCredentialRequest) (string, error) {
 	return "", nil
@@ -137,14 +139,14 @@ func TestTaskToolServiceOwnsFencedLedgerAndBudget(t *testing.T) {
 	previous := agentmodel.AgentAuthorizationEvidence{AuthorizationRevision: "auth-1", AllowedTools: []string{agentsdk.AgentToolQueryRecords}}
 	current := agentmodel.AgentAuthorizationEvidence{AuthorizationRevision: "auth-2", AllowedTools: []string{agentsdk.AgentToolQueryRecords}}
 	state := &taskToolStateStub{run: agentmodel.AgentTaskRun{
-		ID: "task-1", WorkspaceID: "workspace-1", ProcessID: "process-1", TaskKey: "review", TaskVersion: "1",
+		ID: "task-1", TenantID: "tenant-1", ProcessID: "process-1", TaskKey: "review", TaskVersion: "1",
 		Status: agentmodel.AgentTaskRunRunning, MaxToolCalls: 7, MaxCostUnits: 9,
 		Lease: agentmodel.AgentTaskLease{Owner: "worker-1", FencingToken: 3}, Evidence: agentmodel.AgentTaskExecutionEvidence{Authorization: []agentmodel.AgentAuthorizationEvidence{previous}},
 	}}
 	ledger := &taskToolLedgerStub{}
 	host := &taskToolHostStub{result: modulehost.TaskToolResult{Status: "executed", Tool: agentsdk.AgentToolQueryRecords, Output: map[string]any{"count": 1}, Authorization: current}}
 	service := NewTaskToolService(state, ledger, host)
-	result, err := service.Invoke(t.Context(), TaskToolInvocation{Credential: "credential", WorkspaceID: "workspace-1", TaskRunID: "task-1", Tool: agentsdk.AgentToolQueryRecords, Input: map[string]any{"object_key": "customer"}})
+	result, err := service.Invoke(t.Context(), TaskToolInvocation{Credential: "credential", TenantID: "tenant-1", TaskRunID: "task-1", Tool: agentsdk.AgentToolQueryRecords, Input: map[string]any{"object_key": "customer"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,13 +172,13 @@ func TestTaskToolServiceCanDeferApprovalTransitionToExecutionOwner(t *testing.T)
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			state := &taskToolStateStub{run: agentmodel.AgentTaskRun{
-				ID: "task-approval", WorkspaceID: "workspace-1", TaskKey: "vendor.review", TaskVersion: "v01",
+				ID: "task-approval", TenantID: "tenant-1", TaskKey: "vendor.review", TaskVersion: "v01",
 				Status: agentmodel.AgentTaskRunRunning, Lease: agentmodel.AgentTaskLease{Owner: "worker-1", FencingToken: 3, ExpiresAt: time.Now().Add(time.Minute)},
 			}}
 			current := agentmodel.AgentAuthorizationEvidence{AuthorizationRevision: "auth-2", AllowedTools: []string{agentsdk.AgentToolInvokeAction}}
 			host := &taskToolHostStub{
 				authorization: &modulehost.TaskAuthorization{
-					Principal: modulehost.Principal{Known: true, UserID: "reviewer", RoleKey: "risk", WorkspaceID: "workspace-1"},
+					Principal: modulehost.Principal{Known: true, UserID: "reviewer", RoleKey: "risk", TenantID: "tenant-1"},
 					Task:      agentsdk.AgentTaskDefinition{Key: "vendor.review", Version: "v01"}, AllowedTools: []string{agentsdk.AgentToolInvokeAction}, Evidence: current,
 				},
 				result: modulehost.TaskToolResult{Status: "proposal_required", Tool: agentsdk.AgentToolInvokeAction, Proposal: map[string]any{
@@ -188,7 +190,7 @@ func TestTaskToolServiceCanDeferApprovalTransitionToExecutionOwner(t *testing.T)
 			dialogs := &taskProposalDialogState{}
 			proposals := NewProposalService(dialogs, nil, nil, nil)
 			service := NewTaskToolService(state, &taskToolLedgerStub{}, host, proposals)
-			request := TaskToolInvocation{WorkspaceID: "workspace-1", TaskRunID: "task-approval", Tool: agentsdk.AgentToolInvokeAction, IdempotencyKey: "vendor-review:call-proposal", Input: map[string]any{"object_key": "vendor_onboarding"}}
+			request := TaskToolInvocation{TenantID: "tenant-1", TaskRunID: "task-approval", Tool: agentsdk.AgentToolInvokeAction, IdempotencyKey: "vendor-review:call-proposal", Input: map[string]any{"object_key": "vendor_onboarding"}}
 			var result TaskToolResult
 			var err error
 			if test.deferTransition {
@@ -216,7 +218,7 @@ func TestTaskToolServiceRequiresAgentOwnedLedger(t *testing.T) {
 
 func TestTaskToolServicePersistsFailedReceiptAfterInvocationContextCancellation(t *testing.T) {
 	state := &taskToolStateStub{run: agentmodel.AgentTaskRun{
-		ID: "task-1", WorkspaceID: "workspace-1", TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunRunning,
+		ID: "task-1", TenantID: "tenant-1", TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunRunning,
 		Lease: agentmodel.AgentTaskLease{Owner: "worker-1", FencingToken: 3},
 	}}
 	ledger := &taskToolLedgerStub{}
@@ -226,7 +228,7 @@ func TestTaskToolServicePersistsFailedReceiptAfterInvocationContextCancellation(
 		return modulehost.TaskToolResult{}, context.Canceled
 	}}
 	_, err := NewTaskToolService(state, ledger, host).Invoke(ctx, TaskToolInvocation{
-		WorkspaceID: "workspace-1", TaskRunID: "task-1", Tool: agentsdk.AgentToolQueryRecords,
+		TenantID: "tenant-1", TaskRunID: "task-1", Tool: agentsdk.AgentToolQueryRecords,
 	})
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("error=%v", err)
@@ -236,12 +238,13 @@ func TestTaskToolServicePersistsFailedReceiptAfterInvocationContextCancellation(
 	}
 }
 
-func TestProviderRetryableRecognizesWrappedContextFailures(t *testing.T) {
-	if !providerRetryable(agentsdk.TaskResult{}, fmt.Errorf("tool failed: %w", context.DeadlineExceeded)) {
-		t.Fatal("wrapped task deadline was treated as terminal")
+func TestProviderRetryableUsesExplicitProviderReceipt(t *testing.T) {
+	projector := newTaskResultProjector()
+	if !projector.ProviderRetryable(agentsdk.TaskResult{Retryable: true}) {
+		t.Fatal("explicit retryable provider receipt was treated as terminal")
 	}
-	if providerRetryable(agentsdk.TaskResult{}, errors.New("invalid task input")) {
-		t.Fatal("non-transient task failure was treated as retryable")
+	if projector.ProviderRetryable(agentsdk.TaskResult{}) {
+		t.Fatal("ambiguous deadline bypassed Effect reconciliation")
 	}
 }
 
@@ -253,7 +256,7 @@ func TestTaskExecutionNotifiesWorkflowAfterAgentTerminalState(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := agentmodel.AgentTaskRun{
-		ID: "task-1", WorkspaceID: "workspace-1", ProcessID: "process-1", NodeInstanceID: "node-1",
+		ID: "task-1", TenantID: "tenant-1", ProcessID: "process-1", NodeInstanceID: "node-1",
 		TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunSucceeded, Outcome: "success",
 		Identity:       agentsdk.ExecutionIdentity{Execution: agentsdk.PrincipalReference{UserID: "agent-user", RoleKey: "agent-role"}},
 		Reconciliation: agentmodel.AgentTaskReconciliation{Required: true, State: "workflow_callback_pending"},
@@ -262,7 +265,7 @@ func TestTaskExecutionNotifiesWorkflowAfterAgentTerminalState(t *testing.T) {
 	// The worker's local run predates fenced tool writes; the persisted run is
 	// the completion ledger. Database SaveRunning merges those writes at commit.
 	state.run.Evidence = agentmodel.AgentTaskExecutionEvidence{Model: "actual-model", ToolInvocationRefs: []string{"tool-1"}, ToolInvocations: []agentmodel.AgentTaskToolInvocationEvidence{{Ref: "tool-1", Tool: agentsdk.AgentToolKnowledgeSearch, Status: "executed", InputHash: "input", OutputHash: "output", Knowledge: taskKnowledgeFixture()}}}
-	if err := service.notifyWorkflow(t.Context(), run); err != nil {
+	if err := service.runSource.outcomes.NotifyWorkflow(t.Context(), run); err != nil {
 		t.Fatal(err)
 	}
 	if host.completion.TaskRunID != "task-1" || host.completion.ProcessID != "process-1" || host.completion.NodeInstanceID != "node-1" {
@@ -271,8 +274,29 @@ func TestTaskExecutionNotifiesWorkflowAfterAgentTerminalState(t *testing.T) {
 	if !state.marked {
 		t.Fatal("Agent callback delivery was not recorded after Runtime acknowledgement")
 	}
+	if state.markCalls != 1 {
+		t.Fatalf("workflow delivery was recorded %d times", state.markCalls)
+	}
 	if len(host.completion.Evidence.ToolInvocations) != 1 || host.completion.Evidence.ToolInvocations[0].OutputHash != "output" || host.completion.Evidence.Model != "actual-model" || host.completion.Evidence.ToolInvocations[0].Knowledge == nil || host.completion.Evidence.ToolInvocations[0].Knowledge.Citations[0].DocumentID != "doc-a" {
 		t.Fatal("callback lost committed ledger", host.completion.Evidence)
+	}
+}
+
+func TestTaskWorkflowNotifierPreservesAcknowledgementFailure(t *testing.T) {
+	cause := errors.New("delivery ledger unavailable")
+	run := agentmodel.AgentTaskRun{
+		ID: "task-ack-failure", TenantID: "tenant-1", ProcessID: "process-1", NodeInstanceID: "node-1",
+		TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunSucceeded,
+	}
+	state := &taskToolStateStub{run: run, markErr: cause}
+	host := &taskToolHostStub{}
+	service := NewTaskExecutionService(state, nil, "worker-1")
+	if err := service.BindHost(host); err != nil {
+		t.Fatal(err)
+	}
+	err := service.runSource.outcomes.NotifyWorkflow(t.Context(), run)
+	if !errors.Is(err, cause) || state.markCalls != 1 || host.completion.TaskRunID != run.ID {
+		t.Fatalf("error=%v mark_calls=%d completion=%+v", err, state.markCalls, host.completion)
 	}
 }
 
@@ -287,9 +311,9 @@ func (s *taskCallbackReadState) Get(context.Context, string, string) (agentmodel
 }
 
 func TestTaskWorkflowCallbackDoesNotAcknowledgeMissingOrForeignCommittedState(t *testing.T) {
-	for _, mode := range []string{"missing", "read error", "running", "foreign workspace", "foreign process", "foreign node", "foreign task"} {
+	for _, mode := range []string{"missing", "read error", "running", "foreign tenant", "foreign process", "foreign node", "foreign task"} {
 		t.Run(mode, func(t *testing.T) {
-			run := agentmodel.AgentTaskRun{ID: "run", WorkspaceID: "workspace", ProcessID: "process", NodeInstanceID: "node", TaskKey: "task", TaskVersion: "1", Status: agentmodel.AgentTaskRunFailed}
+			run := agentmodel.AgentTaskRun{ID: "run", TenantID: "tenant", ProcessID: "process", NodeInstanceID: "node", TaskKey: "task", TaskVersion: "1", Status: agentmodel.AgentTaskRunFailed}
 			s := &taskCallbackReadState{taskToolStateStub: taskToolStateStub{run: run}, found: true}
 			switch mode {
 			case "missing":
@@ -298,8 +322,8 @@ func TestTaskWorkflowCallbackDoesNotAcknowledgeMissingOrForeignCommittedState(t 
 				s.err = errors.New("storage unavailable")
 			case "running":
 				s.run.Status = agentmodel.AgentTaskRunRunning
-			case "foreign workspace":
-				s.run.WorkspaceID = "other"
+			case "foreign tenant":
+				s.run.TenantID = "other"
 			case "foreign process":
 				s.run.ProcessID = "other"
 			case "foreign node":
@@ -312,7 +336,7 @@ func TestTaskWorkflowCallbackDoesNotAcknowledgeMissingOrForeignCommittedState(t 
 			if err := service.BindHost(h); err != nil {
 				t.Fatal(err)
 			}
-			if err := service.notifyWorkflow(t.Context(), run); err == nil || s.marked || h.completion.TaskRunID != "" {
+			if err := service.runSource.outcomes.NotifyWorkflow(t.Context(), run); err == nil || s.marked || h.completion.TaskRunID != "" {
 				t.Fatal("invalid ledger delivered or acknowledged", err)
 			}
 		})
@@ -320,17 +344,17 @@ func TestTaskWorkflowCallbackDoesNotAcknowledgeMissingOrForeignCommittedState(t 
 }
 
 func TestTaskToolChecksLiveScopeBeforeReservingOrInvoking(t *testing.T) {
-	for _, mode := range []string{"revoked", "wrong workspace", "wrong version", "unknown principal", "cancel requested", "cancelled context"} {
+	for _, mode := range []string{"revoked", "wrong tenant", "wrong version", "unknown principal", "cancel requested", "cancelled context"} {
 		t.Run(mode, func(t *testing.T) {
-			current := modulehost.TaskAuthorization{Principal: modulehost.Principal{Known: true, UserID: "user", WorkspaceID: "workspace"}, Task: agentsdk.AgentTaskDefinition{Key: "review", Version: "1"}, AllowedTools: []string{agentsdk.AgentToolQueryRecords}}
-			state := &taskToolStateStub{run: agentmodel.AgentTaskRun{ID: "run", WorkspaceID: "workspace", TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunRunning, Lease: agentmodel.AgentTaskLease{Owner: "worker", FencingToken: 1}, Evidence: agentmodel.AgentTaskExecutionEvidence{Authorization: []agentmodel.AgentAuthorizationEvidence{{AllowedTools: []string{agentsdk.AgentToolQueryRecords}}}}}}
+			current := modulehost.TaskAuthorization{Principal: modulehost.Principal{Known: true, UserID: "user", TenantID: "tenant"}, Task: agentsdk.AgentTaskDefinition{Key: "review", Version: "1"}, AllowedTools: []string{agentsdk.AgentToolQueryRecords}}
+			state := &taskToolStateStub{run: agentmodel.AgentTaskRun{ID: "run", TenantID: "tenant", TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunRunning, Lease: agentmodel.AgentTaskLease{Owner: "worker", FencingToken: 1}, Evidence: agentmodel.AgentTaskExecutionEvidence{Authorization: []agentmodel.AgentAuthorizationEvidence{{AllowedTools: []string{agentsdk.AgentToolQueryRecords}}}}}}
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			switch mode {
 			case "revoked":
 				current.AllowedTools = nil
-			case "wrong workspace":
-				current.Principal.WorkspaceID = "other"
+			case "wrong tenant":
+				current.Principal.TenantID = "other"
 			case "wrong version":
 				current.Task.Version = "2"
 			case "unknown principal":
@@ -343,7 +367,7 @@ func TestTaskToolChecksLiveScopeBeforeReservingOrInvoking(t *testing.T) {
 			}
 			host := &taskToolHostStub{authorization: &current}
 			ledger := &taskToolLedgerStub{}
-			_, err := NewTaskToolService(state, ledger, host).Invoke(ctx, TaskToolInvocation{WorkspaceID: "workspace", TaskRunID: "run", Tool: agentsdk.AgentToolQueryRecords})
+			_, err := NewTaskToolService(state, ledger, host).Invoke(ctx, TaskToolInvocation{TenantID: "tenant", TaskRunID: "run", Tool: agentsdk.AgentToolQueryRecords})
 			if err == nil || ledger.start.TaskRunID != "" || host.invokes != 0 {
 				t.Fatalf("invalid scope reached budget/effect: err=%v invokes=%d", err, host.invokes)
 			}

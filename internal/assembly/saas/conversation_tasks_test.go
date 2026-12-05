@@ -58,7 +58,7 @@ func (s *remoteConversationTaskService) ConversationTaskPlans(_ context.Context,
 
 func TestSaaSConversationTasksPreserveAgreementAndActualAuthority(t *testing.T) {
 	source := &remoteConversationTaskService{}
-	svc, err := server.New(server.Config{APIKey: "task-runtime-secret", Conversations: source, ConversationRuntimeID: "runtime", ConversationWorkspaceID: "workspace"})
+	svc, err := server.New(server.Config{APIKey: "task-runtime-secret", Conversations: source, ConversationRuntimeID: "runtime", ConversationTenantID: "tenant"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestSaaSConversationTasksPreserveAgreementAndActualAuthority(t *testing.T) 
 	controls := client.(sdk.ConversationTaskControlService)
 	agreements := client.(sdk.ConversationTaskAgreementService)
 	plans := client.(sdk.ConversationTaskPlanService)
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "owner", RoleKey: "actual-role"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "owner", RoleKey: "actual-role"}
 
 	if task, err := reader.ConversationTask(t.Context(), "task", a); err != nil || task.ID != "task" || source.operation != "get" || source.authority != a {
 		t.Fatal("task get changed request", task, err)
@@ -104,8 +104,8 @@ func TestSaaSConversationTasksPreserveAgreementAndActualAuthority(t *testing.T) 
 		t.Fatal("current agreement denial was hidden", task, err)
 	}
 	before := source.calls
-	a.WorkspaceID = "foreign"
+	a.TenantID = "foreign"
 	if _, err := reader.ConversationTask(t.Context(), "task", a); err == nil || source.calls != before {
-		t.Fatal("foreign workspace reached task service", err)
+		t.Fatal("foreign tenant reached task service", err)
 	}
 }

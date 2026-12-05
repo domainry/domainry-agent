@@ -1,0 +1,384 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "measured_at": "2026-12-04T19:51:04.131236Z",
+  "postgresql_version": "16.16 (Debian 16.16-1.pgdg13+1)",
+  "rows_per_kind": 4000,
+  "column_count": 173,
+  "index_count": 20,
+  "heap_bytes": 24576000,
+  "index_bytes": 20316160,
+  "total_bytes": 44924928,
+  "heap_buffer_hit_ratio": 1,
+  "index_buffer_hit_ratio": 0.9999481674068361,
+  "kinds": [
+    {
+      "run_kind": "conversation",
+      "rows": 4000,
+      "average_row_bytes": 1957.62425,
+      "p95_row_bytes": 1976,
+      "maximum_row_bytes": 1976,
+      "null_cell_ratio": 0.24855491329479767,
+      "default_like_cell_ratio": 0.7505881502890174
+    },
+    {
+      "run_kind": "interactive",
+      "rows": 4000,
+      "average_row_bytes": 1969.72425,
+      "p95_row_bytes": 1983,
+      "maximum_row_bytes": 1983,
+      "null_cell_ratio": 0.24855491329479767,
+      "default_like_cell_ratio": 0.7505881502890174
+    },
+    {
+      "run_kind": "task",
+      "rows": 4000,
+      "average_row_bytes": 1891.62425,
+      "p95_row_bytes": 1904,
+      "maximum_row_bytes": 1904,
+      "null_cell_ratio": 0.2543352601156069,
+      "default_like_cell_ratio": 0.7563684971098266
+    }
+  ],
+  "indexes": [
+    {
+      "name": "_agent_runs_harness_parent_namespace_harness_parent_scope_k_key",
+      "bytes": 98304,
+      "scans": 0,
+      "tuples_read": 0,
+      "tuples_fetch": 0
+    },
+    {
+      "name": "_agent_runs_pkey",
+      "bytes": 303104,
+      "scans": 0,
+      "tuples_read": 0,
+      "tuples_fetch": 0
+    },
+    {
+      "name": "_agent_runs_run_kind_scope_key_idempotency_key_key",
+      "bytes": 1622016,
+      "scans": 230,
+      "tuples_read": 233,
+      "tuples_fetch": 10
+    },
+    {
+      "name": "_agent_runs_run_kind_scope_key_run_id_key",
+      "bytes": 1515520,
+      "scans": 0,
+      "tuples_read": 0,
+      "tuples_fetch": 0
+    },
+    {
+      "name": "idx_agent_run_conversation_agent_v19",
+      "bytes": 229376,
+      "scans": 2,
+      "tuples_read": 4000,
+      "tuples_fetch": 0
+    },
+    {
+      "name": "idx_agent_run_conversation_capacity_v19",
+      "bytes": 196608,
+      "scans": 0,
+      "tuples_read": 0,
+      "tuples_fetch": 0
+    },
+    {
+      "name": "idx_agent_run_conversation_claim_v2",
+      "bytes": 1597440,
+      "scans": 2,
+      "tuples_read": 2,
+      "tuples_fetch": 2
+    },
+    {
+      "name": "idx_agent_run_conversation_scope_v2",
+      "bytes": 1081344,
+      "scans": 1,
+      "tuples_read": 1,
+      "tuples_fetch": 1
+    },
+    {
+      "name": "idx_agent_run_harness_claim_v1",
+      "bytes": 2334720,
+      "scans": 0,
+      "tuples_read": 0,
+      "tuples_fetch": 0
+    },
+    {
+      "name": "idx_agent_run_interactive_claim_v1",
+      "bytes": 2375680,
+      "scans": 0,
+      "tuples_read": 0,
+      "tuples_fetch": 0
+    },
+    {
+      "name": "idx_agent_run_interactive_list_v1",
+      "bytes": 1310720,
+      "scans": 0,
+      "tuples_read": 0,
+      "tuples_fetch": 0
+    },
+    {
+      "name": "idx_agent_run_memory_candidates_v37",
+      "bytes": 114688,
+      "scans": 3,
+      "tuples_read": 20244,
+      "tuples_fetch": 12000
+    },
+    {
+      "name": "idx_agent_run_parent_children_v1",
+      "bytes": 499712,
+      "scans": 0,
+      "tuples_read": 0,
+      "tuples_fetch": 0
+    },
+    {
+      "name": "idx_agent_run_priority_aging_v1",
+      "bytes": 1581056,
+      "scans": 0,
+      "tuples_read": 0,
+      "tuples_fetch": 0
+    },
+    {
+      "name": "idx_agent_run_runtime_gate_v1",
+      "bytes": 122880,
+      "scans": 0,
+      "tuples_read": 0,
+      "tuples_fetch": 0
+    },
+    {
+      "name": "idx_agent_run_task_claim_v1",
+      "bytes": 1908736,
+      "scans": 4,
+      "tuples_read": 33,
+      "tuples_fetch": 1
+    },
+    {
+      "name": "idx_agent_run_task_global_claim_v1",
+      "bytes": 2203648,
+      "scans": 0,
+      "tuples_read": 0,
+      "tuples_fetch": 0
+    },
+    {
+      "name": "idx_agent_run_task_key_v1",
+      "bytes": 204800,
+      "scans": 0,
+      "tuples_read": 0,
+      "tuples_fetch": 0
+    },
+    {
+      "name": "idx_agent_run_task_memory_sli_v1",
+      "bytes": 114688,
+      "scans": 0,
+      "tuples_read": 0,
+      "tuples_fetch": 0
+    },
+    {
+      "name": "idx_agent_run_task_process_v1",
+      "bytes": 204800,
+      "scans": 0,
+      "tuples_read": 0,
+      "tuples_fetch": 0
+    }
+  ],
+  "plans": [
+    {
+      "name": "admission_identity",
+      "node_types": [
+        "Index Scan",
+        "Limit"
+      ],
+      "indexes": [
+        "_agent_runs_run_kind_scope_key_idempotency_key_key"
+      ],
+      "root_estimated_rows": 1,
+      "root_actual_rows": 1,
+      "planning_milliseconds": 0.051,
+      "execution_milliseconds": 0.014,
+      "shared_hit_blocks": 8,
+      "shared_read_blocks": 0,
+      "agent_run_sequential_scan": false
+    },
+    {
+      "name": "scheduler_task",
+      "node_types": [
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan",
+        "BitmapOr",
+        "Limit",
+        "Sort"
+      ],
+      "indexes": [
+        "idx_agent_run_task_claim_v1"
+      ],
+      "root_estimated_rows": 1,
+      "root_actual_rows": 1,
+      "planning_milliseconds": 0.187,
+      "execution_milliseconds": 0.211,
+      "shared_hit_blocks": 141,
+      "shared_read_blocks": 0,
+      "agent_run_sequential_scan": false
+    },
+    {
+      "name": "lease_takeover",
+      "node_types": [
+        "Index Scan",
+        "Limit"
+      ],
+      "indexes": [
+        "idx_agent_run_task_claim_v1"
+      ],
+      "root_estimated_rows": 1,
+      "root_actual_rows": 1,
+      "planning_milliseconds": 0.103,
+      "execution_milliseconds": 0.024,
+      "shared_hit_blocks": 8,
+      "shared_read_blocks": 0,
+      "agent_run_sequential_scan": false
+    },
+    {
+      "name": "ready_queue_conversation",
+      "node_types": [
+        "Index Scan",
+        "Limit"
+      ],
+      "indexes": [
+        "idx_agent_run_conversation_claim_v2"
+      ],
+      "root_estimated_rows": 1,
+      "root_actual_rows": 1,
+      "planning_milliseconds": 0.077,
+      "execution_milliseconds": 0.032,
+      "shared_hit_blocks": 8,
+      "shared_read_blocks": 0,
+      "agent_run_sequential_scan": false
+    },
+    {
+      "name": "recovery_committed_state",
+      "node_types": [
+        "Index Scan",
+        "Limit"
+      ],
+      "indexes": [
+        "_agent_runs_run_kind_scope_key_idempotency_key_key"
+      ],
+      "root_estimated_rows": 1,
+      "root_actual_rows": 1,
+      "planning_milliseconds": 0.045,
+      "execution_milliseconds": 0.02,
+      "shared_hit_blocks": 8,
+      "shared_read_blocks": 0,
+      "agent_run_sequential_scan": false
+    },
+    {
+      "name": "conversation_projection_read",
+      "node_types": [
+        "Index Scan",
+        "Limit"
+      ],
+      "indexes": [
+        "idx_agent_run_conversation_scope_v2"
+      ],
+      "root_estimated_rows": 1,
+      "root_actual_rows": 1,
+      "planning_milliseconds": 0.044,
+      "execution_milliseconds": 0.012,
+      "shared_hit_blocks": 6,
+      "shared_read_blocks": 0,
+      "agent_run_sequential_scan": false
+    }
+  ],
+  "ready_queue_index_ab": {
+    "legacy": {
+      "name": "ready_queue_conversation_legacy_index",
+      "node_types": [
+        "Bitmap Heap Scan",
+        "Bitmap Index Scan",
+        "BitmapOr",
+        "Limit",
+        "Sort"
+      ],
+      "indexes": [
+        "idx_agent_run_conversation_agent_v19"
+      ],
+      "root_estimated_rows": 1,
+      "root_actual_rows": 1,
+      "planning_milliseconds": 0.392,
+      "execution_milliseconds": 5.63,
+      "shared_hit_blocks": 9120,
+      "shared_read_blocks": 0,
+      "agent_run_sequential_scan": false
+    },
+    "optimized": {
+      "name": "ready_queue_conversation_optimized_index",
+      "node_types": [
+        "Index Scan",
+        "Limit"
+      ],
+      "indexes": [
+        "idx_agent_run_conversation_claim_v2"
+      ],
+      "root_estimated_rows": 1,
+      "root_actual_rows": 1,
+      "planning_milliseconds": 0.342,
+      "execution_milliseconds": 0.039,
+      "shared_hit_blocks": 2,
+      "shared_read_blocks": 6,
+      "agent_run_sequential_scan": false
+    },
+    "shared_block_reduction_factor": 1140,
+    "execution_speedup_factor": 144.35897435897436
+  },
+  "decision_writes": [
+    {
+      "batch_size": 1,
+      "sql_statements": 5,
+      "update_target_columns": 35,
+      "changed_value_columns": 8,
+      "wal_bytes": 5352,
+      "wal_bytes_per_decision": 5352,
+      "elapsed_milliseconds": 10.809,
+      "milliseconds_per_decision": 10.809
+    },
+    {
+      "batch_size": 10,
+      "sql_statements": 5,
+      "update_target_columns": 35,
+      "changed_value_columns": 8,
+      "wal_bytes": 60680,
+      "wal_bytes_per_decision": 6068,
+      "elapsed_milliseconds": 21.156,
+      "milliseconds_per_decision": 2.1155999999999997
+    },
+    {
+      "batch_size": 100,
+      "sql_statements": 5,
+      "update_target_columns": 35,
+      "changed_value_columns": 8,
+      "wal_bytes": 595296,
+      "wal_bytes_per_decision": 5952.96,
+      "elapsed_milliseconds": 120.223,
+      "milliseconds_per_decision": 1.20223
+    }
+  ],
+  "existing_soak_evidence": {
+    "path": "docs/benchmarks/agent-harness-postgres-soak-qualified-2026-12-05.json",
+    "qualified_minutes": 30,
+    "wal_bytes_per_transition": 6492.8364093959735,
+    "schema_buffer_hit_ratio": 0.9975627979059941,
+    "lock_waiter_observations": 2928,
+    "longest_lock_wait_milliseconds": 4778
+  },
+  "recommendation": {
+    "split_now": false,
+    "decision": "retain_measured_baseline_no_split_without_ab_benefit",
+    "reasons": [
+      "baseline has 173 columns and 20 indexes; default-like cells are measured separately from SQL NULLs",
+      "the measured Ready Queue index correction reduced shared blocks by 1140.0x before any table split",
+      "all production readers already project explicit columns, so splitting would add joins and transaction surfaces without reducing result payload by itself",
+      "the current run measured only the existing layout; it contains no equivalent split-schema A/B proving lower end-to-end latency or WAL",
+      "retain the current table until a split prototype beats this baseline while preserving the same CAS, lease/fence and Journal transaction"
+    ]
+  }
+}

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -28,6 +29,82 @@ func evaluateImprovement(t *testing.T, repo *ConversationStore, id, client strin
 	return out
 }
 
+func TestConversationCapabilityFeedbacksUsesOneStableBatch(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	store := fixture.store
+	repo := newTestConversationStore(t, store)
+	a := conversationTestAuthority()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	for index, id := range []string{"feedback-a", "feedback-b", "feedback-c"} {
+		request := sdk.ConversationCapabilityFeedbackCreate{ClientID: "client-" + id, TaskID: "task", Outcome: "revised", Reason: "reason", SkillKeys: []string{"report"}}
+		prepared := sdk.ConversationCapabilityFeedback{ID: id, TaskID: request.TaskID, Outcome: request.Outcome, Reason: request.Reason, CreatedAt: now.Add(time.Duration(index) * time.Millisecond)}
+		if _, err := repo.CreateConversationCapabilityFeedback(t.Context(), request.ClientID, prepared, request, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixture.postgresql.ResetStatementCount()
+	ordered, err := repo.ConversationCapabilityFeedbacks(t.Context(), []string{"feedback-c", "feedback-a", "feedback-b"}, a)
+	if err != nil || len(ordered) != 3 || ordered[0].ID != "feedback-c" || ordered[1].ID != "feedback-a" || ordered[2].ID != "feedback-b" {
+		t.Fatalf("stable batch=%+v err=%v", ordered, err)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 1 {
+		t.Fatalf("capability feedback batch used %d PostgreSQL statements, want 1", statements)
+	}
+	if _, err = repo.ConversationCapabilityFeedbacks(t.Context(), []string{"feedback-a", "feedback-missing"}, a); err == nil {
+		t.Fatal("missing feedback was accepted as a partial batch")
+	}
+	if _, err = repo.ConversationCapabilityFeedbacks(t.Context(), []string{"feedback-a", "feedback-a"}, a); err == nil {
+		t.Fatal("duplicate feedback identity was accepted")
+	}
+	tampered := ordered[0]
+	tampered.ID = "feedback-other"
+	if _, err = store.Database().ExecContext(t.Context(), `UPDATE `+store.Renderer().Table(conversationCapabilityFeedbackTable)+` SET payload_json=$1 WHERE owner_key=$2 AND feedback_id='feedback-c'`, conversationJSONParam(tampered), conversationOwner(a)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.ConversationCapabilityFeedbacks(t.Context(), []string{"feedback-c"}, a); err == nil {
+		t.Fatal("feedback physical identity drift was accepted")
+	}
+}
+
+func TestConversationImprovementCandidateKeepsHotFactsOutOfJSON(t *testing.T) {
+	store, _ := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	a := conversationTestAuthority()
+	skill := improvementSkill("2", "Candidate")
+	create := sdk.ConversationImprovementCandidateCreate{
+		ClientID: "candidate-cold-payload", Kind: "skill", TargetKey: "report", Version: "2",
+		FeedbackIDs: []string{"feedback"}, Proposal: json.RawMessage(agentTestDurableJSON(t, skill)), Reason: "Candidate",
+	}
+	candidate := improvementCandidate("candidate-cold-payload", "2", "1", skill, improvementSkill("1", "Baseline"), "feedback")
+	if _, err := repo.CreateConversationImprovementCandidate(t.Context(), create.ClientID, candidate, create, a); err != nil {
+		t.Fatal(err)
+	}
+	var raw []byte
+	if err := store.Database().QueryRowContext(t.Context(), `SELECT payload_json FROM _agent_improvement_candidates WHERE owner_key=? AND candidate_id=?`, conversationOwner(a), candidate.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	for _, hot := range []string{"id", "kind", "target_key", "version", "status", "revision", "created_at", "updated_at"} {
+		if _, duplicated := payload[hot]; duplicated {
+			t.Fatalf("hot fact %q was duplicated in candidate payload: %s", hot, raw)
+		}
+	}
+	if _, ok := payload["proposal"]; !ok {
+		t.Fatalf("cold proposal missing from candidate payload: %s", raw)
+	}
+	updatedAt := candidate.UpdatedAt.Add(time.Second).UnixMilli()
+	if _, err := store.Database().ExecContext(t.Context(), `UPDATE _agent_improvement_candidates SET status='retired', revision=7, updated_at=? WHERE owner_key=? AND candidate_id=?`, updatedAt, conversationOwner(a), candidate.ID); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := repo.ConversationImprovementCandidate(t.Context(), candidate.ID, a)
+	if err != nil || loaded.Status != "retired" || loaded.Revision != 7 || loaded.UpdatedAt.UnixMilli() != updatedAt {
+		t.Fatalf("physical candidate facts were not authoritative: loaded=%+v err=%v", loaded, err)
+	}
+}
+
 func TestCapabilityImprovementPublicationRollbackAndOwnerIsolation(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
@@ -50,7 +127,7 @@ func TestCapabilityImprovementPublicationRollbackAndOwnerIsolation(t *testing.T)
 
 	v1skill := improvementSkill("1", "Original column order")
 	v2skill := improvementSkill("2", "Use the accepted column order")
-	v2create := sdk.ConversationImprovementCandidateCreate{ClientID: "candidate-v2", Kind: "skill", TargetKey: "report", Version: "2", FeedbackIDs: []string{feedback.ID}, Proposal: json.RawMessage(conversationJSON(v2skill)), Reason: "Apply reviewed feedback"}
+	v2create := sdk.ConversationImprovementCandidateCreate{ClientID: "candidate-v2", Kind: "skill", TargetKey: "report", Version: "2", FeedbackIDs: []string{feedback.ID}, Proposal: json.RawMessage(agentTestDurableJSON(t, v2skill)), Reason: "Apply reviewed feedback"}
 	v2 := improvementCandidate("candidate-two", "2", "1", v2skill, v1skill, feedback.ID)
 	if _, err = repo.CreateConversationImprovementCandidate(t.Context(), v2create.ClientID, v2, v2create, a); err != nil {
 		t.Fatal(err)
@@ -74,7 +151,7 @@ func TestCapabilityImprovementPublicationRollbackAndOwnerIsolation(t *testing.T)
 	}
 
 	v3skill := improvementSkill("3", "A worse experimental ordering")
-	v3create := sdk.ConversationImprovementCandidateCreate{ClientID: "candidate-v3", Kind: "skill", TargetKey: "report", Version: "3", FeedbackIDs: []string{feedback.ID}, Proposal: json.RawMessage(conversationJSON(v3skill)), Reason: "Experiment"}
+	v3create := sdk.ConversationImprovementCandidateCreate{ClientID: "candidate-v3", Kind: "skill", TargetKey: "report", Version: "3", FeedbackIDs: []string{feedback.ID}, Proposal: json.RawMessage(agentTestDurableJSON(t, v3skill)), Reason: "Experiment"}
 	v3 := improvementCandidate("candidate-three", "3", "2", v3skill, v2skill, feedback.ID)
 	if _, err = repo.CreateConversationImprovementCandidate(t.Context(), v3create.ClientID, v3, v3create, a); err != nil {
 		t.Fatal(err)
@@ -112,11 +189,49 @@ func TestCapabilityImprovementRejectsPublicationWithoutPassingEvaluation(t *test
 	repo := newTestConversationStore(t, store)
 	a := conversationTestAuthority()
 	skill := improvementSkill("2", "Candidate")
-	create := sdk.ConversationImprovementCandidateCreate{ClientID: "candidate-failed", Kind: "skill", TargetKey: "report", Version: "2", FeedbackIDs: []string{"feedback"}, Proposal: json.RawMessage(conversationJSON(skill)), Reason: "Candidate"}
+	create := sdk.ConversationImprovementCandidateCreate{ClientID: "candidate-failed", Kind: "skill", TargetKey: "report", Version: "2", FeedbackIDs: []string{"feedback"}, Proposal: json.RawMessage(agentTestDurableJSON(t, skill)), Reason: "Candidate"}
 	candidate := improvementCandidate("candidate-failed", "2", "1", skill, improvementSkill("1", "Baseline"), "feedback")
 	if _, err := repo.CreateConversationImprovementCandidate(t.Context(), create.ClientID, candidate, create, a); err != nil {
 		t.Fatal(err)
 	}
 	_, err := repo.PublishConversationImprovementCandidate(t.Context(), candidate.ID, sdk.ConversationImprovementPublish{ClientID: "premature", ExpectedRevision: 1}, a)
 	requireConversationCode(t, err, "improvement_evaluation_required")
+}
+
+func TestCapabilityImprovementReturnsHashAndDecodeCauses(t *testing.T) {
+	store, _ := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	a := conversationTestAuthority()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	invalidRequest := sdk.ConversationImprovementCandidateCreate{
+		ClientID: "invalid-candidate-request", Kind: "skill", TargetKey: "report", Version: "2",
+		FeedbackIDs: []string{"feedback"}, Proposal: json.RawMessage(`{"broken":`), Reason: "invalid JSON must fail before persistence",
+	}
+	prepared := improvementCandidate("candidate-invalid", "2", "1", improvementSkill("2", "Candidate"), improvementSkill("1", "Baseline"), "feedback")
+	if _, err := repo.CreateConversationImprovementCandidate(t.Context(), invalidRequest.ClientID, prepared, invalidRequest, a); err == nil || !strings.Contains(err.Error(), "hash Conversation Improvement candidate request") {
+		t.Fatalf("invalid request hash error was not preserved: %v", err)
+	}
+	var count int
+	if err := store.Database().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM _agent_improvement_candidates WHERE owner_key=? AND client_id=?`, conversationOwner(a), invalidRequest.ClientID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("invalid hash input reached persistence: count=%d err=%v", count, err)
+	}
+
+	if _, err := store.Database().ExecContext(t.Context(), `INSERT INTO _agent_capability_configs (owner_key, kind, target_key, version, candidate_id, revision, payload_json, updated_at) VALUES (?, 'skill', 'report', '1', 'candidate-corrupt-config', 1, ?, ?)`, conversationOwner(a), []byte(`{"broken":`), now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.PublishedConversationSkills(t.Context(), a); err == nil || !strings.Contains(err.Error(), "decode published Conversation Skill") {
+		t.Fatalf("corrupt published Skill cause was not preserved: %v", err)
+	} else {
+		requireConversationCode(t, err, "skill_configuration_invalid")
+	}
+
+	if _, err := store.Database().ExecContext(t.Context(), `INSERT INTO _agent_improvement_candidates (owner_key, candidate_id, client_id, kind, target_key, version, status, revision, request_hash, payload_json, created_at, updated_at) VALUES (?, 'candidate-corrupt', 'candidate-corrupt-client', 'skill', 'corrupt-report', '7', 'candidate', 1, 'hash', ?, ?, ?)`, conversationOwner(a), []byte(`{"broken":`), now.UnixMilli(), now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.ConversationSkillVersion(t.Context(), "corrupt-report", "7", a); err == nil || !strings.Contains(err.Error(), "decode Conversation Skill candidate") {
+		t.Fatalf("corrupt candidate cause was not preserved: %v", err)
+	} else {
+		requireConversationCode(t, err, "skill_configuration_invalid")
+	}
 }

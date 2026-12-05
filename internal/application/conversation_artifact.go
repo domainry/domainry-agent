@@ -18,13 +18,13 @@ func artifactTool(key string) (agentsdk.ConversationToolDefinition, bool) {
 	return agentsdk.ConversationToolDefinition{}, false
 }
 
-func (s *ConversationService) artifactAccess(ctx context.Context, a agentsdk.ConversationAuthority, key string, input any) (persistence.ConversationArtifactRepository, error) {
+func (s *conversationArtifactUseCases) artifactAccess(ctx context.Context, a agentsdk.ConversationAuthority, key string, input any) (persistence.ConversationArtifactRepository, error) {
 	if err := s.authorize(a); err != nil {
 		return nil, err
 	}
-	repo, ok := s.repo.(persistence.ConversationArtifactRepository)
+	repo := s.repositoryCapabilities().content.artifacts
 	definition, known := artifactTool(key)
-	if !ok || !known || s.options.PersonalAuthorizer == nil {
+	if repo == nil || !known || s.options.PersonalAuthorizer == nil {
 		return nil, conversationFailure("unavailable", "artifacts_unavailable")
 	}
 	raw, err := json.Marshal(input)
@@ -51,7 +51,7 @@ func (audit *conversationSourceAudit) artifactSources(ctx context.Context, recor
 
 // Read and validate the immutable body before using it for editing or export.
 // An opaque host reference is never exposed in the public representation.
-func (s *ConversationService) artifactContent(ctx context.Context, record persistence.ConversationArtifactRecord, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactContent, error) {
+func (s *conversationArtifactUseCases) artifactContent(ctx context.Context, record persistence.ConversationArtifactRecord, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactContent, error) {
 	var zero agentsdk.ConversationArtifactContent
 	if (len(record.Body) == 0) == (record.BodyRef == "") {
 		return zero, conversationFailure("unavailable", "artifact_content_invalid")
@@ -77,7 +77,7 @@ func (s *ConversationService) artifactContent(ctx context.Context, record persis
 	return content, nil
 }
 
-func (s *ConversationService) artifactView(ctx context.Context, record persistence.ConversationArtifactRecord, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactVersion, error) {
+func (s *conversationArtifactUseCases) artifactView(ctx context.Context, record persistence.ConversationArtifactRecord, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactVersion, error) {
 	var out agentsdk.ConversationArtifactVersion
 	ctx, cancel := s.sourceAccessContext(ctx)
 	defer cancel()
@@ -91,7 +91,7 @@ func (s *ConversationService) artifactView(ctx context.Context, record persisten
 	return agentsdk.ConversationArtifactVersion{Artifact: record.Artifact, Content: content}, nil
 }
 
-func (s *ConversationService) Artifact(ctx context.Context, id string, version int64, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactVersion, error) {
+func (s *conversationArtifactUseCases) Artifact(ctx context.Context, id string, version int64, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactVersion, error) {
 	repo, err := s.artifactAccess(ctx, a, "artifact_read", map[string]any{"id": id, "version": version})
 	if err != nil {
 		return agentsdk.ConversationArtifactVersion{}, err
@@ -103,7 +103,7 @@ func (s *ConversationService) Artifact(ctx context.Context, id string, version i
 	return s.artifactView(ctx, record, a)
 }
 
-func (s *ConversationService) Artifacts(ctx context.Context, in agentsdk.ConversationArtifactQuery, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactPage, error) {
+func (s *conversationArtifactUseCases) Artifacts(ctx context.Context, in agentsdk.ConversationArtifactQuery, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactPage, error) {
 	repo, err := s.artifactAccess(ctx, a, "artifact_list", in)
 	if err != nil {
 		return agentsdk.ConversationArtifactPage{}, err
@@ -135,7 +135,7 @@ func (s *ConversationService) Artifacts(ctx context.Context, in agentsdk.Convers
 	return page, nil
 }
 
-func (s *ConversationService) ArtifactVersions(ctx context.Context, id string, before int64, limit int, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactVersions, error) {
+func (s *conversationArtifactUseCases) ArtifactVersions(ctx context.Context, id string, before int64, limit int, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactVersions, error) {
 	repo, err := s.artifactAccess(ctx, a, "artifact_versions", map[string]any{"id": id, "before": before, "limit": limit})
 	if err != nil {
 		return agentsdk.ConversationArtifactVersions{}, err

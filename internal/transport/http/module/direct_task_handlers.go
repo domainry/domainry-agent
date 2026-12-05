@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -62,7 +63,7 @@ type directTaskAttachmentSource struct {
 func (s *adapter) startPrincipalTaskRun(w http.ResponseWriter, r *http.Request) {
 	identity, ok := identitysdk.RequestIdentityFromContext(r.Context())
 	if !ok || !identity.Principal.Known {
-		writeCode(w, http.StatusForbidden, "backend.workspace_scope_required")
+		writeCode(w, http.StatusForbidden, "backend.tenant_scope_required")
 		return
 	}
 	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
@@ -77,7 +78,11 @@ func (s *adapter) startPrincipalTaskRun(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if r.MultipartForm != nil {
-		defer r.MultipartForm.RemoveAll()
+		defer func() {
+			if cleanupErr := r.MultipartForm.RemoveAll(); cleanupErr != nil {
+				slog.ErrorContext(r.Context(), "failed to remove direct Task multipart files", "error", cleanupErr)
+			}
+		}()
 	}
 	metadataValues := r.MultipartForm.Value["request"]
 	files := r.MultipartForm.File["files"]
@@ -107,8 +112,8 @@ func (s *adapter) startPrincipalTaskRun(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		raw, readErr := io.ReadAll(io.LimitReader(file, agentsdk.TaskAttachmentMaxBytes+1))
-		_ = file.Close()
-		if readErr != nil || len(raw) == 0 || int64(len(raw)) > agentsdk.TaskAttachmentMaxBytes {
+		closeErr := file.Close()
+		if readErr != nil || closeErr != nil || len(raw) == 0 || int64(len(raw)) > agentsdk.TaskAttachmentMaxBytes {
 			writeCode(w, http.StatusBadRequest, "agent.task.attachment_read_failed")
 			return
 		}
@@ -133,7 +138,7 @@ func (s *adapter) startPrincipalTaskRun(w http.ResponseWriter, r *http.Request) 
 	run, replayed, err := s.directTasks.Start(r.Context(), agentapplication.DirectTaskExecutionRequest{
 		TaskKey: metadata.TaskKey, TaskVersion: metadata.TaskVersion, Input: metadata.Input, Attachments: attachments, AttachmentSources: sources, IdempotencyKey: idempotencyKey,
 		Principal: modulehost.Principal{
-			Known: true, WorkspaceID: strings.TrimSpace(principal.WorkspaceID), UserID: strings.TrimSpace(principal.UserID), RoleKey: strings.TrimSpace(principal.RoleKey),
+			Known: true, TenantID: strings.TrimSpace(principal.TenantID), UserID: strings.TrimSpace(principal.UserID), RoleKey: strings.TrimSpace(principal.RoleKey),
 			AuthorizationRevision: strings.TrimSpace(principal.AuthorizationRevision), RequestID: requestcontext.RequestID(r.Context()),
 		},
 	})

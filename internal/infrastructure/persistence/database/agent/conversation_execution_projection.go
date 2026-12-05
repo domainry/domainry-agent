@@ -1,12 +1,25 @@
 package agent
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	toolsdk "github.com/domainry/domainry-tools-sdk"
 )
+
+func decodeConversationExecutionProjectionEvent(data map[string]any, out any) error {
+	raw, err := marshalDurableJSON(data)
+	if err != nil {
+		return fmt.Errorf("encode Conversation execution projection event: %w", err)
+	}
+	if err = unmarshalDurableJSON(raw, out); err != nil {
+		return fmt.Errorf("decode Conversation execution projection event: %w", err)
+	}
+	return nil
+}
 
 func conversationExecutionTool(calls []agentsdk.ConversationToolView, callID string) *agentsdk.ConversationToolView {
 	for index := range calls {
@@ -28,6 +41,10 @@ func interruptConversationTools(calls []agentsdk.ConversationToolView) {
 			call.Status = "not_started"
 		case "running":
 			call.Status = "interrupted"
+		case "needs_reconciliation":
+			// A terminal cancellation deliberately abandons reconciliation. Keep
+			// the external outcome unknown without presenting it as pending work.
+			call.Status = "uncertain"
 		}
 		interruptConversationTools(call.Subcalls)
 	}
@@ -43,8 +60,10 @@ func projectConversationExecutionEvent(run *agentsdk.ConversationRun, kind strin
 			Tool    string `json:"tool"`
 			Route   bool   `json:"route"`
 		}
-		raw, err := marshalDurableJSON(data)
-		if err != nil || unmarshalDurableJSON(raw, &event) != nil || event.Step < 0 || event.Step >= 256 || event.Attempt != run.Attempt || !executionText(event.Tool, 64, true) {
+		if err := decodeConversationExecutionProjectionEvent(data, &event); err != nil {
+			return errors.Join(conversationError("bad_request", "interactive_terminal_event_invalid"), err)
+		}
+		if event.Step < 0 || event.Step >= 256 || event.Attempt != run.Attempt || !executionText(event.Tool, 64, true) {
 			return conversationError("bad_request", "interactive_terminal_event_invalid")
 		}
 		return nil
@@ -54,79 +73,59 @@ func projectConversationExecutionEvent(run *agentsdk.ConversationRun, kind strin
 			Attempt   int       `json:"attempt"`
 			UpdatedAt time.Time `json:"updated_at"`
 		}
-		raw, err := marshalDurableJSON(data)
-		if err != nil || unmarshalDurableJSON(raw, &event) != nil || event.Attempt != run.Attempt || event.UpdatedAt.IsZero() {
+		if err := decodeConversationExecutionProjectionEvent(data, &event); err != nil {
+			return errors.Join(conversationError("bad_request", "run_planning_event_invalid"), err)
+		}
+		if event.Attempt != run.Attempt || event.UpdatedAt.IsZero() {
 			return conversationError("bad_request", "run_planning_event_invalid")
 		}
 		return nil
 	}
-	if kind == "model.attempt.started" || kind == "model.attempt.failed" || kind == "model.retry.scheduled" || kind == "model.attempt.completed" {
+	if kind == "model.generation.started" || kind == "model.generation.failed" {
 		var event struct {
-			Step                   int            `json:"step"`
-			Attempt                int            `json:"attempt"`
-			ModelAttempt           int            `json:"model_attempt"`
-			ErrorCode              string         `json:"error_code"`
-			RetryAt                *time.Time     `json:"retry_at"`
-			RetryDelayMilliseconds int64          `json:"retry_delay_ms"`
-			Usage                  map[string]any `json:"usage"`
-			StartedAt              time.Time      `json:"started_at"`
-			CompletedAt            *time.Time     `json:"completed_at"`
+			Step         int        `json:"step"`
+			Attempt      int        `json:"attempt"`
+			ModelAttempt int        `json:"model_attempt"`
+			ErrorCode    string     `json:"error_code"`
+			StartedAt    time.Time  `json:"started_at"`
+			CompletedAt  *time.Time `json:"completed_at"`
 		}
-		raw, err := marshalDurableJSON(data)
-		if err != nil || unmarshalDurableJSON(raw, &event) != nil || !validConversationModelAttemptStep(event.Step) || event.Attempt != run.Attempt || event.ModelAttempt < 1 {
-			return conversationError("bad_request", "model_attempt_event_invalid")
+		if err := decodeConversationExecutionProjectionEvent(data, &event); err != nil {
+			return errors.Join(conversationError("bad_request", "model_generation_event_invalid"), err)
 		}
-		index := conversationModelAttemptIndex(*run, event.Step, event.Attempt)
-		if kind == "model.attempt.started" {
-			if event.StartedAt.IsZero() || index >= 0 && run.ModelAttempts[index].Number >= event.ModelAttempt {
-				return conversationError("conflict", "model_attempt_event_order")
+		if event.Step < -4096 || event.Step > 4096 || event.Attempt != run.Attempt || event.ModelAttempt < 1 {
+			return conversationError("bad_request", "model_generation_event_invalid")
+		}
+		if kind == "model.generation.started" {
+			if event.StartedAt.IsZero() {
+				return conversationError("bad_request", "model_generation_event_invalid")
 			}
-			run.ModelAttempts = append(run.ModelAttempts, agentsdk.ConversationModelAttempt{Step: event.Step, RunAttempt: event.Attempt, Number: event.ModelAttempt, Status: "started", StartedAt: event.StartedAt})
 			if event.Step == -1 {
 				run.DraftText, run.DraftBytes = "", 0
 				run.DraftMessageID, run.DraftMessageSeq = "", 0
 			} else if event.Step >= 0 {
-				if step := conversationRunStep(run, event.Step); step != nil {
-					step.Attempt, step.ModelAttempts, step.Status = event.Attempt, event.ModelAttempt, "generating"
-					step.Text, step.Calls, step.ToolExecution, step.ParallelToolCalls = "", []agentsdk.ConversationToolView{}, "", 0
-					step.MessageID, step.MessageSeq = "", 0
-					step.RetryAt, step.RetryDelayMilliseconds, step.LastModelError = nil, 0, ""
-				} else {
+				step := conversationRunStep(run, event.Step)
+				if step == nil {
 					return conversationError("conflict", "step_event_order")
 				}
+				step.Attempt, step.ModelAttempts, step.Status = event.Attempt, event.ModelAttempt, "generating"
+				step.Text, step.Calls, step.ToolExecution, step.ParallelToolCalls = "", []agentsdk.ConversationToolView{}, "", 0
+				step.MessageID, step.MessageSeq = "", 0
+				step.RetryAt, step.RetryDelayMilliseconds, step.LastModelError = nil, 0, ""
 			}
 			return nil
 		}
-		if index < 0 || run.ModelAttempts[index].Number != event.ModelAttempt {
-			return conversationError("conflict", "model_attempt_event_order")
+		if event.CompletedAt == nil || !executionText(event.ErrorCode, 128, true) {
+			return conversationError("bad_request", "model_generation_event_invalid")
 		}
-		attempt := &run.ModelAttempts[index]
-		switch kind {
-		case "model.attempt.failed":
-			if attempt.Status != "started" || event.CompletedAt == nil {
-				return conversationError("conflict", "model_attempt_event_order")
+		if event.Step == -1 {
+			run.DraftText, run.DraftBytes = "", 0
+		} else if event.Step >= 0 {
+			step := conversationRunStep(run, event.Step)
+			if step == nil {
+				return conversationError("conflict", "step_event_order")
 			}
-			attempt.Status, attempt.ErrorCode, attempt.Usage, attempt.CompletedAt = "failed", event.ErrorCode, event.Usage, event.CompletedAt
-			if event.Step == -1 {
-				run.DraftText, run.DraftBytes = "", 0
-			} else if step := conversationRunStep(run, event.Step); step != nil {
-				step.Text, step.Calls, step.Status, step.LastModelError = "", []agentsdk.ConversationToolView{}, "failed", event.ErrorCode
-			}
-		case "model.retry.scheduled":
-			if attempt.Status != "failed" || event.RetryAt == nil || event.RetryDelayMilliseconds < 0 {
-				return conversationError("conflict", "model_attempt_event_order")
-			}
-			attempt.Status, attempt.RetryAt, attempt.RetryDelayMilliseconds = "retry_scheduled", event.RetryAt, event.RetryDelayMilliseconds
-			if event.Step >= 0 {
-				if step := conversationRunStep(run, event.Step); step != nil {
-					step.Status, step.RetryAt, step.RetryDelayMilliseconds = "retry_wait", event.RetryAt, event.RetryDelayMilliseconds
-				}
-			}
-		case "model.attempt.completed":
-			if attempt.Status != "started" || event.CompletedAt == nil {
-				return conversationError("conflict", "model_attempt_event_order")
-			}
-			attempt.Status, attempt.Usage, attempt.CompletedAt = "completed", event.Usage, event.CompletedAt
+			step.Text, step.Calls, step.Status, step.LastModelError = "", []agentsdk.ConversationToolView{}, "failed", event.ErrorCode
 		}
 		return nil
 	}
@@ -135,8 +134,10 @@ func projectConversationExecutionEvent(run *agentsdk.ConversationRun, kind strin
 			Attempt int                               `json:"attempt"`
 			Context *agentsdk.ConversationContextView `json:"context"`
 		}
-		raw, err := marshalDurableJSON(data)
-		if err != nil || unmarshalDurableJSON(raw, &event) != nil || event.Attempt != run.Attempt || event.Context == nil {
+		if err := decodeConversationExecutionProjectionEvent(data, &event); err != nil {
+			return errors.Join(conversationError("bad_request", "context_event_invalid"), err)
+		}
+		if event.Attempt != run.Attempt || event.Context == nil {
 			return conversationError("bad_request", "context_event_invalid")
 		}
 		run.Context = event.Context
@@ -150,8 +151,10 @@ func projectConversationExecutionEvent(run *agentsdk.ConversationRun, kind strin
 			Stages    []agentsdk.ConversationRunPlanStep `json:"stages"`
 			UpdatedAt time.Time                          `json:"updated_at"`
 		}
-		raw, err := marshalDurableJSON(data)
-		if err != nil || unmarshalDurableJSON(raw, &event) != nil || event.Attempt != run.Attempt || !executionText(event.Key, 96, true) || !executionText(event.Label, 160, true) || len(event.Stages) < 1 || len(event.Stages) > 32 || event.UpdatedAt.IsZero() {
+		if err := decodeConversationExecutionProjectionEvent(data, &event); err != nil {
+			return errors.Join(conversationError("bad_request", "run_plan_invalid"), err)
+		}
+		if event.Attempt != run.Attempt || !executionText(event.Key, 96, true) || !executionText(event.Label, 160, true) || len(event.Stages) < 1 || len(event.Stages) > 32 || event.UpdatedAt.IsZero() {
 			return conversationError("bad_request", "run_plan_invalid")
 		}
 		seen := map[string]bool{}
@@ -170,7 +173,11 @@ func projectConversationExecutionEvent(run *agentsdk.ConversationRun, kind strin
 			seen[stage.Key] = true
 		}
 		if run.Plan != nil {
-			if conversationHash(run.Plan) != conversationHash(agentsdk.ConversationRunPlan{Key: event.Key, Label: event.Label, Steps: event.Stages, CreatedAt: event.UpdatedAt, UpdatedAt: event.UpdatedAt}) {
+			equal, compareErr := conversationValuesEqual(run.Plan, agentsdk.ConversationRunPlan{Key: event.Key, Label: event.Label, Steps: event.Stages, CreatedAt: event.UpdatedAt, UpdatedAt: event.UpdatedAt})
+			if compareErr != nil {
+				return fmt.Errorf("compare Conversation Run plan: %w", compareErr)
+			}
+			if !equal {
 				return conversationError("conflict", "run_plan_changed")
 			}
 			return nil
@@ -192,9 +199,8 @@ func projectConversationExecutionEvent(run *agentsdk.ConversationRun, kind strin
 			Detail      string    `json:"detail"`
 			UpdatedAt   time.Time `json:"updated_at"`
 		}
-		raw, err := marshalDurableJSON(data)
-		if err != nil || unmarshalDurableJSON(raw, &event) != nil {
-			return conversationError("bad_request", "run_progress_invalid")
+		if err := decodeConversationExecutionProjectionEvent(data, &event); err != nil {
+			return errors.Join(conversationError("bad_request", "run_progress_invalid"), err)
 		}
 		validStatus := event.Status == "started" || event.Status == "waiting_user" || event.Status == "waiting_confirmation" || event.Status == "completed" || event.Status == "skipped" || event.Status == "failed"
 		if event.Attempt != run.Attempt || run.Plan == nil || !executionText(event.ProgressKey, 96, true) || !executionText(event.CallID, 128, false) || !executionText(event.Detail, 512, false) || !validStatus || event.UpdatedAt.IsZero() {
@@ -291,6 +297,45 @@ func projectConversationExecutionEvent(run *agentsdk.ConversationRun, kind strin
 		}
 		return nil
 	}
+	if kind == "tools.started" || kind == "tools.settled" {
+		event, err := decodeConversationToolBatchEvent(data)
+		if err != nil {
+			return err
+		}
+		if event.Attempt != run.Attempt {
+			return conversationError("bad_request", "tool_batch_event_invalid")
+		}
+		for _, item := range event.Items {
+			itemKind := "tool.started"
+			if kind == "tools.settled" {
+				itemKind = "tool.completed"
+				if item.Status == "uncertain" {
+					itemKind = "tool.uncertain"
+				}
+			}
+			if err = projectConversationExecutionEvent(run, itemKind, map[string]any{
+				"step": event.Step, "attempt": event.Attempt, "call_id": item.CallID, "tool": item.Tool,
+				"status": item.Status, "effect": item.Effect, "completion": item.Completion, "error_code": item.ErrorCode,
+				"resource_id": item.ResourceID, "result_preview": item.ResultPreview, "result_truncated": item.ResultTruncated,
+				"result_reference": item.ResultReference, "citations": item.Citations,
+			}); err != nil {
+				return err
+			}
+			// Effect Start is the durable execution boundary. Publish the frozen
+			// progress plan from the same batch event so a Host may report its first
+			// stage immediately after StartEffects commits. Emitting N separate
+			// tool.plan.created writes here would lose the collection boundary.
+			if kind == "tools.started" && len(item.Stages) > 0 {
+				if err = projectConversationExecutionEvent(run, "tool.plan.created", map[string]any{
+					"step": event.Step, "attempt": event.Attempt, "call_id": item.CallID,
+					"tool": item.Tool, "stages": item.Stages, "updated_at": item.UpdatedAt,
+				}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
 	if !strings.HasPrefix(kind, "step.") && !strings.HasPrefix(kind, "tool.") {
 		return nil
 	}
@@ -330,8 +375,10 @@ func projectConversationExecutionEvent(run *agentsdk.ConversationRun, kind strin
 		Usage           map[string]any                        `json:"usage"`
 		Context         *agentsdk.ConversationContextView     `json:"context"`
 	}
-	raw, err := marshalDurableJSON(data)
-	if err != nil || unmarshalDurableJSON(raw, &event) != nil || event.Step < 0 || event.Step >= 256 || event.Attempt != run.Attempt {
+	if err := decodeConversationExecutionProjectionEvent(data, &event); err != nil {
+		return errors.Join(conversationError("bad_request", "step_event_invalid"), err)
+	}
+	if event.Step < 0 || event.Step >= 256 || event.Attempt != run.Attempt {
 		return conversationError("bad_request", "step_event_invalid")
 	}
 	index := -1
@@ -405,13 +452,6 @@ func projectConversationExecutionEvent(run *agentsdk.ConversationRun, kind strin
 		}
 		for _, call := range event.Calls {
 			step.Calls = append(step.Calls, agentsdk.ConversationToolView{ID: call.ID, Name: call.Name, Arguments: call.Arguments, Status: "queued"})
-		}
-		if attemptIndex := conversationModelAttemptIndex(*run, event.Step, event.Attempt); attemptIndex >= 0 {
-			attempt := &run.ModelAttempts[attemptIndex]
-			if attempt.Status == "started" {
-				completed := time.Now().UTC()
-				attempt.Status, attempt.Usage, attempt.CompletedAt = "completed", event.Usage, &completed
-			}
 		}
 		if event.ParallelWidth > 1 && event.ParallelCalls > 1 {
 			step.ToolExecution, step.ParallelToolCalls = "parallel_read", event.ParallelCalls
@@ -492,7 +532,7 @@ func projectConversationExecutionEvent(run *agentsdk.ConversationRun, kind strin
 			return nil
 		}
 		return conversationError("conflict", "tool_progress_not_planned")
-	case "tool.queued", "tool.started", "tool.completed", "tool.uncertain", "tool.waiting":
+	case "tool.queued", "tool.started", "tool.completed", "tool.uncertain", "tool.waiting", "tool.rejected":
 		call := conversationExecutionTool(step.Calls, event.CallID)
 		if call == nil && event.ParentCallID != "" {
 			parent := conversationExecutionTool(step.Calls, event.ParentCallID)
@@ -509,6 +549,9 @@ func projectConversationExecutionEvent(run *agentsdk.ConversationRun, kind strin
 			return nil
 		}
 		call.Status = "running"
+		if kind == "tool.rejected" {
+			call.Status = "failed"
+		}
 		if event.Status != "" {
 			call.Status = event.Status
 		}

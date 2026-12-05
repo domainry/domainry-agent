@@ -61,13 +61,13 @@ func (s *AnalysisService) Query(ctx context.Context, request AnalysisQuery) (map
 	}
 	masked := append([]string(nil), catalog.MaskedFields[objectKey]...)
 	sort.Strings(masked)
-	queryRef := analysisQueryRef(request.Intent, request.SQL, request.MetricSpec, request.Principal.WorkspaceID, request.Principal.RoleKey)
+	queryRef := analysisQueryRef(request.Intent, request.SQL, request.MetricSpec, request.Principal.TenantID, request.Principal.RoleKey)
 	suggestion := analysisProposalSuggestion(request.MetricSpec, request.Intent, queryRef)
 	metadata := map[string]any{
 		"query_ref": queryRef, "object_key": objectKey, "report_key": reportKey, "masked_fields": masked,
 		"has_sql": request.SQL != "", "dry_run": request.DryRun, "max_rows": maxRows,
 		"gateway": "agent_analysis_query_gateway", "scope": "server_principal_scoped",
-		"workspace_id": request.Principal.WorkspaceID, "user_id": request.Principal.UserID, "role": request.Principal.RoleKey,
+		"tenant_id": request.Principal.TenantID, "user_id": request.Principal.UserID, "role": request.Principal.RoleKey,
 		"requesting_user": request.Principal.UserID, "service_role": "agent_service_user", "automation_user": "agent_automation",
 	}
 	if len(suggestion) > 0 {
@@ -78,7 +78,7 @@ func (s *AnalysisService) Query(ctx context.Context, request AnalysisQuery) (map
 		if err := s.audit.AppendAgentAudit(ctx, modulehost.AuditRequest{Event: event, ObjectKey: objectKey, Summary: "Agent analysis query validated", Principal: request.Principal, Metadata: metadata}); err != nil {
 			logging.RecordFailure(ctx, "agent_audit_append_failed", err, logging.Failure{Stage: "analysis_audit_append", Dependency: "audit"})
 		}
-		scopeNote := "Validated with the current workspace, role, and visible schema. Raw SQL execution remains disabled until a permission-aware executor is bound."
+		scopeNote := "Validated with the current tenant, role, and visible schema. Raw SQL execution remains disabled until a permission-aware executor is bound."
 		htmlFragment := analysisValidationHTML(request.Intent, queryRef, reportKey, scopeNote) + analysisProposalHTML(suggestion)
 		return analysisResponse("validated", "gateway_validation", request.Principal, queryRef, objectKey, reportKey, masked, suggestion, htmlFragment, scopeNote, event, nil, 0, false), nil
 	}
@@ -105,7 +105,7 @@ func analysisResponse(status, mode string, principal modulehost.Principal, query
 		"rendered_report":   map[string]any{"format": "html_fragment", "card_type": card, "html_fragment": htmlFragment, "query_ref": queryRef, "report_center_ref": reportKey, "rendering_owner": "agent", "canonical": true},
 		"report_provenance": map[string]any{"query_ref": queryRef, "source_object_key": objectKey, "row_count": len(rows), "total": total, "truncated": truncated, "audit_event_key": event, "governance": "server_principal_scoped", "rendering_owner": "agent", "export_audit_required_for_export": true, "export_audit_handoff": "report_center"},
 		"scope_note":        scopeNote, "report_center_ref": reportKey, "proposal_suggestion": suggestion,
-		"workspace_id": principal.WorkspaceID, "role": principal.RoleKey, "object_key": objectKey, "report_key": reportKey,
+		"tenant_id": principal.TenantID, "role": principal.RoleKey, "object_key": objectKey, "report_key": reportKey,
 		"masked_fields": masked, "truncated": truncated, "audit_event_key": event,
 	}
 	if rows != nil {
@@ -142,8 +142,8 @@ func analysisFilters(spec map[string]any) map[string]any {
 	value, _ := spec["filters"].(map[string]any)
 	return cloneTaskMap(value)
 }
-func analysisQueryRef(intent, sqlText string, spec map[string]any, workspaceID, role string) string {
-	hash := sha256.Sum256([]byte(strings.Join([]string{intent, sqlText, analysisSpecString(spec, "object_key"), analysisSpecString(spec, "report_key"), workspaceID, role}, "|")))
+func analysisQueryRef(intent, sqlText string, spec map[string]any, tenantID, role string) string {
+	hash := sha256.Sum256([]byte(strings.Join([]string{intent, sqlText, analysisSpecString(spec, "object_key"), analysisSpecString(spec, "report_key"), tenantID, role}, "|")))
 	return "agent_query:" + hex.EncodeToString(hash[:])[:16]
 }
 

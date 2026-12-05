@@ -12,6 +12,8 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
+	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
 
 type executionInputSizingModel struct {
@@ -21,6 +23,19 @@ type executionInputSizingModel struct {
 }
 
 type executionMessageSizingModel struct{ agentsdk.ConversationModel }
+
+type boundedTokenModel struct {
+	*capabilityTestModel
+	bytes, tokens int
+}
+
+func (model *boundedTokenModel) EstimateConversationInputTokens(agentsdk.ConversationModelRequest) (harnessports.TokenEstimate, error) {
+	return harnessports.NewTokenEstimate(model.bytes, model.tokens, false)
+}
+
+func (model *boundedTokenModel) EstimateConversationStepInputTokens(agentsdk.ConversationStepRequest) (harnessports.TokenEstimate, error) {
+	return harnessports.NewTokenEstimate(model.bytes, model.tokens, false)
+}
 
 func (*executionMessageSizingModel) ConversationStepInputBytes(in agentsdk.ConversationStepRequest) (int, error) {
 	raw, err := json.Marshal(in.Messages)
@@ -63,9 +78,30 @@ func (m *executionInputSizingModel) ConversationStepInputBytes(agentsdk.Conversa
 	return m.inputBytes, m.err
 }
 
+func TestModelContextAdmissionReservesOutputAndProtocolContinuationTokens(t *testing.T) {
+	base := &capabilityTestModel{capabilities: agentsdk.ConversationModelCapabilities{ContextTokenLimit: 4096, ProtocolContinuation: true}}
+	model := &boundedTokenModel{capabilityTestModel: base, bytes: 1024, tokens: 2049}
+	service := bindConversationServiceForTest(&ConversationService{model: model, options: ConversationOptions{ContextBytes: 8192}})
+	request := agentsdk.ConversationStepRequest{ModelCapabilities: base.capabilities, MaxOutputTokens: 1024}
+	window, _, err := service.conversationStepContextWindow(t.Context(), request, service.options.ContextBytes)
+	if err != nil || window.Fits() {
+		t.Fatalf("input plus output and continuation reserve exceeded token context: window=%+v err=%v", window, err)
+	}
+	model.tokens = 2048
+	window, _, err = service.conversationStepContextWindow(t.Context(), request, service.options.ContextBytes)
+	if err != nil || !window.Fits() {
+		t.Fatalf("exact token boundary should fit: window=%+v err=%v", window, err)
+	}
+	model.bytes = service.options.ContextBytes + 1
+	window, _, err = service.conversationStepContextWindow(t.Context(), request, service.options.ContextBytes)
+	if err != nil || window.Fits() {
+		t.Fatalf("token fit bypassed byte hard limit: window=%+v err=%v", window, err)
+	}
+}
+
 func TestExecutionInputSizerPreservesFrozenMetadataAndRetainsConservativeFallback(t *testing.T) {
 	meter := &executionInputSizingModel{inputBytes: 512}
-	s := &ConversationService{model: meter, options: ConversationOptions{ContextBytes: 4096}}
+	s := bindConversationServiceForTest(&ConversationService{model: meter, options: ConversationOptions{ContextBytes: 4096}})
 	in := agentsdk.ConversationStepRequest{Messages: []agentsdk.ConversationStepMessage{{Role: "user", Content: "Original request"}}, Tools: []agentsdk.ConversationToolDefinition{{Key: "clock", OutputSchema: json.RawMessage(`{"description":"` + strings.Repeat("unsent-policy", 6000) + `"}`)}}, ContextSources: []agentsdk.ConversationRunReference{{ConversationID: "original", RunID: "original-proof"}}}
 	out, err := s.compactConversationExecution(t.Context(), persistence.ConversationClaim{}, in)
 	if err != nil || !reflect.DeepEqual(in.Messages, out.Messages) || !reflect.DeepEqual(in.Tools, out.Tools) || !reflect.DeepEqual(in.ContextSources, out.ContextSources) || out.ContextWindow == nil || out.ContextWindow.InputBytes != 512 || !out.ContextWindow.ProviderSerialized {
@@ -93,17 +129,25 @@ func TestResultPreviewPreservesOutcomeAndBoundsEscapedUnicode(t *testing.T) {
 	for _, status := range []string{"completed", "failed", "pending"} {
 		content, _ := json.Marshal(map[string]string{"details": strings.Repeat("中文\n\"\\", 4000)})
 		result := agentsdk.ConversationToolResult{Status: status, ResourceID: "resource-waiting-review", ErrorCode: "known-error", Content: content}
-		ref := agentsdk.ConversationResultReference{ConversationID: "c", RunID: "r", CallID: "call", SHA256: conversationDigest(result)}
+		ref := agentsdk.ConversationResultReference{ConversationID: "c", RunID: "r", CallID: "call", SHA256: mustConversationDigest(result)}
+		claim := persistence.ConversationClaim{Authority: agentsdk.ConversationAuthority{TenantID: "tenant"}, Run: agentsdk.ConversationRun{ID: ref.RunID, ConversationID: ref.ConversationID}}
 		for _, budget := range []int{1024, 2048, 8192} {
-			text, err := previewConversationResult(result, ref, budget)
+			text, err := previewConversationResult(claim, result, ref, budget)
 			if err != nil || len(text) > budget || !json.Valid([]byte(text)) {
 				t.Fatalf("preview budget=%d bytes=%d err=%v", budget, len(text), err)
 			}
 			var preview conversationResultPreview
-			if json.Unmarshal([]byte(text), &preview) != nil || preview.ContentComplete || preview.Status != status || preview.ErrorCode != result.ErrorCode || preview.ResourceID != result.ResourceID || preview.Reference != ref || !utf8.ValidString(preview.JSONPreview) || preview.PreviewBytes != len(preview.JSONPreview) {
+			projected, projectionErr := conversationToolErrorProjection(result)
+			if projectionErr != nil {
+				t.Fatal(projectionErr)
+			}
+			if json.Unmarshal([]byte(text), &preview) != nil || preview.ContentComplete || preview.Status != status || preview.ErrorCode != projected.ErrorCode || preview.ResourceID != projected.ResourceID || preview.Reference != ref || !utf8.ValidString(preview.JSONPreview) || preview.PreviewBytes != len(preview.JSONPreview) {
 				t.Fatal("preview changed an outcome or lost a resource")
 			}
-			full, _ := json.Marshal(result)
+			full, marshalErr := json.Marshal(projected)
+			if marshalErr != nil {
+				t.Fatal(marshalErr)
+			}
 			if preview.TotalBytes != len(full) || !strings.HasPrefix(string(full), preview.JSONPreview) || preview.PreviewBytes == 0 {
 				t.Fatal("excerpt is not a real prefix of the full stored result")
 			}
@@ -113,14 +157,22 @@ func TestResultPreviewPreservesOutcomeAndBoundsEscapedUnicode(t *testing.T) {
 
 func TestResultLocatorWithoutExcerptRetainsExactOutcomeAndReadReference(t *testing.T) {
 	result := agentsdk.ConversationToolResult{Status: "failed", ResourceID: "pending-review", ErrorCode: "operation-failed", Content: json.RawMessage(`{"observed":"original result"}`)}
-	ref := agentsdk.ConversationResultReference{ConversationID: "conversation", RunID: "run", Step: 7, CallID: "original-call", SHA256: conversationDigest(result)}
-	text, err := previewConversationResult(result, ref, 0)
+	ref := agentsdk.ConversationResultReference{ConversationID: "conversation", RunID: "run", Step: 7, CallID: "original-call", SHA256: mustConversationDigest(result)}
+	claim := persistence.ConversationClaim{Authority: agentsdk.ConversationAuthority{TenantID: "tenant"}, Run: agentsdk.ConversationRun{ID: ref.RunID, ConversationID: ref.ConversationID}}
+	text, err := previewConversationResult(claim, result, ref, 0)
 	var preview conversationResultPreview
 	if err != nil || json.Unmarshal([]byte(text), &preview) != nil {
 		t.Fatal("minimal locator is not valid result data", text, err)
 	}
-	full, _ := json.Marshal(result)
-	if preview.Reference != ref || preview.Status != result.Status || preview.ResourceID != result.ResourceID || preview.ErrorCode != result.ErrorCode || preview.TotalBytes != len(full) || preview.JSONPreview != "" || preview.PreviewBytes != 0 || preview.ContentComplete || preview.Representation != "stored_result_preview" {
+	projected, projectionErr := conversationToolErrorProjection(result)
+	if projectionErr != nil {
+		t.Fatal(projectionErr)
+	}
+	full, marshalErr := json.Marshal(projected)
+	if marshalErr != nil {
+		t.Fatal(marshalErr)
+	}
+	if preview.Reference != ref || preview.Status != projected.Status || preview.ResourceID != projected.ResourceID || preview.ErrorCode != projected.ErrorCode || preview.TotalBytes != len(full) || preview.JSONPreview != "" || preview.PreviewBytes != 0 || preview.ContentComplete || preview.Representation != "stored_result_preview" {
 		t.Fatal("minimal locator changed the observed outcome or implied complete content", preview)
 	}
 }
@@ -132,7 +184,7 @@ func TestContextCompactionPersistsOnlyANetSmallerFrozenSnapshot(t *testing.T) {
 	}
 	call := agentsdk.ConversationToolCall{ID: "record", Name: definition.Key, Arguments: `{}`}
 	result := agentsdk.ConversationToolResult{Status: "completed", ResourceID: "record", Content: json.RawMessage(`{"body":"` + strings.Repeat("x", 8000) + `"}`)}
-	ref := &agentsdk.ConversationResultReference{ConversationID: "conversation", RunID: "run", Step: 0, CallID: call.ID, SHA256: conversationDigest(result)}
+	ref := &agentsdk.ConversationResultReference{ConversationID: "conversation", RunID: "run", Step: 0, CallID: call.ID, SHA256: mustConversationDigest(result)}
 	raw, err := json.Marshal(struct {
 		agentsdk.ConversationToolResult
 		Reference *agentsdk.ConversationResultReference `json:"reference"`
@@ -154,8 +206,8 @@ func TestContextCompactionPersistsOnlyANetSmallerFrozenSnapshot(t *testing.T) {
 		call.ID: {Step: ref.Step, State: "completed", Definition: definition, Call: call, Result: &result},
 	}}
 	host := &executionIntervalHost{definitions: input.Tools, granted: true}
-	s := &ConversationService{repo: repo, model: &executionMessageSizingModel{}, options: ConversationOptions{ContextBytes: 64 * 1024, ToolHost: host}}
-	claim := persistence.ConversationClaim{Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}, Run: agentsdk.ConversationRun{ID: "run", ConversationID: "conversation"}}
+	s := bindConversationServiceForTest(&ConversationService{repo: repo, model: &executionMessageSizingModel{}, options: ConversationOptions{ContextBytes: 8 * 1024, ToolHost: host}})
+	claim := persistence.ConversationClaim{Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}, Run: agentsdk.ConversationRun{ID: "run", ConversationID: "conversation"}}
 	compacted, err := s.compactConversationExecution(t.Context(), claim, input)
 	if err != nil || compacted.Compaction == nil || compacted.Compaction.Results != 1 || compacted.Compaction.AfterBytes >= compacted.Compaction.BeforeBytes || compacted.ContextWindow == nil || compacted.ContextWindow.InputBytes > compacted.ContextWindow.LimitBytes {
 		t.Fatal("compaction persisted a non-shrinking or invalid frozen snapshot", compacted.Compaction, compacted.ContextWindow, err)
@@ -175,8 +227,8 @@ func TestCompletedExecutionIntervalCompactionKeepsCorrectionsAndImmutableResults
 	latestCall := agentsdk.ConversationToolCall{ID: "latest", Name: definition.Key, Arguments: `{"quarter":"Q2"}`}
 	oldResult := agentsdk.ConversationToolResult{Status: "completed", ResourceID: "old-record", Content: json.RawMessage(`{"rows":"` + strings.Repeat("old-result-body", 900) + `"}`)}
 	latestResult := agentsdk.ConversationToolResult{Status: "completed", ResourceID: "current-record", Content: json.RawMessage(`{"rows":"` + strings.Repeat("latest", 100) + `"}`)}
-	oldRef := &agentsdk.ConversationResultReference{ConversationID: "conversation", RunID: "run", Step: 0, CallID: oldCall.ID, SHA256: conversationDigest(oldResult)}
-	latestRef := &agentsdk.ConversationResultReference{ConversationID: "conversation", RunID: "run", Step: 1, CallID: latestCall.ID, SHA256: conversationDigest(latestResult)}
+	oldRef := &agentsdk.ConversationResultReference{ConversationID: "conversation", RunID: "run", Step: 0, CallID: oldCall.ID, SHA256: mustConversationDigest(oldResult)}
+	latestRef := &agentsdk.ConversationResultReference{ConversationID: "conversation", RunID: "run", Step: 1, CallID: latestCall.ID, SHA256: mustConversationDigest(latestResult)}
 	resultMessage := func(call agentsdk.ConversationToolCall, result agentsdk.ConversationToolResult, ref *agentsdk.ConversationResultReference) agentsdk.ConversationStepMessage {
 		raw, err := json.Marshal(struct {
 			agentsdk.ConversationToolResult
@@ -211,12 +263,12 @@ func TestCompletedExecutionIntervalCompactionKeepsCorrectionsAndImmutableResults
 	host := &executionIntervalHost{definitions: input.Tools, granted: true}
 	meter := &executionMessageSizingModel{}
 	initialBytes, _ := meter.ConversationStepInputBytes(input)
-	s := &ConversationService{repo: repo, model: meter, options: ConversationOptions{ContextBytes: initialBytes - 5000, ToolHost: host}}
+	s := bindConversationServiceForTest(&ConversationService{repo: repo, model: meter, options: ConversationOptions{ContextBytes: initialBytes - 5000, ToolHost: host}})
 	raw, _ := json.Marshal(input)
-	claim := persistence.ConversationClaim{Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}, Run: agentsdk.ConversationRun{ID: "run", ConversationID: "conversation"}}
+	claim := persistence.ConversationClaim{Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}, Run: agentsdk.ConversationRun{ID: "run", ConversationID: "conversation"}}
 	progressOptions := s.options
 	progressOptions.ContextBytes = 1
-	progressService := &ConversationService{repo: repo, model: meter, options: progressOptions}
+	progressService := bindConversationServiceForTest(&ConversationService{repo: repo, model: meter, options: progressOptions})
 	progress, progressed, err := progressService.compactConversationExecutionIntervals(t.Context(), claim, input, len(raw))
 	if err != nil || !progressed || progress.Compaction == nil || progress.Compaction.Intervals != 1 {
 		t.Fatal("net-smaller interval progress was discarded before the full budget could be reached", progress.Compaction, err)
@@ -234,6 +286,13 @@ func TestCompletedExecutionIntervalCompactionKeepsCorrectionsAndImmutableResults
 	for _, message := range compacted.Messages {
 		var candidate archivedConversationExecutionInterval
 		if json.Unmarshal([]byte(message.Content), &candidate) == nil && candidate.Representation == "archived_execution_interval" {
+			if message.Role != agentharness.ContextDataRole {
+				t.Fatalf("archived execution was promoted to protocol role %q", message.Role)
+			}
+			fragment, decodeErr := agentharness.DecodeContextDataFragment([]byte(message.Content))
+			if decodeErr != nil || fragment.Kind() != agentharness.ContextKindDerived || fragment.Trust() != agentharness.ContextTrustUntrustedData || fragment.Origin().Class != agentharness.ContextOriginDerivedData {
+				t.Fatalf("archived execution lost derived trust metadata: fragment=%+v err=%v", fragment, decodeErr)
+			}
 			archive = candidate
 		}
 	}

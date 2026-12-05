@@ -48,7 +48,7 @@ func (s *releasedResultService) ReadConversationDeliveryResult(_ context.Context
 
 func TestSaaSDeliveryReaderPreservesRevisionReferenceAndCurrentDenial(t *testing.T) {
 	source := &releasedResultService{}
-	svc, err := server.New(server.Config{APIKey: "receipt-runtime-secret", Conversations: source, ConversationRuntimeID: "runtime", ConversationWorkspaceID: "workspace"})
+	svc, err := server.New(server.Config{APIKey: "receipt-runtime-secret", Conversations: source, ConversationRuntimeID: "runtime", ConversationTenantID: "tenant"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +63,7 @@ func TestSaaSDeliveryReaderPreservesRevisionReferenceAndCurrentDenial(t *testing
 	if !ok {
 		t.Fatal("SaaS binding omitted released result reader")
 	}
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
 	in := sdk.ConversationDeliveryResultRead{DeliveryRevision: 17, ConversationResultRead: sdk.ConversationResultRead{Reference: sdk.ConversationResultReference{ConversationID: "producer", RunID: "run", Step: 4, CallID: "original", SHA256: "exact-source-hash"}, Offset: 256, MaxBytes: 512}}
 	out, err := reader.ReadConversationDeliveryResult(t.Context(), "released", in, a)
 	expected := a
@@ -75,12 +75,12 @@ func TestSaaSDeliveryReaderPreservesRevisionReferenceAndCurrentDenial(t *testing
 	if out, err := reader.ReadConversationDeliveryResult(t.Context(), "released", in, a); err == nil || out.JSONText != "" || source.calls != 2 {
 		t.Fatal("current owner denial was hidden", err)
 	}
-	a.WorkspaceID = "other"
+	a.TenantID = "other"
 	if _, err := reader.ReadConversationDeliveryResult(t.Context(), "released", in, a); err == nil || source.calls != 2 {
-		t.Fatal("cross-workspace request reached source", err)
+		t.Fatal("cross-tenant request reached source", err)
 	}
 	source.denied = false
-	a.WorkspaceID = "workspace"
+	a.TenantID = "tenant"
 	resources := opened.(sdk.ConversationBinding).Conversations().(sdk.ConversationDeliveryArtifactReader)
 	resource := sdk.ConversationDeliveryArtifactRead{DeliveryRevision: 17, Reference: in.Reference, ArtifactID: "art_saved", Version: 2}
 	value, err := resources.ReadConversationDeliveryArtifact(t.Context(), "released", resource, a)

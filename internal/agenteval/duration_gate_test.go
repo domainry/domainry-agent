@@ -9,7 +9,7 @@ import (
 	"testing"
 )
 
-func TestP95DurationGateRequiresRatioAndPracticalExcess(t *testing.T) {
+func TestP95AndP99DurationGatesRequireRatioAndPracticalExcess(t *testing.T) {
 	tests := []struct {
 		name             string
 		baselineMillis   int64
@@ -41,8 +41,11 @@ func TestP95DurationGateRequiresRatioAndPracticalExcess(t *testing.T) {
 			if report.Passed != test.wantPassed {
 				t.Fatalf("passed=%t failures=%v", report.Passed, report.Failures)
 			}
-			if test.wantFailurePiece != "" && (len(report.Failures) != 1 || !strings.Contains(report.Failures[0], test.wantFailurePiece)) {
-				t.Fatalf("failures=%v", report.Failures)
+			if test.wantFailurePiece != "" {
+				joined := strings.Join(report.Failures, "\n")
+				if !strings.Contains(joined, "p95 duration") || !strings.Contains(joined, "p99 duration") || !strings.Contains(joined, test.wantFailurePiece) {
+					t.Fatalf("failures=%v", report.Failures)
+				}
 			}
 		})
 	}

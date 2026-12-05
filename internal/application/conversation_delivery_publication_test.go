@@ -65,7 +65,7 @@ func (r *publicationTestRepository) UpdateConversationDelegation(_ context.Conte
 }
 
 func TestDeliveryPublicationPreviewAndCommitRecheckCanonicalHistoryAndCurrentSources(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "executor", RoleKey: "current-publisher"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "executor", RoleKey: "current-publisher"}
 	original, issuer := a, a
 	original.RoleKey = "old-professional"
 	issuer.UserID = "issuer"
@@ -73,9 +73,9 @@ func TestDeliveryPublicationPreviewAndCommitRecheckCanonicalHistoryAndCurrentSou
 	record := sdk.ConversationDeliveryRecord{Revision: 7, Kind: "accept_delivery", Reason: "Protected original basis", Delivery: sdk.ConversationDelegationDelivery{Summary: "Protected original findings", BriefVersion: 1, Evidence: []sdk.ConversationRunReference{root}}, Verification: sdk.ConversationDeliveryVerification{ActorID: issuer.UserID, Source: &sdk.ConversationRunReference{ConversationID: "private-issuer", RunID: "private-assessment"}}}
 	r := &publicationTestRepository{sameUserRoleSourceGraph: sameUserRoleSourceGraph{snapshots: map[string]persistence.ConversationSourceSnapshot{root.RunID: {Authority: original}}, reads: map[string][]sdk.ConversationAuthority{}}, issuer: issuer, executor: a, records: map[int64]sdk.ConversationDeliveryRecord{7: record}, d: sdk.ConversationDelegation{ID: "delegation", OwnerUserID: issuer.UserID, ExecutionSubject: executionSubject(a), Status: "accepted_delivery", Revision: 9}}
 	policy := &executionBindingTestPolicy{deniedRole: "revoked"}
-	s := &ConversationService{runtimeID: a.RuntimeID, repo: r, options: ConversationOptions{CollaborationAuthorizer: policy}}
-	without := &ConversationService{runtimeID: s.runtimeID, options: s.options,
-		repo: publicationWithoutProvenance{ConversationRepository: r, ConversationCollaborationRepository: r, ConversationDelegationExecutionRepository: r, ConversationDeliveryPublicationRepository: r, ConversationDeliveryVerificationRepository: r}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: r, options: ConversationOptions{CollaborationAuthorizer: policy}})
+	without := bindConversationServiceForTest(&ConversationService{runtimeID: s.runtimeID, options: s.options,
+		repo: publicationWithoutProvenance{ConversationRepository: r, ConversationCollaborationRepository: r, ConversationDelegationExecutionRepository: r, ConversationDeliveryPublicationRepository: r, ConversationDeliveryVerificationRepository: r}})
 	if out, err := without.PreviewConversationDeliveryPublication(t.Context(), r.d.ID, sdk.ConversationDeliveryPublicationRequest{DeliveryRevision: 7}, a); err == nil || out.Record.Delivery.Summary != "" {
 		t.Fatal("missing private provenance ports exposed an unverified original", out, err)
 	}
@@ -85,7 +85,7 @@ func TestDeliveryPublicationPreviewAndCommitRecheckCanonicalHistoryAndCurrentSou
 		t.Fatal("index exposed protected record contents", index, err)
 	}
 	preview, err := s.PreviewConversationDeliveryPublication(t.Context(), r.d.ID, sdk.ConversationDeliveryPublicationRequest{DeliveryRevision: 7}, a)
-	if err != nil || preview.Record.Delivery.Summary != record.Delivery.Summary || preview.RecordDigest != conversationDigest(record) || preview.Record.Verification.Source != nil || preview.Publisher != a || preview.RecipientUserID != issuer.UserID || r.mutations != 0 {
+	if err != nil || preview.Record.Delivery.Summary != record.Delivery.Summary || preview.RecordDigest != mustConversationDigest(record) || preview.Record.Verification.Source != nil || preview.Publisher != a || preview.RecipientUserID != issuer.UserID || r.mutations != 0 {
 		t.Fatal("preview changed or published the original", preview, err)
 	}
 	in := sdk.ConversationDelegationUpdate{ClientID: "share", ExpectedRevision: preview.ExpectedRevision, Action: "republish_delivery", Reason: "Explicitly share original", Publication: &sdk.ConversationDeliveryPublication{DeliveryRevision: 7, RecordDigest: preview.RecordDigest}}
@@ -116,7 +116,7 @@ func TestDeliveryPublicationPreviewAndCommitRecheckCanonicalHistoryAndCurrentSou
 	if err != nil || out.Publication == nil || out.Publication.Publisher != a || out.Delivery != nil || out.Task != nil || len(out.Messages) > 0 || out.Status != "accepted_delivery" || r.mutations != 1 {
 		t.Fatal("publication did not return a narrow receipt", out, err)
 	}
-	if conversationDigest(r.records[7]) != conversationDigest(record) {
+	if mustConversationDigest(r.records[7]) != mustConversationDigest(record) {
 		t.Fatal("original accepted record changed")
 	}
 }

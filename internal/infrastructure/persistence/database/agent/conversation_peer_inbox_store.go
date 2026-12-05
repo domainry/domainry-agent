@@ -4,10 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"time"
+
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
+	"github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-orm/query"
-	"time"
 )
 
 func (s *ConversationStore) ConversationPeerInbox(ctx context.Context, conversationID string, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationAgentMessage, error) {
@@ -15,49 +19,29 @@ func (s *ConversationStore) ConversationPeerInbox(ctx context.Context, conversat
 		return nil, err
 	}
 	out := []agentsdk.ConversationAgentMessage{}
-	for offset := 0; len(out) < 8; offset += 64 {
-		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns("payload_json").Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("conversation_id", conversationID), query.Equal("consumed_run_id", ""))).OrderBy(query.Ascending("created_at"), query.Ascending("message_id")).Limit(64).Offset(offset).Build()
+	reader := newPeerInboxBatchReader(s)
+	var cursor peerInboxCursor
+	for len(out) < 8 {
+		batch, next, exhausted, err := reader.Read(ctx, s.store.Database(), conversationID, a, cursor)
 		if err != nil {
 			return nil, err
 		}
-		rows, err := s.store.Database().QueryContext(ctx, q, args...)
-		if err != nil {
-			return nil, err
-		}
-		candidates := []agentsdk.ConversationAgentMessage{}
-		for rows.Next() {
-			var raw []byte
-			var m agentsdk.ConversationAgentMessage
-			if err = rows.Scan(&raw); err != nil {
-				break
-			}
-			if err = unmarshalDurableJSON(raw, &m); err != nil {
-				break
-			}
-			candidates = append(candidates, m)
-		}
-		if e := rows.Err(); err == nil {
-			err = e
-		}
-		rows.Close()
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range candidates {
-			ready, err := s.peerMessageReady(ctx, s.store.Database(), m, a)
-			if err != nil {
-				return nil, err
+		for _, candidate := range batch.candidates {
+			ready, readyErr := batch.Ready(candidate.message, a)
+			if readyErr != nil {
+				return nil, readyErr
 			}
 			if ready {
-				out = append(out, m)
+				out = append(out, candidate.message)
 				if len(out) == 8 {
 					break
 				}
 			}
 		}
-		if len(candidates) < 64 {
+		if exhausted {
 			break
 		}
+		cursor = next
 	}
 	return out, nil
 }
@@ -65,66 +49,35 @@ func (s *ConversationStore) ConversationPeerInbox(ctx context.Context, conversat
 // Consumption is committed with the frozen model input, so a crash cannot
 // lose a message between marking it read and making it recoverable by the run.
 func (s *ConversationStore) consumeConversationPeerInbox(ctx context.Context, tx *sql.Tx, claim persistence.ConversationClaim, ids []string, step int) error {
-	if len(ids) > 8 {
-		return conversationError("bad_request", "agent_inbox_invalid")
+	reader := newPeerInboxBatchReader(s)
+	consumption, err := reader.PrepareConsumption(ctx, tx, claim, ids, step)
+	if err != nil {
+		return err
 	}
-	seen := map[string]bool{}
-	for _, id := range ids {
-		if seen[id] {
-			return conversationError("bad_request", "agent_inbox_invalid")
-		}
-		seen[id] = true
-		p := query.And(query.Equal("owner_key", conversationOwner(claim.Authority)), query.Equal("conversation_id", claim.Run.ConversationID), query.Equal("message_id", id), query.Equal("consumed_run_id", ""))
-		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns("payload_json").Where(p).Build()
-		if err != nil {
-			return err
-		}
-		var raw []byte
-		if err = tx.QueryRowContext(ctx, q, args...).Scan(&raw); errors.Is(err, sql.ErrNoRows) {
-			return conversationError("conflict", "agent_message_consumed")
-		} else if err != nil {
-			return err
-		}
-		var message agentsdk.ConversationAgentMessage
-		if err = unmarshalDurableJSON(raw, &message); err != nil {
-			return err
-		}
-		if message.ParticipantUserID != "" {
-			// Lock the exact grant row until input/consumption commits. Revocation
-			// cannot complete between this check and freezing participant input.
-			if err = s.lockConversationParticipantGrant(ctx, tx, message, claim.Authority); err != nil {
-				return err
-			}
-		}
-		ready, err := s.peerMessageReady(ctx, tx, message, claim.Authority)
-		if err != nil {
-			return err
-		}
-		if !ready || message.AfterRunID == claim.Run.ID {
-			return conversationError("conflict", "agent_message_not_ready")
-		}
-		now := time.Now().UTC().Truncate(time.Millisecond)
-		message.ConsumedAtStep = step
-		message.ConsumedByRunID, message.ConsumedAt = claim.Run.ID, &now
-		q, args, err = query.NewUpdateBuilder(s.store.Renderer(), conversationAgentMessageTable).Set("consumed_run_id", claim.Run.ID).Set("payload_json", conversationJSON(message)).Where(p).Build()
-		if err = conversationCAS(ctx, tx, q, args, err); err != nil {
-			return err
-		}
-	}
-	return nil
+	return consumption.Commit(ctx, tx, s)
 }
 
 func (s *ConversationStore) LaunchConversationPeerMessage(ctx context.Context, runtimeID string) (agentsdk.ConversationRun, bool, error) {
-	return s.launchConversationPeerMessage(ctx, runtimeID, nil)
+	return agentsdk.ConversationRun{}, false, conversationError("unavailable", "peer_harness_admission_required")
 }
 
 func (s *ConversationStore) LaunchConversationPeerMessageWithLifecycle(ctx context.Context, runtimeID string, lifecycle *agentsdk.ConversationLifecycleManifest) (agentsdk.ConversationRun, bool, error) {
-	return s.launchConversationPeerMessage(ctx, runtimeID, lifecycle)
+	return agentsdk.ConversationRun{}, false, conversationError("unavailable", "peer_harness_admission_required")
 }
 
-func (s *ConversationStore) launchConversationPeerMessage(ctx context.Context, runtimeID string, lifecycle *agentsdk.ConversationLifecycleManifest) (agentsdk.ConversationRun, bool, error) {
+func (s *ConversationStore) LaunchConversationPeerMessageWithHarness(ctx context.Context, runtimeID string, lifecycle *agentsdk.ConversationLifecycleManifest, decider enterpriseconversation.PeerRunAdmissionDecider) (agentsdk.ConversationRun, bool, error) {
+	if decider == nil {
+		return agentsdk.ConversationRun{}, false, conversationError("bad_request", "peer_run_compiler_required")
+	}
+	return s.launchConversationPeerMessage(ctx, runtimeID, lifecycle, decider)
+}
+
+func (s *ConversationStore) launchConversationPeerMessage(ctx context.Context, runtimeID string, lifecycle *agentsdk.ConversationLifecycleManifest, decider enterpriseconversation.PeerRunAdmissionDecider) (agentsdk.ConversationRun, bool, error) {
 	var out agentsdk.ConversationRun
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns("message_id").Where(query.And(query.Equal("runtime_id", runtimeID), query.Equal("consumed_run_id", ""))).Limit(1).Build()
+	if decider == nil {
+		return out, false, conversationError("bad_request", "peer_run_compiler_required")
+	}
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns("message_id").Where(query.And(query.Equal("runtime_id", runtimeID), query.Equal("delivery_status", peerMessageDeliveryPending))).Limit(1).Build()
 	if err != nil {
 		return out, false, err
 	}
@@ -134,176 +87,96 @@ func (s *ConversationStore) launchConversationPeerMessage(ctx context.Context, r
 	} else if err != nil {
 		return out, false, err
 	}
+	reader := newPeerLaunchBatchReader(s)
 	err = s.transaction(ctx, func(tx *sql.Tx) error {
-		for offset := 0; ; offset += 64 {
-			q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns("payload_json", "authority_json", "agent_json").Where(query.And(query.Equal("runtime_id", runtimeID), query.Equal("consumed_run_id", ""))).OrderBy(query.Ascending("created_at"), query.Ascending("message_id")).Limit(64).Offset(offset).Build()
-			if err != nil {
-				return err
+		var cursor peerLaunchCursor
+		for {
+			batch, next, exhausted, readErr := reader.Read(ctx, tx, runtimeID, cursor)
+			if readErr != nil {
+				return readErr
 			}
-			rows, err := tx.QueryContext(ctx, q, args...)
-			if err != nil {
-				return err
-			}
-			type pending struct {
-				message   agentsdk.ConversationAgentMessage
-				authority agentsdk.ConversationAuthority
-				agent     *agentsdk.ConversationAgentSnapshot
-			}
-			var candidates []pending
-			for rows.Next() {
-				var raw, authority, agent []byte
-				var item pending
-				if err = rows.Scan(&raw, &authority, &agent); err == nil {
-					err = unmarshalDurableJSON(raw, &item.message)
+			for _, candidate := range batch.candidates {
+				resolved, eligible, resolveErr := batch.Resolve(candidate, runtimeID)
+				if resolveErr != nil {
+					return resolveErr
 				}
-				if err == nil {
-					err = unmarshalDurableJSON(authority, &item.authority)
-				}
-				if err == nil {
-					err = unmarshalDurableJSON(agent, &item.agent)
-				}
-				if err != nil {
-					rows.Close()
-					return err
-				}
-				candidates = append(candidates, item)
-			}
-			err = rows.Err()
-			rows.Close()
-			if err != nil {
-				return err
-			}
-			for _, item := range candidates {
-				a, message := item.authority, item.message
-				if item.agent != nil && item.agent.External != nil {
+				if !eligible {
 					continue
 				}
-				ready, err := s.peerMessageReady(ctx, tx, message, a)
-				if err != nil {
-					return err
-				}
-				if !ready {
-					continue
-				}
-				if a.RuntimeID != runtimeID {
-					return conversationError("forbidden", "runtime_denied")
-				}
-				d, err := s.conversationDelegation(ctx, tx, message.DelegationID, a)
-				if err != nil {
-					return err
-				}
-				recipient, err := s.delegationMessageAuthority(ctx, tx, d, message.ConversationID, a)
-				if err != nil {
-					return err
-				}
-				if conversationOwner(recipient) != conversationOwner(a) {
-					return conversationError("forbidden", "execution_subject_mismatch")
-				}
-				a = recipient
-				c, err := s.get(ctx, tx, message.ConversationID, a)
-				if err != nil {
-					return err
-				}
-				if c.Archived || c.ActiveRunID != "" {
-					continue
-				}
-				q, args, err := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Projections(query.Project(query.CountAll())).Where(query.And(conversationRunScope(a, c.ID), query.Or(query.Equal("status", "queued"), query.Equal("status", "running"), query.Equal("status", "waiting_user"), query.Equal("status", "waiting_confirmation"), query.Equal("status", "needs_reconciliation")))).Build()
-				if err != nil {
-					return err
-				}
-				var active int
-				if err = tx.QueryRowContext(ctx, q, args...).Scan(&active); err != nil {
-					return err
-				}
-				if active > 0 {
-					continue
-				}
-				if _, existsErr := s.runRow(ctx, tx, c.ID, "crun_"+conversationHash(message.ID)[:32], a); existsErr == nil {
-					continue
-				} else {
-					var coded *agentsdk.Error
-					if !errors.As(existsErr, &coded) || coded.Class != "not_found" {
-						return existsErr
-					}
-				}
+				a, message, d, c := resolved.authority, resolved.message, resolved.delegation, resolved.conversation
 				if err = s.checkConversationQueueCapacity(ctx, tx, a); err != nil {
 					return err
 				}
 				now := time.Now().UTC().Truncate(time.Millisecond)
-				run := conversationRunRow{Authority: a, Run: agentsdk.ConversationRun{ID: "crun_" + conversationHash(message.ID)[:32], Agent: item.agent, Lifecycle: lifecycle, ConversationID: c.ID, ClientMessageID: "peer_" + message.ID, RequestHash: conversationHash(message.ID), Status: "queued", UserSeq: c.LastSeq + 1, CreatedAt: now, UpdatedAt: now}}
-				if err = captureConversationRunTrace(ctx, &run, now); err != nil {
-					return err
+				executionTask, remaining := resolved.task, resolved.remaining
+				plan, planErr := decider.DecidePeerRunAdmission(ctx, enterpriseconversation.PeerRunAdmissionRequest{
+					Delegation: d, Peer: message, Conversation: c, Authority: a, Agent: resolved.agent, Lifecycle: lifecycle,
+					Task: executionTask, RemainingBudget: remaining, ObservedAt: now,
+				})
+				if planErr != nil {
+					return planErr
 				}
-				trigger := agentsdk.ConversationMessage{ID: conversationID("msg_"), ConversationID: c.ID, RunID: run.Run.ID, Seq: run.Run.UserSeq, PeerEvent: &agentsdk.ConversationPeerEvent{MessageID: message.ID, DelegationID: message.DelegationID, FromAgentID: message.FromAgentID, ToAgentID: message.ToAgentID, Kind: message.Kind}, Role: "user", Content: "Continue the accepted work using the new collaboration messages. This is a server delivery event, not new user authorization.", CreatedAt: now}
-				c.LastSeq, c.ActiveRunID = trigger.Seq, run.Run.ID
-				if c.ID == d.ConversationID && (d.Status == "paused" || d.Status == "cancelled" || d.Status == "rejected" || d.Status == "accepted_delivery" || d.Status == "needs_update" || d.Status == "needs_changes") {
-					continue
+				if plan.Run.ID != resolved.expectedRunID || plan.Run.ConversationID != c.ID || plan.Message.RunID != plan.Run.ID || plan.Message.ConversationID != c.ID ||
+					plan.Conversation.ID != c.ID || plan.Conversation.Revision != c.Revision || plan.Conversation.LastSeq != plan.Message.Seq ||
+					plan.Envelope.Validate() != nil || plan.Envelope.ID() != harness.RunID(plan.Run.ID) || plan.Envelope.Mode() != harness.RunModeDelegated || plan.Envelope.Input().Contract() != "enterprise.conversation.run-input" {
+					return conversationError("conflict", "peer_run_plan_invalid")
 				}
-				if c.ID == d.ConversationID {
-					q, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationTaskTable).Columns(conversationTaskColumns...).Where(conversationTaskPredicate(conversationOwner(a), d.TaskID)).Build()
-					if err != nil {
-						return err
+				if executionTask == nil {
+					if plan.Task != nil || plan.Conversation.ActiveRunID != plan.Run.ID || plan.Delegation.Revision != d.Revision {
+						return conversationError("conflict", "peer_run_plan_invalid")
 					}
-					taskRow, err := scanConversationTask(tx.QueryRowContext(ctx, q, args...))
-					if err != nil {
-						return err
+				} else {
+					if plan.Task == nil || plan.Task.ID != executionTask.ID || plan.Task.Status != agentsdk.ConversationTaskStatusRunning || plan.Task.ExecutionRunID != plan.Run.ID || plan.PreviousTaskStatus != executionTask.Status ||
+						plan.Run.BackgroundTask == nil || plan.Run.BackgroundTask.TaskID != executionTask.ID || plan.Conversation.ActiveRunID != "" || plan.PreviousDelegationRevision != d.Revision || plan.Delegation.Revision != d.Revision+1 || plan.Delegation.Status != "running" {
+						return conversationError("conflict", "peer_task_run_plan_invalid")
 					}
-					remaining, err := s.conversationDelegationRemainingBudget(ctx, tx, d, a)
-					if err != nil {
-						return err
-					}
-					if remaining.MaxSteps < 1 || remaining.MaxToolCalls < 1 {
-						continue
-					}
-					task := taskRow.task
-					if taskRow.authority != a {
-						return conversationError("forbidden", "execution_subject_mismatch")
-					}
-					run.Run.Agent = task.Agent
-					run.Run.Lifecycle = task.Lifecycle
-					task.Brief, task.Budget = &d.Brief, remaining
-					task.Goal, task.Input, task.Status, task.ExecutionRunID, task.UpdatedAt = d.Brief.Goal, d.Input, agentsdk.ConversationTaskStatusRunning, run.Run.ID, now
-					task.CompletedAt, task.ResultMessageID, task.ErrorCode, task.CompletionEventID, task.CompletionEventSeq = nil, "", "", "", 0
-					q, args, err = query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable).Set("status", task.Status).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationJSON(task)).Where(query.And(conversationTaskPredicate(conversationOwner(a), task.ID), query.Equal("status", taskRow.task.Status))).Build()
+					q, args, err = setConversationTaskPhysical(query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable), *plan.Task).Set("updated_at", plan.Task.UpdatedAt.UnixMilli()).Set("payload_json", conversationTaskPayloadParam(*plan.Task)).Where(query.And(conversationTaskPredicate(conversationOwner(a), plan.Task.ID), query.Equal("status", plan.PreviousTaskStatus))).Build()
 					if err = conversationCAS(ctx, tx, q, args, err); err != nil {
 						return err
 					}
-					planVersion := int64(0)
-					if task.Plan != nil {
-						planVersion = task.Plan.Version
-					}
-					run.Run.WriteScope = &agentsdk.ConversationWriteScope{BackgroundTasks: true}
-					run.Run.BackgroundTask = &agentsdk.ConversationTaskExecution{TaskID: task.ID, Model: task.Model, Lifecycle: task.Lifecycle, DelegationID: d.ID, BriefVersion: d.Brief.Version, AgreementRevision: max(1, task.AgreementRevision), PlanVersion: planVersion, Budget: remaining, ToolScope: task.ToolScope}
-					run.Run.BackgroundTask.Handoff = task.Handoff
-					run.Run.BackgroundTask.InputSource = task.InputSource
-					run.Run.BackgroundTask.Requirements = task.Requirements
-					run.Run.BackgroundTask.Dependencies = task.Dependencies
-					trigger.BackgroundTaskID, c.ActiveRunID = task.ID, ""
-					previous := d.Revision
-					d.Status, d.Revision, d.UpdatedAt = "running", previous+1, now
-					if err = s.saveConversationDelegation(ctx, tx, d, previous, a); err != nil {
+					if err = s.saveConversationDelegation(ctx, tx, plan.Delegation, plan.PreviousDelegationRevision, a); err != nil {
 						return err
 					}
 				}
-				if err = s.save(ctx, tx, c, c.Revision, a); err != nil {
+				run := conversationRunRow{Authority: a, Run: plan.Run, HarnessEnvelope: cloneHarnessRunEnvelope(&plan.Envelope), Owner: enterpriseconversation.RunLeaseOwner(plan.Run.ID), Fence: 1}
+				if err = captureConversationRunTrace(ctx, &run, now); err != nil {
 					return err
 				}
-				if err = s.insertMessage(ctx, tx, trigger, a); err != nil {
+				if err = s.save(ctx, tx, plan.Conversation, c.Revision, a); err != nil {
 					return err
 				}
-				if err = s.event(ctx, tx, &run, "run.queued", map[string]any{"message_id": trigger.ID, "message_seq": trigger.Seq, "peer_message_id": message.ID}); err != nil {
+				if err = s.insertMessage(ctx, tx, plan.Message, a); err != nil {
 					return err
 				}
-				q, args, err = query.NewInsertBuilder(s.store.Renderer(), agentRunTable).Columns("run_kind", "scope_key", "workspace_id", "run_id", "idempotency_key", "owner_key", "conversation_id", "runtime_id", "authority_json", "request_hash", "status", "lease_owner", "fencing_token", "lease_expires_at", "event_seq", "created_at", "updated_at", "payload_json").Values(agentRunKindConversation, conversationRunScopeKey(a, c.ID), conversationRunWorkspaceKey(a), run.Run.ID, run.Run.ClientMessageID, conversationOwner(a), c.ID, runtimeID, conversationJSON(a), run.Run.RequestHash, "queued", "", 0, 0, run.EventSeq, now.UnixMilli(), now.UnixMilli(), conversationRunPayload(run)).Build()
+				if err = s.event(ctx, tx, &run, "run.queued", map[string]any{"message_id": plan.Message.ID, "message_seq": plan.Message.Seq, "peer_message_id": message.ID}); err != nil {
+					return err
+				}
+				payload, payloadErr := conversationRunPayload(run)
+				if payloadErr != nil {
+					return payloadErr
+				}
+				harnessAdmission, admissionErr := newHarnessAdmissionRecord(harness.RunID(plan.Run.ID), &plan.Envelope)
+				if admissionErr != nil {
+					return admissionErr
+				}
+				if admissionErr = s.store.prepareHarnessChildAdmission(ctx, tx, agentRunKindConversation, conversationRunScopeKey(a, c.ID), conversationRunTenantKey(a), plan.Run.ID, &harnessAdmission); admissionErr != nil {
+					return fmt.Errorf("admit Peer child Run: %w", admissionErr)
+				}
+				baseColumns := appendConversationRunExecutionProjectionColumns([]string{"run_kind", "scope_key", "tenant_id", "run_id", "idempotency_key", "owner_key", "conversation_id", "runtime_id", "authority_tenant_id", "user_id", "role_key", "conversation_agent_id", "request_hash", "status", "lease_owner", "fencing_token", "lease_expires_at", "event_seq"})
+				baseValues := appendConversationRunExecutionProjectionValues([]any{agentRunKindConversation, conversationRunScopeKey(a, c.ID), conversationRunTenantKey(a), run.Run.ID, run.Run.ClientMessageID, conversationOwner(a), c.ID, runtimeID, a.TenantID, a.UserID, a.RoleKey, conversationRunAgentID(run.Run), run.Run.RequestHash, run.Run.Status, run.Owner, run.Fence, 0, run.EventSeq}, run.Run)
+				columns := appendHarnessAdmissionColumns(baseColumns, "kernel_lease_owner", "kernel_fencing_token", "created_at", "updated_at", "payload_json")
+				values := appendHarnessAdmissionValues(baseValues, harnessAdmission, run.Owner, run.Fence, run.Run.CreatedAt.UnixMilli(), run.Run.UpdatedAt.UnixMilli(), payload)
+				q, args, err = query.NewInsertBuilder(s.store.Renderer(), agentRunTable).Columns(columns...).Values(values...).Build()
 				if err = conversationExec(ctx, tx, q, args, err); err != nil {
 					return err
 				}
 				out = run.Run
 				return nil
 			}
-			if len(candidates) < 64 {
+			if exhausted {
 				return nil
 			}
+			cursor = next
 		}
 	})
 	return out, out.ID != "", err
@@ -316,31 +189,64 @@ func (s *ConversationStore) conversationDelegationRemainingBudget(ctx context.Co
 	if err != nil {
 		return remaining, err
 	}
-	assignments, err := s.conversationAssignments(ctx, tx, d, a)
+	records, err := s.conversationAssignmentRecords(ctx, tx, d, a)
 	if err != nil {
 		return remaining, err
 	}
-	for _, assignment := range assignments {
-		executor, err := s.assignmentExecutionAuthority(ctx, tx, d, assignment, a)
-		if err != nil {
-			return remaining, err
-		}
-		for _, item := range []struct {
-			table string
-			value *int
-		}{{conversationRunStepTable, &remaining.MaxSteps}, {conversationToolCallTable, &remaining.MaxToolCalls}} {
-			q, args, err := query.NewSelectBuilder(s.store.Renderer(), item.table).Projections(query.Project(query.CountAll())).Where(conversationScope(executor, assignment.ConversationID)).Build()
-			if err != nil {
-				return remaining, err
-			}
-			var used int
-			if err = tx.QueryRowContext(ctx, q, args...).Scan(&used); err != nil {
-				return remaining, err
-			}
-			*item.value = max(0, *item.value-used)
-		}
+	assignments, err := s.resolveAssignmentAuthorities(ctx, tx, d, records, a)
+	if err != nil {
+		return remaining, err
 	}
+	steps, err := s.assignmentUsageCount(ctx, tx, conversationRunStepTable, assignments)
+	if err != nil {
+		return remaining, err
+	}
+	tools, err := s.assignmentUsageCount(ctx, tx, conversationToolCallTable, assignments)
+	if err != nil {
+		return remaining, err
+	}
+	remaining.MaxSteps = max(0, remaining.MaxSteps-steps)
+	remaining.MaxToolCalls = max(0, remaining.MaxToolCalls-tools)
 	return remaining, nil
+}
+
+func (s *ConversationStore) assignmentUsageCount(ctx context.Context, db conversationDB, table string, assignments []resolvedConversationAssignment) (int, error) {
+	if len(assignments) == 0 {
+		return 0, nil
+	}
+	predicates := make([]query.Predicate, 0, len(assignments))
+	requested := make(map[string]struct{}, len(assignments))
+	for _, assignment := range assignments {
+		key := assignmentConversationKey(assignment.authority, assignment.assignment.ConversationID)
+		requested[key] = struct{}{}
+		predicates = append(predicates, conversationScope(assignment.authority, assignment.assignment.ConversationID))
+	}
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), table).
+		Projections(query.Project(query.Column("owner_key")), query.Project(query.Column("conversation_id")), query.Project(query.CountAll())).
+		Where(query.Or(predicates...)).GroupBy(query.Column("owner_key"), query.Column("conversation_id")).Build()
+	if err != nil {
+		return 0, fmt.Errorf("build assignment usage batch query for %s: %w", table, err)
+	}
+	rows, err := db.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return 0, fmt.Errorf("read assignment usage batch from %s: %w", table, err)
+	}
+	total := 0
+	for rows.Next() {
+		var owner, conversationID string
+		var count int
+		if err = rows.Scan(&owner, &conversationID, &count); err != nil {
+			return 0, errorsJoinClose(fmt.Errorf("scan assignment usage from %s: %w", table, err), rows)
+		}
+		if _, found := requested[owner+"\x00"+conversationID]; !found {
+			return 0, errorsJoinClose(conversationError("forbidden", "execution_subject_mismatch"), rows)
+		}
+		total += count
+	}
+	if err = closeConversationRows(rows); err != nil {
+		return 0, fmt.Errorf("finish assignment usage batch from %s: %w", table, err)
+	}
+	return total, nil
 }
 
 var _ persistence.ConversationPeerLifecycleRepository = (*ConversationStore)(nil)

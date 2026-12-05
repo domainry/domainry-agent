@@ -24,7 +24,7 @@ func participantDeliveryStoreFixture(t *testing.T, grantFirst bool) (*Conversati
 			t.Fatal(err)
 		}
 	}
-	if _, found, err := repo.LaunchConversationTask(t.Context(), issuer.RuntimeID); err != nil || !found {
+	if _, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), issuer.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !found {
 		t.Fatal(err)
 	}
 	claim, found, err := repo.Claim(t.Context(), issuer.RuntimeID, "published-source-worker", time.Minute)

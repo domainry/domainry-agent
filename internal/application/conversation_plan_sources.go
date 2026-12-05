@@ -21,7 +21,7 @@ func planSourceMatchesUpdate(plan sdk.ConversationPlan, update sdk.ConversationP
 		}
 		sort.Strings(fields)
 		saved := plan.Steps[index]
-		if saved.ID != input.ID || saved.Title != strings.TrimSpace(input.Title) || saved.Status != input.Status || saved.Input != strings.TrimSpace(input.Input) || saved.ExpectedOutput != strings.TrimSpace(input.ExpectedOutput) || saved.Outcome != strings.TrimSpace(input.Outcome) || saved.Blocker != strings.TrimSpace(input.Blocker) || !conversationKey(saved.Executor.AgentID) || !conversationKey(saved.Executor.RunID) || saved.Executor.RunID != owner.RunID && saved.Status != sdk.ConversationPlanStepCompleted || conversationDigest(saved.DependsOn) != conversationDigest(input.DependsOn) || conversationDigest(saved.RequirementFields) != conversationDigest(fields) || conversationDigest(saved.Evidence) != conversationDigest(input.Evidence) || conversationDigest(saved.Artifacts) != conversationDigest(input.Artifacts) {
+		if saved.ID != input.ID || saved.Title != strings.TrimSpace(input.Title) || saved.Status != input.Status || saved.Input != strings.TrimSpace(input.Input) || saved.ExpectedOutput != strings.TrimSpace(input.ExpectedOutput) || saved.Outcome != strings.TrimSpace(input.Outcome) || saved.Blocker != strings.TrimSpace(input.Blocker) || !conversationKey(saved.Executor.AgentID) || !conversationKey(saved.Executor.RunID) || saved.Executor.RunID != owner.RunID && saved.Status != sdk.ConversationPlanStepCompleted || mustConversationDigest(saved.DependsOn) != mustConversationDigest(input.DependsOn) || mustConversationDigest(saved.RequirementFields) != mustConversationDigest(fields) || mustConversationDigest(saved.Evidence) != mustConversationDigest(input.Evidence) || mustConversationDigest(saved.Artifacts) != mustConversationDigest(input.Artifacts) {
 			return false
 		}
 	}
@@ -32,7 +32,7 @@ func (audit *conversationSourceAudit) planToolRecord(ctx context.Context, owner 
 	ctx, cancel := audit.s.sourceAccessContext(ctx)
 	defer cancel()
 	definition := sdk.ConversationPlanUpdateTool()
-	if conversationDigest(record.Definition) != conversationDigest(definition) || record.State != "completed" || record.Result == nil || record.Result.Status != "completed" || record.Result.ErrorCode != "" {
+	if !sameConversationToolDefinition(record.Definition, definition) || record.State != "completed" || record.Result == nil || record.Result.Status != "completed" || record.Result.ErrorCode != "" {
 		return nil, fmt.Errorf("plan source definition: %w", invalidPersonalReceipt())
 	}
 	if err := audit.connectedTool(ctx, definition.Key); err != nil {
@@ -45,8 +45,8 @@ func (audit *conversationSourceAudit) planToolRecord(ctx context.Context, owner 
 		}
 	}
 	producer := audit.evidenceAuthority(owner)
-	reader, ok := audit.s.repo.(persistence.ConversationExecutionReadRepository)
-	if !ok {
+	reader := audit.s.repositoryCapabilities().execution.read
+	if reader == nil {
 		return nil, conversationFailure("unavailable", "execution_read_unavailable")
 	}
 	if _, err := audit.s.repo.Get(ctx, owner.ConversationID, producer); err != nil {
@@ -56,7 +56,7 @@ func (audit *conversationSourceAudit) planToolRecord(ctx context.Context, owner 
 	if err != nil {
 		return nil, err
 	}
-	if original.State != "completed" || original.Result == nil || conversationDigest(original.Call) != conversationDigest(record.Call) || conversationDigest(original.Definition) != conversationDigest(record.Definition) || conversationDigest(original.Result) != conversationDigest(record.Result) || original.IdempotencyKey != record.IdempotencyKey {
+	if original.State != "completed" || original.Result == nil || mustConversationDigest(original.Call) != mustConversationDigest(record.Call) || !sameConversationToolDefinition(original.Definition, record.Definition) || mustConversationDigest(original.Result) != mustConversationDigest(record.Result) || original.IdempotencyKey != record.IdempotencyKey {
 		return nil, fmt.Errorf("plan source record: %w", invalidPersonalReceipt())
 	}
 	var update sdk.ConversationPlanUpdate
@@ -67,19 +67,19 @@ func (audit *conversationSourceAudit) planToolRecord(ctx context.Context, owner 
 	if schemaErr != nil || validateToolJSON(schema, []byte(record.Call.Arguments)) != nil || decodePersonalReceipt([]byte(record.Call.Arguments), &update) != nil || decodePersonalReceipt(record.Result.Content, &saved) != nil || record.Result.ResourceID != saved.Plan.TaskID || !planSourceMatchesUpdate(saved.Plan, update, owner, record.Step) {
 		return nil, fmt.Errorf("plan source receipt: %w", invalidPersonalReceipt())
 	}
-	repo, ok := audit.s.repo.(persistence.ConversationTaskPlanRepository)
-	if !ok {
+	repo := audit.s.repositoryCapabilities().tasks.plans
+	if repo == nil {
 		return nil, conversationFailure("unavailable", "plans_unavailable")
 	}
 	stored, err := repo.ConversationTaskPlan(ctx, saved.Plan.TaskID, saved.Plan.Version, producer)
 	if err != nil {
 		return nil, err
 	}
-	if conversationDigest(stored) != conversationDigest(saved.Plan) {
+	if mustConversationDigest(stored) != mustConversationDigest(saved.Plan) {
 		return nil, conversationFailure("conflict", "plan_reference_changed")
 	}
-	tasks, ok := audit.s.repo.(persistence.ConversationTaskReadRepository)
-	if !ok {
+	tasks := audit.s.repositoryCapabilities().tasks.reads
+	if tasks == nil {
 		return nil, conversationFailure("unavailable", "tasks_unavailable")
 	}
 	task, err := tasks.ConversationTask(ctx, stored.TaskID, producer)
@@ -98,15 +98,15 @@ func (audit *conversationSourceAudit) planToolRecord(ctx context.Context, owner 
 	roots := []sdk.ConversationRunReference{{ConversationID: owner.ConversationID, RunID: owner.RunID, BeforeStep: record.Step + 2}}
 	for _, step := range stored.Steps {
 		for _, ref := range step.Evidence {
-			results, ok := audit.s.repo.(persistence.ConversationResultRepository)
-			if !ok {
+			results := audit.s.repositoryCapabilities().sources.results
+			if results == nil {
 				return nil, conversationFailure("unavailable", "result_read_unavailable")
 			}
 			source, readErr := results.ConversationResult(ctx, ref, producer)
 			if readErr != nil {
 				return nil, readErr
 			}
-			if source.Result == nil || source.State != "completed" || source.Step != ref.Step || source.Call.ID != ref.CallID || conversationDigest(source.Result) != ref.SHA256 {
+			if source.Result == nil || source.State != "completed" || source.Step != ref.Step || source.Call.ID != ref.CallID || mustConversationDigest(source.Result) != ref.SHA256 {
 				return nil, conversationFailure("conflict", "result_reference_changed")
 			}
 			part, readErr := audit.record(ctx, sdk.ConversationRunReference{ConversationID: ref.ConversationID, RunID: ref.RunID}, source)

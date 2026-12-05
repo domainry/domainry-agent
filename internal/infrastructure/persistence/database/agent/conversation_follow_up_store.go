@@ -8,7 +8,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -77,12 +79,12 @@ func (s *ConversationStore) saveConversationFollowUpState(ctx context.Context, t
 	if insert {
 		statement, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationTaskTable).
 			Columns("record_kind", "owner_key", "task_id", "runtime_id", "status", "observation_hash", "occurrence", "last_task_id", "created_at", "updated_at", "payload_json").
-			Values(conversationTaskKindFollowState, owner, planID, runtimeID, state.Status, state.ObservationHash, state.Occurrence, state.LastTaskID, now.UnixMilli(), now.UnixMilli(), conversationJSON(state)).Build()
+			Values(conversationTaskKindFollowState, owner, planID, runtimeID, state.Status, state.ObservationHash, state.Occurrence, state.LastTaskID, now.UnixMilli(), now.UnixMilli(), "{}").Build()
 		return conversationExec(ctx, tx, statement, args, err)
 	}
 	statement, args, err := query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable).
 		Set("status", state.Status).Set("observation_hash", state.ObservationHash).Set("occurrence", state.Occurrence).
-		Set("last_task_id", state.LastTaskID).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationJSON(state)).
+		Set("last_task_id", state.LastTaskID).Set("updated_at", now.UnixMilli()).
 		Where(conversationTaskRecordPredicate(conversationTaskKindFollowState, owner, planID)).Build()
 	return conversationCAS(ctx, tx, statement, args, err)
 }
@@ -90,13 +92,13 @@ func (s *ConversationStore) saveConversationFollowUpState(ctx context.Context, t
 func (s *ConversationStore) enqueueConversationFollowUpEvent(ctx context.Context, tx *sql.Tx, event agentsdk.ConversationFollowUpEvent) error {
 	statement, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationTaskTable).
 		Columns("record_kind", "owner_key", "task_id", "runtime_id", "status", "lease_owner", "fencing_token", "lease_expires_at", "attempt", "next_attempt_at", "payload_json", "created_at", "updated_at").
-		Values(conversationTaskKindFollowEvent, conversationOwner(event.Authority), event.ID, event.Authority.RuntimeID, "pending", "", 0, 0, 0, 0, conversationJSON(event), event.OccurredAt.UnixMilli(), event.OccurredAt.UnixMilli()).
+		Values(conversationTaskKindFollowEvent, conversationOwner(event.Authority), event.ID, event.Authority.RuntimeID, "pending", "", 0, 0, 0, 0, conversationJSONParam(event), event.OccurredAt.UnixMilli(), event.OccurredAt.UnixMilli()).
 		OnConflictDoNothing("record_kind", "owner_key", "task_id").Build()
 	return conversationExec(ctx, tx, statement, args, err)
 }
 
-func conversationFollowUpEventID(parts ...any) string {
-	return "followup_" + conversationHash(parts)[:64]
+func conversationFollowUpEventID(parts ...string) string {
+	return "followup_" + conversationStringsHash(parts...)[:64]
 }
 
 func (s *ConversationStore) recordConversationFollowUpTerminal(ctx context.Context, tx *sql.Tx, row conversationTaskRow, run agentsdk.ConversationRun, result string, now time.Time) (agentsdk.ConversationTask, error) {
@@ -183,7 +185,7 @@ func (s *ConversationStore) recordConversationFollowUpWaiting(ctx context.Contex
 	}
 	occurrence := state.Occurrence + 1
 	event := agentsdk.ConversationFollowUpEvent{
-		ID:   conversationFollowUpEventID(row.schedule.PlanID, row.task.ID, run.ID, interaction.ID, interaction.Revision),
+		ID:   conversationFollowUpEventID(row.schedule.PlanID, row.task.ID, run.ID, interaction.ID, strconv.FormatInt(interaction.Revision, 10)),
 		Kind: agentsdk.ConversationFollowUpEventNeedsAction, Authority: authority, PlanID: row.schedule.PlanID,
 		TaskID: row.task.ID, RunID: run.ID, Goal: row.task.Goal, Question: interaction.Question, Occurrence: occurrence, OccurredAt: now,
 	}
@@ -191,20 +193,26 @@ func (s *ConversationStore) recordConversationFollowUpWaiting(ctx context.Contex
 }
 
 type conversationFollowUpEventRow struct {
-	OwnerKey, Status, LeaseOwner string
-	Fence, LeaseExpires, Attempt int64
-	Event                        agentsdk.ConversationFollowUpEvent
+	OwnerKey, TaskID, RuntimeID, Status, LeaseOwner string
+	Fence, LeaseExpires, Attempt, CreatedAt         int64
+	Event                                           agentsdk.ConversationFollowUpEvent
 }
 
 func scanConversationFollowUpEvent(row interface{ Scan(...any) error }) (conversationFollowUpEventRow, error) {
 	var result conversationFollowUpEventRow
 	var payload []byte
-	err := row.Scan(&result.OwnerKey, &result.Status, &result.LeaseOwner, &result.Fence, &result.LeaseExpires, &result.Attempt, &payload)
+	err := row.Scan(&result.OwnerKey, &result.TaskID, &result.RuntimeID, &result.Status, &result.LeaseOwner, &result.Fence, &result.LeaseExpires, &result.Attempt, &result.CreatedAt, &payload)
 	if err != nil {
 		return result, err
 	}
-	err = unmarshalDurableJSON(payload, &result.Event)
-	return result, err
+	if err = unmarshalDurableJSON(payload, &result.Event); err != nil {
+		return result, fmt.Errorf("decode Conversation Follow-up event %q: %w", result.TaskID, err)
+	}
+	if result.TaskID == "" || result.TaskID != result.Event.ID || result.RuntimeID != result.Event.Authority.RuntimeID ||
+		result.OwnerKey != conversationOwner(result.Event.Authority) || result.CreatedAt != result.Event.OccurredAt.UnixMilli() {
+		return conversationFollowUpEventRow{}, conversationError("conflict", "follow_up_event_projection_invalid")
+	}
+	return result, nil
 }
 
 func (s *ConversationStore) ClaimConversationFollowUpEvent(ctx context.Context, runtimeID, owner string, ttl time.Duration) (persistence.ConversationFollowUpEventClaim, bool, error) {
@@ -215,7 +223,7 @@ func (s *ConversationStore) ClaimConversationFollowUpEvent(ctx context.Context, 
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
 		now := time.Now().UTC()
 		builder := query.NewSelectBuilder(s.store.Renderer(), conversationTaskTable).
-			Columns("owner_key", "status", "lease_owner", "fencing_token", "lease_expires_at", "attempt", "payload_json").
+			Columns("owner_key", "task_id", "runtime_id", "status", "lease_owner", "fencing_token", "lease_expires_at", "attempt", "created_at", "payload_json").
 			Where(query.And(conversationTaskKindPredicate(conversationTaskKindFollowEvent), query.Equal("runtime_id", runtimeID), query.LessThanOrEqual("next_attempt_at", now.UnixMilli()), query.Or(
 				query.Equal("status", "pending"), query.And(query.Equal("status", "publishing"), query.LessThanOrEqual("lease_expires_at", now.UnixMilli())),
 			))).OrderBy(query.Ascending("created_at"), query.Ascending("task_id")).Limit(1)

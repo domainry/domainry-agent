@@ -3,6 +3,9 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -10,14 +13,12 @@ import (
 	"github.com/domainry/domainry-orm/query"
 )
 
-func conversationMessageGeneration(run agentsdk.ConversationRun, step int) agentsdk.ConversationMessageGeneration {
+func conversationMessageGeneration(row conversationRunRow, step int) agentsdk.ConversationMessageGeneration {
 	modelAttempt := 1
-	for _, attempt := range run.ModelAttempts {
-		if attempt.RunAttempt == run.Attempt && attempt.Step == step {
-			modelAttempt = attempt.Number
-		}
+	if row.ModelPresent && row.ModelRunAttempt == row.Run.Attempt && row.ModelStep == step {
+		modelAttempt = row.ModelAttempt
 	}
-	return agentsdk.ConversationMessageGeneration{Step: step, RunAttempt: run.Attempt, ModelAttempt: modelAttempt, Status: "generating"}
+	return agentsdk.ConversationMessageGeneration{Step: step, RunAttempt: row.Run.Attempt, ModelAttempt: modelAttempt, Status: "generating"}
 }
 
 // A plain model answer is already represented by its final execution step.
@@ -35,7 +36,7 @@ func conversationResultMessageStep(run agentsdk.ConversationRun, content string)
 
 func (s *ConversationStore) generatedMessagesOwnTail(ctx context.Context, tx *sql.Tx, row conversationRunRow) (bool, error) {
 	predicate := query.And(conversationItemScope(row.Authority, row.Run.ConversationID, conversationItemMessage), query.GreaterThan("seq", max(row.Run.UserSeq, row.Run.LastInputSeq)))
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns("payload_json").Where(predicate).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns(conversationMessageRecordColumns...).Where(predicate).Build()
 	if err != nil {
 		return false, err
 	}
@@ -43,29 +44,36 @@ func (s *ConversationStore) generatedMessagesOwnTail(ctx context.Context, tx *sq
 	if err != nil {
 		return false, err
 	}
-	defer rows.Close()
 	for rows.Next() {
-		var raw []byte
-		var message agentsdk.ConversationMessage
-		if err = rows.Scan(&raw); err == nil {
-			err = unmarshalDurableJSON(raw, &message)
+		record, scanErr := scanConversationMessageRecord(rows)
+		if scanErr != nil {
+			return false, errorsJoinClose(scanErr, rows)
 		}
-		if err != nil || message.RunID != row.Run.ID || message.Role != "assistant" || message.Generation == nil {
-			return false, err
+		message := record.message
+		if message.RunID != row.Run.ID || message.Role != "assistant" || message.Generation == nil {
+			return false, errorsJoinClose(conversationError("conflict", "message_projection_drift"), rows)
 		}
 	}
-	return true, rows.Err()
+	return true, errorsJoinClose(rows.Err(), rows)
 }
 
 // A model generation has one stable message identity. New steps/retries allocate
 // new identities; only a prefix extension of this generation may change its text.
 func (s *ConversationStore) generatedMessage(ctx context.Context, tx *sql.Tx, row *conversationRunRow, generation agentsdk.ConversationMessageGeneration, content string) (agentsdk.ConversationMessage, error) {
-	id := "msg_" + conversationHash([]any{row.Run.ID, generation.RunAttempt, generation.Step, generation.ModelAttempt})[:32]
+	id := "msg_" + conversationStringsHash(row.Run.ID, strconv.Itoa(generation.RunAttempt), strconv.Itoa(generation.Step), strconv.Itoa(generation.ModelAttempt))[:32]
 	predicate := query.And(conversationItemScope(row.Authority, row.Run.ConversationID, conversationItemMessage), query.Equal("reference_id", id))
 	var previous agentsdk.ConversationMessage
-	found, err := s.payloadRead(ctx, tx, conversationItemTable, predicate, &previous)
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns(conversationMessageRecordColumns...).Where(predicate).Build()
 	if err != nil {
 		return previous, err
+	}
+	record, err := scanConversationMessageRecord(tx.QueryRowContext(ctx, q, args...))
+	found := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return previous, err
+	}
+	if found {
+		previous = record.message
 	}
 	if content == "" {
 		if !found {
@@ -81,7 +89,7 @@ func (s *ConversationStore) generatedMessage(ctx context.Context, tx *sql.Tx, ro
 			return previous, nil
 		}
 		previous.Content, previous.Generation = content, &generation
-		q, args, e := query.NewUpdateBuilder(s.store.Renderer(), conversationItemTable).Set("payload_json", conversationJSON(previous)).Where(predicate).Build()
+		q, args, e := query.NewUpdateBuilder(s.store.Renderer(), conversationItemTable).Set("payload_json", conversationMessagePayloadParam(previous)).Set("message_has_content", strings.TrimSpace(previous.Content) != "").Set("search_text", conversationMessageSearchText(previous)).Where(predicate).Build()
 		return previous, conversationCAS(ctx, tx, q, args, e)
 	}
 	c, err := s.get(ctx, tx, row.Run.ConversationID, row.Authority)
@@ -101,7 +109,7 @@ func (s *ConversationStore) generatedMessage(ctx context.Context, tx *sql.Tx, ro
 
 func (s *ConversationStore) interruptGeneratedMessages(ctx context.Context, tx *sql.Tx, row *conversationRunRow) error {
 	predicate := query.And(conversationItemScope(row.Authority, row.Run.ConversationID, conversationItemMessage), query.Equal("run_id", row.Run.ID))
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns("payload_json").Where(predicate).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns(conversationMessageRecordColumns...).Where(predicate).Build()
 	if err != nil {
 		return err
 	}
@@ -111,21 +119,16 @@ func (s *ConversationStore) interruptGeneratedMessages(ctx context.Context, tx *
 	}
 	var messages []agentsdk.ConversationMessage
 	for rows.Next() {
-		var raw []byte
-		var message agentsdk.ConversationMessage
-		if err = rows.Scan(&raw); err == nil {
-			err = unmarshalDurableJSON(raw, &message)
+		record, scanErr := scanConversationMessageRecord(rows)
+		if scanErr != nil {
+			return errorsJoinClose(scanErr, rows)
 		}
-		if err != nil {
-			rows.Close()
-			return err
-		}
+		message := record.message
 		if message.Generation != nil && message.Generation.Status == "generating" {
 			messages = append(messages, message)
 		}
 	}
-	err = rows.Err()
-	rows.Close()
+	err = errorsJoinClose(rows.Err(), rows)
 	if err != nil {
 		return err
 	}
@@ -143,10 +146,15 @@ func (s *ConversationStore) interruptGeneratedMessages(ctx context.Context, tx *
 // request, tool invocation or later generation cannot remove already seen text.
 func (s *ConversationStore) recordGeneratedMessageEvent(ctx context.Context, tx *sql.Tx, row *conversationRunRow, kind string, data map[string]any) error {
 	var event struct {
-		Step         int `json:"step"`
-		ModelAttempt int `json:"model_attempt"`
+		Step         int  `json:"step"`
+		ModelAttempt int  `json:"model_attempt"`
+		ModelResume  bool `json:"model_resume"`
 	}
-	if err := unmarshalDurableJSON([]byte(conversationJSON(data)), &event); err != nil {
+	payload, err := marshalDurableJSON(data)
+	if err != nil {
+		return fmt.Errorf("encode generated message event: %w", err)
+	}
+	if err := unmarshalDurableJSON(payload, &event); err != nil {
 		return err
 	}
 	var generation agentsdk.ConversationMessageGeneration
@@ -157,7 +165,7 @@ func (s *ConversationStore) recordGeneratedMessageEvent(ctx context.Context, tx 
 		if step == nil || strings.TrimSpace(step.Text) == "" {
 			return nil
 		}
-		generation, content = conversationMessageGeneration(row.Run, event.Step), step.Text
+		generation, content = conversationMessageGeneration(*row, event.Step), step.Text
 		if kind == "step.completed" {
 			generation.Status = "completed"
 		}
@@ -168,14 +176,19 @@ func (s *ConversationStore) recordGeneratedMessageEvent(ctx context.Context, tx 
 				return nil // this draft is already retained by the final step message
 			}
 		}
-		generation, content = conversationMessageGeneration(row.Run, conversationResultMessageStep(row.Run, row.Run.DraftText)), row.Run.DraftText
-	case "model.attempt.failed":
+		generation, content = conversationMessageGeneration(*row, conversationResultMessageStep(row.Run, row.Run.DraftText)), row.Run.DraftText
+	case "model.generation.failed":
 		if event.Step < -1 {
 			return nil // internal plans and summaries are not public responses
 		}
-		generation = conversationMessageGeneration(row.Run, event.Step)
+		generation = conversationMessageGeneration(*row, event.Step)
 		generation.ModelAttempt, generation.Status = event.ModelAttempt, "interrupted"
-	case "run.started", "run.failed", "run.cancelled":
+	case "run.started":
+		if event.ModelResume {
+			return nil
+		}
+		return s.interruptGeneratedMessages(ctx, tx, row)
+	case "run.failed", "run.cancelled":
 		return s.interruptGeneratedMessages(ctx, tx, row)
 	default:
 		return nil

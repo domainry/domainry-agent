@@ -30,7 +30,7 @@ func TestAgentSubjectLifecycleErasesOwnedExecutionGraphOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, root := range []string{alice.ID, bob.ID} {
-		if _, err = db.ExecContext(t.Context(), `INSERT INTO _agent_conversation_work_budgets(runtime_id,workspace_id,root_conversation_id,updated_at,payload_json) VALUES(?,?,?,?,?)`, a.RuntimeID, a.WorkspaceID, root, int64(1), `{}`); err != nil {
+		if _, err = db.ExecContext(t.Context(), `INSERT INTO _agent_conversation_work_budgets(runtime_id,tenant_id,root_conversation_id,revision,max_input_tokens,max_output_tokens,max_duration_milliseconds,usage_started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, a.RuntimeID, a.TenantID, root, int64(1), int64(1), int64(1), int64(1000), int64(1), int64(1)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -50,27 +50,27 @@ func TestAgentSubjectLifecycleErasesOwnedExecutionGraphOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	lifecycle := NewSubjectLifecycle(store, a.RuntimeID)
-	preview, err := lifecycle.PreviewSubject(t.Context(), a.WorkspaceID, a.UserID)
+	preview, err := lifecycle.PreviewSubject(t.Context(), a.TenantID, a.UserID)
 	if err != nil || !bytes.Contains(preview, []byte(`"_agent_conversations":1`)) || !bytes.Contains(preview, []byte(`"_agent_runs":1`)) || !bytes.Contains(preview, []byte(`"_agent_conversation_items":`)) || !bytes.Contains(preview, []byte(`"_agent_user_memories":1`)) {
 		t.Fatalf("preview=%s err=%v", preview, err)
 	}
-	exported, err := lifecycle.ExportSubjectForRequest(t.Context(), "export", a.WorkspaceID, a.UserID)
+	exported, err := lifecycle.ExportSubjectForRequest(t.Context(), "export", a.TenantID, a.UserID)
 	if err != nil || !bytes.Contains(exported, []byte("Alice execution secret")) || !bytes.Contains(exported, []byte("alice-step-source-only")) || bytes.Contains(exported, []byte("Bob execution secret")) || bytes.Contains(exported, []byte("bob-step-source-only")) {
 		t.Fatalf("export=%s err=%v", exported, err)
 	}
-	if _, err = lifecycle.EraseSubjectForRequest(t.Context(), "held", a.WorkspaceID, a.UserID, []lifecyclemodel.LegalHold{{HoldID: "hold"}}); err == nil {
+	if _, err = lifecycle.EraseSubjectForRequest(t.Context(), "held", a.TenantID, a.UserID, []lifecyclemodel.LegalHold{{HoldID: "hold"}}); err == nil {
 		t.Fatal("legal hold did not block Agent erasure")
 	}
-	receipt, err := lifecycle.EraseSubjectForRequest(t.Context(), "erase-alice", a.WorkspaceID, a.UserID, nil)
+	receipt, err := lifecycle.EraseSubjectForRequest(t.Context(), "erase-alice", a.TenantID, a.UserID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	replayed, err := lifecycle.EraseSubjectForRequest(t.Context(), "erase-alice", a.WorkspaceID, a.UserID, nil)
+	replayed, err := lifecycle.EraseSubjectForRequest(t.Context(), "erase-alice", a.TenantID, a.UserID, nil)
 	if err != nil || !bytes.Equal(receipt, replayed) {
 		t.Fatalf("receipt replay=%s err=%v", replayed, err)
 	}
 	var steps int
-	if err = db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM _subject_steps WHERE workspace_id=? AND request_id=? AND owner='agent' AND operation='erase'`, a.WorkspaceID, "erase-alice").Scan(&steps); err != nil || steps != 1 {
+	if err = db.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM _subject_steps WHERE tenant_id=? AND request_id=? AND owner='agent' AND operation='erase'`, a.TenantID, "erase-alice").Scan(&steps); err != nil || steps != 1 {
 		t.Fatalf("shared Agent subject steps=%d err=%v", steps, err)
 	}
 	if _, err = repo.Get(t.Context(), alice.ID, a); err == nil {

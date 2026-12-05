@@ -21,7 +21,7 @@ Do not use a conversation as a Workflow engine, shared business record, audit le
 
 ## How to use
 
-Bind the conversation to the authenticated principal and Workspace, append user/model/tool events through published operations, and fork only from a stable completed boundary. Every public model generation has a stable durable message ID from its first text delta. Subsequent tools, model steps, retries and refreshes must not erase or overwrite earlier response text. Interrupted generations remain visible with an explicit incomplete status; internal reasoning, planning JSON and provider continuation state are not public messages. Context compaction changes only the model's input projection, never the stored transcript.
+Bind the conversation to the authenticated principal and Tenant, append user/model/tool events through published operations, and fork only from a stable completed boundary. Every public model generation has a stable durable message ID from its first text delta. Subsequent tools, model steps, retries and refreshes must not erase or overwrite earlier response text. Interrupted generations remain visible with an explicit incomplete status; internal reasoning, planning JSON and provider continuation state are not public messages. Context compaction changes only the model's input projection, never the stored transcript.
 
 Interactive conversations use the streaming model/tool loop by default. Enable
 `ConversationOptions.RunPlanningEnabled` only when a separate, persisted plan

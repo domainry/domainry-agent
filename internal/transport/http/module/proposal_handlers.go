@@ -27,7 +27,7 @@ func (s *adapter) createProposal(w http.ResponseWriter, r *http.Request) {
 	}
 	principal, ok := proposalPrincipal(r)
 	if !ok {
-		writeCode(w, http.StatusForbidden, "backend.workspace_scope_required")
+		writeCode(w, http.StatusForbidden, "backend.tenant_scope_required")
 		return
 	}
 	metadata := cloneMap(payload.Metadata)
@@ -66,7 +66,7 @@ func (s *adapter) decideProposal(w http.ResponseWriter, r *http.Request, decisio
 	}
 	principal, ok := proposalPrincipal(r)
 	if !ok {
-		writeCode(w, http.StatusForbidden, "backend.workspace_scope_required")
+		writeCode(w, http.StatusForbidden, "backend.tenant_scope_required")
 		return
 	}
 	metadata := cloneMap(payload.Metadata)
@@ -94,7 +94,7 @@ func proposalPrincipal(r *http.Request) (modulehost.Principal, bool) {
 		return modulehost.Principal{}, false
 	}
 	return modulehost.Principal{
-		Known: true, WorkspaceID: strings.TrimSpace(identity.Principal.WorkspaceID), UserID: strings.TrimSpace(identity.Principal.UserID),
+		Known: true, TenantID: strings.TrimSpace(identity.Principal.TenantID), UserID: strings.TrimSpace(identity.Principal.UserID),
 		RoleKey: strings.TrimSpace(identity.Principal.RoleKey), AuthorizationRevision: strings.TrimSpace(identity.Principal.AuthorizationRevision),
 		RequestID: requestcontext.RequestID(r.Context()),
 	}, true

@@ -27,7 +27,7 @@ Choose exactly one ownership model: library documents for governed reusable know
 | Content requirement | Adapt with | Concrete implementation | Wrong adaptation |
 | --- | --- | --- | --- |
 | Team reuses approved policy documents | Knowledge library | Grant library membership roles, preserve document/source identity, and query only currently authorized content | Uploading documents into one user's conversation and treating them as shared |
-| User analyzes a private contract PDF | Conversation attachment | Store the original under the trusted runtime/workspace/user/conversation tuple; allow inspect/download/delete only to the owner | Exposing a host path, guessing an upstream ACL ID, or automatically making it shared knowledge |
+| User analyzes a private contract PDF | Conversation attachment | Store the original under the trusted runtime/tenant/user/conversation tuple; allow inspect/download/delete only to the owner | Exposing a host path, guessing an upstream ACL ID, or automatically making it shared knowledge |
 | User keeps and edits a generated brief | Versioned artifact | Save typed content with immutable versions and current source references; export an authorized version | Writing the brief back into the contract business Object or overwriting history in place |
 | Product stores authoritative signed contracts | Business Object plus file Field | Keep the contract and file reference under the owning business domain and its retention policy | Using an Agent artifact as the system of record |
 

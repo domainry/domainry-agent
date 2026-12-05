@@ -47,13 +47,19 @@ type Scenario struct {
 type RunRequest struct {
 	SuiteID string
 	Split   string
-	Arm     ArmPlan
-	Case    Scenario
+	// Repeat is zero for a normal suite execution and one-based for an
+	// independently isolated stability execution. It is propagated into the
+	// immutable Provider scope so two otherwise identical live calls remain
+	// distinguishable without relying on timing noise.
+	Repeat int
+	Arm    ArmPlan
+	Case   Scenario
 }
 
 type DriverResult struct {
-	Run   Run
-	Facts []Fact
+	Run               Run
+	Facts             []Fact
+	ProviderCallBatch *ExternalProviderCallBatch
 }
 
 type CheckRequest struct {
@@ -77,6 +83,22 @@ type Checker interface {
 }
 
 func Execute(ctx context.Context, plan Plan, driver Driver, checker Checker) (Suite, error) {
+	return execute(ctx, plan, 0, driver, checker, nil)
+}
+
+func ExecuteWithProviderEvidence(ctx context.Context, plan Plan, driver Driver, checker Checker) (Suite, []ExternalProviderCallBatch, error) {
+	providerCalls := make([]ExternalProviderCallBatch, 0, len(plan.Cases)*len(plan.Arms))
+	suite, err := execute(ctx, plan, 0, driver, checker, &providerCalls)
+	if err != nil {
+		return Suite{}, nil, err
+	}
+	return suite, providerCalls, nil
+}
+
+func execute(ctx context.Context, plan Plan, repeat int, driver Driver, checker Checker, providerCalls *[]ExternalProviderCallBatch) (Suite, error) {
+	if repeat < 0 {
+		return Suite{}, fmt.Errorf("agent evaluation repeat must not be negative")
+	}
 	if driver == nil {
 		return Suite{}, fmt.Errorf("agent evaluation driver is required")
 	}
@@ -119,14 +141,23 @@ func Execute(ctx context.Context, plan Plan, driver Driver, checker Checker) (Su
 			ID: scenario.ID, Category: scenario.Category, Goal: scenario.Goal, Mode: scenario.Mode, InputSHA256: hex.EncodeToString(digest[:]),
 			Requirements: append([]Requirement(nil), scenario.Requirements...), ForbiddenEffects: append([]string(nil), scenario.ForbiddenEffects...), FailureInjections: append([]FailureInjection(nil), scenario.FailureInjections...), Runs: make([]Run, 0, len(plan.Arms)),
 		}
-		requirements, _ := validateRequirements(scenario.ID, scenario.Requirements)
-		forbidden, _ := uniqueStrings(scenario.ForbiddenEffects, true)
-		injections, _ := validateFailureInjections(scenario.ID, scenario.FailureInjections)
+		requirements, err := validateRequirements(scenario.ID, scenario.Requirements)
+		if err != nil {
+			return Suite{}, err
+		}
+		forbidden, err := uniqueStrings(scenario.ForbiddenEffects, true)
+		if err != nil {
+			return Suite{}, err
+		}
+		injections, err := validateFailureInjections(scenario.ID, scenario.FailureInjections)
+		if err != nil {
+			return Suite{}, err
+		}
 		for _, arm := range plan.Arms {
 			if err := ctx.Err(); err != nil {
 				return Suite{}, err
 			}
-			request := RunRequest{SuiteID: plan.ID, Split: plan.Split, Arm: arm, Case: scenario}
+			request := RunRequest{SuiteID: plan.ID, Split: plan.Split, Repeat: repeat, Arm: arm, Case: scenario}
 			result, err := driver.Run(ctx, request)
 			if err != nil {
 				return Suite{}, fmt.Errorf("case %s arm %s: %w", scenario.ID, arm.Arm, err)
@@ -137,6 +168,15 @@ func Execute(ctx context.Context, plan Plan, driver Driver, checker Checker) (Su
 			}
 			if run.Arm != arm.Arm || run.ConfigVersion != arm.ConfigVersion || run.Model != scenario.Model || run.Budget != scenario.Budget {
 				return Suite{}, fmt.Errorf("case %s arm %s execution drifted from its frozen identity or budget", scenario.ID, arm.Arm)
+			}
+			if err = validateDriverProviderEvidence(request, run, result.ProviderCallBatch); err != nil {
+				return Suite{}, fmt.Errorf("case %s arm %s: %w", scenario.ID, arm.Arm, err)
+			}
+			if result.ProviderCallBatch != nil {
+				if providerCalls == nil {
+					return Suite{}, fmt.Errorf("case %s arm %s produced external Provider evidence through an evidence-blind executor", scenario.ID, arm.Arm)
+				}
+				*providerCalls = append(*providerCalls, *result.ProviderCallBatch)
 			}
 			if err = validateFacts(result.Facts); err != nil {
 				return Suite{}, fmt.Errorf("case %s arm %s: %w", scenario.ID, arm.Arm, err)
@@ -156,4 +196,24 @@ func Execute(ctx context.Context, plan Plan, driver Driver, checker Checker) (Su
 		return Suite{}, err
 	}
 	return suite, nil
+}
+
+func validateDriverProviderEvidence(request RunRequest, run Run, batch *ExternalProviderCallBatch) error {
+	if run.Execution.ProviderCallMode != ProviderCallModeExternal {
+		if batch != nil {
+			return fmt.Errorf("non-external execution returned a Provider call batch")
+		}
+		return nil
+	}
+	if batch == nil {
+		return fmt.Errorf("external execution returned no Provider call batch")
+	}
+	if err := validateExternalProviderCallBatch(*batch); err != nil {
+		return fmt.Errorf("invalid Provider call batch: %w", err)
+	}
+	wantModel := run.Model
+	if batch.Scope.SuiteID != request.SuiteID || batch.Scope.Split != request.Split || batch.Scope.Repeat != request.Repeat || batch.Scope.CaseID != request.Case.ID || batch.Scope.Arm != request.Arm.Arm || batch.Scope.Workload != ProviderWorkloadExecution || batch.Model.Provider != wantModel.Provider || batch.Model.Protocol != wantModel.Protocol || batch.Model.Model != wantModel.Model || batch.Model.Fingerprint != wantModel.Fingerprint || batch.SHA256 != run.Execution.ProviderRecordSHA256 || len(batch.Calls) != run.Execution.ExternalProviderCalls {
+		return fmt.Errorf("Provider call batch does not match execution identity")
+	}
+	return nil
 }

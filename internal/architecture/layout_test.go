@@ -1,6 +1,7 @@
 package architecture
 
 import (
+	"go/ast"
 	"go/parser"
 	"go/token"
 	"io/fs"
@@ -26,6 +27,60 @@ func TestRootDirectoryContainsOnlyModuleEntrypoints(t *testing.T) {
 		}
 		if !allowed[entry.Name()] {
 			t.Errorf("root directory %q is not a public module entrypoint", entry.Name())
+		}
+	}
+}
+
+func TestInternalProductionPackagesAreNotEmptyForwardingShells(t *testing.T) {
+	entries := map[string][]string{}
+	err := filepath.WalkDir("..", func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			return nil
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			return nil
+		}
+		directory := filepath.Dir(path)
+		entries[directory] = append(entries[directory], path)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fileSet := token.NewFileSet()
+	for directory, paths := range entries {
+		substantive := false
+		for _, path := range paths {
+			file, parseErr := parser.ParseFile(fileSet, path, nil, 0)
+			if parseErr != nil {
+				t.Errorf("parse %s: %v", path, parseErr)
+				continue
+			}
+			for _, declaration := range file.Decls {
+				switch value := declaration.(type) {
+				case *ast.FuncDecl:
+					substantive = true
+				case *ast.GenDecl:
+					if value.Tok == token.VAR {
+						substantive = true
+					}
+					if value.Tok == token.TYPE {
+						for _, spec := range value.Specs {
+							typeSpec, ok := spec.(*ast.TypeSpec)
+							if ok && !typeSpec.Assign.IsValid() {
+								substantive = true
+							}
+						}
+					}
+				}
+			}
+		}
+		if !substantive {
+			t.Errorf("%s is an empty or alias-only production package", directory)
 		}
 	}
 }
@@ -85,6 +140,44 @@ func TestApplicationDoesNotImportAdaptersOrOtherServiceImplementations(t *testin
 			if strings.Contains(importPath, "/internal/") {
 				t.Errorf("%s bypasses another module's public boundary: %s", path, importPath)
 			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOnlyModelAdapterFactoryConstructsConcreteConversationModels(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowed := map[string]bool{
+		filepath.Join(root, "internal", "adapters", "model", "conversation_model.go"): true,
+		filepath.Join(root, "internal", "adapters", "model", "registry.go"):           true,
+		filepath.Join(root, "module", "module.go"):                                    true,
+	}
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if entry.IsDir() {
+			name := entry.Name()
+			if name == ".git" || name == "docs" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || allowed[path] {
+			return nil
+		}
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return readErr
+		}
+		if strings.Contains(string(raw), "NewConversationModel(") {
+			t.Errorf("%s bypasses the compiled Model Adapter Factory registry", path)
 		}
 		return nil
 	})
@@ -225,7 +318,7 @@ func TestLifecycleOwnershipDoesNotCrossDomainTables(t *testing.T) {
 }
 
 func TestExecutionCapacityStaysInsideAgentSDKAndPersistenceBoundary(t *testing.T) {
-	application, err := os.ReadFile(filepath.Join("..", "application", "conversation_service.go"))
+	application, err := os.ReadFile(filepath.Join("..", "application", "conversation_repository_ports.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,5 +333,53 @@ func TestExecutionCapacityStaysInsideAgentSDKAndPersistenceBoundary(t *testing.T
 		if strings.Contains(string(store), foreign) {
 			t.Fatalf("Agent capacity persistence crossed owner boundary %q", foreign)
 		}
+	}
+}
+
+func TestPolicyAndObserverRemainSeparateTypedBoundaries(t *testing.T) {
+	lifecycleRaw, err := os.ReadFile(filepath.Join("..", "application", "conversation_lifecycle.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle := string(lifecycleRaw)
+	for _, forbidden := range []string{
+		"func (s *ConversationService) dispatchConversationLifecycle(",
+		"Trusted lifecycle planning guidance",
+		"lifecycleExtensions",
+	} {
+		if strings.Contains(lifecycle, forbidden) {
+			t.Fatalf("Conversation Lifecycle restored the mixed Policy/Observer boundary %q", forbidden)
+		}
+	}
+	for _, required := range []string{
+		"ConversationLifecyclePolicyRegistration",
+		"ConversationLifecycleObserverRegistration",
+		"evaluateConversationLifecyclePolicies",
+		"observeConversationLifecycle",
+		"conversationLifecycleDiagnosticQueue",
+	} {
+		if !strings.Contains(lifecycle, required) {
+			t.Fatalf("Conversation Lifecycle lost typed boundary %q", required)
+		}
+	}
+
+	portsRaw, err := os.ReadFile(filepath.Join("..", "harness", "ports", "effect_extension.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ports := string(portsRaw)
+	if !strings.Contains(ports, "type EffectAdmissionPolicy interface") || !strings.Contains(ports, "type EffectObserver interface") || strings.Contains(ports, "EffectResult") {
+		t.Fatal("Effect Policy/Observer ports can mutate or share Handler result contracts")
+	}
+
+	runtimeRaw, err := os.ReadFile(filepath.Join("..", "execution", "effect_runtime.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := string(runtimeRaw)
+	settle := strings.Index(runtime, "session.SettleEffects")
+	observe := strings.Index(runtime, "runtime.extensions.ObserveCommitted")
+	if settle < 0 || observe < settle {
+		t.Fatal("Effect Observer is not restricted to committed settlement facts")
 	}
 }

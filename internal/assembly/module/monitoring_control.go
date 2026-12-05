@@ -33,7 +33,7 @@ func (b *binding) ExecuteControl(ctx context.Context, request monitoringcontract
 		return monitoringcontract.ControlReceipt{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorInvalid, err)
 	}
 	identity, ok := identitysdk.RequestIdentityFromContext(ctx)
-	if !ok || !identity.Principal.Known || strings.TrimSpace(identity.Principal.WorkspaceID) != principal.WorkspaceID || strings.TrimSpace(identity.Principal.UserID) != principal.SubjectID ||
+	if !ok || !identity.Principal.Known || strings.TrimSpace(identity.Principal.TenantID) != principal.TenantID || strings.TrimSpace(identity.Principal.UserID) != principal.SubjectID ||
 		(principal.AuthorizationRevision != "" && strings.TrimSpace(identity.Principal.AuthorizationRevision) != principal.AuthorizationRevision) {
 		return monitoringcontract.ControlReceipt{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorDenied, nil)
 	}
@@ -43,8 +43,8 @@ func (b *binding) ExecuteControl(ctx context.Context, request monitoringcontract
 	if operations == nil {
 		return monitoringcontract.ControlReceipt{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorUnavailable, nil)
 	}
-	run, replayed, err := operations.Operate(ctx, principal.WorkspaceID, request.ResourceID, "retry", idempotencyKey, request.Reason, agentmodulehost.Principal{
-		Known: true, WorkspaceID: principal.WorkspaceID, UserID: principal.SubjectID, RoleKey: principal.RoleKey,
+	run, replayed, err := operations.Operate(ctx, principal.TenantID, request.ResourceID, "retry", idempotencyKey, request.Reason, agentmodulehost.Principal{
+		Known: true, TenantID: principal.TenantID, UserID: principal.SubjectID, RoleKey: principal.RoleKey,
 		AuthorizationRevision: principal.AuthorizationRevision, AuthorizedActionKey: agentsdk.ActionAgentTasksRetry, RequestID: principal.RequestID,
 	})
 	if err != nil {
@@ -54,7 +54,7 @@ func (b *binding) ExecuteControl(ctx context.Context, request monitoringcontract
 	if executedAt.IsZero() {
 		executedAt = time.Now().UTC()
 	}
-	digest := sha256.Sum256([]byte(principal.WorkspaceID + "\x00" + request.ResourceID + "\x00" + idempotencyKey))
+	digest := sha256.Sum256([]byte(principal.TenantID + "\x00" + request.ResourceID + "\x00" + idempotencyKey))
 	revision := run.Revision
 	receipt := monitoringcontract.ControlReceipt{
 		ContractVersion: monitoringcontract.ControlContractVersion, Owner: request.Owner, Control: request.Control,

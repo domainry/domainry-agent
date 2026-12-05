@@ -13,15 +13,16 @@ import (
 )
 
 type ApplicationAdapterDependencies struct {
-	Binding           agentsdk.Binding
-	DialogState       agentsdk.AgentDialogStateService
-	TaskState         agentpersistence.AgentTaskStateService
-	InteractiveState  agentpersistence.AgentInteractiveStateService
-	ToolLedger        agentpersistence.AgentToolCallLedger
-	TaskExecution     *agentapplication.TaskExecutionService
-	InteractiveRunner agentsdk.InteractiveRunner
-	Host              modulehost.ApplicationHost
-	TaskOperations    *agentapplication.TaskOperationsService
+	Binding            agentsdk.Binding
+	DialogState        agentsdk.AgentDialogStateService
+	TaskState          agentpersistence.AgentTaskStateService
+	InteractiveState   agentpersistence.AgentInteractiveStateService
+	ToolLedger         agentpersistence.AgentToolCallLedger
+	TaskExecution      *agentapplication.TaskExecutionService
+	InteractiveRunner  agentsdk.InteractiveRunner
+	Host               modulehost.ApplicationHost
+	TaskOperations     *agentapplication.TaskOperationsService
+	InteractiveRunSlot *agentapplication.RunExecutionSourceSlot
 }
 
 // BindApplicationAdapter is the single Module/SaaS composition path for all
@@ -32,7 +33,7 @@ func BindApplicationAdapter(dependencies ApplicationAdapterDependencies) (module
 	if host == nil || host.InteractiveAgent() == nil || host.TaskAgent() == nil || host.ProposalAgent() == nil || host.AuditAgent() == nil || host.AnalysisAgent() == nil {
 		return nil, fmt.Errorf("Agent application host is incomplete")
 	}
-	if dependencies.Binding == nil || dependencies.DialogState == nil || dependencies.TaskState == nil || dependencies.InteractiveState == nil || dependencies.ToolLedger == nil || dependencies.TaskExecution == nil || dependencies.InteractiveRunner == nil {
+	if dependencies.Binding == nil || dependencies.DialogState == nil || dependencies.TaskState == nil || dependencies.InteractiveState == nil || dependencies.ToolLedger == nil || dependencies.TaskExecution == nil || dependencies.InteractiveRunner == nil || dependencies.InteractiveRunSlot == nil {
 		return nil, fmt.Errorf("Agent application dependencies are incomplete")
 	}
 	if err := dependencies.TaskExecution.BindHost(host.TaskAgent()); err != nil {
@@ -41,10 +42,14 @@ func BindApplicationAdapter(dependencies ApplicationAdapterDependencies) (module
 	proposals := agentapplication.NewProposalService(dependencies.DialogState, host.ProposalAgent(), host.AuditAgent(), dependencies.TaskExecution)
 	execution := agentapplication.NewInteractiveExecutionService(agentapplication.InteractiveExecutionDependencies{
 		State: dependencies.InteractiveState, Runner: dependencies.InteractiveRunner, Host: host.InteractiveAgent(), Audit: host.AuditAgent(), Proposals: proposals,
-		WakeTask: func(_ context.Context, workspaceID, runID string) {
-			dependencies.TaskExecution.Wake(workspaceID, runID)
+		TaskModel: dependencies.TaskExecution, TaskHandlers: dependencies.TaskExecution,
+		WakeTask: func(_ context.Context, tenantID, runID string) {
+			dependencies.TaskExecution.Wake(tenantID, runID)
 		},
 	})
+	if err := dependencies.InteractiveRunSlot.Bind(agentapplication.NewInteractiveRunExecutionSource(execution)); err != nil {
+		return nil, fmt.Errorf("bind Interactive Run execution source: %w", err)
+	}
 	taskOperations := dependencies.TaskOperations
 	if taskOperations == nil {
 		taskOperations = agentapplication.NewTaskOperationsService(

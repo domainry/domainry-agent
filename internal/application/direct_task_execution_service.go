@@ -42,7 +42,7 @@ func (s *DirectTaskExecutionService) Start(ctx context.Context, request DirectTa
 	if s == nil || s.tasks == nil || s.host == nil {
 		return agentmodel.AgentTaskRun{}, false, unavailable("agent.task.direct_execution_unavailable")
 	}
-	if !request.Principal.Known || strings.TrimSpace(request.Principal.WorkspaceID) == "" || strings.TrimSpace(request.Principal.UserID) == "" || strings.TrimSpace(request.Principal.RoleKey) == "" || request.TaskKey == "" || request.TaskVersion == "" || request.IdempotencyKey == "" {
+	if !request.Principal.Known || strings.TrimSpace(request.Principal.TenantID) == "" || strings.TrimSpace(request.Principal.UserID) == "" || strings.TrimSpace(request.Principal.RoleKey) == "" || request.TaskKey == "" || request.TaskVersion == "" || request.IdempotencyKey == "" {
 		return agentmodel.AgentTaskRun{}, false, badRequest("agent.task.direct_request_invalid")
 	}
 	authorization, err := s.host.AuthorizeInteractiveTask(ctx, modulehost.InteractiveTaskAuthorizationRequest{
@@ -83,7 +83,7 @@ func (s *DirectTaskExecutionService) Start(ctx context.Context, request DirectTa
 	}
 	maxAttempts := 2
 	command := agentsdk.TaskRequest{
-		TaskRunID: runID, WorkspaceID: request.Principal.WorkspaceID, Task: authorization.Task, Identity: authorization.Identity,
+		TaskRunID: runID, TenantID: request.Principal.TenantID, Task: authorization.Task, Identity: authorization.Identity,
 		Input: cloneTaskMap(request.Input), Attachments: attachments,
 		AllowedObjects: append([]string(nil), authorization.Evidence.AllowedObjects...), AllowedActions: append([]string(nil), authorization.Evidence.AllowedActions...),
 		AllowedOutcomes: append([]string(nil), authorization.Evidence.AllowedOutcomes...), AllowedTools: append([]string(nil), authorization.Evidence.AllowedTools...),
@@ -101,7 +101,7 @@ func (s *DirectTaskExecutionService) Start(ctx context.Context, request DirectTa
 }
 
 func directTaskRunID(principal modulehost.Principal, key string) (string, error) {
-	return entityid.Derive("trun", "agent.direct-task-run", principal.WorkspaceID, principal.UserID, key)
+	return entityid.Derive("trun", "agent.direct-task-run", principal.TenantID, principal.UserID, key)
 }
 
 func directTaskAttachmentID(runID string, index int) string {

@@ -40,18 +40,18 @@ func (r *scopedReleasedResultRepository) ConversationSourceSnapshot(context.Cont
 }
 
 func TestDeliveryResultEndpointRequiresExactDeliveryPublication(t *testing.T) {
-	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user", RoleKey: "reader"}
+	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "reader"}
 	original, publisher := reader, reader
 	original.RoleKey, publisher.RoleKey = "old-proof", "actual-publisher"
 	definition := sdk.ConversationToolDefinition{Key: "specialist_read", Version: "1", TimeoutMillis: 1000}
 	result := sdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"total":70}`)}
-	ref := sdk.ConversationResultReference{ConversationID: "producer", RunID: "run", Step: 2, CallID: "original", SHA256: conversationDigest(result)}
+	ref := sdk.ConversationResultReference{ConversationID: "producer", RunID: "run", Step: 2, CallID: "original", SHA256: mustConversationDigest(result)}
 	root := sdk.ConversationRunReference{ConversationID: ref.ConversationID, RunID: ref.RunID, BeforeStep: ref.Step + 2}
 	delivery := sdk.ConversationDelegationDelivery{Conditions: []sdk.ConversationConditionAssessment{{Condition: 0, Receipts: []sdk.ConversationResultReference{ref}}}}
 	base := &releasedResultRepository{current: sdk.ConversationDelegation{ID: "released", OwnerUserID: reader.UserID, Delivery: &delivery}, record: persistence.ConversationToolExecution{State: "completed", Step: ref.Step, Definition: definition, Call: sdk.ConversationToolCall{ID: ref.CallID, Name: definition.Key}, Result: &result}}
 	repo := &scopedReleasedResultRepository{releasedResultRepository: base, original: original}
 	host := &deliveryReadTestHost{}
-	s := &ConversationService{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{ContextBytes: 32768, ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, CollaborationAuthorizer: &executionBindingTestPolicy{deniedRole: "revoked"}}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{ContextBytes: 32768, ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, CollaborationAuthorizer: &executionBindingTestPolicy{deniedRole: "revoked"}}})
 	in := sdk.ConversationDeliveryResultRead{ConversationResultRead: sdk.ConversationResultRead{Reference: ref, MaxBytes: 8192}}
 	for _, purpose := range []string{"contract", "message", "other-delegation", "unknown-publisher"} {
 		release := persistence.ConversationSourceRelease{DelegationID: base.current.ID, Purpose: purpose, Reference: root, Producer: original, Publisher: &publisher}
@@ -89,15 +89,15 @@ func (r *releasedResultRepository) ConversationSourceSnapshot(context.Context, s
 }
 
 func TestReleasedResultRestrictsMembershipAndRechecksEveryPage(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	definition := sdk.ConversationToolDefinition{Key: "specialist_read", Version: "1", TimeoutMillis: 1000}
 	raw, _ := json.Marshal(map[string]string{"text": strings.Repeat("原数据", 2000)})
 	result := sdk.ConversationToolResult{Status: "completed", Content: raw}
-	ref := sdk.ConversationResultReference{ConversationID: "producer", RunID: "run", Step: 2, CallID: "original", SHA256: conversationDigest(result)}
+	ref := sdk.ConversationResultReference{ConversationID: "producer", RunID: "run", Step: 2, CallID: "original", SHA256: mustConversationDigest(result)}
 	delivery := sdk.ConversationDelegationDelivery{Conditions: []sdk.ConversationConditionAssessment{{Condition: 0, Receipts: []sdk.ConversationResultReference{ref}}}}
 	repo := &releasedResultRepository{current: sdk.ConversationDelegation{ID: "released", Delivery: &delivery}, history: sdk.ConversationDeliveryHistory{Items: []sdk.ConversationDeliveryRecord{{Revision: 3, Delivery: delivery}}}, record: persistence.ConversationToolExecution{State: "completed", Step: ref.Step, Definition: definition, Call: sdk.ConversationToolCall{ID: ref.CallID, Name: definition.Key}, Result: &result}}
 	host := &deliveryReadTestHost{}
-	s := &ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ContextBytes: 32768, ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ContextBytes: 32768, ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}})
 	in := sdk.ConversationDeliveryResultRead{ConversationResultRead: sdk.ConversationResultRead{Reference: ref, MaxBytes: 256}}
 	first, err := s.ReadConversationDeliveryResult(t.Context(), "released", in, a)
 	if err != nil || first.Complete || first.NextOffset < 1 || host.reads != 1 || host.executionChecks != 0 {
@@ -148,7 +148,7 @@ func TestReleasedResultRestrictsMembershipAndRechecksEveryPage(t *testing.T) {
 	result.Content = raw
 	for _, state := range []string{"failed", "unknown"} {
 		result.Status = state
-		in.Reference.SHA256 = conversationDigest(result)
+		in.Reference.SHA256 = mustConversationDigest(result)
 		delivery.Conditions[0].Receipts[0] = in.Reference
 		if page, err := s.ReadConversationDeliveryResult(t.Context(), "released", in, a); err == nil || page.JSONText != "" {
 			t.Fatal("unverified failure payload bypassed source read policy", state)

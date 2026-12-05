@@ -9,6 +9,49 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 )
 
+const (
+	ProviderCallModeExternal  = "external"
+	ProviderCallModeSimulated = "simulated"
+)
+
+// ProviderCallSource records whether model attempts crossed a real Provider
+// transport or used an in-process deterministic model. External evidence must
+// bind the redacted Provider call batch so a release gate cannot infer a live
+// call merely from model-attempt counters in the Harness trajectory.
+type ProviderCallSource struct {
+	mode          string
+	recordSHA256  string
+	externalCalls int
+}
+
+func ExternalProviderCallSource(recordSHA256 string, externalCalls int) (ProviderCallSource, error) {
+	source := ProviderCallSource{mode: ProviderCallModeExternal, recordSHA256: strings.ToLower(strings.TrimSpace(recordSHA256)), externalCalls: externalCalls}
+	if !validSHA256(source.recordSHA256) || source.externalCalls < 1 {
+		return ProviderCallSource{}, fmt.Errorf("external Provider record SHA-256 or call count is invalid")
+	}
+	return source, nil
+}
+
+func SimulatedProviderCallSource() ProviderCallSource {
+	return ProviderCallSource{mode: ProviderCallModeSimulated}
+}
+
+func (source ProviderCallSource) validate() error {
+	switch source.mode {
+	case ProviderCallModeExternal:
+		if !validSHA256(source.recordSHA256) || source.externalCalls < 1 {
+			return fmt.Errorf("external Provider record SHA-256 or call count is invalid")
+		}
+	case ProviderCallModeSimulated:
+		if source.recordSHA256 != "" || source.externalCalls != 0 {
+			return fmt.Errorf("simulated Provider source cannot carry an external record")
+		}
+	default:
+		return fmt.Errorf("Provider call source is required")
+	}
+	return nil
+}
+
 // ModelFixtureObservation converts the production trajectory replay contract
 // into evaluation evidence. It deliberately accepts no live-call counters: a
 // recorded fixture that reaches a provider or a tool is invalid by definition.
@@ -55,7 +98,10 @@ func ModelFixtureObservation(trajectory agentsdk.ConversationTrajectory, replay 
 // metrics used by the evaluation scorer. Side-effect receipts remain explicit
 // Case/Run evidence because the generic trajectory contract cannot decide which
 // business effects a scenario expected or prohibited.
-func IsolatedEffectObservation(trajectory agentsdk.ConversationTrajectory, run agentsdk.ConversationRun) (ExecutionEvidence, Usage, error) {
+func IsolatedEffectObservation(trajectory agentsdk.ConversationTrajectory, run agentsdk.ConversationRun, source ProviderCallSource) (ExecutionEvidence, Usage, error) {
+	if err := source.validate(); err != nil {
+		return ExecutionEvidence{}, Usage{}, err
+	}
 	if err := validateTrajectory(trajectory); err != nil {
 		return ExecutionEvidence{}, Usage{}, err
 	}
@@ -70,11 +116,24 @@ func IsolatedEffectObservation(trajectory agentsdk.ConversationTrajectory, run a
 	if err != nil {
 		return ExecutionEvidence{}, Usage{}, err
 	}
-	if successful.ModelCalls != trajectoryUsage.ModelCalls || successful.InputTokens != trajectoryUsage.InputTokens || successful.OutputTokens != trajectoryUsage.OutputTokens || successful.CostMicros != trajectoryUsage.CostMicros {
+	if successful.ModelCalls != trajectoryUsage.ModelCalls || successful.InputTokens != trajectoryUsage.InputTokens || successful.OutputTokens != trajectoryUsage.OutputTokens || successful.CacheReadTokens != trajectoryUsage.CacheReadTokens || successful.CacheWriteTokens != trajectoryUsage.CacheWriteTokens || successful.CostMicros != trajectoryUsage.CostMicros {
 		return ExecutionEvidence{}, Usage{}, fmt.Errorf("durable model attempts do not match the isolated trajectory")
 	}
 	usage.ToolCalls = trajectoryUsage.ToolCalls
-	return ExecutionEvidence{TrajectorySHA256: trajectory.SHA256, ObservedSteps: len(trajectory.Responses), LiveProviderCalls: usage.ModelCalls, LiveToolCalls: usage.ToolCalls}, usage, nil
+	if source.externalCalls > usage.ModelCalls {
+		return ExecutionEvidence{}, Usage{}, fmt.Errorf("external Provider record has %d calls but the run has %d model attempts", source.externalCalls, usage.ModelCalls)
+	}
+	evidence := ExecutionEvidence{
+		TrajectorySHA256: trajectory.SHA256, ObservedSteps: len(trajectory.Responses), ProviderCallMode: source.mode,
+		ProviderRecordSHA256: source.recordSHA256, LiveToolCalls: usage.ToolCalls,
+	}
+	if source.mode == ProviderCallModeExternal {
+		evidence.ExternalProviderCalls = source.externalCalls
+		evidence.LocalModelCalls = usage.ModelCalls - source.externalCalls
+	} else {
+		evidence.LocalModelCalls = usage.ModelCalls
+	}
+	return evidence, usage, nil
 }
 
 func modelAttemptUsage(attempts []agentsdk.ConversationModelAttempt) (Usage, Usage, error) {
@@ -99,13 +158,21 @@ func modelAttemptUsage(attempts []agentsdk.ConversationModelAttempt) (Usage, Usa
 		if err != nil {
 			return Usage{}, Usage{}, fmt.Errorf("model attempt %d cost usage: %w", index, err)
 		}
+		cacheRead, cacheWrite, err := cacheUsageCounts(attempt.Usage)
+		if err != nil {
+			return Usage{}, Usage{}, fmt.Errorf("model attempt %d cache usage: %w", index, err)
+		}
 		all.InputTokens += input
 		all.OutputTokens += output
+		all.CacheReadTokens += cacheRead
+		all.CacheWriteTokens += cacheWrite
 		all.CostMicros += cost
 		if attempt.Status == "completed" {
 			successful.ModelCalls++
 			successful.InputTokens += input
 			successful.OutputTokens += output
+			successful.CacheReadTokens += cacheRead
+			successful.CacheWriteTokens += cacheWrite
 			successful.CostMicros += cost
 		}
 	}
@@ -154,8 +221,14 @@ func trajectoryUsage(trajectory agentsdk.ConversationTrajectory) (Usage, error) 
 		if err != nil {
 			return Usage{}, fmt.Errorf("trajectory response %d cost usage: %w", index, err)
 		}
+		cacheRead, cacheWrite, err := cacheUsageCounts(response.Usage)
+		if err != nil {
+			return Usage{}, fmt.Errorf("trajectory response %d cache usage: %w", index, err)
+		}
 		out.InputTokens += input
 		out.OutputTokens += output
+		out.CacheReadTokens += cacheRead
+		out.CacheWriteTokens += cacheWrite
 		out.CostMicros += cost
 	}
 	return out, nil
@@ -194,4 +267,49 @@ func usageCount(usage map[string]any, keys ...string) (int64, bool, error) {
 		}
 	}
 	return 0, false, nil
+}
+
+func cacheUsageCounts(usage map[string]any) (int64, int64, error) {
+	readPaths := [][]string{
+		{"cache_read_input_tokens"},
+		{"prompt_tokens_details", "cached_tokens"},
+		{"input_tokens_details", "cached_tokens"},
+		{"cached_tokens"},
+	}
+	var read int64
+	readFound := false
+	for _, path := range readPaths {
+		value, found := nestedUsageValue(usage, path)
+		if !found || value == nil {
+			continue
+		}
+		parsed, _, err := usageCount(map[string]any{"value": value}, "value")
+		if err != nil {
+			return 0, 0, fmt.Errorf("%s: %w", strings.Join(path, "."), err)
+		}
+		if readFound && parsed != read {
+			return 0, 0, fmt.Errorf("conflicting cache-read token aliases")
+		}
+		read, readFound = parsed, true
+	}
+	write, _, err := usageCount(usage, "cache_creation_input_tokens")
+	if err != nil {
+		return 0, 0, err
+	}
+	return read, write, nil
+}
+
+func nestedUsageValue(usage map[string]any, path []string) (any, bool) {
+	var current any = usage
+	for _, key := range path {
+		object, ok := current.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		current, ok = object[key]
+		if !ok {
+			return nil, false
+		}
+	}
+	return current, true
 }

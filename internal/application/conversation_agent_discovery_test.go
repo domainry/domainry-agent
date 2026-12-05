@@ -71,7 +71,7 @@ func (r *discoveryRepo) Get(_ context.Context, id string, _ sdk.ConversationAuth
 }
 
 func discoveryFixture() (*ConversationService, *discoveryRepo, discoveryHost, sdk.ConversationAuthority) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	r := &discoveryRepo{observations: persistence.ConversationAgentObservations{Load: map[string]persistence.ConversationAgentLoad{"busy": {Running: 1}}, HistoryComplete: true}}
 	for _, id := range []string{"ready", "busy", "missing", "disabled"} {
 		tools := []string{"calculate"}
@@ -81,7 +81,8 @@ func discoveryFixture() (*ConversationService, *discoveryRepo, discoveryHost, sd
 		r.agents = append(r.agents, sdk.ConversationAgent{ID: id, Name: id, Instructions: "Check the requested evidence", Tools: tools, ModelKey: "default", Enabled: id != "disabled", MaxConcurrent: 1, Revision: 1})
 	}
 	host := discoveryHost{denied: map[string]bool{}}
-	s := &ConversationService{repo: r, model: discoveryModel{}, runtimeID: a.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}, ToolHost: host, Workers: 2}}
+	definitions, _ := host.ConversationTools(context.Background(), a)
+	s := bindConversationServiceForTest(&ConversationService{repo: r, model: discoveryModel{}, runtimeID: a.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}, ToolHost: host, ToolDefinitions: definitions, Workers: 2}})
 	return s, r, host, a
 }
 

@@ -38,7 +38,7 @@ func TestArtifactToolEffectResultAndEventCommitTogether(t *testing.T) {
 				arguments = fmt.Sprintf(`{"id":%q,"version":1,"format":"markdown"}`, original.Artifact.ID)
 			}
 			claim, request := personalMutationFixture(t, repo, name, name, arguments, true)
-			client := "tool_" + conversationHash(request.IdempotencyKey)
+			client := "tool_" + conversationStringHash(request.IdempotencyKey)
 			digest := conversationHash([]any{request.Definition, request.Call})
 			prepared := persistence.ConversationArtifactToolMutation{}
 			if name == "artifact_create" {
@@ -82,7 +82,7 @@ func TestArtifactToolEffectResultAndEventCommitTogether(t *testing.T) {
 			// The ledger alone recovers a committed effect after a lost response.
 			replayed, err := repo.ApplyArtifactTool(t.Context(), request, persistence.ConversationArtifactToolMutation{})
 			if err != nil || conversationHash(replayed) != conversationHash(result) {
-				t.Fatal("artifact receipt lost on restart", err)
+				t.Fatalf("artifact receipt lost on restart: replayed=%+v result=%+v err=%v", replayed, result, err)
 			}
 			if err = repo.FinishExecutionTool(t.Context(), claim, 0, request.Call.ID, result); err != nil {
 				t.Fatal(err)

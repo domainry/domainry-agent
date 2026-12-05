@@ -10,6 +10,23 @@ permissions:
 jobs:
   go:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16.16
+        env:
+          POSTGRES_DB: domainry_test
+          POSTGRES_USER: domainry
+          POSTGRES_PASSWORD: domainry
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U domainry -d domainry_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DOMAINRY_TEST_POSTGRES_DSN: postgres://domainry:domainry@127.0.0.1:5432/domainry_test?sslmode=disable
+      GOWORK: "off"
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -29,15 +46,22 @@ jobs:
           unformatted="$(find . -path './docs/evidence' -prune -o -name '*.go' -not -path './.git/*' -print0 | xargs -0 gofmt -l)"
           test -z "$unformatted" || { printf 'gofmt required:\n%s\n' "$unformatted"; exit 1; }
       - name: Test
-        run: go test ./... -timeout=20m
+        # PostgreSQL concurrency is exercised inside the acceptance tests.
+        # Package-level parallelism only creates unrelated schema-DDL storms in
+        # the one shared test database and makes checkpoint latency dominate.
+        run: go test -p 1 ./... -count=1 -timeout=20m
       - name: Gate frozen Agent harness holdout
         run: |
           report="$(mktemp)"
           go run ./cmd/domainry-agent-eval -input docs/benchmarks/v01-core-holdout-suite-2026-11-29.json >"$report"
           cmp docs/benchmarks/v01-core-holdout-report-2026-11-29.json "$report"
       - name: Race-check core boundaries
+        # The normal test gate owns allocation budgets and strict wall-clock
+        # timeout semantics. Race instrumentation changes both measurements;
+        # keep every other test in these packages under the race detector.
         run: >-
-          go test -race
+          go test -p 1 -race
+          -skip 'AllocationBudget$|^TestConversationWriteTimeoutReconcilesAfterRestartWithoutRepeatingEffect$|^TestPlanningTimeoutFailsBeforeAnyExecutionOrBusinessEffect$'
           ./internal/agenteval
           ./internal/agentevalsqlite
           ./internal/integration
@@ -45,7 +69,7 @@ jobs:
           ./internal/assembly/module
           ./internal/assembly/saas
           ./internal/application
-          ./internal/infrastructure/provider
+          ./internal/adapters/model
           ./internal/infrastructure/persistence/database/agent
       - name: Vet
         run: go vet ./...

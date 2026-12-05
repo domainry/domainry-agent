@@ -28,7 +28,7 @@ func TestSharedAgentKeepsExecutionOwnersAndGlobalCapacitySeparate(t *testing.T) 
 	if _, err := repo.WriteConversationAgent(t.Context(), agent.ID, sdk.ConversationAgentWrite{ClientID: "hijack", ExpectedRevision: 1, Name: "changed"}, caller); err == nil {
 		t.Fatal("recipient changed source configuration")
 	}
-	for _, foreign := range []sdk.ConversationAuthority{{Known: true, RuntimeID: owner.RuntimeID, WorkspaceID: "foreign", UserID: caller.UserID}, {Known: true, RuntimeID: "foreign", WorkspaceID: owner.WorkspaceID, UserID: caller.UserID}, {Known: true, RuntimeID: owner.RuntimeID, WorkspaceID: owner.WorkspaceID, UserID: "stranger"}} {
+	for _, foreign := range []sdk.ConversationAuthority{{Known: true, RuntimeID: owner.RuntimeID, TenantID: "foreign", UserID: caller.UserID}, {Known: true, RuntimeID: "foreign", TenantID: owner.TenantID, UserID: caller.UserID}, {Known: true, RuntimeID: owner.RuntimeID, TenantID: owner.TenantID, UserID: "stranger"}} {
 		if _, err := repo.ConversationAgent(t.Context(), agent.ID, foreign); err == nil {
 			t.Fatal("shared configuration escaped scope", foreign)
 		}
@@ -41,7 +41,7 @@ func TestSharedAgentKeepsExecutionOwnersAndGlobalCapacitySeparate(t *testing.T) 
 		}
 		brief := sdk.ConversationTaskBrief{Version: 1, Goal: "Review", Deliverable: "Result", CompletionConditions: []string{"done"}}
 		budget := sdk.ConversationTaskBudget{MaxSteps: 6, MaxToolCalls: 6, MaxOutputBytes: 2048, TimeoutSeconds: 60}
-		subject := &sdk.ConversationExecutionSubject{RuntimeID: a.RuntimeID, WorkspaceID: a.WorkspaceID, UserID: a.UserID}
+		subject := &sdk.ConversationExecutionSubject{RuntimeID: a.RuntimeID, TenantID: a.TenantID, UserID: a.UserID}
 		admission := persistence.ConversationDelegationAdmission{Request: sdk.ConversationDelegationCreate{ClientID: "work", ConversationID: source.ID, AgentID: agent.ID, Purpose: "Review", Brief: brief, Budget: budget}, FromAgentID: "default", SourceAgent: sdk.ConversationAgentSnapshot{ID: "default"}, Agent: sdk.ConversationAgentSnapshot{ID: agent.ID, Revision: 1, OwnerUserID: owner.UserID, ExecutionSubject: subject}, Task: sdk.ConversationTask{Goal: brief.Goal, SourceConversationID: source.ID, Budget: budget}}
 		d, err := repo.CreateConversationDelegation(t.Context(), admission, a)
 		if err != nil {
@@ -62,7 +62,7 @@ func TestSharedAgentKeepsExecutionOwnersAndGlobalCapacitySeparate(t *testing.T) 
 		}
 	}
 	for range 2 {
-		if _, ok, err := repo.LaunchConversationTask(t.Context(), owner.RuntimeID); err != nil || !ok {
+		if _, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), owner.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !ok {
 			t.Fatal("launch", ok, err)
 		}
 	}

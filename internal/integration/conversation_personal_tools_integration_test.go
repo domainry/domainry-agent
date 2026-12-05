@@ -14,8 +14,8 @@ import (
 
 type personalReadAuthorizer struct{}
 
-func (personalReadAuthorizer) AuthorizeConversationExecution(_ context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
-	return in.Authority.Known, nil
+func (personalReadAuthorizer) AuthorizeConversationExecution(_ context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
+	return agentsdk.ConversationExecutionAuthorization{Granted: in.Authority.Known, Revision: "read-test"}, nil
 }
 
 func (personalReadAuthorizer) AuthorizeConversationTool(_ context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
@@ -55,7 +55,7 @@ func TestPersonalMemorySummaryIsSourceBoundAndHidesSuppressedByDefault(t *testin
 		{ID: "visible", Kind: agentsdk.ConversationMemoryKindUserPreference, Title: "Style", Content: "Lead with the conclusion", Enabled: true, Status: agentsdk.AgentMemoryStatusActive, Importance: 0.9},
 		{ID: "suppressed", Kind: agentsdk.ConversationMemoryKindUserPreference, Title: "Hidden", Content: "Do not surface", Enabled: true, Status: agentsdk.AgentMemoryStatusActive, DoNotMention: true, Importance: 1},
 	} {
-		memory.Scope = agentsdk.ConversationMemoryScope{Kind: agentsdk.ConversationMemoryScopeWorkspace}
+		memory.Scope = agentsdk.ConversationMemoryScope{Kind: agentsdk.ConversationMemoryScopeTenant}
 		memory.LastVerifiedAt = &now
 		if _, err := repo.WriteMemory(t.Context(), memory, a); err != nil {
 			t.Fatal(err)

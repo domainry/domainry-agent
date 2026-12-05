@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
@@ -16,10 +17,61 @@ import (
 type conversationDelegationSubjects struct {
 	source    sdk.ConversationAuthority
 	execution sdk.ConversationAuthority
+	revision  int64
 }
 
-func sameConversationWorkspace(a, b sdk.ConversationAuthority) bool {
-	return a.RuntimeID == b.RuntimeID && a.WorkspaceID == b.WorkspaceID
+var conversationDelegationSubjectProjectionColumns = []string{
+	"owner_key", "execution_owner_key", "revision", "runtime_id", "tenant_id",
+	"source_user_id", "source_role_key", "execution_user_id", "execution_role_key",
+}
+
+type conversationDelegationSubjectProjection struct {
+	sourceOwner, executionOwner       string
+	revision                          int64
+	runtimeID, tenantID               string
+	sourceUserID, sourceRoleKey       string
+	executionUserID, executionRoleKey string
+}
+
+func (projection *conversationDelegationSubjectProjection) scanDestinations() []any {
+	return []any{
+		&projection.sourceOwner, &projection.executionOwner, &projection.revision,
+		&projection.runtimeID, &projection.tenantID,
+		&projection.sourceUserID, &projection.sourceRoleKey,
+		&projection.executionUserID, &projection.executionRoleKey,
+	}
+}
+
+func (projection conversationDelegationSubjectProjection) subjects() (conversationDelegationSubjects, error) {
+	out := conversationDelegationSubjects{
+		source: sdk.ConversationAuthority{
+			Known: true, RuntimeID: projection.runtimeID, TenantID: projection.tenantID,
+			UserID: projection.sourceUserID, RoleKey: projection.sourceRoleKey,
+		},
+		execution: sdk.ConversationAuthority{
+			Known: true, RuntimeID: projection.runtimeID, TenantID: projection.tenantID,
+			UserID: projection.executionUserID, RoleKey: projection.executionRoleKey,
+		},
+		revision: projection.revision,
+	}
+	if out.revision < 1 || conversationAuthority(out.source) != nil || conversationAuthority(out.execution) != nil ||
+		!sameConversationTenant(out.source, out.execution) || conversationOwner(out.source) != projection.sourceOwner ||
+		conversationOwner(out.execution) != projection.executionOwner {
+		return conversationDelegationSubjects{}, conversationError("forbidden", "execution_subject_mismatch")
+	}
+	return out, nil
+}
+
+func scanConversationDelegationSubjects(row rowScanner) (conversationDelegationSubjects, error) {
+	var projection conversationDelegationSubjectProjection
+	if err := row.Scan(projection.scanDestinations()...); err != nil {
+		return conversationDelegationSubjects{}, err
+	}
+	return projection.subjects()
+}
+
+func sameConversationTenant(a, b sdk.ConversationAuthority) bool {
+	return a.RuntimeID == b.RuntimeID && a.TenantID == b.TenantID
 }
 
 func delegationRecordAuthority(d sdk.ConversationDelegation, a sdk.ConversationAuthority) sdk.ConversationAuthority {
@@ -31,24 +83,18 @@ func delegationRecordAuthority(d sdk.ConversationDelegation, a sdk.ConversationA
 
 func (s *ConversationStore) delegationSubjects(ctx context.Context, db conversationDB, id string, a sdk.ConversationAuthority) (conversationDelegationSubjects, bool, error) {
 	out := conversationDelegationSubjects{source: a, execution: a}
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationDelegationSubjectTable).Columns("owner_key", "execution_owner_key", "source_authority_json", "execution_authority_json").Where(query.And(query.Equal("delegation_id", id), query.Or(query.Equal("owner_key", conversationOwner(a)), query.Equal("execution_owner_key", conversationOwner(a))))).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationDelegationSubjectTable).Columns(conversationDelegationSubjectProjectionColumns...).Where(query.And(query.Equal("delegation_id", id), query.Or(query.Equal("owner_key", conversationOwner(a)), query.Equal("execution_owner_key", conversationOwner(a))))).Build()
 	if err != nil {
 		return out, false, err
 	}
-	var sourceKey, executionKey string
-	var source, execution []byte
-	if err = db.QueryRowContext(ctx, q, args...).Scan(&sourceKey, &executionKey, &source, &execution); errors.Is(err, sql.ErrNoRows) {
+	stored, scanErr := scanConversationDelegationSubjects(db.QueryRowContext(ctx, q, args...))
+	if errors.Is(scanErr, sql.ErrNoRows) {
 		return out, false, nil
-	} else if err != nil {
-		return out, false, err
+	} else if scanErr != nil {
+		return out, false, scanErr
 	}
-	if err = unmarshalDurableJSON(source, &out.source); err != nil {
-		return out, false, err
-	}
-	if err = unmarshalDurableJSON(execution, &out.execution); err != nil {
-		return out, false, err
-	}
-	if conversationAuthority(out.source) != nil || conversationAuthority(out.execution) != nil || !sameConversationWorkspace(a, out.source) || !sameConversationWorkspace(a, out.execution) || conversationOwner(out.source) != sourceKey || conversationOwner(out.execution) != executionKey {
+	out = stored
+	if !sameConversationTenant(a, out.source) || !sameConversationTenant(a, out.execution) {
 		return conversationDelegationSubjects{}, false, conversationError("forbidden", "execution_subject_mismatch")
 	}
 	return out, true, nil
@@ -66,20 +112,26 @@ func (s *ConversationStore) executionDelegation(ctx context.Context, db conversa
 	if err != nil {
 		return d, err
 	}
-	if d.ExecutionSubject == nil || *d.ExecutionSubject != (sdk.ConversationExecutionSubject{RuntimeID: a.RuntimeID, WorkspaceID: a.WorkspaceID, UserID: a.UserID}) {
+	if d.ExecutionSubject == nil || *d.ExecutionSubject != (sdk.ConversationExecutionSubject{RuntimeID: a.RuntimeID, TenantID: a.TenantID, UserID: a.UserID}) {
 		return sdk.ConversationDelegation{}, conversationError("not_found", "delegation_not_found")
 	}
 	return d, nil
 }
 
 func (s *ConversationStore) saveDelegationSubjects(ctx context.Context, tx *sql.Tx, id string, source, execution sdk.ConversationAuthority, createdAt time.Time) error {
-	if conversationAuthority(source) != nil || conversationAuthority(execution) != nil || !sameConversationWorkspace(source, execution) {
+	if conversationAuthority(source) != nil || conversationAuthority(execution) != nil || !sameConversationTenant(source, execution) {
 		return conversationError("forbidden", "execution_subject_mismatch")
 	}
 	if source == execution {
 		return nil
 	}
-	q, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationDelegationSubjectTable).Columns("owner_key", "delegation_id", "execution_owner_key", "source_authority_json", "execution_authority_json", "created_at").Values(conversationOwner(source), id, conversationOwner(execution), conversationJSON(source), conversationJSON(execution), createdAt.UnixMilli()).Build()
+	q, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationDelegationSubjectTable).Columns(
+		"owner_key", "delegation_id", "execution_owner_key", "revision", "runtime_id", "tenant_id",
+		"source_user_id", "source_role_key", "execution_user_id", "execution_role_key", "created_at",
+	).Values(
+		conversationOwner(source), id, conversationOwner(execution), 1, source.RuntimeID, source.TenantID,
+		source.UserID, source.RoleKey, execution.UserID, execution.RoleKey, createdAt.UnixMilli(),
+	).Build()
 	return conversationExec(ctx, tx, q, args, err)
 }
 
@@ -87,7 +139,7 @@ func delegationMessageScope(d sdk.ConversationDelegation, a sdk.ConversationAuth
 	owner := delegationRecordAuthority(d, a)
 	users := query.Equal("owner_key", conversationOwner(owner))
 	if d.ExecutionSubject != nil {
-		executor := sdk.ConversationAuthority{RuntimeID: d.ExecutionSubject.RuntimeID, WorkspaceID: d.ExecutionSubject.WorkspaceID, UserID: d.ExecutionSubject.UserID}
+		executor := sdk.ConversationAuthority{RuntimeID: d.ExecutionSubject.RuntimeID, TenantID: d.ExecutionSubject.TenantID, UserID: d.ExecutionSubject.UserID}
 		users = query.Or(users, query.Equal("owner_key", conversationOwner(executor)))
 	}
 	return query.And(users, query.Equal("delegation_id", d.ID))
@@ -109,36 +161,99 @@ func (s *ConversationStore) delegationMessageAuthority(ctx context.Context, db c
 }
 
 func (s *ConversationStore) executionDelegations(ctx context.Context, a sdk.ConversationAuthority) ([]sdk.ConversationDelegation, error) {
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationDelegationSubjectTable).Columns("delegation_id").Where(query.Equal("execution_owner_key", conversationOwner(a))).OrderBy(query.Descending("created_at"), query.Descending("delegation_id")).Limit(101).Build()
+	return s.executionDelegationsFrom(ctx, s.store.Database(), a)
+}
+
+func (s *ConversationStore) executionDelegationsFrom(ctx context.Context, db conversationDB, a sdk.ConversationAuthority) ([]sdk.ConversationDelegation, error) {
+	columns := append([]string{"delegation_id"}, conversationDelegationSubjectProjectionColumns...)
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationDelegationSubjectTable).
+		Columns(columns...).
+		Where(query.Equal("execution_owner_key", conversationOwner(a))).
+		OrderBy(query.Descending("created_at"), query.Descending("delegation_id")).Limit(101).Build()
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.store.Database().QueryContext(ctx, q, args...)
+	rows, err := db.QueryContext(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
-	ids := []string{}
+	ids := make([]string, 0, 101)
+	subjects := make(map[string]conversationDelegationSubjects)
 	for rows.Next() {
 		var id string
-		if err = rows.Scan(&id); err != nil {
-			break
+		var projection conversationDelegationSubjectProjection
+		destinations := append([]any{&id}, projection.scanDestinations()...)
+		if err = rows.Scan(destinations...); err != nil {
+			return nil, errorsJoinClose(err, rows)
 		}
+		if _, duplicate := subjects[id]; duplicate {
+			return nil, errorsJoinClose(conversationError("conflict", "delegation_subject_ambiguous"), rows)
+		}
+		subject, subjectErr := projection.subjects()
+		if subjectErr != nil || projection.executionOwner != conversationOwner(a) {
+			return nil, errorsJoinClose(conversationError("forbidden", "execution_subject_mismatch"), rows)
+		}
+		subjects[id] = subject
 		ids = append(ids, id)
 	}
-	if err == nil {
-		err = rows.Err()
+	if err = closeConversationRows(rows); err != nil {
+		return nil, fmt.Errorf("finish execution Delegation subjects: %w", err)
 	}
-	rows.Close()
+	if len(ids) == 0 {
+		return []sdk.ConversationDelegation{}, nil
+	}
+	values := make([]any, len(ids))
+	for index := range ids {
+		values[index] = ids[index]
+	}
+	delegationColumns := append([]string{"owner_key"}, conversationDelegationProjectionColumns...)
+	q, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationPeerLinkTable).
+		Columns(delegationColumns...).Where(query.And(
+		query.Equal("link_kind", conversationPeerLinkKindDelegation), query.Equal("peer_key", ""), query.In("link_id", values...),
+	)).Build()
 	if err != nil {
 		return nil, err
 	}
-	out := []sdk.ConversationDelegation{}
-	for _, id := range ids {
-		d, err := s.executionDelegation(ctx, s.store.Database(), id, a)
-		if err != nil {
-			return nil, err
+	rows, err = db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	delegations := make(map[string]sdk.ConversationDelegation, len(ids))
+	for rows.Next() {
+		var owner string
+		var projection conversationDelegationProjection
+		destinations := append([]any{&owner}, projection.scanDestinations()...)
+		if err = rows.Scan(destinations...); err != nil {
+			return nil, errorsJoinClose(err, rows)
 		}
-		out = append(out, d)
+		id := projection.id
+		subject, requested := subjects[id]
+		if !requested || owner != conversationOwner(subject.source) {
+			continue
+		}
+		if _, duplicate := delegations[id]; duplicate {
+			return nil, errorsJoinClose(conversationError("conflict", "delegation_ambiguous"), rows)
+		}
+		delegation, projectionErr := projection.delegation()
+		if projectionErr != nil {
+			err = projectionErr
+			return nil, errorsJoinClose(fmt.Errorf("decode execution Delegation %s: %w", id, err), rows)
+		}
+		if delegation.OwnerUserID != subject.source.UserID || delegation.ExecutionSubject == nil || *delegation.ExecutionSubject != (sdk.ConversationExecutionSubject{RuntimeID: a.RuntimeID, TenantID: a.TenantID, UserID: a.UserID}) {
+			return nil, errorsJoinClose(conversationError("not_found", "delegation_not_found"), rows)
+		}
+		delegations[id] = delegation
+	}
+	if err = closeConversationRows(rows); err != nil {
+		return nil, fmt.Errorf("finish execution Delegations: %w", err)
+	}
+	out := make([]sdk.ConversationDelegation, 0, len(ids))
+	for _, id := range ids {
+		delegation, found := delegations[id]
+		if !found {
+			return nil, conversationError("not_found", "delegation_not_found")
+		}
+		out = append(out, delegation)
 	}
 	return out, nil
 }

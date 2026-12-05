@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"database/sql"
 	"math"
 	"testing"
 	"time"
@@ -10,11 +11,11 @@ import (
 )
 
 func TestAgentMonitoringSnapshotUsesAdmissionStateAndActiveWorkBudget(t *testing.T) {
-	store, database := openAgentStore(t)
+	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
 	limits := agentsdk.ConversationExecutionLimits{
-		MaxQueuedPerUser: 2, MaxQueuedPerWorkspace: 4,
-		MaxRunningPerUser: 1, MaxRunningPerWorkspace: 2,
+		MaxQueuedPerUser: 2, MaxQueuedPerTenant: 4,
+		MaxRunningPerUser: 1, MaxRunningPerTenant: 2,
 	}
 	if err := repo.ConfigureConversationExecutionLimits(limits); err != nil {
 		t.Fatal(err)
@@ -50,7 +51,9 @@ func TestAgentMonitoringSnapshotUsesAdmissionStateAndActiveWorkBudget(t *testing
 		},
 		Allocations: map[string]conversationWorkAllocation{}, UpdatedAt: time.Now(),
 	}
-	if _, err = database.ExecContext(t.Context(), `INSERT INTO _agent_conversation_work_budgets (runtime_id, workspace_id, root_conversation_id, updated_at, payload_json) VALUES (?, ?, ?, ?, ?)`, a.RuntimeID, a.WorkspaceID, "monitoring-root", time.Now().UnixMilli(), conversationJSON(ledger)); err != nil {
+	if err = repo.transaction(t.Context(), func(tx *sql.Tx) error {
+		return repo.saveConversationWorkLedger(t.Context(), tx, "monitoring-root", a, ledger, true)
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -61,8 +64,11 @@ func TestAgentMonitoringSnapshotUsesAdmissionStateAndActiveWorkBudget(t *testing
 	if snapshot.QueueDepth != 1 || snapshot.WaitingByReason["queued"] != 1 || snapshot.LiveRunning != 1 {
 		t.Fatalf("queue/running snapshot=%+v", snapshot)
 	}
-	if !snapshot.CapacityConfigured || snapshot.PeakWorkspaceQueue != 1 || snapshot.WorkspaceQueueLimit != 4 || snapshot.PeakWorkspaceRunning != 1 || snapshot.WorkspaceRunningLimit != 2 {
-		t.Fatalf("workspace capacity snapshot=%+v", snapshot)
+	if snapshot.ReadyRuns != 1 || snapshot.StaleLeases != 0 || snapshot.RetryScheduledRuns != 0 {
+		t.Fatalf("runtime-state snapshot=%+v", snapshot)
+	}
+	if !snapshot.CapacityConfigured || snapshot.PeakTenantQueue != 1 || snapshot.TenantQueueLimit != 4 || snapshot.PeakTenantRunning != 1 || snapshot.TenantRunningLimit != 2 {
+		t.Fatalf("tenant capacity snapshot=%+v", snapshot)
 	}
 	if snapshot.OldestQueuedAge < 0 || snapshot.ArrivalRate <= 0 || snapshot.CompletionRate != 0 {
 		t.Fatalf("queue rates snapshot=%+v", snapshot)

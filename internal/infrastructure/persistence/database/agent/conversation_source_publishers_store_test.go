@@ -14,7 +14,7 @@ func sourcePublisherFixture(t *testing.T) (*ConversationStore, sdk.ConversationA
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, launched, err := repo.LaunchConversationTask(t.Context(), executor.RuntimeID); err != nil || !launched {
+	if _, launched, err := repo.LaunchConversationTaskWithHarness(t.Context(), executor.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !launched {
 		t.Fatal("launch", launched, err)
 	}
 	claim, found, err := repo.Claim(t.Context(), executor.RuntimeID, "publisher-test", time.Minute)

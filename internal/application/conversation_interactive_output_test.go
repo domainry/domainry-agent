@@ -6,18 +6,22 @@ import (
 	"testing"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 func TestInteractiveConversationOutputContractRejectsDefinitionDrift(t *testing.T) {
 	approved := map[string]any{"type": "object", "properties": map[string]any{"status": map[string]any{"enum": []any{"approved"}}}}
 	released := map[string]any{"type": "object", "properties": map[string]any{"status": map[string]any{"enum": []any{"released"}}}}
-	requestContent := conversationJSONText(interactiveConversationContextProjection{InteractiveOutputContract: compactInteractiveOutputSchema(approved)})
+	requestContent := conversationJSONText(interactiveConversationContextProjection{InteractiveOutputContract: compactInteractiveOutputSchema(approved), InteractiveOutputSHA256: interactiveOutputContractDigest(approved)})
 	requestDefinition := agentsdk.ConversationContextSourceDefinition{Key: interactiveConversationRequestSourceKey, Kind: agentsdk.ConversationContextKindHostData, Scope: agentsdk.ConversationContextScopeConversation, Trust: agentsdk.ConversationContextTrustData}
-	requestMessage := conversationContextSourceMessage(requestDefinition, agentsdk.ConversationContextSourceContent{Version: "one", Content: requestContent})
+	requestMessage, err := conversationContextSourceMessage(requestDefinition, agentsdk.ConversationContextSourceContent{Version: "one", Content: requestContent}, contextSourceMessageTestRequest(requestDefinition.Scope))
+	if err != nil {
+		t.Fatal(err)
+	}
 	input := agentsdk.ConversationStepRequest{
 		Messages: []agentsdk.ConversationStepMessage{
 			{Role: "system", Content: interactiveConversationProtocol, ContextSourceKey: interactiveConversationProtocolSourceKey},
-			{Role: "system", Content: requestMessage, ContextSourceKey: interactiveConversationRequestSourceKey},
+			{Role: agentharness.ContextDataRole, Content: requestMessage, ContextSourceKey: interactiveConversationRequestSourceKey},
 		},
 		Context: &agentsdk.ConversationContextManifest{Sources: []agentsdk.ConversationContextSourceReference{
 			{Key: interactiveConversationProtocolSourceKey, MessageIndex: 0},

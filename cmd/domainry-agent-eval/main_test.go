@@ -1,11 +1,50 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
+
+	"github.com/domainry/domainry-agent/internal/harness"
+	"github.com/domainry/domainry-agent/internal/releaseartifact"
+	"github.com/domainry/domainry-agent/internal/releasegovernance"
 )
+
+func TestRunProviderCacheExperimentValidatesImmutableOutputAndStrictInput(t *testing.T) {
+	if _, err := runProviderCacheExperiment(context.Background(), "missing.json", ""); err == nil || !strings.Contains(err.Error(), "-provider-cache-output is required") {
+		t.Fatalf("missing immutable output was accepted: %v", err)
+	}
+	input := filepath.Join(t.TempDir(), "provider-cache.json")
+	if err := os.WriteFile(input, []byte(`{"suite":{},"price_table":{},"experiment":{},"unknown":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runProviderCacheExperiment(context.Background(), input, filepath.Join(t.TempDir(), "evidence.json")); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("non-strict Provider Cache input was accepted: %v", err)
+	}
+}
+
+func TestBuildCompactionEvidenceValidatesImmutableOutputAndStrictInput(t *testing.T) {
+	if _, err := buildCompactionEvidence("missing.json", ""); err == nil || !strings.Contains(err.Error(), "-compaction-output is required") {
+		t.Fatalf("missing immutable Compaction output was accepted: %v", err)
+	}
+	input := filepath.Join(t.TempDir(), "compaction.json")
+	if err := os.WriteFile(input, []byte(`{"suite":{},"verifier_sha256":"","endpoint_sha256":"","runtime":[],"assessments":[],"unknown":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := buildCompactionEvidence(input, filepath.Join(t.TempDir(), "evidence.json")); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("non-strict Compaction input was accepted: %v", err)
+	}
+}
+
+func TestScoreReleaseRequiresImmutableOutput(t *testing.T) {
+	if _, err := scoreRelease("missing.json", ""); err == nil || !strings.Contains(err.Error(), "-release-output is required") {
+		t.Fatalf("missing immutable Continuous Gate output was accepted: %v", err)
+	}
+}
 
 func TestWriteNewJSONCreatesImmutableOutput(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "suite.json")
@@ -33,5 +72,150 @@ func TestWriteNewJSONCreatesImmutableOutput(t *testing.T) {
 	}
 	if string(rawAfter) != string(raw) {
 		t.Fatal("immutable output changed after rejected overwrite")
+	}
+}
+
+func TestGenerateReleaseManifestWritesImmutableCompleteArtifact(t *testing.T) {
+	digest := func(value string) string { return string(harness.NewDigest([]byte(value))) }
+	source, err := releasegovernance.NewSourceManifest(releasegovernance.SourceManifestSpec{
+		Version: releasegovernance.SourceManifestVersion, SourceCommit: "commit-1", MainPackage: "./cmd/domainry-agent", GoVersion: "go1.26.0",
+		Files: []releasegovernance.SourceFile{{Path: "go.mod", Category: "module", SHA256: releasegovernance.SourceFileDigest([]byte("module")), Bytes: 6}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	policy := releaseartifact.ProductionBuildPolicy{}
+	commandDigest, err := policy.CommandDigest(source.MainPackage())
+	if err != nil {
+		t.Fatal(err)
+	}
+	provenance, err := releasegovernance.NewBuildProvenance(releasegovernance.BuildProvenanceSpec{
+		Version: releasegovernance.BuildProvenanceVersion, SourceManifestDigest: source.Digest(), SourceCommit: source.SourceCommit(), MainPackage: source.MainPackage(), GoVersion: source.Spec().GoVersion,
+		GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, BuildFlags: policy.Flags(), BuildCommandDigest: commandDigest,
+		SourceFileCount: 1, SourceBytes: 6, BinarySHA256: releasegovernance.SourceFileDigest([]byte("binary")), BinaryBytes: 6,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := releasegovernance.ManifestSpec{
+		Version: "release-1", AgentBinaryCommit: "commit-1", AgentBinaryDigest: releasegovernance.SourceFileDigest([]byte("binary")), AgentSourceDigest: source.Digest(), BuildProvenanceDigest: provenance.Digest(), HarnessVersion: "harness-v1", SDKVersion: "sdk-v1",
+		SchemaDigest: digest("schema"), HarnessSpecDigest: digest("spec"), ModelConfigDigest: digest("model"), PromptDigest: digest("prompt"),
+		ToolCatalogDigest: digest("tools"), PolicyDigest: digest("policy"), TaskSetDigest: digest("tasks"), PriceTableDigest: digest("prices"), ModelTapeDigest: digest("tape"),
+		EvaluationReports: releasegovernance.EvaluationReports{
+			Development: digest("development"), Holdout: digest("holdout"), Gate: digest("gate"),
+			ProviderCacheDevelopment: digest("cache-development"), ProviderCacheHoldout: digest("cache-holdout"),
+			MemoryDevelopment: digest("memory-development"), MemoryHoldout: digest("memory-holdout"),
+			CompactionDevelopment: digest("compaction-development"), CompactionHoldout: digest("compaction-holdout"),
+		},
+	}
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory := t.TempDir()
+	input, sourcePath, provenancePath, binaryPath, output := filepath.Join(directory, "manifest-spec.json"), filepath.Join(directory, "source-manifest.json"), filepath.Join(directory, "build-provenance.json"), filepath.Join(directory, "domainry-agent"), filepath.Join(directory, "release-manifest.json")
+	if err = os.WriteFile(input, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sourceRaw, err := json.Marshal(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(sourcePath, sourceRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	provenanceRaw, err := json.Marshal(provenance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(provenancePath, provenanceRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(binaryPath, []byte("binary"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	manifest, err := generateReleaseManifest(input, sourcePath, provenancePath, binaryPath, output)
+	if err != nil || !manifest.Valid() {
+		t.Fatalf("manifest=%+v err=%v", manifest, err)
+	}
+	stored, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded releasegovernance.Manifest
+	if err = json.Unmarshal(stored, &decoded); err != nil || decoded.Digest() != manifest.Digest() {
+		t.Fatalf("decoded=%+v err=%v", decoded, err)
+	}
+	if _, err = generateReleaseManifest(input, sourcePath, provenancePath, binaryPath, output); err == nil {
+		t.Fatal("immutable Release Manifest output was overwritten")
+	}
+}
+
+func TestConfiguredExternalModelSourceUsesProductionModelIdentity(t *testing.T) {
+	for _, name := range []string{
+		"AGENT_CONVERSATION_PROVIDER", "AGENT_CONVERSATION_PROTOCOL", "AGENT_CONVERSATION_BASE_URL", "AGENT_CONVERSATION_MODEL_URL",
+		"AGENT_CONVERSATION_MODEL_API_KEY", "AGENT_CONVERSATION_MODEL", "AGENT_CONVERSATION_MAX_OUTPUT_TOKENS",
+		"AGENT_CONVERSATION_CONTEXT_TOKENS", "AGENT_CONVERSATION_REASONING_EFFORTS", "AGENT_CONVERSATION_REASONING_EFFORT",
+	} {
+		t.Setenv(name, "")
+	}
+	if _, _, err := configuredExternalModelSource(); err == nil || !strings.Contains(err.Error(), "complete AGENT_CONVERSATION") {
+		t.Fatalf("incomplete live model configuration was accepted: %v", err)
+	}
+
+	t.Setenv("AGENT_CONVERSATION_PROVIDER", "compatible")
+	t.Setenv("AGENT_CONVERSATION_PROTOCOL", "responses")
+	t.Setenv("AGENT_CONVERSATION_MODEL_URL", "https://models.example.test/v1/responses")
+	t.Setenv("AGENT_CONVERSATION_MODEL", "frontier-live")
+	t.Setenv("AGENT_CONVERSATION_MAX_OUTPUT_TOKENS", "8192")
+	t.Setenv("AGENT_CONVERSATION_CONTEXT_TOKENS", "128000")
+	t.Setenv("AGENT_CONVERSATION_REASONING_EFFORTS", "high")
+	t.Setenv("AGENT_CONVERSATION_REASONING_EFFORT", "high")
+	source, spec, err := configuredExternalModelSource()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if source == nil || spec.Provider != "compatible" || spec.Protocol != "responses" || spec.Model != "frontier-live" || spec.Fingerprint == "" || spec.ReasoningEffort != "high" {
+		t.Fatalf("source=%+v spec=%+v", source, spec)
+	}
+}
+
+func TestConfiguredProductionModelRegistryBindsOfficialPricing(t *testing.T) {
+	for name, value := range map[string]string{
+		"AGENT_CONVERSATION_PROVIDER":          "gateway",
+		"AGENT_CONVERSATION_PROTOCOL":          "chat_completions",
+		"AGENT_CONVERSATION_BASE_URL":          "https://models.example.test",
+		"AGENT_CONVERSATION_MODEL_URL":         "",
+		"AGENT_CONVERSATION_MODEL_API_KEY":     "test-key",
+		"AGENT_CONVERSATION_MAX_OUTPUT_TOKENS": "8192",
+		"AGENT_CONVERSATION_CONTEXT_TOKENS":    "1000000",
+		"AGENT_CONVERSATION_REASONING_EFFORTS": "high",
+		"AGENT_CONVERSATION_REASONING_EFFORT":  "high",
+		"AGENT_CONVERSATION_STRUCTURED_OUTPUT": "true",
+		"AGENT_CONVERSATION_PRICE_TIER":        "",
+	} {
+		t.Setenv(name, value)
+	}
+
+	t.Setenv("AGENT_CONVERSATION_MODEL", "glm-5.3")
+	config, _, _, err := configuredProductionModelRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.UsagePricing == nil || config.UsagePricing.RateKey != "zai/glm-5.3/standard" {
+		t.Fatalf("GLM pricing=%+v", config.UsagePricing)
+	}
+
+	t.Setenv("AGENT_CONVERSATION_MODEL", "deepseek-v4-pro")
+	if _, _, _, err = configuredProductionModelRegistry(); err == nil || !strings.Contains(err.Error(), "explicit official price tier") {
+		t.Fatalf("DeepSeek without price tier err=%v", err)
+	}
+	t.Setenv("AGENT_CONVERSATION_PRICE_TIER", "off_peak")
+	config, _, _, err = configuredProductionModelRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.UsagePricing == nil || config.UsagePricing.RateKey != "deepseek/deepseek-v4-pro/off_peak" {
+		t.Fatalf("DeepSeek pricing=%+v", config.UsagePricing)
 	}
 }

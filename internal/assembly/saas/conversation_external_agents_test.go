@@ -39,7 +39,7 @@ func (s *externalAgentRemoteFixture) ReportConversationExternalAgentTask(_ conte
 
 func TestSaaSExternalAgentProtocolPreservesExactAuthorityCapabilitiesAndEventCursor(t *testing.T) {
 	source := &externalAgentRemoteFixture{}
-	svc, err := server.New(server.Config{APIKey: "external-agent-runtime-secret", Conversations: source, ConversationRuntimeID: "runtime", ConversationWorkspaceID: "workspace"})
+	svc, err := server.New(server.Config{APIKey: "external-agent-runtime-secret", Conversations: source, ConversationRuntimeID: "runtime", ConversationTenantID: "tenant"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +54,7 @@ func TestSaaSExternalAgentProtocolPreservesExactAuthorityCapabilitiesAndEventCur
 	if !ok {
 		t.Fatal("SaaS omitted the external Agent protocol")
 	}
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "executor", RoleKey: "external-role"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "executor", RoleKey: "external-role"}
 	query := sdk.ConversationExternalAgentAssignmentQuery{AgentID: "external-agent", Limit: 7}
 	if page, err := client.ConversationExternalAgentAssignments(t.Context(), query, a); err != nil || len(page.Items) != 1 || source.operation != "query" || source.query != query || source.authority != a {
 		t.Fatal("assignment query changed", page, err)
@@ -69,8 +69,8 @@ func TestSaaSExternalAgentProtocolPreservesExactAuthorityCapabilitiesAndEventCur
 		t.Fatal("report changed", receipt, err)
 	}
 	before := source.calls
-	a.WorkspaceID = "foreign"
+	a.TenantID = "foreign"
 	if _, err := client.ConversationExternalAgentAssignments(t.Context(), query, a); err == nil || source.calls != before {
-		t.Fatal("foreign workspace reached external Agent service", err)
+		t.Fatal("foreign tenant reached external Agent service", err)
 	}
 }

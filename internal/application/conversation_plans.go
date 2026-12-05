@@ -29,16 +29,16 @@ func validConversationPlanRequirement(field string) bool {
 	return false
 }
 
-func (s *ConversationService) prepareConversationTaskPlan(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationPlan, error) {
+func (s *conversationTaskUseCases) prepareConversationTaskPlan(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationPlan, error) {
 	var update agentsdk.ConversationPlanUpdate
 	if in.Call.Name != "plan_update" || json.Unmarshal([]byte(in.Call.Arguments), &update) != nil || !conversationKey(update.ClientID) || update.ExpectedVersion < 0 || update.AgreementRevision < 1 || !conversationText(update.Reason, 2048, true) || len(update.Steps) < 1 || len(update.Steps) > 32 {
 		return agentsdk.ConversationPlan{}, conversationFailure("bad_request", "plan_invalid")
 	}
-	if _, ok := s.repo.(persistence.ConversationTaskPlanRepository); !ok {
+	if s.repositoryCapabilities().tasks.plans == nil {
 		return agentsdk.ConversationPlan{}, conversationFailure("unavailable", "plans_unavailable")
 	}
-	taskRepo, ok := s.repo.(persistence.ConversationTaskReadRepository)
-	if !ok {
+	taskRepo := s.repositoryCapabilities().tasks.reads
+	if taskRepo == nil {
 		return agentsdk.ConversationPlan{}, conversationFailure("unavailable", "tasks_unavailable")
 	}
 	run, err := s.repo.Run(ctx, in.ConversationID, in.RunID, in.Authority)
@@ -110,7 +110,7 @@ func (s *ConversationService) prepareConversationTaskPlan(ctx context.Context, i
 			for _, current := range plan.Steps {
 				if current.ID == old.ID {
 					found = true
-					if conversationDigest(current) != conversationDigest(old) {
+					if mustConversationDigest(current) != mustConversationDigest(old) {
 						return agentsdk.ConversationPlan{}, conversationFailure("conflict", "plan_completed_step_changed")
 					}
 				}
@@ -194,7 +194,7 @@ func validConversationPlanDAG(steps []agentsdk.ConversationPlanStep) bool {
 	return true
 }
 
-func (s *ConversationService) ConversationTaskPlans(ctx context.Context, id string, before int64, a agentsdk.ConversationAuthority) (agentsdk.ConversationPlanHistory, error) {
+func (s *conversationTaskUseCases) ConversationTaskPlans(ctx context.Context, id string, before int64, a agentsdk.ConversationAuthority) (agentsdk.ConversationPlanHistory, error) {
 	if err := s.authorize(a); err != nil {
 		return agentsdk.ConversationPlanHistory{}, err
 	}
@@ -204,8 +204,8 @@ func (s *ConversationService) ConversationTaskPlans(ctx context.Context, id stri
 	if _, err := s.ConversationTask(ctx, id, a); err != nil {
 		return agentsdk.ConversationPlanHistory{}, err
 	}
-	repo, ok := s.repo.(persistence.ConversationTaskPlanRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().tasks.plans
+	if repo == nil {
 		return agentsdk.ConversationPlanHistory{}, conversationFailure("unavailable", "plans_unavailable")
 	}
 	return repo.ConversationTaskPlans(ctx, id, before, a)

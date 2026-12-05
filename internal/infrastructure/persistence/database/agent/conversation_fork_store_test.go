@@ -128,3 +128,33 @@ func TestConversationForkRejectsAnUnstableBoundary(t *testing.T) {
 		t.Fatalf("unstable fork left a child: page=%+v err=%v", page, listErr)
 	}
 }
+
+func TestConversationForkSnapshotValidatesPhysicalRecoveryProjection(t *testing.T) {
+	store, database := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	authority := conversationTestAuthority()
+	source, run := completedForkSource(t, repo, "fork-projection-source", authority)
+	seed := persistence.ConversationForkSeed{
+		Version: agentsdk.ConversationTrajectoryVersion,
+		Source:  agentsdk.ConversationRunReference{ConversationID: source.ID, RunID: run.ID}, BoundaryEventSeq: run.LastEventSeq,
+		SourceSHA256: strings.Repeat("c", 64), Messages: []agentsdk.ConversationModelMessage{{Role: "system", Content: "Boundary"}}, CreatedAt: *run.CompletedAt,
+	}
+	child, err := repo.ForkConversation(t.Context(), agentsdk.ConversationForkRequest{ClientID: "fork-projection-child", Title: "Projection"}, seed, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var version, messageCount, createdAt int64
+	var sourceSHA256 string
+	if err = database.QueryRowContext(t.Context(), `SELECT snapshot_version,source_sha256,message_count,created_at FROM _agent_conversation_forks WHERE owner_key=? AND conversation_id=?`, conversationOwner(authority), child.ID).Scan(&version, &sourceSHA256, &messageCount, &createdAt); err != nil {
+		t.Fatal(err)
+	}
+	if version != int64(seed.Version) || sourceSHA256 != seed.SourceSHA256 || messageCount != int64(len(seed.Messages)) || createdAt != seed.CreatedAt.UnixMilli() {
+		t.Fatalf("wrong Fork physical projection version=%d sha=%q messages=%d created=%d", version, sourceSHA256, messageCount, createdAt)
+	}
+	if _, err = database.ExecContext(t.Context(), `UPDATE _agent_conversation_forks SET source_sha256=? WHERE owner_key=? AND conversation_id=?`, strings.Repeat("d", 64), conversationOwner(authority), child.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := repo.ConversationForkSeed(t.Context(), child.ID, authority); err == nil || found || !strings.Contains(err.Error(), "fork_snapshot_changed") {
+		t.Fatalf("Fork recovery accepted drifted physical projection: found=%t err=%v", found, err)
+	}
+}

@@ -59,19 +59,19 @@ func (r *executionToolSourceGraph) Run(_ context.Context, cid, id string, a sdk.
 
 func (r *executionToolSourceGraph) ConversationResult(_ context.Context, ref sdk.ConversationResultReference, a sdk.ConversationAuthority) (persistence.ConversationToolExecution, error) {
 	record := r.results[ref.RunID]
-	if r.snapshots[ref.RunID].Authority != a || record.Step != ref.Step || record.Call.ID != ref.CallID || conversationDigest(record.Result) != ref.SHA256 {
+	if r.snapshots[ref.RunID].Authority != a || record.Step != ref.Step || record.Call.ID != ref.CallID || mustConversationDigest(record.Result) != ref.SHA256 {
 		return persistence.ConversationToolExecution{}, invalidPersonalReceipt()
 	}
 	return record, nil
 }
 
 func executionSourceGraphFixture() (*ConversationService, *executionToolSourceGraph, sdk.ConversationAuthority, sdk.ConversationAuthority) {
-	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader", RoleKey: "reader-role"}
+	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader", RoleKey: "reader-role"}
 	producer := reader
 	producer.UserID, producer.RoleKey = "producer", "producer-role"
 	repo := &executionToolSourceGraph{reader: reader, results: map[string]persistence.ConversationToolExecution{}}
 	repo.snapshots, repo.reads = map[string]persistence.ConversationSourceSnapshot{}, map[string][]sdk.ConversationAuthority{}
-	service := &ConversationService{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: &executionBindingTestPolicy{}, ContextBytes: 65536}}
+	service := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: &executionBindingTestPolicy{}, ContextBytes: 65536}})
 	return service, repo, reader, producer
 }
 
@@ -84,7 +84,7 @@ func TestSharedExecutionResultWrapperRetainsOriginalPageAcrossContextBudgets(t *
 	original := persistence.ConversationToolExecution{State: "completed", Definition: definition, Call: sdk.ConversationToolCall{ID: "index", Name: definition.Key, Arguments: `{"id":"delegation"}`}, Result: &sdk.ConversationToolResult{Status: "completed", ResourceID: "delegation", Content: content}}
 	repo.results[root.RunID] = original
 	repo.snapshots[root.RunID] = persistence.ConversationSourceSnapshot{Authority: producer, Run: sdk.ConversationRun{ID: root.RunID, ConversationID: root.ConversationID, Status: "completed", BackgroundTask: &sdk.ConversationTaskExecution{DelegationID: "delegation"}}, Calls: []persistence.ConversationToolExecution{original}}
-	input := sdk.ConversationResultRead{Reference: sdk.ConversationResultReference{ConversationID: root.ConversationID, RunID: root.RunID, CallID: original.Call.ID, SHA256: conversationDigest(original.Result)}, MaxBytes: 8192}
+	input := sdk.ConversationResultRead{Reference: sdk.ConversationResultReference{ConversationID: root.ConversationID, RunID: root.RunID, CallID: original.Call.ID, SHA256: mustConversationDigest(original.Result)}, MaxBytes: 8192}
 	page, err := s.ReadConversationDelegationExecutionResult(t.Context(), "delegation", input, reader)
 	if err != nil || !page.Complete {
 		t.Fatal("original page was not read", err)
@@ -182,7 +182,7 @@ func TestSavedSharedExecutionWrapperRestoresOnlyItsExactEarlierFlattenedSource(t
 	// Result pages explain only the admitted prefix, never the whole run or
 	// later calls, even when the caller can read another shared observation.
 	repo.results[root.RunID] = original
-	pageInput := sdk.ConversationResultRead{Reference: sdk.ConversationResultReference{ConversationID: root.ConversationID, RunID: root.RunID, CallID: original.Call.ID, SHA256: conversationDigest(original.Result)}, MaxBytes: 8192}
+	pageInput := sdk.ConversationResultRead{Reference: sdk.ConversationResultReference{ConversationID: root.ConversationID, RunID: root.RunID, CallID: original.Call.ID, SHA256: mustConversationDigest(original.Result)}, MaxBytes: 8192}
 	page, err := s.ReadConversationDelegationExecutionResult(t.Context(), read.ID, pageInput, reader)
 	if err != nil {
 		t.Fatal("original result page fixture unreadable", err)

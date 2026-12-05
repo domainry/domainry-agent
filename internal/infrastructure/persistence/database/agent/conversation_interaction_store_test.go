@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -34,7 +35,7 @@ func interactionFixture(t *testing.T, repo *ConversationStore, key string) persi
 }
 
 func TestConversationInteractionWaitFencesWorkerAndResponseIsDurableAndIdempotent(t *testing.T) {
-	store, _ := openAgentStore(t)
+	store, database := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
 	claim := interactionFixture(t, repo, "confirm")
 	ctx, a := t.Context(), claim.Authority
@@ -44,6 +45,15 @@ func TestConversationInteractionWaitFencesWorkerAndResponseIsDurableAndIdempoten
 	}
 	if i.Arguments != `{"name":"one"}` || i.DefinitionHash == "" || i.ArgumentsHash == "" || i.ExpiresAt.IsZero() {
 		t.Fatal("missing frozen confirmation binding")
+	}
+	var coldPayload []byte
+	if err = database.QueryRowContext(t.Context(), `SELECT payload_json FROM _agent_conversation_interactions WHERE interaction_id=?`, i.ID).Scan(&coldPayload); err != nil {
+		t.Fatal(err)
+	}
+	for _, hot := range [][]byte{[]byte(`"conversation_id"`), []byte(`"run_id"`), []byte(`"step"`), []byte(`"call_id"`), []byte(`"kind"`), []byte(`"status"`), []byte(`"revision"`), []byte(`"tool"`), []byte(`"tool_version"`), []byte(`"action_key"`), []byte(`"arguments_hash"`), []byte(`"definition_hash"`), []byte(`"responded_by"`), []byte(`"created_at"`), []byte(`"expires_at"`), []byte(`"response"`)} {
+		if bytes.Contains(coldPayload, hot) {
+			t.Fatalf("Interaction hot field %s leaked into cold JSON: %s", hot, coldPayload)
+		}
 	}
 	if _, found, err := repo.Claim(ctx, a.RuntimeID, "second", time.Minute); err != nil || found {
 		t.Fatal("waiting run consumed worker", err)
@@ -192,7 +202,11 @@ func TestConversationInteractionCancellationExpiryAndDeletion(t *testing.T) {
 				t.Fatal("interaction remained pending", err)
 			}
 			_, err = repo.Resume(ctx, claim.Run.ConversationID, claim.Run.ID, a)
-			requireConversationCode(t, err, "interaction_closed")
+			wantResumeCode := "interaction_closed"
+			if mode == "cancel" || mode == "reject" {
+				wantResumeCode = "terminal_run_immutable"
+			}
+			requireConversationCode(t, err, wantResumeCode)
 			c, _ := repo.Get(ctx, claim.Run.ConversationID, a)
 			if c.ActiveRunID != "" {
 				t.Fatal("closed interaction kept conversation busy")

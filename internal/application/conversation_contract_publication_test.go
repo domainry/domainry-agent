@@ -8,7 +8,33 @@ import (
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
+
+type contractPublicationBatchTestAdapter struct {
+	service *ConversationService
+	calls   int
+}
+
+func (adapter *contractPublicationBatchTestAdapter) ConversationContractPublications(ctx context.Context, queries []dataaccess.ConversationContractPublicationQuery) ([]dataaccess.ConversationContractPublicationResult, error) {
+	adapter.calls++
+	repo, ok := adapter.service.repo.(interface {
+		persistence.ConversationContractPublicationRepository
+		ConversationDelegation(context.Context, string, sdk.ConversationAuthority) (sdk.ConversationDelegation, error)
+	})
+	if !ok {
+		return nil, conversationFailure("unavailable", "dependency_source_unavailable")
+	}
+	results := make([]dataaccess.ConversationContractPublicationResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		results[index].Delegation, results[index].Err = repo.ConversationDelegation(ctx, query.DelegationID, query.Reader)
+		if results[index].Err == nil {
+			results[index].Record, results[index].Err = repo.ConversationContractPublicationRecord(ctx, query.DelegationID, query.Revision, query.Reader)
+		}
+	}
+	return results, nil
+}
 
 type contractPublicationTestRepository struct {
 	*publicationTestRepository
@@ -68,7 +94,7 @@ func (r *contractPublicationTestRepository) UpdateConversationDelegation(_ conte
 }
 
 func contractPublicationServiceFixture() (*ConversationService, *contractPublicationTestRepository, *executionBindingTestPolicy, sdk.ConversationAuthority, sdk.ConversationAuthority) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "issuer", RoleKey: "current-publisher"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "issuer", RoleKey: "current-publisher"}
 	original, executor := a, a
 	original.RoleKey = "old-professional"
 	executor.UserID = "executor"
@@ -77,14 +103,15 @@ func contractPublicationServiceFixture() (*ConversationService, *contractPublica
 	record := persistence.ConversationContractPublicationRecord{Agreement: sdk.ConversationAgreementRevision{Revision: 1, Brief: sdk.ConversationTaskBrief{Version: 1, Goal: "Protected original goal", Deliverable: "Protected original output"}, Requirements: &requirements}, Requirements: requirements}
 	r := &contractPublicationTestRepository{publicationTestRepository: &publicationTestRepository{sameUserRoleSourceGraph: sameUserRoleSourceGraph{snapshots: map[string]persistence.ConversationSourceSnapshot{root.RunID: {Authority: original}}, reads: map[string][]sdk.ConversationAuthority{}}, issuer: a, executor: executor, d: sdk.ConversationDelegation{ID: "delegation", OwnerUserID: a.UserID, ExecutionSubject: executionSubject(executor), Status: "accepted_delivery", Revision: 7, AgreementRevision: 2, Brief: record.Agreement.Brief}}, original: record, audits: []sdk.ConversationContractPublicationReceipt{}}
 	policy := &executionBindingTestPolicy{deniedRole: "revoked"}
-	s := &ConversationService{runtimeID: a.RuntimeID, repo: r, options: ConversationOptions{CollaborationAuthorizer: policy}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: r, options: ConversationOptions{CollaborationAuthorizer: policy}})
+	s.contractSources = &contractPublicationBatchTestAdapter{service: s}
 	return s, r, policy, a, original
 }
 
 func TestContractPublicationIndexPreviewAndCommitUseOriginalAndRecheckCurrentPermission(t *testing.T) {
 	s, r, policy, a, original := contractPublicationServiceFixture()
-	without := &ConversationService{runtimeID: s.runtimeID, options: s.options,
-		repo: contractPublicationWithoutProvenance{ConversationRepository: r, ConversationCollaborationRepository: r, ConversationDelegationExecutionRepository: r, ConversationContractPublicationRepository: r}}
+	without := bindConversationServiceForTest(&ConversationService{runtimeID: s.runtimeID, options: s.options,
+		repo: contractPublicationWithoutProvenance{ConversationRepository: r, ConversationCollaborationRepository: r, ConversationDelegationExecutionRepository: r, ConversationContractPublicationRepository: r}})
 	if out, err := without.PreviewConversationContractPublication(t.Context(), r.d.ID, sdk.ConversationContractPublicationRequest{AgreementRevision: 1}, a); err == nil || out.Agreement.Brief.Goal != "" {
 		t.Fatal("missing original source ports exposed unverified content", out, err)
 	}
@@ -94,7 +121,7 @@ func TestContractPublicationIndexPreviewAndCommitUseOriginalAndRecheckCurrentPer
 		t.Fatal("version index exposed protected original", index, err)
 	}
 	preview, err := s.PreviewConversationContractPublication(t.Context(), r.d.ID, sdk.ConversationContractPublicationRequest{AgreementRevision: 1}, a)
-	if err != nil || preview.RecordDigest != conversationDigest(r.original) || preview.Requirements.TaskType != "Protected task type" || preview.Publisher != a || preview.RecipientUserID != r.executor.UserID || r.mutations != 0 {
+	if err != nil || preview.RecordDigest != mustConversationDigest(r.original) || preview.Requirements.TaskType != "Protected task type" || preview.Publisher != a || preview.RecipientUserID != r.executor.UserID || r.mutations != 0 {
 		t.Fatal("preview substituted current requirements or published sources", preview, err)
 	}
 	in := sdk.ConversationDelegationUpdate{ClientID: "explicit-contract", Action: "republish_contract", ExpectedRevision: preview.ExpectedRevision, Reason: "Share this original", ContractPublication: &sdk.ConversationContractPublication{AgreementRevision: 1, RecordDigest: preview.RecordDigest}}

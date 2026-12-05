@@ -22,7 +22,7 @@ func (s *participantGrantService) UpdateConversationDelegation(_ context.Context
 	if s.denied {
 		return sdk.ConversationDelegationDetail{}, &sdk.Error{Class: "forbidden", Code: "agent.conversation.delegation_owner_required"}
 	}
-	out := sdk.ConversationDelegationDetail{ParticipantsOnly: true, ConversationDelegation: sdk.ConversationDelegation{ID: id, OwnerUserID: a.UserID, Revision: in.ExpectedRevision + 1, ParticipantsRevision: 3, ExecutionSubject: &sdk.ConversationExecutionSubject{RuntimeID: a.RuntimeID, WorkspaceID: a.WorkspaceID, UserID: a.UserID}}}
+	out := sdk.ConversationDelegationDetail{ParticipantsOnly: true, ConversationDelegation: sdk.ConversationDelegation{ID: id, OwnerUserID: a.UserID, Revision: in.ExpectedRevision + 1, ParticipantsRevision: 3, ExecutionSubject: &sdk.ConversationExecutionSubject{RuntimeID: a.RuntimeID, TenantID: a.TenantID, UserID: a.UserID}}}
 	if in.Participants != nil {
 		for _, p := range *in.Participants {
 			out.Participants = append(out.Participants, sdk.ConversationDelegationParticipant{UserID: p.UserID, Operations: p.Operations, Revision: 3})
@@ -33,7 +33,7 @@ func (s *participantGrantService) UpdateConversationDelegation(_ context.Context
 
 func TestSaaSDelegationParticipantsPreserveActorGrantsAndCurrentDenial(t *testing.T) {
 	source := &participantGrantService{}
-	svc, err := server.New(server.Config{APIKey: "participant-runtime-secret", Conversations: source, ConversationRuntimeID: "runtime", ConversationWorkspaceID: "workspace"})
+	svc, err := server.New(server.Config{APIKey: "participant-runtime-secret", Conversations: source, ConversationRuntimeID: "runtime", ConversationTenantID: "tenant"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +45,7 @@ func TestSaaSDelegationParticipantsPreserveActorGrantsAndCurrentDenial(t *testin
 	}
 	defer opened.Close(context.Background())
 	client := opened.(sdk.ConversationBinding).Conversations().(sdk.ConversationCollaborationService)
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "issuer"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "issuer"}
 	members := []sdk.ConversationDelegationParticipantInput{{UserID: "participant", Operations: []string{"view", "communicate"}}}
 	empty := []sdk.ConversationDelegationParticipantInput{}
 	for _, participants := range []*[]sdk.ConversationDelegationParticipantInput{&members, nil, &empty} {
@@ -65,8 +65,8 @@ func TestSaaSDelegationParticipantsPreserveActorGrantsAndCurrentDenial(t *testin
 		t.Fatal("current owner denial lost", out, err)
 	}
 	before := source.calls
-	a.WorkspaceID = "foreign"
+	a.TenantID = "foreign"
 	if _, err := client.UpdateConversationDelegation(t.Context(), "delegation", sdk.ConversationDelegationUpdate{}, a); err == nil || before != source.calls {
-		t.Fatal("foreign workspace reached membership write", err)
+		t.Fatal("foreign tenant reached membership write", err)
 	}
 }

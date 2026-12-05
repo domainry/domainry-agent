@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"testing"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
@@ -40,7 +41,7 @@ func TestExternalAgentClaimReportMessageAndDeliveryAreDurableAndIdempotent(t *te
 	if err != nil || !complete || len(tasks) != 1 || tasks[0].ID != d.TaskID {
 		t.Fatalf("assignments=%+v complete=%v err=%v", tasks, complete, err)
 	}
-	if _, launched, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID); err != nil || launched {
+	if _, launched, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || launched {
 		t.Fatalf("external task entered local worker: %v %v", launched, err)
 	}
 	wrong := capabilities
@@ -61,7 +62,11 @@ func TestExternalAgentClaimReportMessageAndDeliveryAreDurableAndIdempotent(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	report := sdk.ConversationExternalAgentReport{ClientID: "report-one", AgentID: d.ToAgentID, SessionID: receipt.Task.ExternalExecution.SessionID, ExpectedLastEventSeq: 0, AcknowledgedMessages: []string{message.ID}, Events: []sdk.ConversationExternalAgentEvent{{Seq: 1, Kind: "progress", Phase: "checking", Summary: "Checked totals", Detail: "Compared every row"}, {Seq: 2, Kind: "tool", Phase: "checking", Summary: "Read source data", Tool: "remote.read"}}}
+	messageTwo, err := repo.SendConversationAgentMessage(t.Context(), d.ID, sdk.ConversationAgentMessageSend{ClientID: "external-message-two", ToAgentID: d.ToAgentID, Content: "Also check rounding", BriefVersion: 1, ExecutionAgent: receipt.Task.Agent}, "", a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := sdk.ConversationExternalAgentReport{ClientID: "report-one", AgentID: d.ToAgentID, SessionID: receipt.Task.ExternalExecution.SessionID, ExpectedLastEventSeq: 0, AcknowledgedMessages: []string{messageTwo.ID, message.ID}, Events: []sdk.ConversationExternalAgentEvent{{Seq: 1, Kind: "progress", Phase: "checking", Summary: "Checked totals", Detail: "Compared every row"}, {Seq: 2, Kind: "tool", Phase: "checking", Summary: "Read source data", Tool: "remote.read"}}}
 	reported, err := repo.ReportConversationExternalAgentTask(t.Context(), d.TaskID, report, a)
 	if err != nil || reported.Replay || reported.Task.ExternalExecution.LastEventSeq != 2 || len(reported.Task.ExternalExecution.Events) != 2 {
 		t.Fatalf("report=%+v err=%v", reported, err)
@@ -85,6 +90,62 @@ func TestExternalAgentClaimReportMessageAndDeliveryAreDurableAndIdempotent(t *te
 	finished, err := repo.ReportConversationExternalAgentTask(t.Context(), d.TaskID, finish, a)
 	if err != nil || finished.Task.Status != sdk.ConversationTaskStatusCompleted || finished.Task.ExternalExecution.Status != "completed" || finished.Task.CompletionEventID == "" {
 		t.Fatalf("finish=%+v err=%v", finished, err)
+	}
+}
+
+func TestConversationTaskPayloadContainsOnlyColdExternalExecutionValues(t *testing.T) {
+	repo, _, d := externalAgentFixture(t, sdk.ConversationExternalAgentCapabilities{Cancellation: true, ExecutionDetails: true})
+	var raw []byte
+	if err := repo.store.Database().QueryRowContext(t.Context(), `SELECT payload_json FROM _agent_tasks WHERE record_kind='task' AND task_id=?`, d.TaskID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	var payload map[string]json.RawMessage
+	if err := unmarshalDurableJSON(raw, &payload); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{
+		"id", "status", "goal", "source_conversation_id", "source_run_id", "execution_conversation_id", "execution_run_id", "delegation_id",
+		"max_input_bytes", "agreement_revision", "completion_mode", "result_message_id", "completion_event_id", "completion_event_seq",
+		"error_code", "created_at", "updated_at", "completed_at",
+	} {
+		if _, exists := payload[field]; exists {
+			t.Fatalf("hot Task field %q remains in payload_json: %s", field, raw)
+		}
+	}
+	var execution map[string]json.RawMessage
+	if err := unmarshalDurableJSON(payload["external_execution"], &execution); err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{
+		"protocol", "version", "status", "session_id", "claim_client_id", "attempt", "last_event_seq", "events_complete",
+		"details_available", "stop_requested", "stop_acknowledged", "effect_state", "claimed_at", "updated_at",
+	} {
+		if _, exists := execution[field]; exists {
+			t.Fatalf("external execution recovery field %q remains in payload_json: %s", field, raw)
+		}
+	}
+	if _, exists := execution["capabilities"]; !exists {
+		t.Fatal("cold external execution capabilities are missing")
+	}
+	if _, exists := execution["events"]; !exists {
+		t.Fatal("cold external execution events are missing")
+	}
+	var agent map[string]json.RawMessage
+	if err := unmarshalDurableJSON(payload["agent"], &agent); err != nil {
+		t.Fatal(err)
+	}
+	if _, exists := agent["id"]; exists {
+		t.Fatalf("physical Agent identity remains in payload_json: %s", raw)
+	}
+}
+
+func TestExternalAgentTaskListRejectsInvalidPhysicalState(t *testing.T) {
+	repo, a, d := externalAgentFixture(t, sdk.ConversationExternalAgentCapabilities{ExecutionDetails: true})
+	if _, err := repo.store.Database().ExecContext(t.Context(), `UPDATE _agent_tasks SET external_execution_status='tampered' WHERE record_kind='task' AND task_id=?`, d.TaskID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := repo.ConversationExternalAgentTasks(t.Context(), d.ToAgentID, 8, a); err == nil {
+		t.Fatal("external task list accepted an invalid physical execution status")
 	}
 }
 
@@ -122,7 +183,7 @@ func TestExternalAgentCancelRequiresCapabilityAndAcknowledgementBeforeResume(t *
 		if err != nil || task.Status != sdk.ConversationTaskStatusQueued || task.ExternalExecution.Attempt != 2 || task.ExternalExecution.SessionID != "" || len(task.ExternalExecution.Events) != 1 {
 			t.Fatalf("resumed task=%+v err=%v", task, err)
 		}
-		if _, launched, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID); err != nil || launched {
+		if _, launched, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || launched {
 			t.Fatalf("resumed external task entered local worker: %v %v", launched, err)
 		}
 	})

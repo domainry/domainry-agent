@@ -12,13 +12,13 @@ import (
 func TestDeliveredWrappersCannotReuseProvenanceAccessForRawCollaboration(t *testing.T) {
 	for _, key := range []string{"history_search", "history_read", "execution_read", "tool_result_read"} {
 		t.Run(key, func(t *testing.T) {
-			a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader"}
+			a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
 			def, _ := collaborationTool("delegation_get")
 			body, _ := json.Marshal(sdk.ConversationDelegationDetail{ConversationDelegation: sdk.ConversationDelegation{ID: "released"}, Messages: []sdk.ConversationAgentMessage{{ID: "message", Content: "private working message"}}})
 			original := persistence.ConversationToolExecution{State: "completed", Definition: def, Call: sdk.ConversationToolCall{ID: "source-call", Name: def.Key, Arguments: `{"id":"released"}`}, Result: &sdk.ConversationToolResult{Status: "completed", ResourceID: "released", Content: body}}
 			message := sdk.ConversationMessage{ID: "message", ConversationID: "source", RunID: "source-run", Seq: 1, Role: "assistant", Content: "private working message"}
 			repo := &historyReceiptRepository{personalReceiptRepository: &personalReceiptRepository{a: a}, original: original, message: message, snapshot: persistence.ConversationSourceSnapshot{Calls: []persistence.ConversationToolExecution{original}}}
-			s := &ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}}
+			s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}})
 			var args, value any
 			switch key {
 			case "history_search":
@@ -31,7 +31,7 @@ func TestDeliveredWrappersCannotReuseProvenanceAccessForRawCollaboration(t *test
 				args = sdk.ConversationExecutionRead{ConversationID: "source", RunID: "source-run"}
 				value = sdk.ConversationExecutionReadResult{ConversationID: "source", RunID: "source-run", Items: []sdk.ConversationExecutionEntry{conversationExecutionEntry("source", "source-run", original)}, Complete: true}
 			case "tool_result_read":
-				ref := sdk.ConversationResultReference{ConversationID: "source", RunID: "source-run", CallID: original.Call.ID, SHA256: conversationDigest(original.Result)}
+				ref := sdk.ConversationResultReference{ConversationID: "source", RunID: "source-run", CallID: original.Call.ID, SHA256: mustConversationDigest(original.Result)}
 				args = sdk.ConversationResultRead{Reference: ref}
 				raw, _ := json.Marshal(original.Result)
 				value = sdk.ConversationResultSlice{Reference: ref, JSONText: string(raw), NextOffset: len(raw), TotalBytes: len(raw), Complete: true}
@@ -59,7 +59,7 @@ func TestDeliveredWrappersCannotReuseProvenanceAccessForRawCollaboration(t *test
 }
 
 func TestDeliveredEmptyPagesStillRequireSourceOwnershipAndExecutionRead(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
 	for _, key := range []string{"history_search", "execution_read"} {
 		t.Run(key, func(t *testing.T) {
 			var args, value any
@@ -74,7 +74,7 @@ func TestDeliveredEmptyPagesStillRequireSourceOwnershipAndExecutionRead(t *testi
 			body, _ := json.Marshal(value)
 			record := persistence.ConversationToolExecution{State: "completed", Step: 1, Definition: def, Call: sdk.ConversationToolCall{ID: "outer", Name: key, Arguments: conversationJSONText(args)}, Result: &sdk.ConversationToolResult{Status: "completed", Content: body}}
 			repo := &historyReceiptRepository{personalReceiptRepository: &personalReceiptRepository{a: a, record: record}}
-			s := &ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}}
+			s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}})
 			ctx := deliverySourceContext(context.Background(), "released")
 			read := func() error {
 				_, err := s.sourceAudit(a).record(ctx, sdk.ConversationRunReference{ConversationID: "producer", RunID: "run"}, record)
@@ -97,7 +97,7 @@ func TestDeliveredEmptyPagesStillRequireSourceOwnershipAndExecutionRead(t *testi
 }
 
 func TestDeliveredResultWrapperAllowsOwnEarlierCallButRejectsForwardReferences(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
 	def, _ := personalResultReadDefinition("calculate")
 	value, _ := calculateConversation(calculationInput{Operation: "expression", Expression: "1+2"})
 	body, _ := json.Marshal(value)
@@ -105,10 +105,10 @@ func TestDeliveredResultWrapperAllowsOwnEarlierCallButRejectsForwardReferences(t
 	wrapperDef, _ := historyResultReadDefinition("tool_result_read")
 	record := persistence.ConversationToolExecution{Step: 1, State: "completed", Definition: wrapperDef, Call: sdk.ConversationToolCall{ID: "outer", Name: wrapperDef.Key}, Result: &sdk.ConversationToolResult{Status: "completed"}}
 	repo := &historyReceiptRepository{sameRun: true, personalReceiptRepository: &personalReceiptRepository{a: a}, original: original, snapshot: persistence.ConversationSourceSnapshot{Calls: []persistence.ConversationToolExecution{original}}}
-	s := &ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}})
 	ctx := deliverySourceContext(t.Context(), "released")
 	for _, step := range []int{0, 1, 2} {
-		ref := sdk.ConversationResultReference{ConversationID: "producer", RunID: "run", Step: step, CallID: original.Call.ID, SHA256: conversationDigest(original.Result)}
+		ref := sdk.ConversationResultReference{ConversationID: "producer", RunID: "run", Step: step, CallID: original.Call.ID, SHA256: mustConversationDigest(original.Result)}
 		raw, _ := json.Marshal(original.Result)
 		record.Call.Arguments = conversationJSONText(sdk.ConversationResultRead{Reference: ref})
 		record.Result.Content, _ = json.Marshal(sdk.ConversationResultSlice{Reference: ref, JSONText: string(raw), TotalBytes: len(raw), NextOffset: len(raw), Complete: true})
@@ -127,7 +127,7 @@ func TestDeliveredResultWrapperAllowsOwnEarlierCallButRejectsForwardReferences(t
 func TestDeliveredExecutionIndexDoesNotReleaseUnfinishedOrErrorPayloads(t *testing.T) {
 	for _, state := range []string{"started", "failed-result"} {
 		t.Run(state, func(t *testing.T) {
-			a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader"}
+			a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
 			definition, _ := personalResultReadDefinition("calculate")
 			original := persistence.ConversationToolExecution{State: "started", Definition: definition, Call: sdk.ConversationToolCall{ID: "source-call", Name: definition.Key, Arguments: `{"operation":"expression","expression":"1+2"}`}}
 			if state == "failed-result" {
@@ -140,7 +140,7 @@ func TestDeliveredExecutionIndexDoesNotReleaseUnfinishedOrErrorPayloads(t *testi
 			record := persistence.ConversationToolExecution{Step: 1, State: "completed", Definition: def, Call: sdk.ConversationToolCall{ID: "outer", Name: def.Key, Arguments: `{"conversation_id":"source","run_id":"source-run"}`}, Result: &sdk.ConversationToolResult{Status: "completed", Content: body}}
 			repo := &historyReceiptRepository{personalReceiptRepository: &personalReceiptRepository{a: a, record: record}, original: original, snapshot: persistence.ConversationSourceSnapshot{Calls: []persistence.ConversationToolExecution{original}}}
 			host := &deliveryReadTestHost{ConversationToolHost: catalogOnlyHost{definitions: []sdk.ConversationToolDefinition{definition}}}
-			s := &ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolHost: &profileToolHost{base: host, allowed: map[string]bool{}}, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}}
+			s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolHost: &profileToolHost{base: host, allowed: map[string]bool{}}, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}})
 			ctx := deliverySourceContext(t.Context(), "released")
 			if _, err := s.sourceAudit(a).record(ctx, sdk.ConversationRunReference{ConversationID: "producer", RunID: "run"}, record); err == nil {
 				t.Fatal("ignored unsuccessful output bypassed original execution authorization")

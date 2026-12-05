@@ -1,18 +1,25 @@
-package execution
+package execution_test
 
 import (
-	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"errors"
 	"testing"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent/internal/definition"
+	"github.com/domainry/domainry-agent/internal/execution"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 func TestDiagnosticReadPlanFitsCallsButMustAlsoFitCost(t *testing.T) {
 	// Three source gets, then policy, links, batched messages and six evidence
 	// pages: exactly 12 calls but 21 weighted units. A call-only hint is wrong.
-	plan := Usage{Calls: 12, Cost: 3*TaskToolCostUnits(agentsdk.AgentToolGetRecord) + 9*TaskToolCostUnits(agentsdk.AgentToolQueryRecords)}
-	if _, err := (Budget{Calls: 12, Cost: TaskCostBudgetUnits("standard")}).Reserve(Usage{}, plan); err != ErrCostLimit {
+	plan, _ := agentharness.NewToolBudgetUsage(12, int64(3*definition.TaskToolCostUnits(agentsdk.AgentToolGetRecord)+9*definition.TaskToolCostUnits(agentsdk.AgentToolQueryRecords)))
+	standard, _ := agentharness.NewToolBudgetPolicy(12, int64(execution.TaskCostBudgetUnits("standard")))
+	if _, err := standard.Reserve(agentharness.BudgetUsage{}, plan); !errors.Is(err, agentharness.ErrBudgetExceeded) {
 		t.Fatal("underfunded diagnostic plan accepted", err)
 	}
-	if _, err := (Budget{Calls: 12, Cost: TaskCostBudgetUnits("high")}).Reserve(Usage{}, plan); err != nil {
+	high, _ := agentharness.NewToolBudgetPolicy(12, int64(execution.TaskCostBudgetUnits("high")))
+	if _, err := high.Reserve(agentharness.BudgetUsage{}, plan); err != nil {
 		t.Fatal(err)
 	}
 }

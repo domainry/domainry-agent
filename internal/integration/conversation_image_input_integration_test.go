@@ -20,6 +20,7 @@ import (
 const imageInputPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 
 type imageInputModel struct {
+	integrationTokenEstimator
 	mu       sync.Mutex
 	enabled  bool
 	requests []agentsdk.ConversationModelRequest
@@ -39,6 +40,7 @@ func (m *imageInputModel) ConversationModelCapabilities() agentsdk.ConversationM
 	return agentsdk.ConversationModelCapabilities{ContextTokenLimit: 64_000, ImageInput: m.enabled}
 }
 func (*imageInputModel) ConversationModelDefaultReasoningEffort() string { return "" }
+func (*imageInputModel) ConversationModelMaxOutputTokens() int           { return 4096 }
 
 func (m *imageInputModel) snapshot() []agentsdk.ConversationModelRequest {
 	m.mu.Lock()
@@ -99,7 +101,7 @@ func TestConversationImageInputPersistsReferencesAndRehydratesHistoryAfterRestar
 	model := &imageInputModel{enabled: true}
 	options := conversationOptions()
 	options.AttachmentAuthorizer = policy
-	service, err := conversationassembly.NewService(repo, model, authority.RuntimeID, options)
+	service, err := conversationassembly.NewService(t.Context(), repo, model, authority.RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,7 +145,7 @@ func TestConversationImageInputPersistsReferencesAndRehydratesHistoryAfterRestar
 	service.Close()
 
 	restartedModel := &imageInputModel{enabled: true}
-	service, err = conversationassembly.NewService(repo, restartedModel, authority.RuntimeID, options)
+	service, err = conversationassembly.NewService(t.Context(), repo, restartedModel, authority.RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,7 +169,7 @@ func TestConversationImageInputRequiresDeclaredModelCapabilityBeforeEnqueue(t *t
 	model := &imageInputModel{}
 	options := conversationOptions()
 	options.AttachmentAuthorizer = policy
-	service, err := conversationassembly.NewService(repo, model, authority.RuntimeID, options)
+	service, err := conversationassembly.NewService(t.Context(), repo, model, authority.RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +203,7 @@ func TestConversationImageInputRechecksAttachmentPermissionBeforeModelCall(t *te
 	model := &imageInputModel{enabled: true}
 	options := conversationOptions()
 	options.AttachmentAuthorizer = policy
-	service, err := conversationassembly.NewService(repo, model, authority.RuntimeID, options)
+	service, err := conversationassembly.NewService(t.Context(), repo, model, authority.RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}

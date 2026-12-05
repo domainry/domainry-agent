@@ -105,8 +105,14 @@ func modelFixtureUsage(fixture ModelFixture) (Usage, error) {
 		if err != nil {
 			return Usage{}, fmt.Errorf("model fixture call %d cost usage: %w", index, err)
 		}
+		cacheRead, cacheWrite, err := cacheUsageCounts(raw)
+		if err != nil {
+			return Usage{}, fmt.Errorf("model fixture call %d cache usage: %w", index, err)
+		}
 		usage.InputTokens += input
 		usage.OutputTokens += output
+		usage.CacheReadTokens += cacheRead
+		usage.CacheWriteTokens += cacheWrite
 		usage.CostMicros += cost
 	}
 	return usage, nil

@@ -53,11 +53,18 @@ func TestConversationRunDetailProjectsBoundedAuditMetricsUsageAndDurations(t *te
 	if err = repo.AppendEvent(t.Context(), claim, "context.compacted", map[string]any{"attempt": claim.Run.Attempt, "kind": "history_summary", "from_seq": 1, "through_seq": 2, "messages": 2, "before_bytes": 62000, "after_bytes": 18000}); err != nil {
 		t.Fatal(err)
 	}
-	if err = repo.AppendEvent(t.Context(), claim, "context.tools_compacted", map[string]any{"attempt": claim.Run.Attempt, "kind": "execution_context", "step": 0, "results": 1, "intervals": 1, "before_bytes": 70000, "after_bytes": 49000}); err != nil {
+	if err = repo.AppendEvent(t.Context(), claim, "context.tools_compacted", map[string]any{"attempt": claim.Run.Attempt, "kind": "execution_context", "step": 0, "version": 1, "results": 1, "intervals": 1, "before_bytes": 70000, "after_bytes": 49000}); err != nil {
 		t.Fatal(err)
 	}
 	if err = repo.Finish(t.Context(), claim, agentsdk.ConversationModelResult{Model: "fixture-model", Usage: map[string]any{"input_tokens": float64(7), "output_tokens": float64(3)}}, "model_stopped_after_tool"); err != nil {
 		t.Fatal(err)
+	}
+	monitoring, err := repo.AgentMonitoringSnapshot(t.Context(), time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if monitoring.Compaction.Total != 2 || monitoring.Compaction.HistorySummaries != 1 || monitoring.Compaction.ExecutionContexts != 1 || monitoring.Compaction.ToolResultEvents != 1 || monitoring.Compaction.IntervalEvents != 1 || monitoring.Compaction.BeforeBytes != 132000 || monitoring.Compaction.AfterBytes != 67000 {
+		t.Fatalf("physical Compaction SLI=%+v", monitoring.Compaction)
 	}
 
 	detail, err := newTestConversationStore(t, store).Run(t.Context(), conversation.ID, run.ID, authority)
@@ -116,7 +123,7 @@ func TestOrdinaryConversationProjectsSafeInitialContextAndCacheUsage(t *testing.
 		Purpose:  "reply", IdempotencyKey: "ordinary-context-input", MaxOutputBytes: 4096,
 		ContextWindow: &agentsdk.ConversationContextWindow{LimitBytes: 65536, InputBytes: 4096, PressurePermille: 62},
 		Context: &agentsdk.ConversationContextManifest{Version: 1, StablePrefixHash: strings.Repeat("a", 64), DynamicHash: strings.Repeat("b", 64), RefreshedAt: now, Sources: []agentsdk.ConversationContextSourceReference{{
-			Key: "project.rules", Kind: agentsdk.ConversationContextKindProjectInstructions, Scope: agentsdk.ConversationContextScopeWorkspace, Refresh: agentsdk.ConversationContextRefreshRun, Trust: agentsdk.ConversationContextTrustInstruction,
+			Key: "project.rules", Kind: agentsdk.ConversationContextKindProjectInstructions, Scope: agentsdk.ConversationContextScopeTenant, Refresh: agentsdk.ConversationContextRefreshRun, Trust: agentsdk.ConversationContextTrustInstruction,
 			StablePrefix: true, DefinitionHash: strings.Repeat("c", 64), ContentHash: strings.Repeat("d", 64), MessageHash: strings.Repeat("e", 64), MessageIndex: 0, Version: "rules-v3", UpdatedAt: now,
 		}}},
 	}

@@ -55,8 +55,13 @@ func executionSnapshotFixture() (*ConversationService, *executionSnapshotReposit
 	record := persistence.ConversationToolExecution{Step: 0, State: "completed", Call: call, Definition: definition, Result: &sdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"saved":"authorized observation"}`)}}
 	r := &executionSnapshotRepository{exists: true, stored: []persistence.ConversationToolExecution{record}, previous: persistence.ConversationExecutionStep{Number: 0, Result: &sdk.ConversationStepResult{Message: sdk.ConversationStepMessage{ToolCalls: []sdk.ConversationToolCall{call}}}}}
 	h := &executionSnapshotHost{definition: definition, allowed: true}
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
-	s := &ConversationService{runtimeID: a.RuntimeID, repo: r, options: ConversationOptions{ToolHost: h}}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: r, options: ConversationOptions{ToolHost: h, ToolDefinitions: []sdk.ConversationToolDefinition{definition}}})
+	registry, err := newConversationToolExecutionAdapterRegistry(conversationProductToolExecutionAdapter{service: s})
+	if err != nil {
+		panic(err)
+	}
+	s.toolExecutionAdapters = registry
 	return s, r, h, persistence.ConversationClaim{Authority: a, Run: sdk.ConversationRun{ID: "run", ConversationID: "conversation"}}, persistence.ConversationExecutionStep{Number: 1, Input: sdk.ConversationStepRequest{Tools: []sdk.ConversationToolDefinition{definition}}}
 }
 
@@ -81,7 +86,6 @@ func TestExecutionInputStillRejectsRevokedOrChangedToolCatalog(t *testing.T) {
 				h.allowed = false
 			} else {
 				h.definition.Version = "changed"
-				code = "tool_changed"
 			}
 			if err := s.reauthorizeExecutionInputs(t.Context(), claim, step); err == nil || !strings.Contains(err.Error(), code) {
 				t.Fatal("unsafe tool catalog accepted", err)

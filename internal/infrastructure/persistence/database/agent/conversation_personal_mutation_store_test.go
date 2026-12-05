@@ -252,7 +252,7 @@ func TestActivatingMemoryCandidateSupersedesPreviousRevisionAtomically(t *testin
 	a := conversationTestAuthority()
 	previous, err := repo.WriteMemory(t.Context(), agentsdk.ConversationMemoryWrite{
 		ID: "preference:language:old", Kind: agentsdk.ConversationMemoryKindUserPreference, Title: "Language", Content: "Answer in English",
-		Enabled: true, Status: agentsdk.AgentMemoryStatusActive, Scope: agentsdk.ConversationMemoryScope{Kind: agentsdk.ConversationMemoryScopeWorkspace},
+		Enabled: true, Status: agentsdk.AgentMemoryStatusActive, Scope: agentsdk.ConversationMemoryScope{Kind: agentsdk.ConversationMemoryScopeTenant},
 	}, a)
 	if err != nil {
 		t.Fatal(err)

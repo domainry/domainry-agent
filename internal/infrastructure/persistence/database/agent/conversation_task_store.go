@@ -4,27 +4,313 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
-	"github.com/domainry/domainry-agent/internal/execution"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
+	"github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-orm/query"
 )
 
 type conversationTaskRow struct {
 	id          int64
+	ownerKey    string
 	task        agentsdk.ConversationTask
 	authority   agentsdk.ConversationAuthority
 	requestHash string
 	schedule    *agentsdk.ConversationTaskScheduleRef
+	createdAt   int64
 }
 
-var conversationTaskColumns = []string{"id", "payload_json", "authority_json", "request_hash", "scheduled_plan_id", "scheduler_run_id", "scheduled_for"}
+type conversationTaskGoalProgressPayload struct {
+	CompletedItems []string `json:"completed_items"`
+	RemainingItems []string `json:"remaining_items"`
+	Blocker        string   `json:"blocker,omitempty"`
+}
+
+type conversationTaskAgentPayload struct {
+	External          *agentsdk.ConversationExternalAgentConfig `json:"external,omitempty"`
+	DelegationRoleKey string                                    `json:"delegation_role_key,omitempty"`
+	OwnerUserID       string                                    `json:"owner_user_id,omitempty"`
+	ExecutionSubject  *agentsdk.ConversationExecutionSubject    `json:"execution_subject,omitempty"`
+	Revision          int64                                     `json:"revision"`
+	ModelKey          string                                    `json:"model_key"`
+	ReasoningEffort   string                                    `json:"reasoning_effort,omitempty"`
+	ModelIdentity     agentsdk.ConversationModelIdentity        `json:"model_identity"`
+	ModelCapabilities agentsdk.ConversationModelCapabilities    `json:"model_capabilities"`
+	Profile           agentsdk.AgentSchema                      `json:"profile"`
+	Skills            []agentsdk.SkillSchema                    `json:"skills,omitempty"`
+	Digest            string                                    `json:"digest"`
+}
+
+type conversationTaskExternalExecutionPayload struct {
+	Capabilities agentsdk.ConversationExternalAgentCapabilities `json:"capabilities"`
+	Events       []agentsdk.ConversationExternalAgentEvent      `json:"events"`
+}
+
+// conversationTaskPayload is the cold task value. Every top-level identity,
+// lifecycle, CAS, recovery and timestamp fact is stored only in physical
+// columns and is reconstructed by scanConversationTaskRow.
+type conversationTaskPayload struct {
+	ExternalExecution     *conversationTaskExternalExecutionPayload  `json:"external_execution,omitempty"`
+	Handoff               *agentsdk.ConversationDelegationHandoff    `json:"handoff,omitempty"`
+	StructuredInput       *agentsdk.ConversationStructuredInput      `json:"structured_input,omitempty"`
+	InputSource           *agentsdk.ConversationRunReference         `json:"input_source,omitempty"`
+	Dependencies          []agentsdk.ConversationTaskDependency      `json:"dependencies,omitempty"`
+	Requirements          agentsdk.ConversationAgentRequirements     `json:"requirements,omitempty"`
+	Brief                 *agentsdk.ConversationTaskBrief            `json:"brief,omitempty"`
+	GoalProgress          conversationTaskGoalProgressPayload        `json:"goal_progress"`
+	Plan                  *agentsdk.ConversationPlan                 `json:"plan,omitempty"`
+	Completion            *agentsdk.ConversationTaskCompletionRecord `json:"completion,omitempty"`
+	BusinessEvent         *agentsdk.ConversationTaskBusinessEvent    `json:"business_event,omitempty"`
+	Agent                 *conversationTaskAgentPayload              `json:"agent,omitempty"`
+	Model                 *agentsdk.ConversationModelSelection       `json:"model,omitempty"`
+	Lifecycle             *agentsdk.ConversationLifecycleManifest    `json:"lifecycle,omitempty"`
+	PreviousExecutionRuns []agentsdk.ConversationRunReference        `json:"previous_execution_runs,omitempty"`
+	Input                 string                                     `json:"input"`
+	InputContent          []agentsdk.ConversationContentBlock        `json:"input_content,omitempty"`
+	ToolScope             []agentsdk.ConversationTaskToolScope       `json:"tool_scope"`
+	Budget                agentsdk.ConversationTaskBudget            `json:"budget"`
+	FollowUp              *agentsdk.ConversationFollowUpScope        `json:"follow_up,omitempty"`
+}
+
+func conversationTaskPayloadOf(task agentsdk.ConversationTask) conversationTaskPayload {
+	payload := conversationTaskPayload{
+		Handoff: task.Handoff, StructuredInput: task.StructuredInput, InputSource: task.InputSource, Dependencies: task.Dependencies,
+		Requirements: task.Requirements, Brief: task.Brief,
+		GoalProgress: conversationTaskGoalProgressPayload{CompletedItems: task.GoalProgress.CompletedItems, RemainingItems: task.GoalProgress.RemainingItems, Blocker: task.GoalProgress.Blocker},
+		Plan:         task.Plan, Completion: task.Completion, BusinessEvent: task.BusinessEvent, Model: task.Model, Lifecycle: task.Lifecycle,
+		PreviousExecutionRuns: task.PreviousExecutionRuns, Input: task.Input, InputContent: task.InputContent, ToolScope: task.ToolScope, Budget: task.Budget, FollowUp: task.FollowUp,
+	}
+	if task.Agent != nil {
+		payload.Agent = &conversationTaskAgentPayload{
+			External: task.Agent.External, DelegationRoleKey: task.Agent.DelegationRoleKey, OwnerUserID: task.Agent.OwnerUserID, ExecutionSubject: task.Agent.ExecutionSubject,
+			Revision: task.Agent.Revision, ModelKey: task.Agent.ModelKey, ReasoningEffort: task.Agent.ReasoningEffort, ModelIdentity: task.Agent.ModelIdentity,
+			ModelCapabilities: task.Agent.ModelCapabilities, Profile: task.Agent.Profile, Skills: task.Agent.Skills, Digest: task.Agent.Digest,
+		}
+	}
+	if task.ExternalExecution != nil {
+		value := task.ExternalExecution
+		payload.ExternalExecution = &conversationTaskExternalExecutionPayload{
+			Capabilities: value.Capabilities,
+			Events:       value.Events,
+		}
+	}
+	return payload
+}
+
+func conversationTaskPayloadParam(task agentsdk.ConversationTask) any {
+	normalizeConversationTaskGoal(&task)
+	return conversationJSONParam(conversationTaskPayloadOf(task))
+}
+
+var conversationTaskColumns = []string{
+	"id", "payload_json", "request_hash", "scheduled_plan_id", "scheduler_run_id", "scheduled_for",
+	"owner_key", "tenant_key", "task_id", "runtime_id", "authority_tenant_id", "user_id", "role_key", "source_conversation_id", "source_run_id", "execution_conversation_id", "execution_run_id", "status", "search_goal",
+	"delegation_id", "goal", "max_input_bytes", "agreement_revision", "completion_mode", "goal_progress_revision", "goal_progress_status", "goal_progress_phase", "goal_progress_updated_at", "result_message_id", "completion_event_id", "completion_event_seq", "error_code", "completed_at",
+	"agent_id", "agent_external", "external_execution_present", "external_execution_protocol", "external_execution_version", "external_execution_status",
+	"external_execution_session_id", "external_execution_claim_client_id", "external_execution_attempt", "external_execution_last_event_seq",
+	"external_execution_events_complete", "external_execution_details_available", "external_execution_stop_requested", "external_execution_stop_acknowledged",
+	"external_execution_effect_state", "external_execution_claimed_at", "external_execution_updated_at", "created_at", "updated_at",
+}
+
+type conversationTaskPhysicalProjection struct {
+	ownerKey, tenantKey, taskID, runtimeID, authorityTenantID, userID, roleKey    sql.NullString
+	sourceConversationID, sourceRunID, executionConversationID, executionRunID    sql.NullString
+	status, searchGoal, agentID                                                   sql.NullString
+	delegationID, goal, completionMode, goalProgressStatus, goalProgressPhase     sql.NullString
+	resultMessageID, completionEventID, errorCode                                 sql.NullString
+	externalExecutionProtocol, externalExecutionVersion, externalExecutionStatus  sql.NullString
+	externalExecutionSessionID, externalExecutionClaimClientID                    sql.NullString
+	externalExecutionEffectState                                                  sql.NullString
+	agentExternal, externalExecutionPresent                                       int64
+	maxInputBytes, agreementRevision, goalProgressRevision, goalProgressUpdatedAt int64
+	completionEventSeq, completedAt, createdAt, updatedAt                         int64
+	externalExecutionAttempt, externalExecutionLastEventSeq                       int64
+	externalExecutionEventsComplete, externalExecutionDetailsAvailable            int64
+	externalExecutionStopRequested, externalExecutionStopAcknowledged             int64
+	externalExecutionClaimedAt, externalExecutionUpdatedAt                        int64
+}
+
+func (physical *conversationTaskPhysicalProjection) destinations() []any {
+	return []any{
+		&physical.ownerKey, &physical.tenantKey, &physical.taskID, &physical.runtimeID, &physical.authorityTenantID, &physical.userID, &physical.roleKey,
+		&physical.sourceConversationID, &physical.sourceRunID,
+		&physical.executionConversationID, &physical.executionRunID,
+		&physical.status, &physical.searchGoal,
+		&physical.delegationID, &physical.goal, &physical.maxInputBytes, &physical.agreementRevision, &physical.completionMode,
+		&physical.goalProgressRevision, &physical.goalProgressStatus, &physical.goalProgressPhase, &physical.goalProgressUpdatedAt,
+		&physical.resultMessageID, &physical.completionEventID, &physical.completionEventSeq, &physical.errorCode, &physical.completedAt,
+		&physical.agentID, &physical.agentExternal, &physical.externalExecutionPresent,
+		&physical.externalExecutionProtocol, &physical.externalExecutionVersion, &physical.externalExecutionStatus,
+		&physical.externalExecutionSessionID, &physical.externalExecutionClaimClientID,
+		&physical.externalExecutionAttempt, &physical.externalExecutionLastEventSeq,
+		&physical.externalExecutionEventsComplete, &physical.externalExecutionDetailsAvailable,
+		&physical.externalExecutionStopRequested, &physical.externalExecutionStopAcknowledged,
+		&physical.externalExecutionEffectState, &physical.externalExecutionClaimedAt, &physical.externalExecutionUpdatedAt,
+		&physical.createdAt, &physical.updatedAt,
+	}
+}
+
+func (physical conversationTaskPhysicalProjection) authority() (agentsdk.ConversationAuthority, error) {
+	authority := agentsdk.ConversationAuthority{
+		Known:     true,
+		RuntimeID: physical.runtimeID.String,
+		TenantID:  physical.authorityTenantID.String,
+		UserID:    physical.userID.String,
+		RoleKey:   physical.roleKey.String,
+	}
+	if !physical.runtimeID.Valid || !physical.authorityTenantID.Valid || !physical.userID.Valid || !physical.roleKey.Valid || conversationAuthority(authority) != nil {
+		return agentsdk.ConversationAuthority{}, conversationError("conflict", "task_authority_projection_invalid")
+	}
+	return authority, nil
+}
+
+func (physical conversationTaskPhysicalProjection) validate(row *conversationTaskRow) error {
+	wantTenantKey := conversationStringsHash(row.authority.RuntimeID, row.authority.TenantID)
+	wantExternal := conversationTaskExternalProjection(row.task)
+	if !conversationTaskPersistedStatus(row.task.Status) {
+		return fmt.Errorf("conversation_task_projection_invalid: task %q has invalid status %q", row.task.ID, row.task.Status)
+	}
+	if err := physical.validateExternalExecution(row.task); err != nil {
+		return err
+	}
+	strings := []struct {
+		field  string
+		stored sql.NullString
+		want   string
+	}{
+		{"owner_key", physical.ownerKey, conversationOwner(row.authority)},
+		{"tenant_key", physical.tenantKey, wantTenantKey},
+		{"task_id", physical.taskID, row.task.ID},
+		{"runtime_id", physical.runtimeID, row.authority.RuntimeID},
+		{"authority_tenant_id", physical.authorityTenantID, row.authority.TenantID},
+		{"user_id", physical.userID, row.authority.UserID},
+		{"role_key", physical.roleKey, row.authority.RoleKey},
+		{"source_conversation_id", physical.sourceConversationID, row.task.SourceConversationID},
+		{"source_run_id", physical.sourceRunID, row.task.SourceRunID},
+		{"execution_conversation_id", physical.executionConversationID, row.task.ExecutionConversationID},
+		{"execution_run_id", physical.executionRunID, row.task.ExecutionRunID},
+		{"status", physical.status, row.task.Status},
+		{"search_goal", physical.searchGoal, conversationTaskSearchGoal(row.task)},
+		{"delegation_id", physical.delegationID, row.task.DelegationID},
+		{"goal", physical.goal, row.task.Goal},
+		{"completion_mode", physical.completionMode, row.task.CompletionMode},
+		{"goal_progress_status", physical.goalProgressStatus, row.task.GoalProgress.Status},
+		{"goal_progress_phase", physical.goalProgressPhase, row.task.GoalProgress.Phase},
+		{"result_message_id", physical.resultMessageID, row.task.ResultMessageID},
+		{"completion_event_id", physical.completionEventID, row.task.CompletionEventID},
+		{"error_code", physical.errorCode, row.task.ErrorCode},
+		{"agent_id", physical.agentID, wantExternal.agentID},
+		{"external_execution_protocol", physical.externalExecutionProtocol, wantExternal.protocol},
+		{"external_execution_version", physical.externalExecutionVersion, wantExternal.version},
+		{"external_execution_status", physical.externalExecutionStatus, wantExternal.status},
+		{"external_execution_session_id", physical.externalExecutionSessionID, wantExternal.sessionID},
+		{"external_execution_claim_client_id", physical.externalExecutionClaimClientID, wantExternal.claimClientID},
+		{"external_execution_effect_state", physical.externalExecutionEffectState, wantExternal.effectState},
+	}
+	for _, candidate := range strings {
+		if !candidate.stored.Valid || candidate.stored.String != candidate.want {
+			return fmt.Errorf("conversation_task_projection_drift: task %q field %s stored=%q valid=%t reconstructed=%q", row.task.ID, candidate.field, candidate.stored.String, candidate.stored.Valid, candidate.want)
+		}
+	}
+	integers := []struct {
+		field        string
+		stored, want int64
+	}{
+		{"agent_external", physical.agentExternal, wantExternal.agentExternal},
+		{"external_execution_present", physical.externalExecutionPresent, wantExternal.present},
+		{"external_execution_attempt", physical.externalExecutionAttempt, wantExternal.attempt},
+		{"external_execution_last_event_seq", physical.externalExecutionLastEventSeq, wantExternal.lastEventSeq},
+		{"external_execution_events_complete", physical.externalExecutionEventsComplete, wantExternal.eventsComplete},
+		{"external_execution_details_available", physical.externalExecutionDetailsAvailable, wantExternal.detailsAvailable},
+		{"external_execution_stop_requested", physical.externalExecutionStopRequested, wantExternal.stopRequested},
+		{"external_execution_stop_acknowledged", physical.externalExecutionStopAcknowledged, wantExternal.stopAcknowledged},
+		{"external_execution_claimed_at", physical.externalExecutionClaimedAt, wantExternal.claimedAt},
+		{"external_execution_updated_at", physical.externalExecutionUpdatedAt, wantExternal.updatedAt},
+		{"max_input_bytes", physical.maxInputBytes, int64(row.task.MaxInputBytes)},
+		{"agreement_revision", physical.agreementRevision, row.task.AgreementRevision},
+		{"goal_progress_revision", physical.goalProgressRevision, row.task.GoalProgress.Revision},
+		{"goal_progress_updated_at", physical.goalProgressUpdatedAt, timeMillisValue(row.task.GoalProgress.UpdatedAt)},
+		{"completion_event_seq", physical.completionEventSeq, row.task.CompletionEventSeq},
+		{"completed_at", physical.completedAt, timeMillisPointerValue(row.task.CompletedAt)},
+		{"created_at", physical.createdAt, timeMillisValue(row.task.CreatedAt)},
+		{"updated_at", physical.updatedAt, timeMillisValue(row.task.UpdatedAt)},
+	}
+	for _, candidate := range integers {
+		if candidate.stored != candidate.want {
+			return fmt.Errorf("conversation_task_projection_drift: task %q field %s stored=%d reconstructed=%d", row.task.ID, candidate.field, candidate.stored, candidate.want)
+		}
+	}
+	row.createdAt = physical.createdAt
+	row.ownerKey = physical.ownerKey.String
+	return nil
+}
+
+func (physical conversationTaskPhysicalProjection) validateExternalExecution(task agentsdk.ConversationTask) error {
+	if physical.agentExternal != 0 && physical.agentExternal != 1 || physical.externalExecutionPresent != 0 && physical.externalExecutionPresent != 1 {
+		return fmt.Errorf("conversation_task_projection_invalid: task %q has invalid presence flags", task.ID)
+	}
+	if task.ExternalExecution == nil {
+		if physical.externalExecutionPresent != 0 {
+			return fmt.Errorf("conversation_task_projection_invalid: task %q external execution cold value is missing", task.ID)
+		}
+		if physical.externalExecutionProtocol.String != "" || physical.externalExecutionVersion.String != "" || physical.externalExecutionStatus.String != "" ||
+			physical.externalExecutionSessionID.String != "" || physical.externalExecutionClaimClientID.String != "" || physical.externalExecutionEffectState.String != "" ||
+			physical.externalExecutionAttempt != 0 || physical.externalExecutionLastEventSeq != 0 || physical.externalExecutionEventsComplete != 0 ||
+			physical.externalExecutionDetailsAvailable != 0 || physical.externalExecutionStopRequested != 0 || physical.externalExecutionStopAcknowledged != 0 ||
+			physical.externalExecutionClaimedAt != 0 || physical.externalExecutionUpdatedAt != 0 {
+			return fmt.Errorf("conversation_task_projection_invalid: task %q has external execution fields without an execution", task.ID)
+		}
+		return nil
+	}
+	if physical.externalExecutionPresent != 1 || !conversationExternalExecutionStatus(physical.externalExecutionStatus.String) {
+		return fmt.Errorf("conversation_task_projection_invalid: task %q has invalid external execution status %q", task.ID, physical.externalExecutionStatus.String)
+	}
+	if physical.externalExecutionProtocol.String == "" || physical.externalExecutionVersion.String == "" || physical.externalExecutionAttempt < 1 || physical.externalExecutionLastEventSeq < 0 {
+		return fmt.Errorf("conversation_task_projection_invalid: task %q has invalid external execution identity or cursor", task.ID)
+	}
+	flags := []struct {
+		field string
+		value int64
+	}{
+		{"events_complete", physical.externalExecutionEventsComplete},
+		{"details_available", physical.externalExecutionDetailsAvailable},
+		{"stop_requested", physical.externalExecutionStopRequested},
+		{"stop_acknowledged", physical.externalExecutionStopAcknowledged},
+	}
+	for _, flag := range flags {
+		if flag.value != 0 && flag.value != 1 {
+			return fmt.Errorf("conversation_task_projection_invalid: task %q external execution field %s=%d", task.ID, flag.field, flag.value)
+		}
+	}
+	if effect := physical.externalExecutionEffectState.String; effect != "" && effect != "none" && effect != "known" && effect != "unknown" {
+		return fmt.Errorf("conversation_task_projection_invalid: task %q has invalid external effect state %q", task.ID, effect)
+	}
+	return nil
+}
+
+func conversationExternalExecutionStatus(status string) bool {
+	switch status {
+	case "waiting_claim", "running", "stop_requested", "completed", "failed", "cancelled":
+		return true
+	default:
+		return false
+	}
+}
+
+func timeMillisPointerValue(value *time.Time) int64 {
+	if value == nil || value.IsZero() {
+		return 0
+	}
+	return value.UnixMilli()
+}
 
 type conversationTaskCursor struct {
 	Owner, Query    string
@@ -33,22 +319,95 @@ type conversationTaskCursor struct {
 }
 
 func scanConversationTask(row interface{ Scan(...any) error }) (conversationTaskRow, error) {
+	return scanConversationTaskRow(row)
+}
+
+func scanConversationTaskWithOwner(row interface{ Scan(...any) error }) (string, conversationTaskRow, error) {
+	out, err := scanConversationTaskRow(row)
+	return out.ownerKey, out, err
+}
+
+func scanConversationTaskRow(row interface{ Scan(...any) error }) (conversationTaskRow, error) {
 	var out conversationTaskRow
-	var raw, authority []byte
+	var raw []byte
 	var planID, schedulerRunID sql.NullString
 	var scheduledFor sql.NullInt64
-	if err := row.Scan(&out.id, &raw, &authority, &out.requestHash, &planID, &schedulerRunID, &scheduledFor); err != nil {
+	var physical conversationTaskPhysicalProjection
+	destinations := []any{&out.id, &raw, &out.requestHash, &planID, &schedulerRunID, &scheduledFor}
+	destinations = append(destinations, physical.destinations()...)
+	if err := row.Scan(destinations...); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return out, conversationError("not_found", "task_not_found")
 		}
 		return out, err
 	}
-	if err := unmarshalDurableJSON(raw, &out.task); err != nil {
+	authority, err := physical.authority()
+	if err != nil {
+		return conversationTaskRow{}, err
+	}
+	out.authority = authority
+	decoded, err := decodeConversationTaskRow(out, physical, raw, planID, schedulerRunID, scheduledFor)
+	if err != nil {
+		return conversationTaskRow{}, err
+	}
+	if err = physical.validate(&decoded); err != nil {
+		return conversationTaskRow{}, err
+	}
+	return decoded, nil
+}
+
+func decodeConversationTaskRow(out conversationTaskRow, physical conversationTaskPhysicalProjection, raw []byte, planID, schedulerRunID sql.NullString, scheduledFor sql.NullInt64) (conversationTaskRow, error) {
+	var payload conversationTaskPayload
+	if err := unmarshalDurableJSON(raw, &payload); err != nil {
 		return out, err
 	}
-	normalizeConversationTaskGoal(&out.task)
-	if err := unmarshalDurableJSON(authority, &out.authority); err != nil {
-		return out, err
+	out.task = agentsdk.ConversationTask{
+		Handoff: payload.Handoff, StructuredInput: payload.StructuredInput, InputSource: payload.InputSource, MaxInputBytes: int(physical.maxInputBytes),
+		Dependencies: payload.Dependencies, AgreementRevision: physical.agreementRevision, Requirements: payload.Requirements, Brief: payload.Brief,
+		GoalProgress: agentsdk.ConversationGoalProgress{Revision: physical.goalProgressRevision, Status: physical.goalProgressStatus.String, Phase: physical.goalProgressPhase.String, CompletedItems: payload.GoalProgress.CompletedItems, RemainingItems: payload.GoalProgress.RemainingItems, Blocker: payload.GoalProgress.Blocker},
+		Plan:         payload.Plan, CompletionMode: physical.completionMode.String, Completion: payload.Completion, BusinessEvent: payload.BusinessEvent,
+		Model: payload.Model, Lifecycle: payload.Lifecycle, DelegationID: physical.delegationID.String, ExecutionConversationID: physical.executionConversationID.String,
+		PreviousExecutionRuns: payload.PreviousExecutionRuns, ID: physical.taskID.String, Status: physical.status.String, Goal: physical.goal.String, Input: payload.Input,
+		InputContent: payload.InputContent, ToolScope: payload.ToolScope, Budget: payload.Budget, FollowUp: payload.FollowUp,
+		SourceConversationID: physical.sourceConversationID.String, SourceRunID: physical.sourceRunID.String, ExecutionRunID: physical.executionRunID.String,
+		ResultMessageID: physical.resultMessageID.String, CompletionEventID: physical.completionEventID.String, CompletionEventSeq: physical.completionEventSeq,
+		ErrorCode: physical.errorCode.String, CreatedAt: time.UnixMilli(physical.createdAt).UTC(), UpdatedAt: time.UnixMilli(physical.updatedAt).UTC(),
+	}
+	if physical.goalProgressUpdatedAt > 0 {
+		out.task.GoalProgress.UpdatedAt = time.UnixMilli(physical.goalProgressUpdatedAt).UTC()
+	}
+	if physical.completedAt > 0 {
+		value := time.UnixMilli(physical.completedAt).UTC()
+		out.task.CompletedAt = &value
+	}
+	if payload.Agent != nil {
+		value := payload.Agent
+		out.task.Agent = &agentsdk.ConversationAgentSnapshot{
+			External: value.External, DelegationRoleKey: value.DelegationRoleKey, OwnerUserID: value.OwnerUserID, ExecutionSubject: value.ExecutionSubject,
+			ID: physical.agentID.String, Revision: value.Revision, ModelKey: value.ModelKey, ReasoningEffort: value.ReasoningEffort,
+			ModelIdentity: value.ModelIdentity, ModelCapabilities: value.ModelCapabilities, Profile: value.Profile, Skills: value.Skills, Digest: value.Digest,
+		}
+	}
+	if (payload.ExternalExecution != nil) != (physical.externalExecutionPresent == 1) {
+		return out, conversationError("conflict", "task_external_execution_projection_invalid")
+	}
+	if payload.ExternalExecution != nil {
+		value := payload.ExternalExecution
+		out.task.ExternalExecution = &agentsdk.ConversationExternalAgentExecution{
+			Protocol: physical.externalExecutionProtocol.String, Version: physical.externalExecutionVersion.String, Status: physical.externalExecutionStatus.String,
+			SessionID: physical.externalExecutionSessionID.String, ClaimClientID: physical.externalExecutionClaimClientID.String,
+			Attempt: int(physical.externalExecutionAttempt), Capabilities: value.Capabilities, LastEventSeq: physical.externalExecutionLastEventSeq,
+			Events: value.Events, EventsComplete: physical.externalExecutionEventsComplete == 1, DetailsAvailable: physical.externalExecutionDetailsAvailable == 1,
+			StopRequested: physical.externalExecutionStopRequested == 1, StopAcknowledged: physical.externalExecutionStopAcknowledged == 1,
+			EffectState: physical.externalExecutionEffectState.String, UpdatedAt: time.UnixMilli(physical.externalExecutionUpdatedAt).UTC(),
+		}
+		if physical.externalExecutionClaimedAt > 0 {
+			claimedAt := time.UnixMilli(physical.externalExecutionClaimedAt).UTC()
+			out.task.ExternalExecution.ClaimedAt = &claimedAt
+		}
+		if physical.externalExecutionUpdatedAt == 0 {
+			out.task.ExternalExecution.UpdatedAt = time.Time{}
+		}
 	}
 	if planID.Valid || schedulerRunID.Valid || scheduledFor.Valid {
 		if !planID.Valid || !schedulerRunID.Valid || !scheduledFor.Valid {
@@ -86,6 +445,117 @@ func normalizeConversationTaskGoal(task *agentsdk.ConversationTask) {
 	if task.GoalProgress.RemainingItems == nil {
 		task.GoalProgress.RemainingItems = []string{}
 	}
+}
+
+func conversationTaskSearchGoal(task agentsdk.ConversationTask) string {
+	return strings.ToLower(strings.Join(strings.Fields(task.Goal), " "))
+}
+
+type conversationTaskExternalPhysical struct {
+	agentID, protocol, version, status, sessionID, claimClientID, effectState string
+	agentExternal, present, attempt, lastEventSeq                             int64
+	eventsComplete, detailsAvailable, stopRequested, stopAcknowledged         int64
+	claimedAt, updatedAt                                                      int64
+}
+
+func conversationTaskExternalProjection(task agentsdk.ConversationTask) conversationTaskExternalPhysical {
+	var out conversationTaskExternalPhysical
+	if task.Agent != nil {
+		out.agentID = task.Agent.ID
+		if task.Agent.External != nil {
+			out.agentExternal = 1
+		}
+	}
+	if task.ExternalExecution != nil {
+		value := task.ExternalExecution
+		out.present = 1
+		out.protocol, out.version, out.status = value.Protocol, value.Version, value.Status
+		out.sessionID, out.claimClientID, out.effectState = value.SessionID, value.ClaimClientID, value.EffectState
+		out.attempt, out.lastEventSeq = int64(value.Attempt), value.LastEventSeq
+		out.eventsComplete, out.detailsAvailable = int64(boolNumber(value.EventsComplete)), int64(boolNumber(value.DetailsAvailable))
+		out.stopRequested, out.stopAcknowledged = int64(boolNumber(value.StopRequested)), int64(boolNumber(value.StopAcknowledged))
+		out.claimedAt, out.updatedAt = timeMillisPointerValue(value.ClaimedAt), timeMillisValue(value.UpdatedAt)
+	}
+	return out
+}
+
+func setConversationTaskPhysical(builder *query.UpdateBuilder, task agentsdk.ConversationTask) *query.UpdateBuilder {
+	normalizeConversationTaskGoal(&task)
+	external := conversationTaskExternalProjection(task)
+	return builder.Set("status", task.Status).
+		Set("delegation_id", task.DelegationID).
+		Set("execution_conversation_id", task.ExecutionConversationID).
+		Set("execution_run_id", task.ExecutionRunID).
+		Set("goal", task.Goal).
+		Set("search_goal", conversationTaskSearchGoal(task)).
+		Set("max_input_bytes", task.MaxInputBytes).
+		Set("agreement_revision", task.AgreementRevision).
+		Set("completion_mode", task.CompletionMode).
+		Set("goal_progress_revision", task.GoalProgress.Revision).
+		Set("goal_progress_status", task.GoalProgress.Status).
+		Set("goal_progress_phase", task.GoalProgress.Phase).
+		Set("goal_progress_updated_at", timeMillisValue(task.GoalProgress.UpdatedAt)).
+		Set("result_message_id", task.ResultMessageID).
+		Set("completion_event_id", task.CompletionEventID).
+		Set("completion_event_seq", task.CompletionEventSeq).
+		Set("error_code", task.ErrorCode).
+		Set("completed_at", timeMillisPointerValue(task.CompletedAt)).
+		Set("agent_id", external.agentID).
+		Set("agent_external", external.agentExternal).
+		Set("external_execution_present", external.present).
+		Set("external_execution_protocol", external.protocol).
+		Set("external_execution_version", external.version).
+		Set("external_execution_status", external.status).
+		Set("external_execution_session_id", external.sessionID).
+		Set("external_execution_claim_client_id", external.claimClientID).
+		Set("external_execution_attempt", external.attempt).
+		Set("external_execution_last_event_seq", external.lastEventSeq).
+		Set("external_execution_events_complete", external.eventsComplete).
+		Set("external_execution_details_available", external.detailsAvailable).
+		Set("external_execution_stop_requested", external.stopRequested).
+		Set("external_execution_stop_acknowledged", external.stopAcknowledged).
+		Set("external_execution_effect_state", external.effectState).
+		Set("external_execution_claimed_at", external.claimedAt).
+		Set("external_execution_updated_at", external.updatedAt)
+}
+
+var conversationTaskInsertColumns = []string{
+	"record_kind", "owner_key", "tenant_key", "task_id", "runtime_id", "authority_tenant_id", "user_id", "role_key",
+	"source_conversation_id", "source_run_id", "execution_conversation_id", "execution_run_id", "delegation_id", "status", "goal", "search_goal",
+	"max_input_bytes", "agreement_revision", "completion_mode", "goal_progress_revision", "goal_progress_status", "goal_progress_phase", "goal_progress_updated_at",
+	"result_message_id", "completion_event_id", "completion_event_seq", "error_code", "completed_at",
+	"agent_id", "agent_external", "external_execution_present", "external_execution_protocol", "external_execution_version", "external_execution_status",
+	"external_execution_session_id", "external_execution_claim_client_id", "external_execution_attempt", "external_execution_last_event_seq",
+	"external_execution_events_complete", "external_execution_details_available", "external_execution_stop_requested", "external_execution_stop_acknowledged",
+	"external_execution_effect_state", "external_execution_claimed_at", "external_execution_updated_at",
+	"request_hash", "created_at", "updated_at", "payload_json",
+}
+
+func conversationTaskInsertProjection(authority agentsdk.ConversationAuthority, task agentsdk.ConversationTask, requestHash string) ([]string, []any) {
+	normalizeConversationTaskGoal(&task)
+	external := conversationTaskExternalProjection(task)
+	values := []any{
+		conversationTaskKindTask, conversationOwner(authority), conversationStringsHash(authority.RuntimeID, authority.TenantID), task.ID,
+		authority.RuntimeID, authority.TenantID, authority.UserID, authority.RoleKey,
+		task.SourceConversationID, task.SourceRunID, task.ExecutionConversationID, task.ExecutionRunID, task.DelegationID, task.Status, task.Goal, conversationTaskSearchGoal(task),
+		task.MaxInputBytes, task.AgreementRevision, task.CompletionMode, task.GoalProgress.Revision, task.GoalProgress.Status, task.GoalProgress.Phase, timeMillisValue(task.GoalProgress.UpdatedAt),
+		task.ResultMessageID, task.CompletionEventID, task.CompletionEventSeq, task.ErrorCode, timeMillisPointerValue(task.CompletedAt),
+		external.agentID, external.agentExternal, external.present, external.protocol, external.version, external.status,
+		external.sessionID, external.claimClientID, external.attempt, external.lastEventSeq,
+		external.eventsComplete, external.detailsAvailable, external.stopRequested, external.stopAcknowledged,
+		external.effectState, external.claimedAt, external.updatedAt,
+		requestHash, task.CreatedAt.UnixMilli(), task.UpdatedAt.UnixMilli(), conversationTaskPayloadParam(task),
+	}
+	return append([]string(nil), conversationTaskInsertColumns...), values
+}
+
+func setConversationTaskAuthorityPhysical(builder *query.UpdateBuilder, authority agentsdk.ConversationAuthority) *query.UpdateBuilder {
+	return builder.
+		Set("tenant_key", conversationStringsHash(authority.RuntimeID, authority.TenantID)).
+		Set("runtime_id", authority.RuntimeID).
+		Set("authority_tenant_id", authority.TenantID).
+		Set("user_id", authority.UserID).
+		Set("role_key", authority.RoleKey)
 }
 
 func canonicalConversationTaskBrief(value agentsdk.ConversationTaskBrief) agentsdk.ConversationTaskBrief {
@@ -159,8 +629,11 @@ func (s *ConversationStore) ApplyConversationTaskTool(ctx context.Context, in ag
 	definition := agentsdk.BackgroundTaskConversationTool()
 	result, err := s.applyLocalTool(ctx, in, []agentsdk.ConversationToolDefinition{definition}, func(tx *sql.Tx, claim agentpersistence.ConversationClaim, call agentpersistence.ConversationToolExecution) (agentsdk.ConversationToolResult, error) {
 		var start agentsdk.ConversationTaskStart
-		if call.Call.Name != definition.Key || unmarshalDurableJSON([]byte(call.Call.Arguments), &start) != nil {
+		if call.Call.Name != definition.Key {
 			return agentsdk.ConversationToolResult{}, conversationError("bad_request", "task_start_invalid")
+		}
+		if err := unmarshalDurableJSON([]byte(call.Call.Arguments), &start); err != nil {
+			return agentsdk.ConversationToolResult{}, errors.Join(conversationError("bad_request", "task_start_invalid"), fmt.Errorf("decode Conversation Task start arguments: %w", err))
 		}
 		expectedBrief := agentsdk.DefaultConversationTaskBrief(start.Goal)
 		if start.Brief != nil {
@@ -180,10 +653,20 @@ func (s *ConversationStore) ApplyConversationTaskTool(ctx context.Context, in ag
 		}
 		if prepared.Agent == nil {
 			prepared.Agent = claim.Run.Agent
-		} else if conversationHash(prepared.Agent) != conversationHash(claim.Run.Agent) {
-			return agentsdk.ConversationToolResult{}, conversationError("conflict", "tool_input_conflict")
+		} else {
+			equal, compareErr := conversationValuesEqual(prepared.Agent, claim.Run.Agent)
+			if compareErr != nil {
+				return agentsdk.ConversationToolResult{}, fmt.Errorf("compare Conversation Task Agent: %w", compareErr)
+			}
+			if !equal {
+				return agentsdk.ConversationToolResult{}, conversationError("conflict", "tool_input_conflict")
+			}
 		}
-		if prepared.ID != "" || prepared.Status != "" || prepared.ExecutionRunID != "" || prepared.FollowUp != nil || prepared.SourceConversationID != in.ConversationID || prepared.SourceRunID != in.RunID || prepared.Goal != start.Goal || prepared.Input != start.Input || prepared.Budget != start.Budget || prepared.Brief == nil || conversationHash(*prepared.Brief) != conversationHash(expectedBrief) || prepared.AgreementRevision != 1 || len(prepared.ToolScope) != len(start.AllowedTools) || !validStoredConversationTaskContent(prepared) {
+		briefEqual, compareErr := conversationValuesEqual(*prepared.Brief, expectedBrief)
+		if compareErr != nil {
+			return agentsdk.ConversationToolResult{}, fmt.Errorf("compare Conversation Task brief: %w", compareErr)
+		}
+		if prepared.ID != "" || prepared.Status != "" || prepared.ExecutionRunID != "" || prepared.FollowUp != nil || prepared.SourceConversationID != in.ConversationID || prepared.SourceRunID != in.RunID || prepared.Goal != start.Goal || prepared.Input != start.Input || prepared.Budget != start.Budget || !briefEqual || prepared.AgreementRevision != 1 || len(prepared.ToolScope) != len(start.AllowedTools) || !validStoredConversationTaskContent(prepared) {
 			return agentsdk.ConversationToolResult{}, conversationError("conflict", "tool_input_conflict")
 		}
 		seen := map[string]bool{}
@@ -211,22 +694,26 @@ func (s *ConversationStore) ApplyConversationTaskTool(ctx context.Context, in ag
 			return agentsdk.ConversationToolResult{}, err
 		}
 		now := time.Now().UTC().Truncate(time.Millisecond)
-		prepared.ID = "task_" + conversationHash(call.IdempotencyKey)[:32]
+		prepared.ID = "task_" + conversationStringHash(call.IdempotencyKey)[:32]
 		prepared.Status = agentsdk.ConversationTaskStatusQueued
 		prepared.CreatedAt, prepared.UpdatedAt = now, now
 		prepared.GoalProgress = agentsdk.ConversationGoalProgress{Revision: 1, Status: agentsdk.ConversationGoalStatusActive, Phase: "queued", CompletedItems: []string{}, RemainingItems: append([]string(nil), prepared.Brief.CompletionConditions...), UpdatedAt: now}
-		q, args, buildErr := query.NewInsertBuilder(s.store.Renderer(), conversationTaskTable).Columns(
-			"record_kind", "owner_key", "workspace_key", "task_id", "runtime_id", "source_conversation_id", "source_run_id", "status", "authority_json", "request_hash", "created_at", "updated_at", "payload_json",
-		).Values(
-			conversationTaskKindTask, conversationOwner(claim.Authority), conversationHash([]string{claim.Authority.RuntimeID, claim.Authority.WorkspaceID}), prepared.ID, claim.Authority.RuntimeID, prepared.SourceConversationID, prepared.SourceRunID,
-			prepared.Status, conversationJSON(claim.Authority), conversationHash([]any{call.Definition, call.Call}), now.UnixMilli(), now.UnixMilli(), conversationJSON(prepared),
-		).Build()
+		requestHash, hashErr := conversationValueHash([]any{call.Definition, call.Call})
+		if hashErr != nil {
+			return agentsdk.ConversationToolResult{}, fmt.Errorf("hash Conversation Task Tool request: %w", hashErr)
+		}
+		columns, values := conversationTaskInsertProjection(claim.Authority, prepared, requestHash)
+		q, args, buildErr := query.NewInsertBuilder(s.store.Renderer(), conversationTaskTable).Columns(columns...).Values(values...).Build()
 		if err := conversationExec(ctx, tx, q, args, buildErr); err != nil {
+			return agentsdk.ConversationToolResult{}, err
+		}
+		content, err := conversationAPIJSON(map[string]any{"task": conversationTaskReceipt(prepared)})
+		if err != nil {
 			return agentsdk.ConversationToolResult{}, err
 		}
 		return agentsdk.ConversationToolResult{
 			Completion: "accepted", Status: "completed", ResourceID: prepared.ID,
-			Content: conversationAPIJSON(map[string]any{"task": conversationTaskReceipt(prepared)}),
+			Content: content,
 		}, nil
 	})
 	return result, err
@@ -254,8 +741,12 @@ func (s *ConversationStore) AcceptScheduledConversationTask(ctx context.Context,
 				prepared.CompletionMode = agentsdk.ConversationTaskCompletionModeAssessed
 			}
 		}
+		briefEqual, compareErr := conversationValuesEqual(*prepared.Brief, expectedBrief)
+		if compareErr != nil {
+			return fmt.Errorf("compare scheduled Conversation Task brief: %w", compareErr)
+		}
 		if prepared.ID != "" || prepared.Status != "" || prepared.ExecutionRunID != "" || len(prepared.InputContent) != 0 || prepared.SourceConversationID != in.ConversationID || prepared.SourceRunID != in.SourceRunID ||
-			prepared.Goal != in.Input.Goal || prepared.Input != in.Input.Input || prepared.Budget != in.Input.Budget || prepared.Brief == nil || conversationHash(*prepared.Brief) != conversationHash(expectedBrief) || prepared.AgreementRevision != 1 || !equalConversationFollowUpScope(prepared.FollowUp, in.Input.FollowUp) || !equalConversationTaskTools(prepared, in.Input.AllowedTools) {
+			prepared.Goal != in.Input.Goal || prepared.Input != in.Input.Input || prepared.Budget != in.Input.Budget || !briefEqual || prepared.AgreementRevision != 1 || !equalConversationFollowUpScope(prepared.FollowUp, in.Input.FollowUp) || !equalConversationTaskTools(prepared, in.Input.AllowedTools) {
 			return conversationError("conflict", "scheduled_task_input_conflict")
 		}
 		conversation, err := s.get(ctx, tx, in.ConversationID, in.Authority)
@@ -267,8 +758,11 @@ func (s *ConversationStore) AcceptScheduledConversationTask(ctx context.Context,
 				return err
 			}
 		}
-		requestHash := conversationHash(in)
-		prepared.ID = "task_" + conversationHash([]any{conversationOwner(in.Authority), in.IdempotencyKey})[:32]
+		requestHash, err := conversationValueHash(in)
+		if err != nil {
+			return fmt.Errorf("hash scheduled Conversation Task request: %w", err)
+		}
+		prepared.ID = "task_" + conversationStringsHash(conversationOwner(in.Authority), in.IdempotencyKey)[:32]
 		prepared.Status = agentsdk.ConversationTaskStatusQueued
 		readExisting := func() (conversationTaskRow, error) {
 			statement, args, buildErr := query.NewSelectBuilder(s.store.Renderer(), conversationTaskTable).Columns(conversationTaskColumns...).Where(conversationTaskPredicate(conversationOwner(in.Authority), prepared.ID)).Build()
@@ -295,12 +789,10 @@ func (s *ConversationStore) AcceptScheduledConversationTask(ctx context.Context,
 		now := time.Now().UTC().Truncate(time.Millisecond)
 		prepared.CreatedAt, prepared.UpdatedAt = now, now
 		prepared.GoalProgress = agentsdk.ConversationGoalProgress{Revision: 1, Status: agentsdk.ConversationGoalStatusActive, Phase: "queued", CompletedItems: []string{}, RemainingItems: append([]string(nil), prepared.Brief.CompletionConditions...), UpdatedAt: now}
-		statement, args, buildErr := query.NewInsertBuilder(s.store.Renderer(), conversationTaskTable).Columns(
-			"record_kind", "owner_key", "workspace_key", "task_id", "runtime_id", "source_conversation_id", "source_run_id", "status", "authority_json", "request_hash", "created_at", "updated_at", "payload_json", "scheduled_plan_id", "scheduler_run_id", "scheduled_for",
-		).Values(
-			conversationTaskKindTask, conversationOwner(in.Authority), conversationHash([]string{in.Authority.RuntimeID, in.Authority.WorkspaceID}), prepared.ID, in.Authority.RuntimeID, prepared.SourceConversationID, prepared.SourceRunID,
-			prepared.Status, conversationJSON(in.Authority), requestHash, now.UnixMilli(), now.UnixMilli(), conversationJSON(prepared), in.PlanID, in.SchedulerRunID, in.ScheduledFor.UnixMilli(),
-		).OnConflictDoNothing("record_kind", "owner_key", "task_id").Build()
+		columns, values := conversationTaskInsertProjection(in.Authority, prepared, requestHash)
+		columns = append(columns, "scheduled_plan_id", "scheduler_run_id", "scheduled_for")
+		values = append(values, in.PlanID, in.SchedulerRunID, in.ScheduledFor.UnixMilli())
+		statement, args, buildErr := query.NewInsertBuilder(s.store.Renderer(), conversationTaskTable).Columns(columns...).Values(values...).OnConflictDoNothing("record_kind", "owner_key", "task_id").Build()
 		if buildErr != nil {
 			return buildErr
 		}
@@ -355,12 +847,23 @@ func (s *ConversationStore) AcceptBusinessEventConversationTask(ctx context.Cont
 			}
 		}
 		expectedEvent := agentsdk.ConversationTaskBusinessEvent{
-			Source: in.Source, Rule: in.Rule, Execution: agentsdk.ConversationBusinessEventExecutionIdentity{WorkspaceID: in.Authority.WorkspaceID, UserID: in.Authority.UserID, RoleKey: in.Authority.RoleKey}, IdempotencyKey: in.IdempotencyKey, Mode: in.Mode,
+			Source: in.Source, Rule: in.Rule, Execution: agentsdk.ConversationBusinessEventExecutionIdentity{TenantID: in.Authority.TenantID, UserID: in.Authority.UserID, RoleKey: in.Authority.RoleKey}, IdempotencyKey: in.IdempotencyKey, Mode: in.Mode,
 			TargetAgentID: in.AgentID, RelatedTaskID: in.RelatedTaskID,
 		}
+		briefEqual, compareErr := conversationValuesEqual(*prepared.Brief, expectedBrief)
+		if compareErr != nil {
+			return fmt.Errorf("compare Business Event Conversation Task brief: %w", compareErr)
+		}
+		eventEqual := false
+		if prepared.BusinessEvent != nil {
+			eventEqual, compareErr = conversationValuesEqual(*prepared.BusinessEvent, expectedEvent)
+			if compareErr != nil {
+				return fmt.Errorf("compare Business Event Conversation Task identity: %w", compareErr)
+			}
+		}
 		if prepared.ID != "" || prepared.Status != "" || prepared.ExecutionRunID != "" || len(prepared.InputContent) != 0 || prepared.SourceConversationID != in.ConversationID || prepared.SourceRunID != "" ||
-			prepared.Goal != in.Input.Goal || prepared.Input != in.Input.Input || prepared.Budget != in.Input.Budget || prepared.Brief == nil || conversationHash(*prepared.Brief) != conversationHash(expectedBrief) ||
-			prepared.AgreementRevision != 1 || prepared.FollowUp != nil || prepared.BusinessEvent == nil || conversationHash(*prepared.BusinessEvent) != conversationHash(expectedEvent) ||
+			prepared.Goal != in.Input.Goal || prepared.Input != in.Input.Input || prepared.Budget != in.Input.Budget || !briefEqual ||
+			prepared.AgreementRevision != 1 || prepared.FollowUp != nil || prepared.BusinessEvent == nil || !eventEqual ||
 			prepared.Agent == nil || prepared.Agent.ID != in.AgentID || !equalConversationTaskTools(prepared, in.Input.AllowedTools) {
 			return conversationError("conflict", "business_event_task_input_conflict")
 		}
@@ -387,8 +890,11 @@ func (s *ConversationStore) AcceptBusinessEventConversationTask(ctx context.Cont
 				return conversationError("conflict", "business_event_related_task_active")
 			}
 		}
-		requestHash := conversationHash(in)
-		prepared.ID = "task_" + conversationHash([]any{"business_event", conversationOwner(in.Authority), in.IdempotencyKey})[:32]
+		requestHash, err := conversationValueHash(in)
+		if err != nil {
+			return fmt.Errorf("hash Business Event Conversation Task request: %w", err)
+		}
+		prepared.ID = "task_" + conversationStringsHash("business_event", conversationOwner(in.Authority), in.IdempotencyKey)[:32]
 		prepared.Status = agentsdk.ConversationTaskStatusQueued
 		readExisting := func() (conversationTaskRow, error) {
 			statement, args, buildErr := query.NewSelectBuilder(s.store.Renderer(), conversationTaskTable).Columns(conversationTaskColumns...).Where(conversationTaskPredicate(conversationOwner(in.Authority), prepared.ID)).Build()
@@ -398,7 +904,14 @@ func (s *ConversationStore) AcceptBusinessEventConversationTask(ctx context.Cont
 			return scanConversationTask(tx.QueryRowContext(ctx, statement, args...))
 		}
 		if existing, existingErr := readExisting(); existingErr == nil {
-			if existing.requestHash != requestHash || conversationOwner(existing.authority) != conversationOwner(in.Authority) || existing.schedule != nil || existing.task.BusinessEvent == nil || conversationHash(*existing.task.BusinessEvent) != conversationHash(expectedEvent) {
+			existingEventEqual := false
+			if existing.task.BusinessEvent != nil {
+				existingEventEqual, err = conversationValuesEqual(*existing.task.BusinessEvent, expectedEvent)
+				if err != nil {
+					return fmt.Errorf("compare replayed Business Event Conversation Task identity: %w", err)
+				}
+			}
+			if existing.requestHash != requestHash || conversationOwner(existing.authority) != conversationOwner(in.Authority) || existing.schedule != nil || !existingEventEqual {
 				return conversationError("conflict", "business_event_task_idempotency_conflict")
 			}
 			out.Task, out.Replay = existing.task, true
@@ -415,12 +928,8 @@ func (s *ConversationStore) AcceptBusinessEventConversationTask(ctx context.Cont
 		now := time.Now().UTC().Truncate(time.Millisecond)
 		prepared.CreatedAt, prepared.UpdatedAt = now, now
 		prepared.GoalProgress = agentsdk.ConversationGoalProgress{Revision: 1, Status: agentsdk.ConversationGoalStatusActive, Phase: "queued", CompletedItems: []string{}, RemainingItems: append([]string(nil), prepared.Brief.CompletionConditions...), UpdatedAt: now}
-		statement, args, buildErr := query.NewInsertBuilder(s.store.Renderer(), conversationTaskTable).Columns(
-			"record_kind", "owner_key", "workspace_key", "task_id", "runtime_id", "source_conversation_id", "source_run_id", "status", "authority_json", "request_hash", "created_at", "updated_at", "payload_json",
-		).Values(
-			conversationTaskKindTask, conversationOwner(in.Authority), conversationHash([]string{in.Authority.RuntimeID, in.Authority.WorkspaceID}), prepared.ID, in.Authority.RuntimeID, prepared.SourceConversationID, "",
-			prepared.Status, conversationJSON(in.Authority), requestHash, now.UnixMilli(), now.UnixMilli(), conversationJSON(prepared),
-		).OnConflictDoNothing("record_kind", "owner_key", "task_id").Build()
+		columns, values := conversationTaskInsertProjection(in.Authority, prepared, requestHash)
+		statement, args, buildErr := query.NewInsertBuilder(s.store.Renderer(), conversationTaskTable).Columns(columns...).Values(values...).OnConflictDoNothing("record_kind", "owner_key", "task_id").Build()
 		if buildErr != nil {
 			return buildErr
 		}
@@ -443,7 +952,14 @@ func (s *ConversationStore) AcceptBusinessEventConversationTask(ctx context.Cont
 		if err != nil {
 			return err
 		}
-		if existing.requestHash != requestHash || existing.schedule != nil || existing.task.BusinessEvent == nil || conversationHash(*existing.task.BusinessEvent) != conversationHash(expectedEvent) {
+		existingEventEqual := false
+		if existing.task.BusinessEvent != nil {
+			existingEventEqual, err = conversationValuesEqual(*existing.task.BusinessEvent, expectedEvent)
+			if err != nil {
+				return fmt.Errorf("compare raced Business Event Conversation Task identity: %w", err)
+			}
+		}
+		if existing.requestHash != requestHash || existing.schedule != nil || !existingEventEqual {
 			return conversationError("conflict", "business_event_task_idempotency_conflict")
 		}
 		out.Task, out.Replay = existing.task, true
@@ -492,6 +1008,10 @@ func conversationTaskStatus(status string) bool {
 	}
 }
 
+func conversationTaskPersistedStatus(status string) bool {
+	return status != "" && conversationTaskStatus(status)
+}
+
 func (s *ConversationStore) ConversationTasks(ctx context.Context, in agentsdk.ConversationTaskQuery, a agentsdk.ConversationAuthority) (agentpersistence.ConversationTaskRecordPage, error) {
 	out := agentpersistence.ConversationTaskRecordPage{Items: []agentsdk.ConversationTask{}, Complete: true}
 	if err := conversationAuthority(a); err != nil {
@@ -505,12 +1025,22 @@ func (s *ConversationStore) ConversationTasks(ctx context.Context, in agentsdk.C
 	}
 	key := in
 	key.Cursor = ""
-	owner, hash := conversationOwner(a), conversationHash(key)
+	hash, err := conversationValueHash(key)
+	if err != nil {
+		return out, fmt.Errorf("hash Conversation Task query: %w", err)
+	}
+	owner := conversationOwner(a)
 	cursor := conversationTaskCursor{Owner: owner, Query: hash, Cutoff: time.Now().UnixMilli()}
 	filters := []query.Predicate{conversationTaskKindPredicate(conversationTaskKindTask), query.Equal("owner_key", owner), query.LessThanOrEqual("created_at", cursor.Cutoff)}
 	if in.Cursor != "" {
-		raw, err := base64.RawURLEncoding.DecodeString(in.Cursor)
-		if err != nil || unmarshalDurableJSON(raw, &cursor) != nil || cursor.Owner != owner || cursor.Query != hash || cursor.ID < 1 || cursor.Created < 1 || cursor.Cutoff < cursor.Created {
+		raw, decodeErr := base64.RawURLEncoding.DecodeString(in.Cursor)
+		if decodeErr != nil {
+			return out, errors.Join(conversationError("bad_request", "task_cursor_invalid"), fmt.Errorf("decode Conversation Task cursor base64: %w", decodeErr))
+		}
+		if decodeErr = unmarshalDurableJSON(raw, &cursor); decodeErr != nil {
+			return out, errors.Join(conversationError("bad_request", "task_cursor_invalid"), fmt.Errorf("decode Conversation Task cursor: %w", decodeErr))
+		}
+		if cursor.Owner != owner || cursor.Query != hash || cursor.ID < 1 || cursor.Created < 1 || cursor.Cutoff < cursor.Created {
 			return out, conversationError("bad_request", "task_cursor_invalid")
 		}
 		filters = append(filters, query.Or(query.LessThan("created_at", cursor.Created), query.And(query.Equal("created_at", cursor.Created), query.LessThan("id", cursor.ID))))
@@ -521,7 +1051,11 @@ func (s *ConversationStore) ConversationTasks(ctx context.Context, in agentsdk.C
 	if in.SourceConversationID != "" {
 		filters = append(filters, query.Equal("source_conversation_id", in.SourceConversationID))
 	}
-	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationTaskTable).Columns(conversationTaskColumns...).Where(query.And(filters...)).OrderBy(query.Descending("created_at"), query.Descending("id")).Limit(301).Build()
+	if in.Query != "" {
+		term := strings.NewReplacer("~", "~~", "%", "~%", "_", "~_").Replace(strings.ToLower(strings.Join(strings.Fields(in.Query), " ")))
+		filters = append(filters, query.LikeEscaped("search_goal", "%"+term+"%"))
+	}
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationTaskTable).Columns(conversationTaskColumns...).Where(query.And(filters...)).OrderBy(query.Descending("created_at"), query.Descending("id")).Limit(in.Limit + 1).Build()
 	if err != nil {
 		return out, err
 	}
@@ -529,28 +1063,29 @@ func (s *ConversationStore) ConversationTasks(ctx context.Context, in agentsdk.C
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
-	scanned := 0
 	for rows.Next() {
-		if scanned >= 300 || len(out.Items) >= in.Limit {
+		if len(out.Items) >= in.Limit {
 			out.Complete = false
 			break
 		}
 		row, scanErr := scanConversationTask(rows)
 		if scanErr != nil {
-			return out, scanErr
+			return out, errorsJoinClose(scanErr, rows)
 		}
-		scanned++
-		cursor.ID, cursor.Created = row.id, row.task.CreatedAt.UnixMilli()
-		if strings.Contains(strings.ToLower(row.task.Goal), strings.ToLower(in.Query)) {
-			out.Items = append(out.Items, row.task)
-		}
+		cursor.ID, cursor.Created = row.id, row.createdAt
+		out.Items = append(out.Items, row.task)
 	}
 	if err = rows.Err(); err != nil {
+		return out, errorsJoinClose(err, rows)
+	}
+	if err = rows.Close(); err != nil {
 		return out, err
 	}
 	if !out.Complete {
-		raw, _ := marshalDurableJSON(cursor)
+		raw, encodeErr := marshalDurableJSON(cursor)
+		if encodeErr != nil {
+			return out, encodeErr
+		}
 		out.NextCursor = base64.RawURLEncoding.EncodeToString(raw)
 	}
 	return out, nil
@@ -599,7 +1134,7 @@ func (s *ConversationStore) transitionQueuedConversationTask(ctx context.Context
 		}
 		out.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
 		setConversationTaskGoalPhase(&out, out.UpdatedAt)
-		q, args, err = query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable).Set("status", out.Status).Set("updated_at", out.UpdatedAt.UnixMilli()).Set("payload_json", conversationJSON(out)).Where(query.And(conversationTaskPredicate(conversationOwner(a), taskID), query.Equal("status", from))).Build()
+		q, args, err = setConversationTaskPhysical(query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable), out).Set("updated_at", out.UpdatedAt.UnixMilli()).Set("payload_json", conversationTaskPayloadParam(out)).Where(query.And(conversationTaskPredicate(conversationOwner(a), taskID), query.Equal("status", from))).Build()
 		return conversationCAS(ctx, tx, q, args, err)
 	})
 	return out, err
@@ -614,7 +1149,21 @@ func (s *ConversationStore) ResumeQueuedConversationTask(ctx context.Context, ta
 }
 
 func (s *ConversationStore) LaunchConversationTask(ctx context.Context, runtimeID string) (agentpersistence.ConversationTaskLaunch, bool, error) {
+	return agentpersistence.ConversationTaskLaunch{}, false, conversationError("unavailable", "background_harness_admission_required")
+}
+
+func (s *ConversationStore) LaunchConversationTaskWithHarness(ctx context.Context, runtimeID string, decider enterpriseconversation.BackgroundRunAdmissionDecider) (agentpersistence.ConversationTaskLaunch, bool, error) {
+	if decider == nil {
+		return agentpersistence.ConversationTaskLaunch{}, false, conversationError("bad_request", "background_run_compiler_required")
+	}
+	return s.launchConversationTask(ctx, runtimeID, decider)
+}
+
+func (s *ConversationStore) launchConversationTask(ctx context.Context, runtimeID string, decider enterpriseconversation.BackgroundRunAdmissionDecider) (agentpersistence.ConversationTaskLaunch, bool, error) {
 	var launch agentpersistence.ConversationTaskLaunch
+	if decider == nil {
+		return launch, false, conversationError("bad_request", "background_run_compiler_required")
+	}
 	// The worker spends almost all of its life with an empty queue. Avoid
 	// opening a serializable transaction for that case: SQLite can otherwise
 	// make the read transaction contend with large event writes from an
@@ -630,162 +1179,98 @@ func (s *ConversationStore) LaunchConversationTask(ctx context.Context, runtimeI
 	} else if err != nil {
 		return launch, false, err
 	}
+	reader := newBackgroundLaunchBatchReader(s)
 	err = s.transaction(ctx, func(tx *sql.Tx) error {
-		for offset := 0; ; offset += 64 {
-			q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationTaskTable).Columns(conversationTaskColumns...).Where(query.And(conversationTaskKindPredicate(conversationTaskKindTask), query.Equal("runtime_id", runtimeID), query.Equal("status", agentsdk.ConversationTaskStatusQueued))).OrderBy(query.Ascending("created_at"), query.Ascending("task_id")).Limit(64).Offset(offset).Build()
-			if err != nil {
-				return err
+		var cursor backgroundLaunchCursor
+		for {
+			batch, next, exhausted, readErr := reader.Read(ctx, tx, runtimeID, cursor)
+			if readErr != nil {
+				return readErr
 			}
-			rows, err := tx.QueryContext(ctx, q, args...)
-			if err != nil {
-				return err
-			}
-			candidates := []conversationTaskRow{}
-			for rows.Next() {
-				row, scanErr := scanConversationTask(rows)
-				if scanErr != nil {
-					_ = rows.Close()
-					return scanErr
+			for _, candidate := range batch.candidates {
+				resolved, eligible, resolveErr := batch.Resolve(candidate)
+				if resolveErr != nil {
+					return resolveErr
 				}
-				candidates = append(candidates, row)
-			}
-			err = rows.Err()
-			_ = rows.Close()
-			if err != nil {
-				return err
-			}
-			for _, candidate := range candidates {
-				task, authority := candidate.task, candidate.authority
-				if task.ExternalExecution != nil {
+				if !eligible {
 					continue
 				}
-				if conversationAuthority(authority) != nil || authority.RuntimeID != runtimeID || task.Status != agentsdk.ConversationTaskStatusQueued || task.SourceConversationID == "" || !validStoredConversationBusinessEvent(task) || task.BusinessEvent != nil && (task.BusinessEvent.Execution.WorkspaceID != authority.WorkspaceID || task.BusinessEvent.Execution.UserID != authority.UserID || task.BusinessEvent.Execution.RoleKey != authority.RoleKey) || candidate.schedule == nil && task.BusinessEvent == nil && task.DelegationID == "" && task.SourceRunID == "" {
-					continue
-				}
-				if candidate.schedule != nil && (!scheduledConversationStoreKey(candidate.schedule.PlanID) || !scheduledConversationStoreKey(candidate.schedule.SchedulerRunID) || candidate.schedule.ScheduledFor.IsZero()) {
-					continue
-				}
-				sourceAuthority := authority
-				if task.DelegationID != "" {
-					subjects, _, err := s.delegationSubjects(ctx, tx, task.DelegationID, authority)
-					if err != nil {
-						return err
-					}
-					sourceAuthority = subjects.source
-				}
-				conversation, getErr := s.get(ctx, tx, task.SourceConversationID, sourceAuthority)
-				if getErr != nil {
-					var coded *agentsdk.Error
-					if errors.As(getErr, &coded) && coded.Class == "not_found" {
-						continue
-					}
-					return getErr
-				}
-				var delegation agentsdk.ConversationDelegation
-				if task.DelegationID != "" {
-					delegation, err = s.conversationDelegation(ctx, tx, task.DelegationID, authority)
-					if err != nil {
-						return err
-					}
-					if delegation.Status != "accepted" || delegation.TaskID != task.ID {
-						continue
-					}
-					if task.Agent == nil || task.Agent.ID != delegation.ToAgentID || task.Brief == nil || task.Brief.Version != delegation.Brief.Version || task.ExecutionConversationID != delegation.ConversationID {
-						return conversationError("conflict", "delegation_task_invalid")
-					}
-					conversation, err = s.get(ctx, tx, task.ExecutionConversationID, authority)
-					if err != nil {
-						return err
-					}
-				}
-				if conversation.ActiveRunID != "" {
-					continue
-				}
-				if task.SourceRunID != "" {
-					if _, sourceErr := s.runRow(ctx, tx, task.SourceConversationID, task.SourceRunID, sourceAuthority); sourceErr != nil {
-						return sourceErr
-					}
-				}
-				messageText := agentsdk.ConversationTaskPrompt(task)
-				var completionDataSchema json.RawMessage
-				if task.CompletionMode == agentsdk.ConversationTaskCompletionModeAssessed && task.DelegationID == "" && task.FollowUp == nil {
-					completionDataSchema, err = execution.TaskCompletionDataSchema(*task.Brief)
-					if err != nil {
-						return conversationError("conflict", "task_completion_schema_invalid")
-					}
-				}
+				task, authority, conversation := resolved.task, resolved.authority, resolved.conversation
 				now := time.Now().UTC().Truncate(time.Millisecond)
-				planVersion := int64(0)
-				if task.Plan != nil {
-					planVersion = task.Plan.Version
+				plan, planErr := decider.DecideBackgroundRunAdmission(ctx, enterpriseconversation.BackgroundRunAdmissionRequest{
+					Task: task, Conversation: conversation, Authority: authority, Delegation: resolved.delegation, ObservedAt: now,
+				})
+				if planErr != nil {
+					return planErr
 				}
-				generation := conversationHash([]int64{max(1, task.AgreementRevision), task.Brief.Version, int64(len(task.PreviousExecutionRuns))})[:12]
-				run := conversationRunRow{Authority: authority, Run: agentsdk.ConversationRun{
-					Agent:     task.Agent,
-					Lifecycle: task.Lifecycle,
-					ID:        conversationID("crun_"), ConversationID: conversation.ID, ClientMessageID: "background_" + task.ID + "_" + generation,
-					RequestHash: conversationHash([]any{task.ID, task.Goal, task.Input, task.InputContent, task.Brief, task.AgreementRevision, task.Plan, task.ToolScope, task.Budget, task.Model, task.FollowUp}), Status: "queued", UserSeq: conversation.LastSeq + 1,
-					WriteScope: &agentsdk.ConversationWriteScope{BackgroundTasks: true},
-					BackgroundTask: &agentsdk.ConversationTaskExecution{
-						TaskID: task.ID, Model: task.Model, BriefVersion: task.Brief.Version, AgreementRevision: max(1, task.AgreementRevision),
-						Lifecycle: task.Lifecycle, CompletionDataSchema: completionDataSchema,
-						PlanVersion: planVersion, CompletionMode: task.CompletionMode,
-						ToolScope: append([]agentsdk.ConversationTaskToolScope(nil), task.ToolScope...), Budget: task.Budget, FollowUp: task.FollowUp,
-					}, CreatedAt: now, UpdatedAt: now,
-				}}
+				if plan.Task.ID != task.ID || plan.Task.Status != agentsdk.ConversationTaskStatusRunning || plan.Task.ExecutionRunID != plan.Run.ID ||
+					plan.Conversation.ID != conversation.ID || plan.Conversation.Revision != conversation.Revision || plan.Message.RunID != plan.Run.ID || plan.Message.ConversationID != plan.Run.ConversationID ||
+					plan.Run.BackgroundTask == nil || plan.Run.BackgroundTask.TaskID != task.ID || plan.Envelope.Validate() != nil || plan.Envelope.ID() != harness.RunID(plan.Run.ID) || plan.Envelope.Input().Contract() != "enterprise.conversation.run-input" {
+					return conversationError("conflict", "background_run_plan_invalid")
+				}
+				expectedMode := harness.RunModeBackground
+				if task.DelegationID != "" {
+					expectedMode = harness.RunModeDelegated
+					if resolved.delegation == nil || plan.Delegation == nil || plan.Delegation.ID != resolved.delegation.ID || plan.PreviousDelegationRevision != resolved.delegation.Revision || plan.Delegation.Revision != resolved.delegation.Revision+1 || plan.Delegation.Status != "running" {
+						return conversationError("conflict", "background_delegation_plan_invalid")
+					}
+				} else if plan.Delegation != nil {
+					return conversationError("conflict", "background_delegation_plan_invalid")
+				}
+				if plan.Envelope.Mode() != expectedMode {
+					return conversationError("conflict", "background_harness_envelope_invalid")
+				}
+				run := conversationRunRow{Authority: authority, Run: plan.Run, HarnessEnvelope: cloneHarnessRunEnvelope(&plan.Envelope), Owner: enterpriseconversation.RunLeaseOwner(plan.Run.ID), Fence: 1}
 				if err = captureConversationRunTrace(ctx, &run, now); err != nil {
 					return err
 				}
-				if task.DelegationID != "" {
-					run.Run.BackgroundTask.Handoff = task.Handoff
-					run.Run.BackgroundTask.InputSource = task.InputSource
-					run.Run.BackgroundTask.Requirements = task.Requirements
-					run.Run.BackgroundTask.Dependencies = task.Dependencies
-					run.Run.BackgroundTask.DelegationID = task.DelegationID
-					previous := delegation.Revision
-					delegation.Status, delegation.Revision, delegation.UpdatedAt = "running", previous+1, now
-					if err = s.saveConversationDelegation(ctx, tx, delegation, previous, authority); err != nil {
+				if plan.Delegation != nil {
+					if err = s.saveConversationDelegation(ctx, tx, *plan.Delegation, plan.PreviousDelegationRevision, authority); err != nil {
 						return err
 					}
-				}
-				contentBlocks := []agentsdk.ConversationContentBlock(nil)
-				if len(task.InputContent) > 0 {
-					contentBlocks = append(contentBlocks, agentsdk.ConversationContentBlock{Type: "text", Text: messageText})
-					contentBlocks = append(contentBlocks, task.InputContent...)
-				}
-				message := agentsdk.ConversationMessage{
-					ID: conversationID("msg_"), ConversationID: conversation.ID, RunID: run.Run.ID, Seq: run.Run.UserSeq,
-					Role: "user", Content: messageText, ContentBlocks: contentBlocks, BackgroundTaskID: task.ID, CreatedAt: now,
 				}
 				// A background run joins the source history but never occupies the
 				// foreground activity slot. New user messages can proceed while the
 				// existing worker executes this independently.
-				conversation.LastSeq = message.Seq
-				if err = s.save(ctx, tx, conversation, conversation.Revision, authority); err != nil {
+				if err = s.save(ctx, tx, plan.Conversation, conversation.Revision, authority); err != nil {
 					return err
 				}
-				if err = s.insertMessage(ctx, tx, message, authority); err != nil {
+				if err = s.insertMessage(ctx, tx, plan.Message, authority); err != nil {
 					return err
 				}
-				if err = s.event(ctx, tx, &run, "run.queued", map[string]any{"message_id": message.ID, "message_seq": message.Seq, "background_task_id": task.ID}); err != nil {
+				if err = s.event(ctx, tx, &run, "run.queued", map[string]any{"message_id": plan.Message.ID, "message_seq": plan.Message.Seq, "background_task_id": task.ID}); err != nil {
 					return err
 				}
-				q, args, err = query.NewInsertBuilder(s.store.Renderer(), agentRunTable).Columns("run_kind", "scope_key", "workspace_id", "run_id", "idempotency_key", "owner_key", "conversation_id", "runtime_id", "authority_json", "request_hash", "status", "lease_owner", "fencing_token", "lease_expires_at", "event_seq", "created_at", "updated_at", "payload_json").Values(agentRunKindConversation, conversationRunScopeKey(authority, conversation.ID), conversationRunWorkspaceKey(authority), run.Run.ID, run.Run.ClientMessageID, conversationOwner(authority), conversation.ID, authority.RuntimeID, conversationJSON(authority), run.Run.RequestHash, run.Run.Status, "", 0, 0, run.EventSeq, now.UnixMilli(), now.UnixMilli(), conversationRunPayload(run)).Build()
+				payload, payloadErr := conversationRunPayload(run)
+				if payloadErr != nil {
+					return payloadErr
+				}
+				harnessAdmission, admissionErr := newHarnessAdmissionRecord(harness.RunID(plan.Run.ID), &plan.Envelope)
+				if admissionErr != nil {
+					return admissionErr
+				}
+				if admissionErr = s.store.prepareHarnessChildAdmission(ctx, tx, agentRunKindConversation, conversationRunScopeKey(authority, conversation.ID), conversationRunTenantKey(authority), plan.Run.ID, &harnessAdmission); admissionErr != nil {
+					return fmt.Errorf("admit Background child Run: %w", admissionErr)
+				}
+				baseColumns := appendConversationRunExecutionProjectionColumns([]string{"run_kind", "scope_key", "tenant_id", "run_id", "idempotency_key", "owner_key", "conversation_id", "runtime_id", "authority_tenant_id", "user_id", "role_key", "conversation_agent_id", "request_hash", "status", "lease_owner", "fencing_token", "lease_expires_at", "event_seq"})
+				baseValues := appendConversationRunExecutionProjectionValues([]any{agentRunKindConversation, conversationRunScopeKey(authority, conversation.ID), conversationRunTenantKey(authority), run.Run.ID, run.Run.ClientMessageID, conversationOwner(authority), conversation.ID, authority.RuntimeID, authority.TenantID, authority.UserID, authority.RoleKey, conversationRunAgentID(run.Run), run.Run.RequestHash, run.Run.Status, run.Owner, run.Fence, 0, run.EventSeq}, run.Run)
+				columns := appendHarnessAdmissionColumns(baseColumns, "kernel_lease_owner", "kernel_fencing_token", "created_at", "updated_at", "payload_json")
+				values := appendHarnessAdmissionValues(baseValues, harnessAdmission, run.Owner, run.Fence, run.Run.CreatedAt.UnixMilli(), run.Run.UpdatedAt.UnixMilli(), payload)
+				q, args, err = query.NewInsertBuilder(s.store.Renderer(), agentRunTable).Columns(columns...).Values(values...).Build()
 				if err = conversationExec(ctx, tx, q, args, err); err != nil {
 					return err
 				}
-				task.Status, task.ExecutionRunID, task.UpdatedAt = agentsdk.ConversationTaskStatusRunning, run.Run.ID, now
-				setConversationTaskGoalPhase(&task, now)
-				q, args, err = query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable).Set("status", task.Status).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationJSON(task)).Where(query.And(conversationTaskPredicate(conversationOwner(authority), task.ID), query.Equal("status", agentsdk.ConversationTaskStatusQueued))).Build()
+				q, args, err = setConversationTaskPhysical(query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable), plan.Task).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationTaskPayloadParam(plan.Task)).Where(query.And(conversationTaskPredicate(conversationOwner(authority), task.ID), query.Equal("status", agentsdk.ConversationTaskStatusQueued))).Build()
 				if err = conversationCAS(ctx, tx, q, args, err); err != nil {
 					return err
 				}
-				launch = agentpersistence.ConversationTaskLaunch{Task: task, Run: run.Run, Authority: authority}
+				launch = agentpersistence.ConversationTaskLaunch{Task: plan.Task, Run: run.Run, Authority: authority}
 				return nil
 			}
-			if len(candidates) < 64 {
+			if exhausted {
 				return nil
 			}
+			cursor = next
 		}
 	})
 	return launch, launch.Task.ID != "", err
@@ -855,7 +1340,7 @@ func (s *ConversationStore) finishConversationTask(ctx context.Context, tx *sql.
 		task.CompletionEventID, task.CompletionEventSeq = "", 0
 	} else {
 		task.CompletionEventSeq = run.LastEventSeq
-		task.CompletionEventID = "task_event_" + conversationHash([]any{task.ID, run.ID, run.LastEventSeq, run.Status})[:32]
+		task.CompletionEventID = "task_event_" + conversationStringsHash(task.ID, run.ID, strconv.FormatInt(run.LastEventSeq, 10), run.Status)[:32]
 	}
 	row.task = task
 	if task, err = s.recordConversationFollowUpTerminal(ctx, tx, row, run, resultContent, now); err != nil {
@@ -864,7 +1349,7 @@ func (s *ConversationStore) finishConversationTask(ctx context.Context, tx *sql.
 	if err = s.finishConversationDelegation(ctx, tx, task, run, authority); err != nil {
 		return err
 	}
-	q, args, err = query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable).Set("status", task.Status).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationJSON(task)).Where(query.And(conversationTaskPredicate(conversationOwner(row.authority), task.ID), query.Equal("status", agentsdk.ConversationTaskStatusRunning))).Build()
+	q, args, err = setConversationTaskPhysical(query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable), task).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationTaskPayloadParam(task)).Where(query.And(conversationTaskPredicate(conversationOwner(row.authority), task.ID), query.Equal("status", agentsdk.ConversationTaskStatusRunning))).Build()
 	return conversationCAS(ctx, tx, q, args, err)
 }
 
@@ -891,7 +1376,7 @@ func (s *ConversationStore) resumeConversationTask(ctx context.Context, tx *sql.
 	task.Status, task.ErrorCode, task.CompletedAt, task.ResultMessageID = agentsdk.ConversationTaskStatusRunning, "", nil, ""
 	task.CompletionEventID, task.CompletionEventSeq, task.UpdatedAt = "", 0, time.Now().UTC().Truncate(time.Millisecond)
 	setConversationTaskGoalPhase(&task, task.UpdatedAt)
-	q, args, err = query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable).Set("status", task.Status).Set("updated_at", task.UpdatedAt.UnixMilli()).Set("payload_json", conversationJSON(task)).Where(query.And(conversationTaskPredicate(conversationOwner(authority), task.ID), query.Equal("status", from))).Build()
+	q, args, err = setConversationTaskPhysical(query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable), task).Set("updated_at", task.UpdatedAt.UnixMilli()).Set("payload_json", conversationTaskPayloadParam(task)).Where(query.And(conversationTaskPredicate(conversationOwner(authority), task.ID), query.Equal("status", from))).Build()
 	return conversationCAS(ctx, tx, q, args, err)
 }
 

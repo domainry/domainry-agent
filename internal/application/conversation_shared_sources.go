@@ -5,7 +5,7 @@ import (
 	"errors"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
 
 // A source release permits evidence traversal for deliberately submitted text.
@@ -35,7 +35,7 @@ func (scope conversationPublishedSource) contains(ref sdk.ConversationRunReferen
 // Persisted contracts and deliveries must use their recorded publisher, not
 // the relationship's original execution role. Prospective submissions have
 // no such marker and remain validated before their publication transaction.
-func (s *ConversationService) publishedReferenceContext(ctx context.Context, ref sdk.ConversationRunReference, reader sdk.ConversationAuthority) (context.Context, error) {
+func (s *conversationCollaborationUseCases) publishedReferenceContext(ctx context.Context, ref sdk.ConversationRunReference, reader sdk.ConversationAuthority) (context.Context, error) {
 	scope, ok := ctx.Value(conversationPublishedSourceKey{}).(conversationPublishedSource)
 	if !ok || !scope.contains(ref) {
 		return ctx, nil
@@ -44,7 +44,7 @@ func (s *ConversationService) publishedReferenceContext(ctx context.Context, ref
 	// ownership alone never substitutes a different original role. Check this
 	// before grants: withdrawal of someone else's publication cannot remove
 	// the reader's ordinary access to its own exact original-role result.
-	if repo, ok := s.repo.(persistence.ConversationSourceAuthorityRepository); ok {
+	if repo := s.repositoryCapabilities().sources.authorities; repo != nil {
 		original, err := repo.ConversationSourceAuthority(ctx, ref, reader)
 		if err != nil {
 			var coded *sdk.Error
@@ -98,14 +98,14 @@ func releasedSourcePurpose(ctx context.Context) string {
 	return ""
 }
 
-func (s *ConversationService) sourceReleaseContext(ctx context.Context, purpose, id string, producer, reader sdk.ConversationAuthority, roots []sdk.ConversationRunReference) (context.Context, error) {
+func (s *conversationCollaborationUseCases) sourceReleaseContext(ctx context.Context, purpose, id string, producer, reader sdk.ConversationAuthority, roots []sdk.ConversationRunReference) (context.Context, error) {
 	if err := s.authorize(reader); err != nil {
 		return ctx, err
 	}
 	if err := s.authorize(producer); err != nil {
 		return ctx, err
 	}
-	if producer.RuntimeID != reader.RuntimeID || producer.WorkspaceID != reader.WorkspaceID {
+	if producer.RuntimeID != reader.RuntimeID || producer.TenantID != reader.TenantID {
 		return ctx, conversationFailure("forbidden", "execution_subject_mismatch")
 	}
 	origins := make(map[sdk.ConversationRunReference]sdk.ConversationAuthority, len(roots))
@@ -113,21 +113,50 @@ func (s *ConversationService) sourceReleaseContext(ctx context.Context, purpose,
 	if len(roots) > 256 {
 		return ctx, conversationFailure("unavailable", "source_limit_exceeded")
 	}
-	for _, ref := range roots {
+	queries := make([]dataaccess.ConversationSourceAuthorityQuery, len(roots))
+	for index, ref := range roots {
 		if ref.ConversationID == "" || ref.RunID == "" || ref.BeforeStep < 0 || ref.BeforeStep > 257 {
 			return ctx, conversationFailure("unavailable", "source_reference_invalid")
 		}
-		original := producer
-		if repo, ok := s.repo.(persistence.ConversationSourceAuthorityRepository); ok {
-			var err error
-			original, err = repo.ConversationSourceAuthority(ctx, ref, producer)
-			if err != nil {
-				return ctx, err
+		queries[index] = dataaccess.ConversationSourceAuthorityQuery{Reference: ref, Authority: producer}
+	}
+	originals := make([]sdk.ConversationAuthority, len(roots))
+	if s.sourceAuthorities != nil && len(queries) > 0 {
+		results, err := s.sourceAuthorities.ConversationSourceAuthorities(ctx, queries)
+		if err != nil {
+			return ctx, err
+		}
+		if len(results) != len(queries) {
+			return ctx, conversationFailure("unavailable", "source_read_unavailable")
+		}
+		for index, result := range results {
+			if result.Query != queries[index] {
+				return ctx, conversationFailure("unavailable", "source_read_unavailable")
 			}
+			if result.Err != nil {
+				return ctx, result.Err
+			}
+			originals[index] = result.Authority
+		}
+	} else {
+		for index, ref := range roots {
+			originals[index] = producer
+			if repo := s.repositoryCapabilities().sources.authorities; repo != nil {
+				original, err := repo.ConversationSourceAuthority(ctx, ref, producer)
+				if err != nil {
+					return ctx, err
+				}
+				originals[index] = original
+			}
+		}
+	}
+	for index, ref := range roots {
+		original := originals[index]
+		if s.repositoryCapabilities().sources.authorities != nil {
 			if err := s.authorize(original); err != nil {
 				return ctx, err
 			}
-			if original.RuntimeID != producer.RuntimeID || original.WorkspaceID != producer.WorkspaceID || original.UserID != producer.UserID {
+			if original.RuntimeID != producer.RuntimeID || original.TenantID != producer.TenantID || original.UserID != producer.UserID {
 				return ctx, conversationFailure("forbidden", "execution_subject_mismatch")
 			}
 		}
@@ -184,8 +213,8 @@ func (s *ConversationService) sourceReleaseContext(ctx context.Context, purpose,
 }
 
 func (audit *conversationSourceAudit) publishedSourceContext(ctx context.Context, ref sdk.ConversationRunReference) (context.Context, bool, error) {
-	repo, ok := audit.s.repo.(persistence.ConversationSourceReleaseRepository)
-	if !ok {
+	repo := audit.s.repositoryCapabilities().sources.releases
+	if repo == nil {
 		return ctx, false, nil
 	}
 	releases, err := repo.ConversationSourceReleases(ctx, ref, audit.a)
@@ -282,7 +311,7 @@ func releasedEvidenceAuthority(ctx context.Context, ref sdk.ConversationRunRefer
 	return reader
 }
 
-func (s *ConversationService) sharedEvidenceAuthority(ctx context.Context, ref sdk.ConversationRunReference, a sdk.ConversationAuthority) (sdk.ConversationAuthority, error) {
+func (s *conversationCollaborationUseCases) sharedEvidenceAuthority(ctx context.Context, ref sdk.ConversationRunReference, a sdk.ConversationAuthority) (sdk.ConversationAuthority, error) {
 	ctx, err := s.publishedReferenceContext(ctx, ref, a)
 	if err != nil {
 		return a, err
@@ -301,8 +330,8 @@ func (s *ConversationService) sharedEvidenceAuthority(ctx context.Context, ref s
 	return a, nil
 }
 
-func (s *ConversationService) delegationContractSourceContext(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) (context.Context, error) {
-	if contracts, ok := s.repo.(persistence.ConversationContractPublicationRepository); ok {
+func (s *conversationCollaborationUseCases) delegationContractSourceContext(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) (context.Context, error) {
+	if contracts := s.repositoryCapabilities().sources.contracts; contracts != nil {
 		record, err := contracts.ConversationContractPublicationRecord(ctx, d.ID, max(1, d.AgreementRevision), a)
 		if err != nil {
 			return ctx, err
@@ -315,8 +344,8 @@ func (s *ConversationService) delegationContractSourceContext(ctx context.Contex
 	if d.OwnerUserID == "" {
 		return ctx, nil
 	}
-	repo, ok := s.repo.(persistence.ConversationDelegationExecutionRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().collaboration.delegationExecution
+	if repo == nil {
 		if d.OwnerUserID == a.UserID {
 			return ctx, nil
 		}
@@ -341,18 +370,18 @@ func (s *ConversationService) delegationContractSourceContext(ctx context.Contex
 			refs = append(refs, *edge.InputSource)
 		}
 	}
-	if _, ok := s.repo.(persistence.ConversationSourceReleaseRepository); ok {
+	if s.repositoryCapabilities().sources.releases != nil {
 		return context.WithValue(ctx, conversationPublishedSourceKey{}, conversationPublishedSource{purpose: "contract", delegationID: d.ID, roots: refs}), nil
 	}
 	return s.sourceReleaseContext(ctx, "contract", d.ID, subjects.Issuer, a, refs)
 }
 
-func (s *ConversationService) delegationDeliverySourceContext(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) (context.Context, error) {
+func (s *conversationCollaborationUseCases) delegationDeliverySourceContext(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) (context.Context, error) {
 	ctx = deliverySourceContext(ctx, d.ID)
 	if d.ExecutionSubject == nil {
 		return ctx, nil
 	}
-	if _, ok := s.repo.(persistence.ConversationSourceReleaseRepository); ok {
+	if s.repositoryCapabilities().sources.releases != nil {
 		record := sdk.ConversationDeliveryRecord{}
 		if d.Delivery != nil {
 			record.Delivery = *d.Delivery
@@ -362,8 +391,8 @@ func (s *ConversationService) delegationDeliverySourceContext(ctx context.Contex
 		}
 		return context.WithValue(ctx, conversationPublishedSourceKey{}, conversationPublishedSource{purpose: "delivery", delegationID: d.ID, roots: record.SourceReferences()}), nil
 	}
-	repo, ok := s.repo.(persistence.ConversationDelegationExecutionRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().collaboration.delegationExecution
+	if repo == nil {
 		if d.ExecutionSubject.UserID == a.UserID {
 			return ctx, nil
 		}
@@ -398,7 +427,7 @@ func (s *ConversationService) delegationDeliverySourceContext(ctx context.Contex
 // Validate a new submission before publishing anything. The current submitter
 // must own every root; immutable provenance chooses its original proof role.
 // Accept/review paths instead use the already recorded executor and releases.
-func (s *ConversationService) proposedDeliverySourceContext(ctx context.Context, d sdk.ConversationDelegation, delivery *sdk.ConversationDelegationDelivery, a sdk.ConversationAuthority) (context.Context, error) {
+func (s *conversationCollaborationUseCases) proposedDeliverySourceContext(ctx context.Context, d sdk.ConversationDelegation, delivery *sdk.ConversationDelegationDelivery, a sdk.ConversationAuthority) (context.Context, error) {
 	if delivery == nil {
 		return ctx, nil
 	}
@@ -414,10 +443,10 @@ func (s *ConversationService) proposedDeliverySourceContext(ctx context.Context,
 	return s.sourceReleaseContext(ctx, "delivery", d.ID, a, a, mergeConversationSources(refs))
 }
 
-func (s *ConversationService) messageSourceContext(ctx context.Context, m sdk.ConversationAgentMessage, a sdk.ConversationAuthority) (context.Context, error) {
+func (s *conversationCollaborationUseCases) messageSourceContext(ctx context.Context, m sdk.ConversationAgentMessage, a sdk.ConversationAuthority) (context.Context, error) {
 	if m.Source == nil || m.SenderUserID == "" {
 		return ctx, nil
 	}
-	producer := sdk.ConversationAuthority{Known: true, RuntimeID: a.RuntimeID, WorkspaceID: a.WorkspaceID, UserID: m.SenderUserID, RoleKey: m.SenderRoleKey}
+	producer := sdk.ConversationAuthority{Known: true, RuntimeID: a.RuntimeID, TenantID: a.TenantID, UserID: m.SenderUserID, RoleKey: m.SenderRoleKey}
 	return s.sourceReleaseContext(ctx, "message", m.DelegationID, producer, a, []sdk.ConversationRunReference{*m.Source})
 }

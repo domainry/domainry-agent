@@ -65,10 +65,10 @@ const (
 	agentTaskWorkerScopeRecoveryPolicy = "durable_due_scan"
 )
 
-func (s *Store) registerWorkerScope(ctx context.Context, executor modulehost.Executor, workspaceID string, updatedAt time.Time) error {
-	workspaceID = strings.TrimSpace(workspaceID)
-	if workspaceID == "" {
-		return fmt.Errorf("Agent workspace is required")
+func (s *Store) registerWorkerScope(ctx context.Context, executor modulehost.Executor, tenantID string, updatedAt time.Time) error {
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		return fmt.Errorf("Agent tenant is required")
 	}
 	if executor == nil {
 		executor = s.Database()
@@ -76,7 +76,7 @@ func (s *Store) registerWorkerScope(ctx context.Context, executor modulehost.Exe
 	if updatedAt.IsZero() {
 		return fmt.Errorf("Agent worker scope timestamp is invalid")
 	}
-	return s.workerScopes.Register(ctx, executor, sharedworkerscope.NewIdentity(agentTaskWorkerQueueKind, workspaceID), updatedAt.UTC())
+	return s.workerScopes.Register(ctx, executor, sharedworkerscope.NewIdentity(agentTaskWorkerQueueKind, tenantID), updatedAt.UTC())
 }
 
 func (s *Store) workerScopePage(ctx context.Context, limit int) ([]string, error) {

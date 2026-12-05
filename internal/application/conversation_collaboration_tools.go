@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	agentsdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
 type collaborationToolHost struct {
@@ -50,7 +53,7 @@ func (h *collaborationToolHost) collaborationTools() []agentsdk.ConversationTool
 	return out
 }
 
-func (s *ConversationService) trustedCollaborationTool(key string) (agentsdk.ConversationToolDefinition, bool) {
+func (s *conversationCollaborationUseCases) trustedCollaborationTool(key string) (agentsdk.ConversationToolDefinition, bool) {
 	definitions := agentsdk.ConversationCollaborationTools()
 	if s != nil && len(s.collaborationTools) > 0 {
 		definitions = s.collaborationTools
@@ -92,7 +95,7 @@ func (h *collaborationToolHost) AuthorizeConversationTool(ctx context.Context, i
 	if !peer {
 		return h.ConversationToolHost.AuthorizeConversationTool(ctx, in)
 	}
-	if conversationDigest(definition) != conversationDigest(in.Definition) || h.service.options.PersonalAuthorizer == nil {
+	if !sameConversationToolDefinition(definition, in.Definition) || h.service.options.PersonalAuthorizer == nil {
 		return agentsdk.ConversationToolAuthorization{}, nil
 	}
 	// Identity policy grants the stable SDK action. Runtime budget
@@ -112,8 +115,8 @@ func (h *collaborationToolHost) AuthorizeConversationTool(ctx context.Context, i
 	if in.ConversationID == "" || in.RunID == "" || in.Confirmation == nil {
 		return auth, nil
 	}
-	repo, ok := h.service.repo.(persistence.ConversationInteractionRepository)
-	if !ok {
+	repo := h.service.repositoryCapabilities().execution.interactions
+	if repo == nil {
 		return auth, nil
 	}
 	record, found, err := repo.ExecutionInteraction(ctx, personalToolClaim(in), in.Step, in.Call.ID, "confirmation")
@@ -122,7 +125,11 @@ func (h *collaborationToolHost) AuthorizeConversationTool(ctx context.Context, i
 	}
 	i := record.Interaction
 	receipt := confirmationReceipt(i, in.Authority)
-	if found && receipt != nil && conversationDigest(receipt) == conversationDigest(in.Confirmation) && receipt.ID == in.ConfirmationID && i.DefinitionHash == conversationDigest(in.Definition) && i.ArgumentsHash == conversationDigest(in.Call.Arguments) {
+	argumentsHash, hashErr := conversationJSONStringDigest(in.Call.Arguments)
+	if hashErr != nil {
+		return auth, fmt.Errorf("hash collaboration Tool confirmation arguments: %w", hashErr)
+	}
+	if found && receipt != nil && mustConversationDigest(receipt) == mustConversationDigest(in.Confirmation) && receipt.ID == in.ConfirmationID && i.DefinitionHash == conversationToolDefinitionDigest(in.Definition) && i.ArgumentsHash == argumentsHash {
 		auth.ConfirmationRequired = false
 	}
 	return auth, nil
@@ -133,7 +140,7 @@ func (h *collaborationToolHost) InvokeConversationTool(ctx context.Context, in a
 		return h.ConversationToolHost.InvokeConversationTool(ctx, in)
 	}
 	ctx = context.WithValue(ctx, conversationPeerRequestKey{}, conversationPeerRequest{ConversationID: in.ConversationID, RunID: in.RunID, ToolRequest: &in})
-	clientID := "peer_" + conversationDigest(in.IdempotencyKey)[:32]
+	clientID := "peer_" + mustConversationDigest(in.IdempotencyKey)[:32]
 	var result any
 	var err error
 	resourceID := ""
@@ -234,7 +241,7 @@ func (h *collaborationToolHost) InvokeConversationTool(ctx context.Context, in a
 		var coded *agentsdk.Error
 		if errors.As(err, &coded) && (coded.Class == "bad_request" || coded.Class == "forbidden" || coded.Class == "not_found" || coded.Class == "conflict" || coded.Class == "rate_limited") {
 			code := strings.TrimPrefix(coded.Code, "agent.conversation.")
-			raw, _ := json.Marshal(map[string]string{"error": code})
+			raw := []byte(`{"error":` + strconv.Quote(code) + `}`)
 			return agentsdk.ConversationToolResult{Status: "failed", ErrorCode: code, Content: raw}, nil
 		}
 		return agentsdk.ConversationToolResult{}, err

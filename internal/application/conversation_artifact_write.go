@@ -11,7 +11,7 @@ import (
 // A source is an exact run, not whichever conversation happens to be current
 // when an HTTP request is retried. Its immutable ledger supplies the access
 // dependencies; a client cannot provide a supposedly public Sources object.
-func (s *ConversationService) artifactOrigin(ctx context.Context, conversationID, runID string, a agentsdk.ConversationAuthority) (*agentsdk.ConversationSources, error) {
+func (s *conversationArtifactUseCases) artifactOrigin(ctx context.Context, conversationID, runID string, a agentsdk.ConversationAuthority) (*agentsdk.ConversationSources, error) {
 	sources := &agentsdk.ConversationSources{Version: 1, Runs: []agentsdk.ConversationRunReference{}}
 	if conversationID == "" && runID == "" {
 		return sources, nil
@@ -36,7 +36,7 @@ func (s *ConversationService) artifactOrigin(ctx context.Context, conversationID
 	return sources, nil
 }
 
-func (s *ConversationService) artifactBody(ctx context.Context, record persistence.ConversationArtifactRecord, content agentsdk.ConversationArtifactContent, a agentsdk.ConversationAuthority) (persistence.ConversationArtifactRecord, error) {
+func (s *conversationArtifactUseCases) artifactBody(ctx context.Context, record persistence.ConversationArtifactRecord, content agentsdk.ConversationArtifactContent, a agentsdk.ConversationAuthority) (persistence.ConversationArtifactRecord, error) {
 	raw, hash, err := artifact.Encode(content)
 	if err != nil {
 		return persistence.ConversationArtifactRecord{}, err
@@ -62,7 +62,7 @@ func (s *ConversationService) artifactBody(ctx context.Context, record persisten
 	return record, nil
 }
 
-func (s *ConversationService) CreateArtifact(ctx context.Context, in agentsdk.ConversationArtifactCreate, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactVersion, error) {
+func (s *conversationArtifactUseCases) CreateArtifact(ctx context.Context, in agentsdk.ConversationArtifactCreate, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactVersion, error) {
 	var out agentsdk.ConversationArtifactVersion
 	repo, err := s.artifactAccess(ctx, a, "artifact_create", in)
 	if err != nil {
@@ -79,14 +79,14 @@ func (s *ConversationService) CreateArtifact(ctx context.Context, in agentsdk.Co
 	if err != nil {
 		return out, err
 	}
-	record, err = repo.SaveArtifact(ctx, persistence.ConversationArtifactWrite{ClientID: in.ClientID, RequestSHA256: conversationDigest([]any{"create", in}), Record: record}, a)
+	record, err = repo.SaveArtifact(ctx, persistence.ConversationArtifactWrite{ClientID: in.ClientID, RequestSHA256: mustConversationDigest([]any{"create", in}), Record: record}, a)
 	if err != nil {
 		return out, err
 	}
 	return s.artifactView(ctx, record, a)
 }
 
-func (s *ConversationService) EditArtifact(ctx context.Context, id string, in agentsdk.ConversationArtifactEdit, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactVersion, error) {
+func (s *conversationArtifactUseCases) EditArtifact(ctx context.Context, id string, in agentsdk.ConversationArtifactEdit, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactVersion, error) {
 	var out agentsdk.ConversationArtifactVersion
 	repo, err := s.artifactAccess(ctx, a, "artifact_edit", map[string]any{"id": id, "expected_version": in.ExpectedVersion, "patch": in.Patch})
 	if err != nil {
@@ -119,7 +119,7 @@ func (s *ConversationService) EditArtifact(ctx context.Context, id string, in ag
 	if err != nil {
 		return out, err
 	}
-	record, err = repo.SaveArtifact(ctx, persistence.ConversationArtifactWrite{ClientID: in.ClientID, RequestSHA256: conversationDigest([]any{"edit", id, in}), ExpectedVersion: in.ExpectedVersion, Record: record}, a)
+	record, err = repo.SaveArtifact(ctx, persistence.ConversationArtifactWrite{ClientID: in.ClientID, RequestSHA256: mustConversationDigest([]any{"edit", id, in}), ExpectedVersion: in.ExpectedVersion, Record: record}, a)
 	if err != nil {
 		return out, err
 	}

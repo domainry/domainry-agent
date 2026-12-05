@@ -43,4 +43,14 @@ func (r *Repositories) AgentTaskRunRepository() agentpersistence.AgentTaskRunRep
 	return r.runs
 }
 
+// TaskRunStore is exposed only for startup composition of the immutable
+// Harness projector registry. Application code continues to consume the
+// narrow AgentTaskRunRepository port.
+func (r *Repositories) TaskRunStore() *AgentTaskRunStore {
+	if r == nil {
+		return nil
+	}
+	return r.runs
+}
+
 var _ agentpersistence.Binding = (*Repositories)(nil)

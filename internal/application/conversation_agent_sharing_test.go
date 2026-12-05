@@ -50,13 +50,13 @@ func TestAgentSnapshotBindsActualCallerWithoutTakingConfigurationOwnerAuthority(
 	if _, err := s.selectConversationAgent(t.Context(), snapshot, a); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"user", "workspace", "runtime"} {
+	for _, field := range []string{"user", "tenant", "runtime"} {
 		changed := a
 		switch field {
 		case "user":
 			changed.UserID = "configuration-owner"
-		case "workspace":
-			changed.WorkspaceID = "other"
+		case "tenant":
+			changed.TenantID = "other"
 		case "runtime":
 			changed.RuntimeID = "other"
 		}
@@ -68,7 +68,7 @@ func TestAgentSnapshotBindsActualCallerWithoutTakingConfigurationOwnerAuthority(
 	legacy.OwnerUserID = ""
 	legacy.ExecutionSubject = nil
 	legacy.Digest = ""
-	legacy.Digest = conversationDigest(legacy)
+	legacy.Digest = mustConversationDigest(legacy)
 	if _, err := s.selectConversationAgent(t.Context(), &legacy, a); err == nil {
 		t.Fatal("shared profile acquired ambiguous legacy identity")
 	}

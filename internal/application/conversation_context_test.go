@@ -4,61 +4,70 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"math"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/harness"
 )
+
+func TestMustConversationDigestFailsClosedAndPreservesEncodingCause(t *testing.T) {
+	defer func() {
+		failure := recover()
+		if failure == nil {
+			t.Fatal("mustConversationDigest accepted a non-durable value")
+		}
+		err, ok := failure.(error)
+		if !ok {
+			t.Fatalf("panic = %T, want error", failure)
+		}
+		var unsupported *json.UnsupportedValueError
+		if !errors.As(err, &unsupported) {
+			t.Fatalf("panic = %v, want preserved JSON cause", err)
+		}
+		if !strings.Contains(err.Error(), "encode schema-controlled conversation digest value") {
+			t.Fatalf("panic = %v, want stable operation context", err)
+		}
+	}()
+	mustConversationDigest(math.Inf(1))
+}
 
 type summaryPairTestRepository struct {
 	persistence.ConversationRepository
-	mu       sync.Mutex
-	numbers  map[int]int
-	statuses map[int]string
+	run agentsdk.ConversationRun
 }
 
 func newSummaryPairTestRepository() *summaryPairTestRepository {
-	return &summaryPairTestRepository{numbers: map[int]int{}, statuses: map[int]string{}}
+	return &summaryPairTestRepository{}
 }
 
-func (repo *summaryPairTestRepository) BeginConversationModelAttempt(_ context.Context, claim persistence.ConversationClaim, step int) (agentsdk.ConversationModelAttempt, error) {
-	repo.mu.Lock()
-	defer repo.mu.Unlock()
-	repo.numbers[step]++
-	repo.statuses[step] = "started"
-	return agentsdk.ConversationModelAttempt{Step: step, RunAttempt: claim.Run.Attempt, Number: repo.numbers[step], Status: "started", StartedAt: time.Now().UTC()}, nil
-}
-
-func (repo *summaryPairTestRepository) FailConversationModelAttempt(_ context.Context, _ persistence.ConversationClaim, step, number int, _ agentsdk.ConversationModelFailureDetails, _ *time.Time) error {
-	repo.mu.Lock()
-	defer repo.mu.Unlock()
-	if repo.numbers[step] != number || repo.statuses[step] != "started" {
-		return errors.New("model attempt was not started")
+func (repo *summaryPairTestRepository) Run(_ context.Context, conversationID, runID string, _ agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error) {
+	if repo.run.ConversationID != conversationID || repo.run.ID != runID {
+		return agentsdk.ConversationRun{}, errors.New("run not found")
 	}
-	repo.statuses[step] = "failed"
-	return nil
+	return repo.run, nil
 }
 
-func (repo *summaryPairTestRepository) CompleteConversationModelAttempt(_ context.Context, _ persistence.ConversationClaim, step, number int, _ map[string]any) error {
-	repo.mu.Lock()
-	defer repo.mu.Unlock()
-	if repo.numbers[step] != number || repo.statuses[step] != "started" {
-		return errors.New("model attempt was not started")
-	}
-	repo.statuses[step] = "completed"
-	return nil
-}
-
-func (repo *summaryPairTestRepository) snapshot() map[int]string {
-	repo.mu.Lock()
-	defer repo.mu.Unlock()
-	out := make(map[int]string, len(repo.statuses))
-	for step, status := range repo.statuses {
-		out[step] = status
+func summaryPairKernelStatuses(ctx context.Context) map[int]string {
+	out := map[int]string{}
+	for _, effect := range conversationRunSession(ctx).State().Effects() {
+		operation := effect.Request().Operation
+		if operation == nil || operation.Scope() != "conversation.model" {
+			continue
+		}
+		switch effect.State() {
+		case harness.EffectStateSucceeded:
+			out[int(operation.Step())] = "completed"
+		case harness.EffectStateFailed, harness.EffectStateCancelled:
+			out[int(operation.Step())] = "failed"
+		default:
+			out[int(operation.Step())] = "started"
+		}
 	}
 	return out
 }
@@ -94,9 +103,30 @@ func (model *summaryPairTestModel) GenerateConversation(ctx context.Context, req
 
 func summaryPairTestClaim() persistence.ConversationClaim {
 	return persistence.ConversationClaim{
-		Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"},
-		Run:       agentsdk.ConversationRun{ID: "run", ConversationID: "conversation", Attempt: 1},
+		Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"},
+		Run:       agentsdk.ConversationRun{ID: "run", ConversationID: "conversation", Attempt: 1}, Owner: "worker", Fence: 1,
 	}
+}
+
+func summaryPairEffectContext(t *testing.T, service *ConversationService, repo *summaryPairTestRepository, claim persistence.ConversationClaim) context.Context {
+	t.Helper()
+	repo.run = claim.Run
+	registry, err := compileConversationModelRegistryWithResources(service.model, nil, nil, nil, nil, map[string]ConversationModelResourcePolicy{
+		"default": {MaxConcurrent: 2},
+	}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	service.models = registry
+	service.modelAdmissions, err = newConversationModelAdmissionController(registry, conversationModelWallClock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := service.assembleConversationEffectRuntime(); err != nil {
+		t.Fatal(err)
+	}
+	session, _ := newConversationEffectSession(t, claim)
+	return withConversationRunSession(t.Context(), session)
 }
 
 func summaryPairTestRequests() (agentsdk.ConversationModelRequest, agentsdk.ConversationModelRequest) {
@@ -123,7 +153,9 @@ func TestConversationSummaryPairRunsConcurrentlyAndCompletesBothAttempts(t *test
 	release := make(chan struct{})
 	repo := newSummaryPairTestRepository()
 	model := &summaryPairTestModel{started: make(chan string, 2), release: release, failures: map[string]error{}}
-	service := &ConversationService{repo: repo, model: model, runtimeID: "runtime", options: ConversationOptions{ExternalCallTimeout: time.Second, MaxModelAttempts: 1}}
+	service := bindConversationServiceForTest(&ConversationService{repo: repo, model: model, runtimeID: "runtime", options: ConversationOptions{ContextBytes: 64 * 1024, ExternalCallTimeout: time.Second, MaxModelAttempts: 1}})
+	claim := summaryPairTestClaim()
+	ctx := summaryPairEffectContext(t, service, repo, claim)
 	memoryRequest, stateRequest := summaryPairTestRequests()
 	type result struct {
 		memory agentsdk.ConversationModelResult
@@ -132,7 +164,7 @@ func TestConversationSummaryPairRunsConcurrentlyAndCompletesBothAttempts(t *test
 	}
 	done := make(chan result, 1)
 	go func() {
-		memory, state, err := service.generateConversationSummaryPair(t.Context(), summaryPairTestClaim(), 0, memoryRequest, stateRequest)
+		memory, state, err := service.generateConversationSummaryPair(ctx, claim, 0, memoryRequest, stateRequest)
 		done <- result{memory: memory, state: state, err: err}
 	}()
 	phases := waitForSummaryPairStarts(t, model.started)
@@ -148,7 +180,7 @@ func TestConversationSummaryPairRunsConcurrentlyAndCompletesBothAttempts(t *test
 	case <-time.After(time.Second):
 		t.Fatal("summary pair did not finish")
 	}
-	statuses := repo.snapshot()
+	statuses := summaryPairKernelStatuses(ctx)
 	if statuses[conversationSummaryModelStep(0, 0)] != "completed" || statuses[conversationSummaryModelStep(0, 1)] != "completed" {
 		t.Fatalf("summary attempts were not completed: %v", statuses)
 	}
@@ -159,11 +191,13 @@ func TestConversationSummaryPairWaitsForSiblingTerminalStateOnFailure(t *testing
 	repo := newSummaryPairTestRepository()
 	memoryFailure := errors.New("memory failed")
 	model := &summaryPairTestModel{started: make(chan string, 2), release: release, failures: map[string]error{"memory": memoryFailure}}
-	service := &ConversationService{repo: repo, model: model, runtimeID: "runtime", options: ConversationOptions{ExternalCallTimeout: time.Second, MaxModelAttempts: 1}}
+	service := bindConversationServiceForTest(&ConversationService{repo: repo, model: model, runtimeID: "runtime", options: ConversationOptions{ContextBytes: 64 * 1024, ExternalCallTimeout: time.Second, MaxModelAttempts: 1}})
+	claim := summaryPairTestClaim()
+	ctx := summaryPairEffectContext(t, service, repo, claim)
 	memoryRequest, stateRequest := summaryPairTestRequests()
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := service.generateConversationSummaryPair(t.Context(), summaryPairTestClaim(), 0, memoryRequest, stateRequest)
+		_, _, err := service.generateConversationSummaryPair(ctx, claim, 0, memoryRequest, stateRequest)
 		done <- err
 	}()
 	waitForSummaryPairStarts(t, model.started)
@@ -176,7 +210,7 @@ func TestConversationSummaryPairWaitsForSiblingTerminalStateOnFailure(t *testing
 	case <-time.After(time.Second):
 		t.Fatal("failed summary pair did not finish")
 	}
-	statuses := repo.snapshot()
+	statuses := summaryPairKernelStatuses(ctx)
 	if statuses[conversationSummaryModelStep(0, 0)] != "failed" || statuses[conversationSummaryModelStep(0, 1)] != "completed" {
 		t.Fatalf("sibling attempt was cancelled or left started: %v", statuses)
 	}
@@ -290,7 +324,7 @@ func TestConversationExecutionContinuationHeadroomIsBounded(t *testing.T) {
 	for _, test := range []struct {
 		limit int
 		want  int
-	}{{4096, 2048}, {32768, 4096}, {65536, 8192}, {262144, 8192}} {
+	}{{4096, 2048}, {32768, 8192}, {65536, 8192}, {262144, 8192}} {
 		if got := conversationExecutionContinuationHeadroom(test.limit); got != test.want {
 			t.Fatalf("continuation headroom for %d=%d, want %d", test.limit, got, test.want)
 		}
@@ -480,7 +514,10 @@ func TestConversationStateFitterBalancesKindsAndRemovesWholeLargestRecord(t *tes
 		record(conversationStateRule, "release", "Production releases require two reviewers.", 4),
 		record(conversationStateRule, "vendor", "Vendors require security clearance.", 5),
 	}
-	remaining := removeConversationStateRecord(records)
+	remaining, err := removeConversationStateRecord(records)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(remaining) != 3 {
 		t.Fatalf("remaining=%+v", remaining)
 	}
@@ -497,8 +534,14 @@ func TestShortImageHistoryDoesNotTriggerTextCompaction(t *testing.T) {
 		{Role: "assistant", Content: "Company name and contact information are visible."},
 		{Role: "user", Content: "Which fields are missing?"},
 	}
-	textSize := conversationHistoryContextSize(messages)
-	transportSize := conversationContextSize(messages)
+	textSize, err := conversationHistoryContextSize(messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transportSize, err := conversationContextSize(messages)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !conversationHistoryFits(textSize, len(messages), 64*1024, true) {
 		t.Fatalf("short text plus an image reference triggered text compaction: %d", textSize)
 	}
@@ -506,7 +549,11 @@ func TestShortImageHistoryDoesNotTriggerTextCompaction(t *testing.T) {
 		t.Fatalf("image transfer was not independently charged to the full request: %d", transportSize)
 	}
 	messages[1].Content = strings.Repeat("long historical text", 4096)
-	if conversationHistoryFits(conversationHistoryContextSize(messages), len(messages), 64*1024, true) {
+	textSize, err = conversationHistoryContextSize(messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conversationHistoryFits(textSize, len(messages), 64*1024, true) {
 		t.Fatal("genuinely long text history no longer triggers compaction")
 	}
 }

@@ -22,13 +22,13 @@ func ResolveDataAuthorization(principal identitysdk.Principal, permissionKey str
 		return denied()
 	}
 	bundle := principal.AccessBundle
-	if err := bundle.Validate(now.UTC()); err != nil || strings.TrimSpace(string(bundle.Subject.WorkspaceID)) != strings.TrimSpace(principal.WorkspaceID) || strings.TrimSpace(string(bundle.Subject.SubjectID)) != strings.TrimSpace(principal.UserID) {
+	if err := bundle.Validate(now.UTC()); err != nil || strings.TrimSpace(string(bundle.Subject.TenantID)) != strings.TrimSpace(principal.TenantID) || strings.TrimSpace(string(bundle.Subject.SubjectID)) != strings.TrimSpace(principal.UserID) {
 		return denied()
 	}
 	resource, action := permissionKey[:separator], permissionKey[separator+1:]
 	resolved := dataaccess.Authorization{
 		Principal: modulehost.Principal{
-			Known: true, WorkspaceID: strings.TrimSpace(principal.WorkspaceID), UserID: strings.TrimSpace(principal.UserID),
+			Known: true, TenantID: strings.TrimSpace(principal.TenantID), UserID: strings.TrimSpace(principal.UserID),
 			RoleKey: strings.TrimSpace(principal.RoleKey), AuthorizationRevision: strings.TrimSpace(principal.AuthorizationRevision),
 			AuthorizedActionKey: permissionKey, RequestID: strings.TrimSpace(requestID), CausationID: strings.TrimSpace(causationID),
 		},
@@ -71,7 +71,7 @@ func ResolveDataAuthorization(principal identitysdk.Principal, permissionKey str
 		}
 	}
 	resolved = resolved.Normalized()
-	if !resolved.ValidFor(permissionKey, principal.WorkspaceID) {
+	if !resolved.ValidFor(permissionKey, principal.TenantID) {
 		return denied()
 	}
 	return resolved, nil

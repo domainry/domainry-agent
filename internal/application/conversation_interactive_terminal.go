@@ -10,6 +10,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 const interactiveAnswerTerminalTool = "domainry_interactive_answer"
@@ -51,13 +52,14 @@ func interactiveTerminalRouteDefinition(candidate agentsdk.RouteCandidate, index
 // exactly once in the tool catalog; the model-facing context carries only a
 // digest that binds it to this payload. Route identity is never copied from
 // model text. Recovery rereads the immutable user-message reference.
-func interactiveConversationTerminalContract(input agentsdk.ConversationStepRequest, run agentsdk.ConversationRun, payload interactiveConversationReferencePayload) (interactiveTerminalContract, error) {
+func interactiveConversationTerminalContract(protocols *conversationToolProtocolRegistry, input agentsdk.ConversationStepRequest, run agentsdk.ConversationRun, payload interactiveConversationReferencePayload) (interactiveTerminalContract, error) {
 	projection, active, err := interactiveConversationRequestProjection(input)
 	if !active {
 		return interactiveTerminalContract{}, nil
 	}
 	if err != nil || run.Agent == nil ||
 		projection.InteractiveOutputContract != compactInteractiveOutputSchema(run.Agent.Profile.InteractiveOutputSchema) ||
+		projection.InteractiveOutputSHA256 != interactiveOutputContractDigest(run.Agent.Profile.InteractiveOutputSchema) ||
 		projection.RouteContractSHA256 != interactiveRouteContractDigest(payload.Candidates) {
 		return interactiveTerminalContract{}, errInteractiveConversationOutputInvalid
 	}
@@ -137,7 +139,7 @@ func interactiveConversationTerminalContract(input agentsdk.ConversationStepRequ
 		contract.definitions = append(contract.definitions, definition)
 		contract.routes[name] = interactiveTerminalRouteBinding{candidate: candidate, contextRecordID: strings.TrimSpace(projection.RecordID)}
 	}
-	compiled, err := compileConversationTools(contract.definitions)
+	compiled, err := compileConversationTools(protocols, contract.definitions)
 	if err != nil {
 		return interactiveTerminalContract{}, err
 	}
@@ -145,7 +147,7 @@ func interactiveConversationTerminalContract(input agentsdk.ConversationStepRequ
 	return contract, nil
 }
 
-func (s *ConversationService) interactiveConversationTerminalContract(ctx context.Context, claim persistence.ConversationClaim, input agentsdk.ConversationStepRequest, step int) (interactiveTerminalContract, error) {
+func (s *conversationExecutionUseCases) interactiveConversationTerminalContract(ctx context.Context, claim persistence.ConversationClaim, input agentsdk.ConversationStepRequest, step int) (interactiveTerminalContract, error) {
 	_, active, projectionErr := interactiveConversationRequestProjection(input)
 	if !active {
 		return interactiveTerminalContract{}, nil
@@ -161,7 +163,7 @@ func (s *ConversationService) interactiveConversationTerminalContract(ctx contex
 	if err != nil {
 		return interactiveTerminalContract{}, err
 	}
-	return interactiveConversationTerminalContract(input, claim.Run, payload)
+	return interactiveConversationTerminalContract(s.toolProtocols, input, claim.Run, payload)
 }
 
 func interactiveTerminalDefinition(key, description string, schema map[string]any) (agentsdk.ConversationToolDefinition, error) {
@@ -225,7 +227,7 @@ func (contract interactiveTerminalContract) resolve(calls []agentsdk.Conversatio
 		return interactiveTerminalResolution{seen: true, err: errors.New("terminal tool must be the only call")}
 	}
 	compiled := contract.compiled[terminal.Name]
-	if err := validateToolJSON(compiled.input, []byte(terminal.Arguments)); err != nil {
+	if err := compiled.validateInput([]byte(terminal.Arguments), 1<<20); err != nil {
 		return interactiveTerminalResolution{seen: true, tool: terminal.Name, err: err}
 	}
 	decoder := json.NewDecoder(bytes.NewBufferString(terminal.Arguments))
@@ -271,12 +273,27 @@ func (contract interactiveTerminalContract) resolve(calls []agentsdk.Conversatio
 	return interactiveTerminalResolution{seen: true, content: string(content), route: true, tool: terminal.Name, err: err}
 }
 
-func interactiveTerminalFailureMessages(calls []agentsdk.ConversationToolCall, cause error) []agentsdk.ConversationStepMessage {
-	result := conversationArgumentFailure(cause)
-	raw, _ := json.Marshal(result)
+func interactiveTerminalFailureMessages(claim persistence.ConversationClaim, step int, calls []agentsdk.ConversationToolCall, cause error) ([]agentsdk.ConversationStepMessage, error) {
+	result, err := conversationArgumentFailure(cause)
+	if err != nil {
+		return nil, err
+	}
 	messages := make([]agentsdk.ConversationStepMessage, 0, len(calls))
 	for _, call := range calls {
-		messages = append(messages, agentsdk.ConversationStepMessage{Role: "tool", ToolCallID: call.ID, Content: string(raw), IsError: true})
+		content, contentErr := conversationContextObjectContent(conversationContextObjectSpec{
+			Authority: claim.Authority, ConversationID: claim.Run.ConversationID,
+			IDPrefix: "interactive-terminal-error", Kind: agentharness.ContextKindError, Trust: agentharness.ContextTrustSanitizedError,
+			OriginClass: agentharness.ContextOriginSanitizedError,
+			Locator:     fmt.Sprintf("interactive-terminal-error:%s:%d:%s", claim.Run.ID, step, call.ID),
+			Payload: map[string]any{
+				"context_type": "interactive_terminal_error", "status": result.Status,
+				"error_code": result.ErrorCode, "content": json.RawMessage(result.Content),
+			},
+		})
+		if contentErr != nil {
+			return nil, fmt.Errorf("compile interactive terminal failure: %w", contentErr)
+		}
+		messages = append(messages, agentsdk.ConversationStepMessage{Role: "tool", ToolCallID: call.ID, Content: content, IsError: true})
 	}
-	return messages
+	return messages, nil
 }

@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
@@ -31,8 +32,9 @@ func (codingTestHost) ReconcileConversationTool(context.Context, sdk.Conversatio
 }
 
 type codingTestRuntime struct {
-	request sdk.ConversationCodingRequest
-	closed  sdk.ConversationCodingScope
+	request  sdk.ConversationCodingRequest
+	closed   sdk.ConversationCodingScope
+	closeErr error
 }
 
 func (r *codingTestRuntime) ExecuteConversationCoding(_ context.Context, request sdk.ConversationCodingRequest) (sdk.ConversationToolResult, error) {
@@ -41,14 +43,17 @@ func (r *codingTestRuntime) ExecuteConversationCoding(_ context.Context, request
 }
 func (r *codingTestRuntime) CloseConversationCodingScope(_ context.Context, scope sdk.ConversationCodingScope) error {
 	r.closed = scope
-	return nil
+	return r.closeErr
 }
 
 func TestCodingRuntimeCatalogAuthorizationAndScope(t *testing.T) {
-	authority := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user", RoleKey: "developer"}
+	authority := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "developer"}
 	policy := &codingTestPolicy{}
 	runtime := &codingTestRuntime{}
-	service := &ConversationService{repo: nil, options: ConversationOptions{ToolHost: codingTestHost{policy}, PersonalAuthorizer: policy, CodingRuntime: runtime}}
+	service := bindConversationServiceForTest(&ConversationService{repo: nil, options: ConversationOptions{ToolHost: codingTestHost{policy}, PersonalAuthorizer: policy, CodingRuntime: runtime}})
+	if err := service.assembleConversationToolExecutionAdapters(); err != nil {
+		t.Fatal(err)
+	}
 	definitions, _, err := service.registeredExecutionCatalog(t.Context(), authority)
 	if err != nil {
 		t.Fatal(err)
@@ -61,25 +66,40 @@ func TestCodingRuntimeCatalogAuthorizationAndScope(t *testing.T) {
 		if !found[definition.Key] {
 			t.Fatal("authorized coding tool missing", definition.Key)
 		}
-		auth, err := service.executionToolAuthorizer(definition.Key).AuthorizeConversationTool(t.Context(), sdk.ConversationToolRequest{Authority: authority, Definition: definition})
+		adapter, err := service.toolExecutionAdapters.Resolve(definition.Key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		auth, err := adapter.Authorizer().AuthorizeConversationTool(t.Context(), sdk.ConversationToolRequest{Authority: authority, Definition: definition})
 		if err != nil || !auth.Granted || auth.ConfirmationRequired != (definition.Effect == "write") {
 			t.Fatalf("authorization %s = %+v, %v", definition.Key, auth, err)
 		}
 	}
 	tampered := sdk.ConversationCodingTools()[0]
 	tampered.ActionKey = "other.action"
-	if auth, _ := service.executionToolAuthorizer(tampered.Key).AuthorizeConversationTool(t.Context(), sdk.ConversationToolRequest{Authority: authority, Definition: tampered}); auth.Granted {
+	adapter, err := service.toolExecutionAdapters.Resolve(tampered.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if auth, _ := adapter.Authorizer().AuthorizeConversationTool(t.Context(), sdk.ConversationToolRequest{Authority: authority, Definition: tampered}); auth.Granted {
 		t.Fatal("tampered coding definition was authorized")
 	}
 	request := sdk.ConversationToolRequest{Authority: authority, ConversationID: "conversation", RunID: "run", Call: sdk.ConversationToolCall{Name: "coding_file_read", Arguments: `{"path":"main.go"}`}, IdempotencyKey: "receipt"}
 	if result, err := service.executeConversationCoding(t.Context(), request, true); err != nil || result.Status != "completed" {
 		t.Fatal(result, err)
 	}
-	if runtime.request.Scope != (sdk.ConversationCodingScope{RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user", ConversationID: "conversation", RunID: "run"}) || !runtime.request.Reconcile || runtime.request.IdempotencyKey != "receipt" {
+	if runtime.request.Scope != (sdk.ConversationCodingScope{RuntimeID: "runtime", TenantID: "tenant", UserID: "user", ConversationID: "conversation", RunID: "run"}) || !runtime.request.Reconcile || runtime.request.IdempotencyKey != "receipt" {
 		t.Fatalf("runtime request = %+v", runtime.request)
 	}
-	service.closeConversationCodingScope(t.Context(), authority, "conversation", "run")
+	if err := service.closeConversationCodingScope(t.Context(), authority, "conversation", "run"); err != nil {
+		t.Fatal(err)
+	}
 	if runtime.closed != runtime.request.Scope {
 		t.Fatal("runtime scope was not closed")
+	}
+	closeErr := errors.New("close failed")
+	runtime.closeErr = closeErr
+	if err := service.closeConversationCodingScope(t.Context(), authority, "conversation", "run"); !errors.Is(err, closeErr) {
+		t.Fatalf("close error = %v", err)
 	}
 }

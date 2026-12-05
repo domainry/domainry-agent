@@ -29,9 +29,9 @@ func (r *eventPollReadProbe) ConversationSourceSnapshot(context.Context, sdk.Con
 }
 
 func TestEventPollReleasesOwnerScopedSnapshotsWithoutHistoricalTraversal(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	repo := &eventPollReadProbe{page: sdk.ConversationEventPage{Items: []sdk.ConversationEvent{}, NextSeq: 7}}
-	s := &ConversationService{runtimeID: a.RuntimeID, repo: repo}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo})
 	page, err := s.Events(t.Context(), "conversation", "run", 7, 100, a)
 	if err != nil || page.NextSeq != 7 || len(page.Items) != 0 || repo.sourceReads != 0 {
 		t.Fatal("empty poll walked the entire source graph", page, err, repo.sourceReads)
@@ -59,12 +59,12 @@ func (*messagePageReadProbe) Messages(context.Context, string, sdk.ConversationM
 
 func TestMessagePageOwnerRevisionCheckGatesTheWholeRead(t *testing.T) {
 	denied := errors.New("owner revision changed during message read")
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	starts, finishes := 0, 0
-	s := &ConversationService{runtimeID: a.RuntimeID, repo: &messagePageReadProbe{}, options: ConversationOptions{BeginSourceAuthorizationScope: func(ctx context.Context) (context.Context, func() error) {
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: &messagePageReadProbe{}, options: ConversationOptions{BeginSourceAuthorizationScope: func(ctx context.Context) (context.Context, func() error) {
 		starts++
 		return ctx, func() error { finishes++; return denied }
-	}}}
+	}}})
 	page, err := s.Messages(t.Context(), "conversation", sdk.ConversationMessageQuery{}, a)
 	if !errors.Is(err, denied) || len(page.Items) != 0 || starts != 1 || finishes != 1 {
 		t.Fatal("message page escaped final owner check", page, err, starts, finishes)

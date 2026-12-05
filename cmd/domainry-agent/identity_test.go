@@ -31,7 +31,7 @@ func configureIdentityFixture(t *testing.T) *identityFixture {
 	})
 	mux.HandleFunc("POST /identity/principal/resolve", func(w http.ResponseWriter, r *http.Request) {
 		var in identitysdk.PrincipalResolutionRequest
-		if json.NewDecoder(r.Body).Decode(&in) != nil || r.Header.Get("X-Domainry-Workspace-ID") != "workspace" || r.Header.Get("X-Domainry-Application-Key") != "agent-runtime" || r.Header.Get("Cookie") != "" {
+		if json.NewDecoder(r.Body).Decode(&in) != nil || r.Header.Get("X-Domainry-Tenant-ID") != "tenant" || r.Header.Get("X-Domainry-Application-Key") != "agent-runtime" || r.Header.Get("Cookie") != "" {
 			t.Error("principal request bypassed configured application scope")
 			http.Error(w, "invalid", 400)
 			return
@@ -59,8 +59,8 @@ func configureIdentityFixture(t *testing.T) *identityFixture {
 			user = "another-user"
 		}
 		json.NewEncoder(w).Encode(identitysdk.PrincipalResolution{
-			Principal:    identitysdk.Principal{ContractVersion: identitysdk.PrincipalContextContractVersion, Known: true, WorkspaceID: "workspace", UserID: user, RoleKey: in.RoleKey, AuthorizationRevision: "current-revision"},
-			AccessBundle: identitysdk.AccessBundle{ContractVersion: identitysdk.CurrentPolicyBundleVersion, AuthorizationRevision: "current-revision", ExpiresAt: time.Now().Add(time.Minute), Subject: identitysdk.Subject{WorkspaceID: "workspace", SubjectID: in.SubjectID}},
+			Principal:    identitysdk.Principal{ContractVersion: identitysdk.PrincipalContextContractVersion, Known: true, TenantID: "tenant", UserID: user, RoleKey: in.RoleKey, AuthorizationRevision: "current-revision"},
+			AccessBundle: identitysdk.AccessBundle{ContractVersion: identitysdk.CurrentPolicyBundleVersion, AuthorizationRevision: "current-revision", ExpiresAt: time.Now().Add(time.Minute), Subject: identitysdk.Subject{TenantID: "tenant", SubjectID: in.SubjectID}},
 		})
 	})
 	server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -72,7 +72,7 @@ func configureIdentityFixture(t *testing.T) *identityFixture {
 	})
 	server.Start()
 	t.Cleanup(server.Close)
-	for key, value := range map[string]string{"IDENTITY_ENDPOINT": server.URL, "IDENTITY_WORKSPACE_ID": "workspace", "IDENTITY_AUDIENCE": "agent-runtime", "IDENTITY_ISSUER": issuer, "IDENTITY_SERVICE_ACCESS_TOKEN": "identity-service-key"} {
+	for key, value := range map[string]string{"IDENTITY_ENDPOINT": server.URL, "IDENTITY_TENANT_ID": "tenant", "IDENTITY_AUDIENCE": "agent-runtime", "IDENTITY_ISSUER": issuer, "IDENTITY_SERVICE_ACCESS_TOKEN": "identity-service-key"} {
 		t.Setenv(key, value)
 	}
 	return state

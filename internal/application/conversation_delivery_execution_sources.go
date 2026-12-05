@@ -10,8 +10,8 @@ import (
 )
 
 func (audit *conversationSourceAudit) readDeliveredExecution(ctx context.Context, owner sdk.ConversationRunReference, record persistence.ConversationToolExecution) ([]sdk.ConversationRunReference, error) {
-	repo, ok := audit.s.repo.(persistence.ConversationExecutionReadRepository)
-	if !ok {
+	repo := audit.s.repositoryCapabilities().execution.read
+	if repo == nil {
 		return nil, conversationFailure("unavailable", "source_read_unavailable")
 	}
 	readCall := func(conversation, run string, step int, id string) (persistence.ConversationToolExecution, error) {
@@ -44,7 +44,7 @@ func (audit *conversationSourceAudit) readDeliveredExecution(ctx context.Context
 		if err != nil {
 			return nil, err
 		}
-		if original.State != "completed" || original.Result == nil || conversationDigest(original.Result) != ref.SHA256 {
+		if original.State != "completed" || original.Result == nil || mustConversationDigest(original.Result) != ref.SHA256 {
 			return nil, invalidPersonalReceipt()
 		}
 		raw, err := json.Marshal(original.Result)
@@ -81,7 +81,7 @@ func (audit *conversationSourceAudit) readDeliveredExecution(ctx context.Context
 	var roots []sdk.ConversationRunReference
 	seen := map[string]bool{}
 	for _, item := range saved.Items {
-		key := conversationDigest([]any{item.Step, item.CallID})
+		key := mustConversationDigest([]any{item.Step, item.CallID})
 		if seen[key] {
 			return nil, invalidPersonalReceipt()
 		}
@@ -90,7 +90,7 @@ func (audit *conversationSourceAudit) readDeliveredExecution(ctx context.Context
 		if err != nil {
 			return nil, err
 		}
-		if conversationDigest(item) != conversationDigest(conversationExecutionEntry(args.ConversationID, args.RunID, original)) {
+		if mustConversationDigest(item) != mustConversationDigest(conversationExecutionEntry(args.ConversationID, args.RunID, original)) {
 			return nil, conversationFailure("conflict", "source_snapshot_changed")
 		}
 		part, err := audit.deliveredOriginalExecution(ctx, sdk.ConversationRunReference{ConversationID: args.ConversationID, RunID: args.RunID}, original)

@@ -4,16 +4,29 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"slices"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-orm/query"
 )
 
 func participantDeliveryReading(d sdk.ConversationDelegation, a sdk.ConversationAuthority) bool {
 	grant, found := delegationParticipant(d, a.UserID, "delivery_read")
 	return found && sdk.ParticipantPublisherVerified(grant, d.OwnerUserID, a)
+}
+
+func deliveryReleaseReaders(d sdk.ConversationDelegation, publisher sdk.ConversationAuthority, initial ...sdk.ConversationAuthority) []sdk.ConversationAuthority {
+	readers := append([]sdk.ConversationAuthority(nil), initial...)
+	for _, grant := range d.Participants {
+		if !sdk.ParticipantPublisherVerified(grant, d.OwnerUserID, publisher) || !slices.Contains(grant.Operations, "delivery_read") {
+			continue
+		}
+		reader := publisher
+		reader.UserID, reader.RoleKey = grant.UserID, ""
+		readers = append(readers, reader)
+	}
+	return readers
 }
 
 // The issuer may relay only sources already explicitly published to it in
@@ -24,80 +37,141 @@ func (s *ConversationStore) shareParticipantDeliveryRoots(ctx context.Context, t
 }
 
 func (s *ConversationStore) shareParticipantPublishedRoots(ctx context.Context, tx *sql.Tx, d sdk.ConversationDelegation, purpose string, publisher, reader sdk.ConversationAuthority, refs []sdk.ConversationRunReference) error {
-	seen := map[sdk.ConversationRunReference]bool{}
+	return s.shareParticipantPublishedRootsForReaders(ctx, tx, d, purpose, publisher, []sdk.ConversationAuthority{reader}, refs)
+}
+
+func (s *ConversationStore) shareParticipantPublishedRootsForReaders(ctx context.Context, tx *sql.Tx, d sdk.ConversationDelegation, purpose string, publisher sdk.ConversationAuthority, readers []sdk.ConversationAuthority, refs []sdk.ConversationRunReference) error {
+	if len(readers) == 0 || len(refs) == 0 {
+		return nil
+	}
+	for _, reader := range readers {
+		if conversationAuthority(reader) != nil || !sameConversationTenant(publisher, reader) {
+			return conversationError("forbidden", "execution_subject_mismatch")
+		}
+	}
+	seen := map[sdk.ConversationRunReference]struct{}{}
+	uniqueRefs := make([]sdk.ConversationRunReference, 0, len(refs))
 	for _, ref := range refs {
-		if seen[ref] {
+		if _, duplicate := seen[ref]; duplicate {
 			continue
 		}
-		seen[ref] = true
-		if _, err := s.runRow(ctx, tx, ref.ConversationID, ref.RunID, publisher); err == nil && purpose != "execution" {
-			if err := s.saveSourceReleases(ctx, tx, d.ID, purpose, publisher, reader, []sdk.ConversationRunReference{ref}); err != nil {
-				return err
+		if ref.ConversationID == "" || ref.RunID == "" || ref.BeforeStep < 0 || ref.BeforeStep > 257 {
+			return conversationError("bad_request", "source_reference_invalid")
+		}
+		seen[ref] = struct{}{}
+		uniqueRefs = append(uniqueRefs, ref)
+	}
+	if len(uniqueRefs) == 0 {
+		return nil
+	}
+	local, err := s.findSourceRunAuthorities(ctx, tx, publisher, uniqueRefs)
+	if err != nil {
+		return err
+	}
+	direct, relayed := make([]sdk.ConversationRunReference, 0, len(uniqueRefs)), make([]sdk.ConversationRunReference, 0, len(uniqueRefs))
+	for _, ref := range uniqueRefs {
+		_, owned := local[conversationSourceRunKey{conversationID: ref.ConversationID, runID: ref.RunID}]
+		if owned && purpose != "execution" {
+			direct = append(direct, ref)
+		} else {
+			relayed = append(relayed, ref)
+		}
+	}
+	if err = s.saveSourceReleasesForReaders(ctx, tx, d.ID, purpose, publisher, readers, direct); err != nil {
+		return err
+	}
+	if len(relayed) == 0 {
+		return nil
+	}
+	type relayRunKey struct{ conversationID, runID string }
+	requested := make(map[relayRunKey][]sdk.ConversationRunReference)
+	predicates := make([]query.Predicate, 0, len(relayed))
+	seenRuns := make(map[relayRunKey]struct{})
+	for _, ref := range relayed {
+		key := relayRunKey{conversationID: ref.ConversationID, runID: ref.RunID}
+		requested[key] = append(requested[key], ref)
+		if _, duplicate := seenRuns[key]; !duplicate {
+			seenRuns[key] = struct{}{}
+			predicates = append(predicates, query.And(query.Equal("conversation_id", ref.ConversationID), query.Equal("run_id", ref.RunID)))
+		}
+	}
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationSourceReleaseTable).
+		Columns(conversationSourceReleaseColumns...).Where(query.And(
+		query.Equal("owner_key", conversationOwner(publisher)), query.Equal("delegation_id", d.ID),
+		query.Equal("purpose", purpose), query.Or(predicates...),
+	)).OrderBy(query.Ascending("release_id")).Limit(len(relayed)*32 + 1).Build()
+	if err != nil {
+		return fmt.Errorf("build participant Source relay batch query: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return fmt.Errorf("read participant Source relay batch: %w", err)
+	}
+	counts := make(map[sdk.ConversationRunReference]int, len(relayed))
+	prepared := make([]preparedConversationSourceRelease, 0, len(relayed)*len(readers))
+	preparedKeys := make(map[string]struct{})
+	for rows.Next() {
+		owner, _, release, scanErr := scanConversationSourceRelease(rows)
+		if scanErr != nil {
+			return errorsJoinClose(fmt.Errorf("scan participant Source relay: %w", scanErr), rows)
+		}
+		if owner != conversationOwner(publisher) || release.Purpose != purpose || release.DelegationID != d.ID || release.Publisher == nil ||
+			release.Producer.RuntimeID != publisher.RuntimeID || release.Producer.TenantID != publisher.TenantID ||
+			release.Publisher.UserID != release.Producer.UserID || conversationAuthority(release.Producer) != nil || conversationAuthority(*release.Publisher) != nil {
+			return errorsJoinClose(conversationError("conflict", "source_release_projection_drift"), rows)
+		}
+		for _, ref := range requested[relayRunKey{conversationID: release.Reference.ConversationID, runID: release.Reference.RunID}] {
+			if release.Reference.BeforeStep != 0 && release.Reference.BeforeStep < ref.BeforeStep {
+				continue
 			}
-			continue
-		} else if err != nil {
-			var coded *sdk.Error
-			if !errors.As(err, &coded) || coded.Class != "not_found" {
-				return err
+			counts[ref]++
+			relay := release
+			relay.Reference = ref
+			releaseID, hashErr := conversationValueHash(relay)
+			if hashErr != nil {
+				return errorsJoinClose(fmt.Errorf("hash participant Conversation Source release: %w", hashErr), rows)
+			}
+			for _, reader := range readers {
+				owner := conversationOwner(reader)
+				batchKey := sourceReleaseBatchKey(owner, releaseID)
+				if _, duplicate := preparedKeys[batchKey]; !duplicate {
+					preparedKeys[batchKey] = struct{}{}
+					prepared = append(prepared, preparedConversationSourceRelease{owner: owner, releaseID: releaseID, release: relay})
+				}
 			}
 		}
-		prefix := query.Equal("before_step", 0)
-		if ref.BeforeStep > 0 {
-			prefix = query.Or(prefix, query.GreaterThanOrEqual("before_step", ref.BeforeStep))
-		}
-		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationSourceReleaseTable).Columns("payload_json").Where(query.And(query.Equal("owner_key", conversationOwner(publisher)), query.Equal("delegation_id", d.ID), query.Equal("conversation_id", ref.ConversationID), query.Equal("run_id", ref.RunID), prefix)).OrderBy(query.Ascending("release_id")).Limit(33).Build()
-		if err != nil {
-			return err
-		}
-		rows, err := tx.QueryContext(ctx, q, args...)
-		if err != nil {
-			return err
-		}
-		releases := []persistence.ConversationSourceRelease{}
-		for rows.Next() {
-			var raw []byte
-			var release persistence.ConversationSourceRelease
-			if err = rows.Scan(&raw); err == nil {
-				err = unmarshalDurableJSON(raw, &release)
-			}
-			if err != nil {
-				break
-			}
-			if release.Purpose == purpose && release.DelegationID == d.ID && release.Publisher != nil && release.Producer.RuntimeID == publisher.RuntimeID && release.Producer.WorkspaceID == publisher.WorkspaceID && release.Publisher.UserID == release.Producer.UserID && conversationAuthority(release.Producer) == nil && conversationAuthority(*release.Publisher) == nil {
-				// Narrow the relay to the submitted prefix, even when the issuer
-				// holds a wider original publication for provenance traversal.
-				release.Reference = ref
-				releases = append(releases, release)
-			}
-		}
-		if err == nil {
-			err = rows.Err()
-		}
-		closeErr := rows.Close()
-		if err != nil {
-			return err
-		}
-		if closeErr != nil {
-			return closeErr
-		}
-		if len(releases) == 0 {
+	}
+	if err = closeConversationRows(rows); err != nil {
+		return fmt.Errorf("finish participant Source relay batch: %w", err)
+	}
+	for _, ref := range relayed {
+		if counts[ref] == 0 {
 			return conversationError("forbidden", "source_publisher_unverified")
 		}
-		if len(releases) > 32 {
+		if counts[ref] > 32 {
 			return conversationError("unavailable", "source_limit_exceeded")
 		}
-		for _, release := range releases {
-			key := conversationHash(release)
-			q, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationSourceReleaseTable).Columns("owner_key", "release_id", "producer_key", "delegation_id", "conversation_id", "run_id", "before_step", "payload_json").Values(conversationOwner(reader), key, conversationOwner(release.Producer), d.ID, ref.ConversationID, ref.RunID, ref.BeforeStep, conversationJSON(release)).OnConflictDoNothing("owner_key", "release_id").Build()
-			if err = conversationExec(ctx, tx, q, args, err); err != nil {
-				return err
-			}
+	}
+	statements, err := conversationSourceReleaseInsertIgnoreStatements(s.store.Renderer(), prepared)
+	if err != nil {
+		return err
+	}
+	for _, item := range statements {
+		if err = conversationExec(ctx, tx, item.query, item.args, nil); err != nil {
+			return fmt.Errorf("insert participant Source relay batch: %w", err)
 		}
 	}
 	return nil
 }
 
 func (s *ConversationStore) shareParticipantDeliveryHistory(ctx context.Context, tx *sql.Tx, d sdk.ConversationDelegation, publisher, reader sdk.ConversationAuthority) error {
+	return s.shareParticipantDeliveryHistoryForReaders(ctx, tx, d, publisher, []sdk.ConversationAuthority{reader})
+}
+
+func (s *ConversationStore) shareParticipantDeliveryHistoryForReaders(ctx context.Context, tx *sql.Tx, d sdk.ConversationDelegation, publisher sdk.ConversationAuthority, readers []sdk.ConversationAuthority) error {
+	if len(readers) == 0 {
+		return nil
+	}
 	refs := []sdk.ConversationRunReference{}
 	if d.Delivery != nil {
 		record := sdk.ConversationDeliveryRecord{Delivery: *d.Delivery}
@@ -127,29 +201,18 @@ func (s *ConversationStore) shareParticipantDeliveryHistory(ctx context.Context,
 		}
 		refs = append(refs, record.SourceReferences()...)
 	}
-	if err == nil {
-		err = rows.Err()
+	if closeErr := closeConversationRows(rows); err == nil {
+		err = closeErr
+	} else if closeErr != nil {
+		err = fmt.Errorf("read participant Delivery history: %w", errors.Join(err, closeErr))
 	}
-	closeErr := rows.Close()
 	if err != nil {
-		return err
+		return fmt.Errorf("finish participant Delivery history: %w", err)
 	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return s.shareParticipantDeliveryRoots(ctx, tx, d, publisher, reader, refs)
+	return s.shareParticipantPublishedRootsForReaders(ctx, tx, d, "delivery", publisher, readers, refs)
 }
 
 func (s *ConversationStore) publishDeliveryToParticipants(ctx context.Context, tx *sql.Tx, d sdk.ConversationDelegation, publisher sdk.ConversationAuthority, refs []sdk.ConversationRunReference) error {
-	for _, grant := range d.Participants {
-		if !sdk.ParticipantPublisherVerified(grant, d.OwnerUserID, publisher) || !slices.Contains(grant.Operations, "delivery_read") {
-			continue
-		}
-		reader := publisher
-		reader.UserID, reader.RoleKey = grant.UserID, ""
-		if err := s.saveSourceReleases(ctx, tx, d.ID, "delivery", publisher, reader, refs); err != nil {
-			return err
-		}
-	}
-	return nil
+	readers := deliveryReleaseReaders(d, publisher)
+	return s.saveSourceReleasesForReaders(ctx, tx, d.ID, "delivery", publisher, readers, refs)
 }

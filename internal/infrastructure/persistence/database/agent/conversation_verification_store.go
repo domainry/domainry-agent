@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
@@ -13,7 +14,11 @@ import (
 )
 
 func (s *ConversationStore) verifyDelegationDelivery(ctx context.Context, db conversationDB, d sdk.ConversationDelegation, delivery sdk.ConversationDelegationDelivery, review *sdk.ConversationDeliveryReview, actor *sdk.ConversationToolRequest, a sdk.ConversationAuthority) (sdk.ConversationDeliveryVerification, error) {
-	out := sdk.ConversationDeliveryVerification{DeliveryDigest: conversationHash(delivery), BriefVersion: d.Brief.Version, AgreementRevision: d.AgreementRevision, ActorID: a.UserID, Blockers: []string{}, CheckedAt: time.Now().UTC().Truncate(time.Millisecond)}
+	deliveryDigest, err := conversationValueHash(delivery)
+	if err != nil {
+		return sdk.ConversationDeliveryVerification{}, fmt.Errorf("hash Conversation Delegation delivery: %w", err)
+	}
+	out := sdk.ConversationDeliveryVerification{DeliveryDigest: deliveryDigest, BriefVersion: d.Brief.Version, AgreementRevision: d.AgreementRevision, ActorID: a.UserID, Blockers: []string{}, CheckedAt: time.Now().UTC().Truncate(time.Millisecond)}
 	if review != nil && review.DeliveryDigest != out.DeliveryDigest {
 		return out, conversationError("conflict", "delivery_changed")
 	}
@@ -59,12 +64,18 @@ func (s *ConversationStore) verifyDelegationDelivery(ctx context.Context, db con
 		if err != nil {
 			return record, err
 		}
-		if !found || record.State != "completed" || record.Result == nil || conversationHash(record.Result) != ref.SHA256 {
+		if !found || record.State != "completed" || record.Result == nil {
+			return record, conversationError("conflict", "completion_evidence_changed")
+		}
+		resultHash, err := conversationValueHash(record.Result)
+		if err != nil {
+			return record, fmt.Errorf("hash Conversation completion evidence result: %w", err)
+		}
+		if resultHash != ref.SHA256 {
 			return record, conversationError("conflict", "completion_evidence_changed")
 		}
 		return record, nil
 	}
-	var err error
 	out.Checks, out.Ready, err = execution.EvaluateCompletion(d.Brief, delivery, review, method, lookup)
 	if err != nil {
 		var coded *sdk.Error
@@ -107,7 +118,11 @@ func (s *ConversationStore) PreviewConversationDeliveryVerification(ctx context.
 			return conversationError("conflict", "delegation_delivery_invalid")
 		}
 		if d.Delivery.BriefVersion != d.Brief.Version || max(1, d.Delivery.AgreementRevision) != d.AgreementRevision {
-			out = sdk.ConversationDeliveryVerification{DeliveryDigest: conversationHash(d.Delivery), BriefVersion: d.Delivery.BriefVersion, AgreementRevision: max(1, d.Delivery.AgreementRevision), Checks: []sdk.ConversationCompletionCheck{}, Blockers: []string{"delivery_outdated"}}
+			deliveryDigest, hashErr := conversationValueHash(d.Delivery)
+			if hashErr != nil {
+				return fmt.Errorf("hash outdated Conversation Delegation delivery: %w", hashErr)
+			}
+			out = sdk.ConversationDeliveryVerification{DeliveryDigest: deliveryDigest, BriefVersion: d.Delivery.BriefVersion, AgreementRevision: max(1, d.Delivery.AgreementRevision), Checks: []sdk.ConversationCompletionCheck{}, Blockers: []string{"delivery_outdated"}}
 			return nil
 		}
 		out, err = s.verifyDelegationDelivery(ctx, tx, d, *d.Delivery, nil, nil, a)
@@ -152,15 +167,14 @@ func (s *ConversationStore) ConversationDeliveryHistory(ctx context.Context, id 
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var raw []byte
 		var entry sdk.ConversationDeliveryRecord
 		if err = rows.Scan(&raw); err != nil {
-			return out, err
+			return out, errorsJoinClose(err, rows)
 		}
 		if err = unmarshalDurableJSON(raw, &entry); err != nil {
-			return out, err
+			return out, errorsJoinClose(err, rows)
 		}
 		out.Items = append(out.Items, entry)
 	}
@@ -169,5 +183,5 @@ func (s *ConversationStore) ConversationDeliveryHistory(ctx context.Context, id 
 		out.Complete = false
 		out.NextBefore = out.Items[len(out.Items)-1].Revision
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }

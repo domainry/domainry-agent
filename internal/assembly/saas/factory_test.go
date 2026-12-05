@@ -88,11 +88,11 @@ func TestSaaSFactoryValidatesDescriptorAndRunsProtocol(t *testing.T) {
 	if opened.TaskRunner() == agentsdk.TaskRunner(remoteBinding.client) {
 		t.Fatal("SaaS Binding exposes the synchronous provider client as its task capability")
 	}
-	result, err := remoteBinding.client.Start(t.Context(), agentsdk.TaskRequest{TaskRunID: "task-1", WorkspaceID: "workspace", Task: agentsdk.AgentTaskDefinition{ContractVersion: agentsdk.AgentTaskContractVersion, Key: "review", Version: "1", AgentKey: "reviewer", Instruction: "review", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}, AllowedOutcomes: []string{"success"}, SideEffectMode: agentsdk.AgentTaskSideEffectAnalysisOnly, Enabled: true}, IdempotencyKey: "key"})
+	result, err := remoteBinding.client.Start(t.Context(), agentsdk.TaskRequest{TaskRunID: "task-1", TenantID: "tenant", Task: agentsdk.AgentTaskDefinition{ContractVersion: agentsdk.AgentTaskContractVersion, Key: "review", Version: "1", AgentKey: "reviewer", Instruction: "review", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}, AllowedOutcomes: []string{"success"}, SideEffectMode: agentsdk.AgentTaskSideEffectAnalysisOnly, Enabled: true}, IdempotencyKey: "key"})
 	if err != nil || result.ExternalRunID != "provider-1" || provider.started.TaskRunID != "task-1" || provider.started.Task.AgentKey != "reviewer" || len(provider.started.Task.AllowedOutcomes) != 1 {
 		t.Fatalf("result=%+v request=%+v err=%v", result, provider.started, err)
 	}
-	interactive, err := opened.InteractiveRunner().Run(t.Context(), agentsdk.InteractiveRequest{RunID: "interactive-1", SessionID: "session-1", IdempotencyKey: "interactive-key", Message: "review", Context: agentsdk.GlobalContext{ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "context-1", EntrypointKey: "assistant", AgentKey: "reviewer", Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user"}}, Candidates: []agentsdk.RouteCandidate{{RouteType: agentsdk.AgentRouteTask, TargetKey: "review"}}})
+	interactive, err := opened.InteractiveRunner().Run(t.Context(), agentsdk.InteractiveRequest{RunID: "interactive-1", SessionID: "session-1", IdempotencyKey: "interactive-key", Message: "review", Context: agentsdk.GlobalContext{ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "context-1", EntrypointKey: "assistant", AgentKey: "reviewer", Principal: agentsdk.PrincipalReference{TenantID: "tenant", UserID: "user"}}, Candidates: []agentsdk.RouteCandidate{{RouteType: agentsdk.AgentRouteTask, TargetKey: "review"}}})
 	if err != nil || interactive.Handoff == nil || interactive.Handoff.TargetKey != "review" || provider.interactive.Context.ContextRevision != "context-1" || provider.interactive.Candidates[0].TargetKey != "review" {
 		t.Fatalf("interactive=%+v request=%+v err=%v", interactive, provider.interactive, err)
 	}
@@ -133,7 +133,7 @@ func TestSaaSFactoryPropagatesOneTraceIdentityWithoutBusinessCorrelation(t *test
 
 func TestSaaSScheduledTaskUsesServiceCredentialAndExactAction(t *testing.T) {
 	conversations := &scheduledConversationStub{}
-	agentServer, err := server.New(server.Config{APIKey: "runtime-secret", Conversations: conversations, ConversationRuntimeID: "runtime", ConversationWorkspaceID: "workspace"})
+	agentServer, err := server.New(server.Config{APIKey: "runtime-secret", Conversations: conversations, ConversationRuntimeID: "runtime", ConversationTenantID: "tenant"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestSaaSScheduledTaskUsesServiceCredentialAndExactAction(t *testing.T) {
 	request := agentsdk.ScheduledConversationTaskRequest{
 		ContractVersion: agentsdk.ScheduledConversationTaskContractVersion,
 		PlanID:          "plan", SchedulerRunID: "scheduler-run", IdempotencyKey: "window", ScheduledFor: time.Now().UTC(),
-		Authority: agentsdk.ConversationAuthority{Known: true, WorkspaceID: "workspace", UserID: "user"}, ConversationID: "conversation",
+		Authority: agentsdk.ConversationAuthority{Known: true, TenantID: "tenant", UserID: "user"}, ConversationID: "conversation",
 		Input: agentsdk.ConversationTaskStart{Goal: "run", Input: `{}`},
 	}
 	if _, err = tasks.StartScheduledConversationTask(t.Context(), request); err == nil || conversations.calls != 0 {
@@ -168,12 +168,12 @@ func TestSaaSScheduledTaskUsesServiceCredentialAndExactAction(t *testing.T) {
 	if err != nil || receipt.Task.ID != "scheduled-task" || conversations.calls != 1 || !conversations.authorized || conversations.request.Authority.RuntimeID != "runtime" {
 		t.Fatalf("receipt=%+v calls=%d authorized=%t request=%+v err=%v", receipt, conversations.calls, conversations.authorized, conversations.request, err)
 	}
-	request.Authority.WorkspaceID = "other"
+	request.Authority.TenantID = "other"
 	if _, err = tasks.StartScheduledConversationTask(ctx, request); err == nil || conversations.calls != 1 {
-		t.Fatalf("cross-workspace request reached Agent: calls=%d err=%v", conversations.calls, err)
+		t.Fatalf("cross-tenant request reached Agent: calls=%d err=%v", conversations.calls, err)
 	}
 	events := opened.(agentsdk.ConversationBinding).Conversations().(agentsdk.BusinessEventConversationTaskService)
-	eventRequest := agentsdk.BusinessEventConversationTaskRequest{Authority: agentsdk.ConversationAuthority{Known: true, WorkspaceID: "workspace", UserID: "user"}}
+	eventRequest := agentsdk.BusinessEventConversationTaskRequest{Authority: agentsdk.ConversationAuthority{Known: true, TenantID: "tenant", UserID: "user"}}
 	if _, err = events.AcceptBusinessEventConversationTask(t.Context(), eventRequest); err == nil || conversations.businessCalls != 0 {
 		t.Fatalf("missing business-event service Action reached SaaS: calls=%d err=%v", conversations.businessCalls, err)
 	}

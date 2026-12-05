@@ -14,12 +14,12 @@ type participantManagementTestRepository struct {
 }
 
 func TestExecutorCanReceiveExplicitManagementWithoutLosingAdmittedAccessOnRevocation(t *testing.T) {
-	owner := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "owner", RoleKey: "granting-role"}
+	owner := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "owner", RoleKey: "granting-role"}
 	executor := owner
 	executor.UserID, executor.RoleKey = "professional", "execution-role"
 	d := sdk.ConversationDelegation{ID: "work", OwnerUserID: owner.UserID, ExecutionSubject: executionSubject(executor), Participants: []sdk.ConversationDelegationParticipant{{UserID: executor.UserID, Operations: []string{"view", "manage"}, Revision: 1, Publisher: &owner}}}
 	policy := &executionBindingTestPolicy{deniedRole: "withdrawn"}
-	s := &ConversationService{runtimeID: executor.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: policy}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: executor.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: policy}})
 	if err := s.authorizeCollaboration(t.Context(), "manage", &d, executor); err != nil {
 		t.Fatal("explicit management still excluded the receiving peer", err)
 	}
@@ -59,7 +59,7 @@ func (r *participantManagementTestRepository) UpdateConversationDelegation(_ con
 }
 
 func TestParticipantManagementReturnsOnlyReceiptAndChecksCurrentRoleAndGrant(t *testing.T) {
-	owner := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "owner", RoleKey: "granting-role"}
+	owner := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "owner", RoleKey: "granting-role"}
 	actor := owner
 	actor.UserID, actor.RoleKey = "participant", "managing-role"
 	repo := &participantManagementTestRepository{participantReceiptTestRepository: participantReceiptTestRepository{delegation: sdk.ConversationDelegation{
@@ -68,7 +68,7 @@ func TestParticipantManagementReturnsOnlyReceiptAndChecksCurrentRoleAndGrant(t *
 		Participants: []sdk.ConversationDelegationParticipant{{UserID: actor.UserID, Operations: []string{"view", "manage"}, Revision: 1, Publisher: &owner}},
 	}}}
 	policy := &participantManagementTestPolicy{}
-	s := &ConversationService{runtimeID: "runtime", repo: repo, options: ConversationOptions{CollaborationAuthorizer: policy}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", repo: repo, options: ConversationOptions{CollaborationAuthorizer: policy}})
 	in := sdk.ConversationDelegationUpdate{ClientID: "pause", ExpectedRevision: 4, Action: "pause", Reason: "Pause shared task"}
 	result, err := s.UpdateConversationDelegation(t.Context(), "work", in, actor)
 	if err != nil || !result.ManagementOnly || result.Status != "paused" || result.Revision != 5 || repo.writes != 1 || repo.actor != actor || result.Task != nil || result.Delivery != nil || result.SourceConversationID != "" || result.ConversationID != "" || result.TaskID != "" || result.BriefSource != nil || len(result.Participants) != 0 {
@@ -90,7 +90,7 @@ func TestParticipantManagementReturnsOnlyReceiptAndChecksCurrentRoleAndGrant(t *
 }
 
 func TestDelegationCancellationInterruptsOnlyDurablyAffectedLocalRuns(t *testing.T) {
-	owner := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "owner", RoleKey: "granting-role"}
+	owner := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "owner", RoleKey: "granting-role"}
 	actor := owner
 	actor.UserID, actor.RoleKey = "participant", "managing-role"
 	repo := &participantManagementTestRepository{
@@ -105,14 +105,14 @@ func TestDelegationCancellationInterruptsOnlyDurablyAffectedLocalRuns(t *testing
 	defer cancelRoot()
 	defer cancelChild()
 	defer cancelOther()
-	s := &ConversationService{
+	s := bindConversationServiceForTest(&ConversationService{
 		runtimeID: "runtime", repo: repo, options: ConversationOptions{CollaborationAuthorizer: &participantManagementTestPolicy{}},
-		active: map[string]conversationActive{
+		runControl: &conversationRunControl{active: map[string]conversationActive{
 			"root-run":  {cancel: func(error) { cancelRoot() }, delegations: conversationActiveDelegations(&sdk.ConversationTaskExecution{DelegationID: "work"})},
 			"child-run": {cancel: func(error) { cancelChild() }, delegations: conversationActiveDelegations(&sdk.ConversationTaskExecution{DelegationID: "child", Dependencies: []sdk.ConversationTaskDependency{{ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: "work"}}}})},
 			"other-run": {cancel: func(error) { cancelOther() }, delegations: conversationActiveDelegations(&sdk.ConversationTaskExecution{DelegationID: "other"})},
-		},
-	}
+		}},
+	})
 	result, err := s.UpdateConversationDelegation(t.Context(), "work", sdk.ConversationDelegationUpdate{ClientID: "cancel", ExpectedRevision: 4, Action: "cancel", Reason: "Stop the delegated work"}, actor)
 	if err != nil || result.Status != "cancelled" {
 		t.Fatalf("cancel result=%+v err=%v", result, err)

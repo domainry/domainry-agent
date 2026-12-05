@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
 )
 
 type fixtureDriver struct {
@@ -120,6 +122,51 @@ func TestExecuteRejectsDriverSelfGradingAndTamperedFacts(t *testing.T) {
 	})
 	if _, err := Execute(t.Context(), passingPlan(), tampered, fixtureChecker{}); err == nil || !strings.Contains(err.Error(), "hash is invalid") {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestExecuteCollectsExternalProviderEvidenceOnlyThroughEvidenceAwareAPI(t *testing.T) {
+	plan := passingPlan()
+	for index := range plan.Cases {
+		plan.Cases[index].Mode = ModeIsolatedEffect
+	}
+	driver := DriverFunc(func(_ context.Context, request RunRequest) (DriverResult, error) {
+		result, err := (&fixtureDriver{}).Run(context.Background(), request)
+		if err != nil {
+			return DriverResult{}, err
+		}
+		result.Run.Execution = ExecutionEvidence{
+			TrajectorySHA256: result.Run.Execution.TrajectorySHA256, ObservedSteps: result.Run.Execution.ObservedSteps,
+			ProviderCallMode: ProviderCallModeExternal, ExternalProviderCalls: 1, LiveToolCalls: result.Run.Usage.ToolCalls,
+		}
+		call := ExternalProviderCallRecord{
+			Sequence: 1, Kind: fixtureCallStep, Purpose: "execution", RequestSHA256: validDigest(), ResponseSHA256: validDigest(), UsageSHA256: validDigest(),
+			ServedModel: result.Run.Model.Model,
+			InputTokens: result.Run.Usage.InputTokens, OutputTokens: result.Run.Usage.OutputTokens, CacheReadTokens: result.Run.Usage.CacheReadTokens,
+			CacheWriteTokens: result.Run.Usage.CacheWriteTokens, CostMicros: result.Run.Usage.CostMicros, Succeeded: true, DurationMicros: 1,
+		}
+		batch := ExternalProviderCallBatch{
+			Version:        ExternalProviderCallBatchVersion,
+			Scope:          ExternalProviderCallScope{SuiteID: request.SuiteID, Split: request.Split, CaseID: request.Case.ID, Arm: request.Arm.Arm, Workload: ProviderWorkloadExecution},
+			FactoryVersion: "runner-test.v1", EndpointSHA256: validDigest(),
+			Model: agentsdk.ConversationModelIdentity{Provider: result.Run.Model.Provider, Protocol: result.Run.Model.Protocol, Model: result.Run.Model.Model, Fingerprint: result.Run.Model.Fingerprint}, ServedModel: call.ServedModel,
+			Calls: []ExternalProviderCallRecord{call},
+		}
+		batch.SHA256 = externalProviderBatchDigest(batch)
+		result.Run.Execution.ProviderRecordSHA256 = batch.SHA256
+		result.ProviderCallBatch = &batch
+		return result, nil
+	})
+	if _, err := Execute(t.Context(), plan, driver, fixtureChecker{}); err == nil || !strings.Contains(err.Error(), "evidence-blind executor") {
+		t.Fatalf("external evidence was silently discarded: %v", err)
+	}
+	suite, providerCalls, err := ExecuteWithProviderEvidence(t.Context(), plan, driver, fixtureChecker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := len(plan.Cases) * len(plan.Arms)
+	if len(suite.Cases) != len(plan.Cases) || len(providerCalls) != want {
+		t.Fatalf("cases=%d Provider batches=%d want=%d", len(suite.Cases), len(providerCalls), want)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
@@ -18,12 +19,15 @@ func (store *ConversationStore) ImportCompletedConversationRun(ctx context.Conte
 	if err := publication.Validate(); err != nil {
 		return output, conversationError("bad_request", "provenance_invalid")
 	}
-	err := store.transaction(ctx, func(transaction *sql.Tx) error {
+	requestHash, err := conversationValueHash(publication)
+	if err != nil {
+		return output, fmt.Errorf("hash Conversation provenance publication: %w", err)
+	}
+	err = store.transaction(ctx, func(transaction *sql.Tx) error {
 		conversation, err := store.get(ctx, transaction, id, authority)
 		if err != nil {
 			return err
 		}
-		requestHash := conversationHash(publication)
 		queryText, arguments, err := query.NewSelectBuilder(store.store.Renderer(), agentRunTable).
 			Columns(conversationRunColumns...).
 			Where(query.And(conversationRunScope(authority, id), query.Equal("idempotency_key", publication.ClientID))).
@@ -84,10 +88,15 @@ func (store *ConversationStore) ImportCompletedConversationRun(ctx context.Conte
 		}); err != nil {
 			return err
 		}
-		queryText, arguments, err = query.NewInsertBuilder(store.store.Renderer(), agentRunTable).
-			Columns("run_kind", "scope_key", "workspace_id", "run_id", "idempotency_key", "owner_key", "conversation_id", "runtime_id", "authority_json", "request_hash", "status", "lease_owner", "fencing_token", "lease_expires_at", "event_seq", "created_at", "updated_at", "payload_json").
-			Values(agentRunKindConversation, conversationRunScopeKey(authority, id), conversationRunWorkspaceKey(authority), row.Run.ID, publication.ClientID, conversationOwner(authority), id, authority.RuntimeID, conversationJSON(authority), requestHash, row.Run.Status, "", 0, 0, row.EventSeq, now.UnixMilli(), now.UnixMilli(), conversationJSON(row.Run)).
-			Build()
+		payload, payloadErr := conversationRunPayload(row)
+		if payloadErr != nil {
+			return payloadErr
+		}
+		columns := appendConversationRunExecutionProjectionColumns([]string{"run_kind", "scope_key", "tenant_id", "run_id", "idempotency_key", "owner_key", "conversation_id", "runtime_id", "authority_tenant_id", "user_id", "role_key", "conversation_agent_id", "request_hash", "status", "lease_owner", "fencing_token", "lease_expires_at", "event_seq"})
+		columns = append(columns, "created_at", "updated_at", "payload_json")
+		values := appendConversationRunExecutionProjectionValues([]any{agentRunKindConversation, conversationRunScopeKey(authority, id), conversationRunTenantKey(authority), row.Run.ID, publication.ClientID, conversationOwner(authority), id, authority.RuntimeID, authority.TenantID, authority.UserID, authority.RoleKey, conversationRunAgentID(row.Run), requestHash, row.Run.Status, "", 0, 0, row.EventSeq}, row.Run)
+		values = append(values, row.Run.CreatedAt.UnixMilli(), row.Run.UpdatedAt.UnixMilli(), payload)
+		queryText, arguments, err = query.NewInsertBuilder(store.store.Renderer(), agentRunTable).Columns(columns...).Values(values...).Build()
 		if err = conversationExec(ctx, transaction, queryText, arguments, err); err != nil {
 			return err
 		}

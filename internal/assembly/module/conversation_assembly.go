@@ -1,15 +1,17 @@
 package moduleassembly
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/modulehost"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	provider "github.com/domainry/domainry-agent/internal/adapters/model"
 	"github.com/domainry/domainry-agent/internal/application"
 	"github.com/domainry/domainry-agent/internal/capability"
-	"github.com/domainry/domainry-agent/internal/infrastructure/provider"
 	agenthttp "github.com/domainry/domainry-agent/internal/transport/http/module"
 	actioncontract "github.com/domainry/domainry-foundation/action"
 )
@@ -37,6 +39,7 @@ func (b *binding) BindConversationHost(host modulehost.ConversationApplicationHo
 var _ modulehost.ConversationApplicationHostBinder = (*binding)(nil)
 
 type conversationAssembly struct {
+	lifetime            context.Context
 	repository          persistence.ConversationRepository
 	model               agentsdk.ConversationModel
 	runtimeID, timezone string
@@ -77,6 +80,12 @@ func (b *binding) openConversations(a *conversationAssembly, host modulehost.Con
 		if options.PersonalAuthorizer == nil {
 			options.PersonalAuthorizer = host.ConversationAuthorizer()
 		}
+		if options.SourceAuthorizationBatcher == nil {
+			options.SourceAuthorizationBatcher, _ = any(host).(application.ConversationSourceAuthorizationBatcher)
+		}
+		if options.SourceAuthorizationBatcher == nil {
+			options.SourceAuthorizationBatcher, _ = host.ConversationAuthorizer().(application.ConversationSourceAuthorizationBatcher)
+		}
 		if options.AttachmentAuthorizer == nil {
 			options.AttachmentAuthorizer, _ = host.ConversationAuthorizer().(agentsdk.ConversationAttachmentAuthorizer)
 		}
@@ -92,7 +101,12 @@ func (b *binding) openConversations(a *conversationAssembly, host modulehost.Con
 			}
 		}
 		if lifecycle, ok := host.(modulehost.ConversationLifecycleHost); ok {
-			options.LifecycleExtensions = append(options.LifecycleExtensions, lifecycle.ConversationLifecycleExtensions()...)
+			policies, observers, err := application.ClassifyConversationLifecycleRegistrations(lifecycle.ConversationLifecycleExtensions())
+			if err != nil {
+				return fmt.Errorf("compile host Conversation Lifecycle registrations: %w", err)
+			}
+			options.LifecyclePolicies = append(options.LifecyclePolicies, policies...)
+			options.LifecycleObservers = append(options.LifecycleObservers, observers...)
 		}
 		if options.ExecutionAuthorizer == nil {
 			options.ExecutionAuthorizer, _ = host.ConversationAuthorizer().(agentsdk.ConversationExecutionAuthorizer)
@@ -148,22 +162,21 @@ func (b *binding) openConversations(a *conversationAssembly, host modulehost.Con
 	if a.model != nil && options.ExecutionAuthorizer == nil {
 		return fmt.Errorf("Agent conversation model requires current execution authorization")
 	}
-	service, err := conversationassembly.NewService(a.repository, a.model, a.runtimeID, options)
+	service, err := conversationassembly.NewServiceWithoutExecutionRuntime(a.lifetime, a.repository, a.model, a.runtimeID, options)
 	if err != nil {
 		return err
+	}
+	if b.conversationRunSlot == nil {
+		return errors.Join(fmt.Errorf("Conversation Run execution slot is unavailable"), service.Close())
+	}
+	if err = b.conversationRunSlot.Bind(application.NewConversationRunExecutionSource(service)); err != nil {
+		return errors.Join(fmt.Errorf("bind Conversation Run execution source: %w", err), service.Close())
 	}
 	adapter, err := agenthttp.NewConversationAdapter(service, a.runtimeID)
 	if err != nil {
-		service.Close()
-		return err
+		return errors.Join(err, service.Close())
 	}
 	b.conversations, b.conversationAdapter = service, adapter
-	if b.localInteractiveRunner != nil {
-		if err := b.localInteractiveRunner.Bind(service); err != nil {
-			service.Close()
-			return err
-		}
-	}
 	b.conversationToolActions = cloneActionDefinitions(boundToolActions)
 	return nil
 }

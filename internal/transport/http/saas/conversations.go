@@ -31,8 +31,8 @@ func (s *Server) conversationHandler(op string) http.HandlerFunc {
 			writeError(w, 403, "agent.conversation.runtime_denied", "")
 			return
 		}
-		if s.config.ConversationWorkspaceID != "" && in.Authority.WorkspaceID != s.config.ConversationWorkspaceID {
-			writeError(w, 403, "agent.conversation.workspace_denied", "")
+		if s.config.ConversationTenantID != "" && in.Authority.TenantID != s.config.ConversationTenantID {
+			writeError(w, 403, "agent.conversation.tenant_denied", "")
 			return
 		}
 		if op == "scheduled_task_start" && in.ScheduledTask.Authority != in.Authority {

@@ -1,0 +1,841 @@
+package agent
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	agentexecution "github.com/domainry/domainry-agent/internal/execution"
+	"github.com/domainry/domainry-agent/internal/harness"
+	agentpostgres "github.com/domainry/domainry-agent/internal/infrastructure/persistence/postgres"
+	"github.com/domainry/domainry-agent/internal/testsupport/databasetest"
+	ormdialect "github.com/domainry/domainry-orm/dialect"
+	"github.com/domainry/domainry-orm/query"
+)
+
+// postgresHarnessFixture owns one schema-scoped Harness persistence boundary.
+// It deliberately exposes lifecycle operations instead of leaking SQL setup
+// into each acceptance test.
+type postgresHarnessFixture struct {
+	postgresql *databasetest.PostgreSQL
+	store      *Store
+	commits    *HarnessCommitStore
+	kernel     *harness.StateMachineKernel
+}
+
+type postgresCommitLoadMetrics struct {
+	Workers             int
+	Operations          int
+	Statements          int64
+	Duration            time.Duration
+	QueueP50            time.Duration
+	QueueP95            time.Duration
+	QueueP99            time.Duration
+	P50                 time.Duration
+	P95                 time.Duration
+	P99                 time.Duration
+	PoolWaitCount       int64
+	PoolWaitDuration    time.Duration
+	OperationsPerSecond float64
+}
+
+type postgresCommitLoad struct {
+	fixture  *postgresHarnessFixture
+	requests []harness.CommitRequest
+	workers  int
+}
+
+type postgresEffectLifecycleStatementCounts struct {
+	Dispatch int64
+	Started  int64
+	Settled  int64
+}
+
+type postgresCommitResult struct {
+	receipt harness.CommitReceipt
+	err     error
+	elapsed time.Duration
+}
+
+func newPostgresHarnessFixture(testingContext testing.TB) *postgresHarnessFixture {
+	testingContext.Helper()
+	postgresql := databasetest.OpenPostgreSQL(testingContext)
+	baseDialect, err := ormdialect.New(ormdialect.Postgres)
+	if err != nil {
+		testingContext.Fatalf("initialize Agent PostgreSQL dialect: %v", err)
+	}
+	renderer := baseDialect.WithSchema(postgresql.Schema())
+	migrations, err := SchemaMigrations("postgres", postgresql.Schema())
+	if err != nil {
+		testingContext.Fatalf("compile Agent PostgreSQL schema: %v", err)
+	}
+	if err = (databasetest.PostgreSQLMigrationBatch{}).Apply(testingContext.Context(), postgresql.Database(), migrations); err != nil {
+		testingContext.Fatalf("apply Agent PostgreSQL migration batch: %v", err)
+	}
+	store, err := NewStore(postgresql.Database(), renderer, agentpostgres.NewEngine(), "harness-postgres-acceptance")
+	if err != nil {
+		testingContext.Fatalf("open Agent PostgreSQL store: %v", err)
+	}
+	commits, err := NewHarnessCommitStore(store)
+	if err != nil {
+		testingContext.Fatalf("open PostgreSQL Harness commit store: %v", err)
+	}
+	postgresql.ResetStatementCount()
+	return &postgresHarnessFixture{postgresql: postgresql, store: store, commits: commits, kernel: harness.NewStateMachineKernel()}
+}
+
+func (fixture *postgresHarnessFixture) prepareDispatchRequests(testingContext testing.TB, prefix string, requestCount, effectCount int) []harness.CommitRequest {
+	testingContext.Helper()
+	if fixture == nil || fixture.store == nil || fixture.commits == nil || fixture.kernel == nil || requestCount < 1 || effectCount < 1 {
+		testingContext.Fatal("PostgreSQL Harness dispatch request factory is invalid")
+	}
+	requests := make([]harness.CommitRequest, requestCount)
+	for requestIndex := range requests {
+		runID := harness.RunID(fmt.Sprintf("%s-run-%09d", prefix, requestIndex))
+		scope := fmt.Sprintf("%s-scope-%09d", prefix, requestIndex)
+		fence := harness.LeaseFence{Owner: prefix + "-worker", Token: 1}
+		state, err := harness.NewState(runID)
+		if err != nil {
+			testingContext.Fatalf("create PostgreSQL dispatch state %d: %v", requestIndex, err)
+		}
+		seedHarnessCommitRun(testingContext, fixture.store, scope, runID, fence)
+		started, err := fixture.kernel.Advance(state, harness.StartSignal{Sequence: 1, OccurredAt: 1})
+		if err != nil {
+			testingContext.Fatalf("start PostgreSQL dispatch state %d: %v", requestIndex, err)
+		}
+		if _, err = fixture.commits.CommitDecision(testingContext.Context(), harnessCommitTestRequest(scope, fence, started)); err != nil {
+			testingContext.Fatalf("commit PostgreSQL dispatch start %d: %v", requestIndex, err)
+		}
+		effects := make([]harness.EffectRequest, effectCount)
+		for effectIndex := range effects {
+			effectID := harness.EffectID(fmt.Sprintf("%s-effect-%03d", prefix, effectIndex))
+			effects[effectIndex] = harness.EffectRequest{
+				ID: effectID, IdempotencyKey: fmt.Sprintf("%s:%09d:%03d", prefix, requestIndex, effectIndex),
+				Kind: harness.EffectKindTool, HandlerKey: "postgres-load-tool", HandlerVersion: "1",
+				Input: harnessCommitTestInput(testingContext, "test.postgres.load.effect", map[string]any{"index": effectIndex}),
+			}
+		}
+		dispatched, err := fixture.kernel.Advance(started.Transition.After, harness.DispatchSignal{Sequence: 2, OccurredAt: 2, Requests: effects})
+		if err != nil {
+			testingContext.Fatalf("dispatch PostgreSQL load batch %d: %v", requestIndex, err)
+		}
+		requests[requestIndex] = harnessCommitTestRequest(scope, fence, dispatched)
+	}
+	return requests
+}
+
+func (load *postgresCommitLoad) Run(ctx context.Context) (postgresCommitLoadMetrics, error) {
+	if load == nil || load.fixture == nil || load.fixture.commits == nil || load.fixture.postgresql == nil || len(load.requests) == 0 || load.workers < 1 {
+		return postgresCommitLoadMetrics{}, errors.New("PostgreSQL Harness commit load is invalid")
+	}
+	latencies := make([]time.Duration, len(load.requests))
+	queueWaits := make([]time.Duration, len(load.requests))
+	failures := make([]error, len(load.requests))
+	var next atomic.Int64
+	next.Store(-1)
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	workers.Add(load.workers)
+	load.fixture.postgresql.ResetStatementCount()
+	poolBefore := load.fixture.postgresql.Database().Stats()
+	var releasedAt time.Time
+	for workerIndex := 0; workerIndex < load.workers; workerIndex++ {
+		go func() {
+			defer workers.Done()
+			<-start
+			for {
+				requestIndex := int(next.Add(1))
+				if requestIndex >= len(load.requests) {
+					return
+				}
+				queueWaits[requestIndex] = time.Since(releasedAt)
+				operationStartedAt := time.Now()
+				_, err := load.fixture.commits.CommitDecision(ctx, load.requests[requestIndex])
+				latencies[requestIndex] = time.Since(operationStartedAt)
+				if err != nil {
+					failures[requestIndex] = fmt.Errorf("commit PostgreSQL load request %d: %w", requestIndex, err)
+				}
+			}
+		}()
+	}
+	releasedAt = time.Now()
+	close(start)
+	workers.Wait()
+	duration := time.Since(releasedAt)
+	poolAfter := load.fixture.postgresql.Database().Stats()
+	joined := make([]error, 0)
+	for _, err := range failures {
+		if err != nil {
+			joined = append(joined, err)
+		}
+	}
+	if err := errors.Join(joined...); err != nil {
+		return postgresCommitLoadMetrics{}, err
+	}
+	sorted := append([]time.Duration(nil), latencies...)
+	sort.Slice(sorted, func(left, right int) bool { return sorted[left] < sorted[right] })
+	sortedQueueWaits := append([]time.Duration(nil), queueWaits...)
+	sort.Slice(sortedQueueWaits, func(left, right int) bool { return sortedQueueWaits[left] < sortedQueueWaits[right] })
+	return postgresCommitLoadMetrics{
+		Workers: load.workers, Operations: len(load.requests), Statements: load.fixture.postgresql.StatementCount(), Duration: duration,
+		QueueP50: percentileDuration(sortedQueueWaits, 0.50), QueueP95: percentileDuration(sortedQueueWaits, 0.95), QueueP99: percentileDuration(sortedQueueWaits, 0.99),
+		P50: percentileDuration(sorted, 0.50), P95: percentileDuration(sorted, 0.95), P99: percentileDuration(sorted, 0.99),
+		PoolWaitCount: poolAfter.WaitCount - poolBefore.WaitCount, PoolWaitDuration: poolAfter.WaitDuration - poolBefore.WaitDuration,
+		OperationsPerSecond: float64(len(load.requests)) / duration.Seconds(),
+	}, nil
+}
+
+func percentileDuration(sorted []time.Duration, percentile float64) time.Duration {
+	if len(sorted) == 0 || percentile <= 0 || percentile > 1 {
+		return 0
+	}
+	index := int(math.Ceil(float64(len(sorted))*percentile)) - 1
+	return sorted[max(0, index)]
+}
+
+func (fixture *postgresHarnessFixture) verifyEffectLifecycleBatch(testingContext testing.TB, size int) postgresEffectLifecycleStatementCounts {
+	testingContext.Helper()
+	state, err := harness.NewState(harness.RunID(fmt.Sprintf("postgres-batch-%03d", size)))
+	if err != nil {
+		testingContext.Fatalf("create PostgreSQL Harness state: %v", err)
+	}
+	scope := fmt.Sprintf("postgres-scope-%03d", size)
+	fence := harness.LeaseFence{Owner: "postgres-worker", Token: 1}
+	seedHarnessCommitRun(testingContext, fixture.store, scope, state.RunID(), fence)
+
+	started, err := fixture.kernel.Advance(state, harness.StartSignal{Sequence: 1, OccurredAt: 1})
+	if err != nil {
+		testingContext.Fatalf("start PostgreSQL Harness run: %v", err)
+	}
+	if _, err = fixture.commits.CommitDecision(testingContext.Context(), harnessCommitTestRequest(scope, fence, started)); err != nil {
+		testingContext.Fatalf("commit PostgreSQL Harness start: %v", err)
+	}
+
+	effects := make([]harness.EffectRequest, size)
+	effectIDs := make([]harness.EffectID, size)
+	settlements := make([]harness.EffectSettlement, size)
+	for index := range effects {
+		effectID := harness.EffectID(fmt.Sprintf("postgres-effect-%03d", index))
+		input := harnessCommitTestInput(testingContext, "test.postgres.effect", map[string]any{"index": index})
+		result := harnessCommitTestInput(testingContext, "test.postgres.result", map[string]any{"index": index})
+		receipt, receiptErr := harness.NewEffectReceipt(harness.EffectReceiptSpec{Result: result})
+		if receiptErr != nil {
+			testingContext.Fatalf("create PostgreSQL Effect receipt %d: %v", index, receiptErr)
+		}
+		effects[index] = harness.EffectRequest{
+			ID: effectID, IdempotencyKey: fmt.Sprintf("postgres:%03d", index), Kind: harness.EffectKindTool,
+			HandlerKey: "postgres-test-tool", HandlerVersion: "1", Input: input,
+		}
+		effectIDs[index] = effectID
+		settlements[index] = harness.EffectSettlement{EffectID: effectID, Outcome: harness.EffectOutcomeSucceeded, Receipt: &receipt}
+	}
+
+	dispatched, err := fixture.kernel.Advance(started.Transition.After, harness.DispatchSignal{Sequence: 2, OccurredAt: 2, Requests: effects})
+	if err != nil {
+		testingContext.Fatalf("dispatch PostgreSQL Effect batch size %d: %v", size, err)
+	}
+	dispatchRequest := harnessCommitTestRequest(scope, fence, dispatched)
+	dispatchBatch, err := newHarnessEffectMutationBatch(dispatchRequest)
+	if err != nil {
+		testingContext.Fatalf("compile PostgreSQL Effect batch size %d: %v", size, err)
+	}
+	statements, err := dispatchBatch.statements(fixture.store.Renderer(), dispatchRequest)
+	if err != nil {
+		testingContext.Fatalf("build PostgreSQL Effect batch size %d: %v", size, err)
+	}
+	if len(statements) != 1 {
+		testingContext.Fatalf("PostgreSQL Effect batch size %d generated %d statements, want 1", size, len(statements))
+	}
+	fixture.postgresql.ResetStatementCount()
+	if _, err = fixture.commits.CommitDecision(testingContext.Context(), dispatchRequest); err != nil {
+		testingContext.Fatalf("commit PostgreSQL Effect batch size %d: %v", size, err)
+	}
+	statementCounts := postgresEffectLifecycleStatementCounts{Dispatch: fixture.postgresql.StatementCount()}
+
+	executing, err := fixture.kernel.Advance(dispatched.Transition.After, harness.EffectsStartedSignal{Sequence: 3, OccurredAt: 3, EffectIDs: effectIDs})
+	if err != nil {
+		testingContext.Fatalf("start PostgreSQL Effect batch size %d: %v", size, err)
+	}
+	fixture.postgresql.ResetStatementCount()
+	if _, err = fixture.commits.CommitDecision(testingContext.Context(), harnessCommitTestRequest(scope, fence, executing)); err != nil {
+		testingContext.Fatalf("commit PostgreSQL Effect start batch size %d: %v", size, err)
+	}
+	statementCounts.Started = fixture.postgresql.StatementCount()
+
+	settled, err := fixture.kernel.Advance(executing.Transition.After, harness.EffectsSettledSignal{Sequence: 4, OccurredAt: 4, Settlements: settlements})
+	if err != nil {
+		testingContext.Fatalf("settle PostgreSQL Effect batch size %d: %v", size, err)
+	}
+	fixture.postgresql.ResetStatementCount()
+	if _, err = fixture.commits.CommitDecision(testingContext.Context(), harnessCommitTestRequest(scope, fence, settled)); err != nil {
+		testingContext.Fatalf("commit PostgreSQL Effect settlement batch size %d: %v", size, err)
+	}
+	statementCounts.Settled = fixture.postgresql.StatementCount()
+
+	statement, args, err := query.NewSelectBuilder(fixture.store.Renderer(), harnessRunEffectTable).
+		Projections(query.Project(query.CountAll())).
+		Where(query.And(
+			query.Equal("run_namespace", agentRunKindConversation),
+			query.Equal("scope_key", scope),
+			query.Equal("run_id", string(state.RunID())),
+			query.Equal("status", string(harness.EffectStateSucceeded)),
+		)).Build()
+	if err != nil {
+		testingContext.Fatalf("build PostgreSQL settled Effect count: %v", err)
+	}
+	var count int
+	if err = fixture.store.Database().QueryRowContext(testingContext.Context(), statement, args...).Scan(&count); err != nil {
+		testingContext.Fatalf("count PostgreSQL settled Effects: %v", err)
+	}
+	if count != size {
+		testingContext.Fatalf("PostgreSQL settled Effect count=%d want=%d", count, size)
+	}
+	return statementCounts
+}
+
+func TestHarnessCommitStorePostgreSQLBatchesEffectLifecycle(t *testing.T) {
+	const expectedStatementsPerPhase int64 = 6
+	for _, size := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("effects_%03d", size), func(t *testing.T) {
+			counts := newPostgresHarnessFixture(t).verifyEffectLifecycleBatch(t, size)
+			t.Logf("PostgreSQL CommitDecision statements dispatch=%d started=%d settled=%d effects=%d", counts.Dispatch, counts.Started, counts.Settled, size)
+			if counts.Dispatch != expectedStatementsPerPhase || counts.Started != expectedStatementsPerPhase || counts.Settled != expectedStatementsPerPhase {
+				t.Fatalf("PostgreSQL lifecycle statements=%+v effects=%d want=%d per phase", counts, size, expectedStatementsPerPhase)
+			}
+		})
+	}
+}
+
+func TestHarnessCommitStorePostgreSQLConcurrentCommits(t *testing.T) {
+	const operations = 128
+	const statementsPerCommit int64 = 6
+	for _, workerCount := range []int{1, 8, 32, 128} {
+		t.Run(fmt.Sprintf("workers_%03d", workerCount), func(t *testing.T) {
+			fixture := newPostgresHarnessFixture(t)
+			requests := fixture.prepareDispatchRequests(t, fmt.Sprintf("postgres-load-%03d", workerCount), operations, 1)
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			metrics, err := (&postgresCommitLoad{fixture: fixture, requests: requests, workers: workerCount}).Run(ctx)
+			if err != nil {
+				t.Fatalf("run PostgreSQL Harness commit load: %v", err)
+			}
+			if metrics.Statements != int64(operations)*statementsPerCommit {
+				t.Fatalf("PostgreSQL concurrent statements=%d workers=%d want=%d", metrics.Statements, workerCount, int64(operations)*statementsPerCommit)
+			}
+			t.Logf(
+				"PostgreSQL concurrent Harness commits workers=%d operations=%d throughput=%.2f/s queue_p50=%s queue_p95=%s queue_p99=%s operation_p50=%s operation_p95=%s operation_p99=%s pool_wait_count=%d pool_wait_duration=%s statements=%d",
+				metrics.Workers, metrics.Operations, metrics.OperationsPerSecond,
+				metrics.QueueP50, metrics.QueueP95, metrics.QueueP99, metrics.P50, metrics.P95, metrics.P99,
+				metrics.PoolWaitCount, metrics.PoolWaitDuration, metrics.Statements,
+			)
+		})
+	}
+}
+
+func TestHarnessCommitStorePostgreSQLObservesRowLockWait(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	request := fixture.prepareDispatchRequests(t, "postgres-row-lock", 1, 1)[0]
+	blocker, err := fixture.postgresql.Database().BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		t.Fatalf("begin PostgreSQL row-lock blocker: %v", err)
+	}
+	released := false
+	defer func() {
+		if !released {
+			if rollbackErr := blocker.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+				t.Errorf("rollback PostgreSQL row-lock blocker: %v", rollbackErr)
+			}
+		}
+	}()
+	lockStatement, lockArguments, err := query.NewSelectBuilder(fixture.store.Renderer(), agentRunTable).
+		Columns("run_id").
+		Where(query.And(
+			query.Equal("run_kind", request.RunNamespace), query.Equal("scope_key", request.ScopeKey),
+			query.Equal("run_id", string(request.Decision.Transition.After.RunID())),
+		)).ForUpdate().Build()
+	if err != nil {
+		t.Fatalf("compile PostgreSQL row-lock blocker: %v", err)
+	}
+	var lockedRunID string
+	if err = blocker.QueryRowContext(t.Context(), lockStatement, lockArguments...).Scan(&lockedRunID); err != nil {
+		t.Fatalf("lock PostgreSQL Harness row: %v", err)
+	}
+
+	resultChannel := make(chan postgresCommitResult, 1)
+	go func() {
+		startedAt := time.Now()
+		receipt, commitErr := fixture.commits.CommitDecision(t.Context(), request)
+		resultChannel <- postgresCommitResult{receipt: receipt, err: commitErr, elapsed: time.Since(startedAt)}
+	}()
+
+	waitContext, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	observedLockWait := false
+	for !observedLockWait && waitContext.Err() == nil {
+		var waiting int
+		if err = fixture.postgresql.Database().QueryRowContext(waitContext, `SELECT COUNT(*) FROM pg_stat_activity
+			WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE $1`, "%"+fixture.postgresql.Schema()+"%").Scan(&waiting); err != nil {
+			break
+		}
+		observedLockWait = waiting > 0
+		if !observedLockWait {
+			time.Sleep(5 * time.Millisecond)
+		}
+	}
+	if rollbackErr := blocker.Rollback(); rollbackErr != nil {
+		t.Fatalf("release PostgreSQL row-lock blocker: %v", rollbackErr)
+	}
+	released = true
+	result := <-resultChannel
+	if err != nil {
+		t.Fatalf("observe PostgreSQL row-lock wait: %v", err)
+	}
+	if !observedLockWait {
+		t.Fatal("PostgreSQL Harness commit did not expose an observable row-lock wait")
+	}
+	if result.err != nil {
+		t.Fatalf("commit after PostgreSQL row-lock release: %v", result.err)
+	}
+	if result.receipt.Duplicate || result.elapsed <= 0 {
+		t.Fatalf("unexpected PostgreSQL row-lock commit result: %+v elapsed=%s", result.receipt, result.elapsed)
+	}
+	t.Logf("PostgreSQL Harness row-lock wait observed; blocked commit elapsed=%s", result.elapsed)
+}
+
+func TestConversationHeartbeatRetriesPostgreSQLLockTimeoutWithoutSelfFencing(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	repository := newTestConversationStore(t, fixture.store)
+	authority := conversationTestAuthority()
+	conversation, err := repository.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "heartbeat-lock-timeout"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := repository.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "heartbeat-lock-timeout-message", Message: "hold the run row"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, found, err := repository.Claim(t.Context(), authority.RuntimeID, "heartbeat-lock-worker", time.Minute)
+	if err != nil || !found || claim.Run.ID != run.ID {
+		t.Fatalf("claim=%+v found=%t err=%v", claim, found, err)
+	}
+	blocker, err := fixture.store.Database().BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	defer func() {
+		if !released {
+			if rollbackErr := blocker.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+				t.Errorf("rollback Conversation heartbeat blocker: %v", rollbackErr)
+			}
+		}
+	}()
+	statement, args, err := query.NewUpdateBuilder(fixture.store.Renderer(), agentRunTable).
+		Set("updated_at", time.Now().UTC().UnixMilli()).
+		Where(query.And(agentRunKindPredicate(agentRunKindConversation), query.Equal("run_id", run.ID))).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = blocker.ExecContext(t.Context(), statement, args...); err != nil {
+		t.Fatal(err)
+	}
+	type heartbeatResult struct {
+		retained bool
+		err      error
+	}
+	result := make(chan heartbeatResult, 1)
+	go func() {
+		retained, heartbeatErr := repository.Heartbeat(t.Context(), claim, time.Minute)
+		result <- heartbeatResult{retained: retained, err: heartbeatErr}
+	}()
+	// PostgreSQL connections use a 5s lock_timeout. Keep the row locked just
+	// beyond that boundary so the first UPDATE fails transiently, then prove a
+	// repository-owned retry renews the same fence instead of cancelling work.
+	timer := time.NewTimer(5200 * time.Millisecond)
+	select {
+	case <-t.Context().Done():
+		if !timer.Stop() {
+			<-timer.C
+		}
+		t.Fatal(t.Context().Err())
+	case <-timer.C:
+	}
+	if err = blocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	released = true
+	select {
+	case outcome := <-result:
+		if outcome.err != nil || !outcome.retained {
+			t.Fatalf("heartbeat self-fenced after PostgreSQL lock timeout: retained=%t err=%v", outcome.retained, outcome.err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("heartbeat retry did not finish after PostgreSQL row lock release")
+	}
+}
+
+func TestHarnessCommitStorePostgreSQLSameRunCASConflict(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	first := fixture.prepareDispatchRequests(t, "postgres-cas-conflict", 1, 1)[0]
+	alternativeEffect := harness.EffectRequest{
+		ID: "postgres-cas-alternative", IdempotencyKey: "postgres-cas-alternative", Kind: harness.EffectKindTool,
+		HandlerKey: "postgres-load-tool", HandlerVersion: "1",
+		Input: harnessCommitTestInput(t, "test.postgres.cas.effect", map[string]any{"alternative": true}),
+	}
+	alternativeDecision, err := fixture.kernel.Advance(first.Decision.Transition.Before, harness.DispatchSignal{
+		Sequence: first.Decision.Transition.Sequence, OccurredAt: first.Decision.Transition.OccurredAt, Requests: []harness.EffectRequest{alternativeEffect},
+	})
+	if err != nil {
+		t.Fatalf("compile alternative PostgreSQL CAS decision: %v", err)
+	}
+	second := harnessCommitTestRequest(first.ScopeKey, first.Fence, alternativeDecision)
+	requests := []harness.CommitRequest{first, second}
+	results := make([]postgresCommitResult, len(requests))
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	workers.Add(len(requests))
+	for index := range requests {
+		go func(index int) {
+			defer workers.Done()
+			<-start
+			results[index].receipt, results[index].err = fixture.commits.CommitDecision(t.Context(), requests[index])
+		}(index)
+	}
+	close(start)
+	workers.Wait()
+	succeeded, conflicted := 0, 0
+	for index, result := range results {
+		switch {
+		case result.err == nil:
+			succeeded++
+		case errors.Is(result.err, harness.ErrRevisionConflict):
+			conflicted++
+		default:
+			t.Fatalf("PostgreSQL same-Run CAS result %d returned unexpected error: %v", index, result.err)
+		}
+	}
+	if succeeded != 1 || conflicted != 1 {
+		t.Fatalf("PostgreSQL same-Run CAS outcomes succeeded=%d conflicted=%d, want 1/1", succeeded, conflicted)
+	}
+	statement, arguments, err := query.NewSelectBuilder(fixture.store.Renderer(), harnessRunEffectTable).
+		Projections(query.Project(query.CountAll())).
+		Where(query.And(
+			query.Equal("run_namespace", first.RunNamespace), query.Equal("scope_key", first.ScopeKey),
+			query.Equal("run_id", string(first.Decision.Transition.After.RunID())),
+		)).Build()
+	if err != nil {
+		t.Fatalf("compile PostgreSQL CAS Effect count: %v", err)
+	}
+	var effects int
+	if err = fixture.postgresql.Database().QueryRowContext(t.Context(), statement, arguments...).Scan(&effects); err != nil {
+		t.Fatalf("count PostgreSQL CAS Effects: %v", err)
+	}
+	if effects != 1 {
+		t.Fatalf("PostgreSQL same-Run CAS persisted %d Effects, want exactly one winner", effects)
+	}
+}
+
+func TestHarnessCommitStorePostgreSQLFailureCarriesPhysicalReleaseCorrelation(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	request := fixture.prepareDispatchRequests(t, "postgres-log-secret", 1, 2)[0]
+	request.Fence = harness.LeaseFence{Owner: "stale-owner-secret", Token: 99}
+
+	_, err := fixture.commits.CommitDecision(t.Context(), request)
+	if !errors.Is(err, harness.ErrFenceRejected) {
+		t.Fatalf("PostgreSQL stale Harness fence error = %v, want ErrFenceRejected", err)
+	}
+	var failure agentexecution.CommitFailure
+	if !errors.As(err, &failure) || failure == nil {
+		t.Fatalf("PostgreSQL Harness failure has no safe correlation contract: %v", err)
+	}
+	correlation := failure.HarnessCommitFailureCorrelation()
+	if correlation.RunRef == "" || !correlation.DecisionDigest.Valid() || correlation.EffectBatchRef == "" || correlation.LeaseOwnerRef == "" || correlation.Fence != 99 || correlation.Signal != harness.SignalKindDispatch || correlation.EffectCount != 2 {
+		t.Fatalf("PostgreSQL Harness failure correlation is incomplete: %+v", correlation)
+	}
+	if correlation.ReleaseDigest != harness.DevelopmentReleaseDigest() {
+		t.Fatalf("PostgreSQL Harness release digest = %v, want physical release digest", correlation.ReleaseDigest)
+	}
+	encoded, err := json.Marshal(correlation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, forbidden := range []string{"postgres-log-secret", "stale-owner-secret"} {
+		if strings.Contains(string(encoded), forbidden) {
+			t.Fatalf("PostgreSQL Harness failure log leaked %q: %s", forbidden, encoded)
+		}
+	}
+}
+
+var benchmarkPostgresHarnessReceipt harness.CommitReceipt
+var benchmarkPostgresCommittedState harness.CommittedState
+
+func BenchmarkHarnessCommitStorePostgreSQLCommitDecision(b *testing.B) {
+	for _, size := range []int{1, 10, 100} {
+		b.Run(fmt.Sprintf("effects_%03d", size), func(b *testing.B) {
+			fixture := newPostgresHarnessFixture(b)
+			requests := fixture.prepareDispatchRequests(b, fmt.Sprintf("postgres-benchmark-%03d", size), b.N, size)
+			fixture.postgresql.ResetStatementCount()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for iteration := range requests {
+				receipt, err := fixture.commits.CommitDecision(b.Context(), requests[iteration])
+				if err != nil {
+					b.Fatalf("commit PostgreSQL benchmark batch: %v", err)
+				}
+				benchmarkPostgresHarnessReceipt = receipt
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(size), "effects/op")
+			b.ReportMetric(float64(fixture.postgresql.StatementCount())/float64(b.N), "statements/op")
+		})
+	}
+}
+
+func BenchmarkHarnessCommitStorePostgreSQLLoadCommittedState(b *testing.B) {
+	b.StopTimer()
+	fixture := newPostgresHarnessFixture(b)
+	requests := fixture.prepareDispatchRequests(b, "postgres-benchmark-projection-read", b.N, 1)
+	fixture.postgresql.ResetStatementCount()
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.StartTimer()
+	for _, request := range requests {
+		state, found, err := fixture.commits.LoadCommittedState(b.Context(), request.RunNamespace, request.ScopeKey, request.Decision.Transition.After.RunID())
+		if err != nil || !found {
+			b.Fatalf("read PostgreSQL committed Harness projection: found=%t err=%v", found, err)
+		}
+		benchmarkPostgresCommittedState = state
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(fixture.postgresql.StatementCount())/float64(b.N), "statements/op")
+}
+
+func TestHarnessCommitStorePostgreSQLCommittedStateReadStatementBudget(t *testing.T) {
+	const reads = 10
+	fixture := newPostgresHarnessFixture(t)
+	requests := fixture.prepareDispatchRequests(t, "postgres-projection-read-gate", reads, 1)
+	fixture.postgresql.ResetStatementCount()
+	for _, request := range requests {
+		if _, found, err := fixture.commits.LoadCommittedState(t.Context(), request.RunNamespace, request.ScopeKey, request.Decision.Transition.After.RunID()); err != nil || !found {
+			t.Fatalf("read PostgreSQL committed Harness projection: found=%t err=%v", found, err)
+		}
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != reads {
+		t.Fatalf("PostgreSQL committed projection reads used %d statements for %d rows, want one per point read", statements, reads)
+	}
+}
+
+func BenchmarkHarnessCommitStorePostgreSQLEffectsStarted(b *testing.B) {
+	benchmarkPostgresHarnessEffectPhase(b, harness.SignalKindEffectsStarted)
+}
+
+func BenchmarkHarnessCommitStorePostgreSQLEffectsSettled(b *testing.B) {
+	benchmarkPostgresHarnessEffectPhase(b, harness.SignalKindEffectsSettled)
+}
+
+func benchmarkPostgresHarnessEffectPhase(b *testing.B, phase harness.SignalKind) {
+	b.Helper()
+	for _, size := range []int{1, 10, 100} {
+		b.Run(fmt.Sprintf("effects_%03d", size), func(b *testing.B) {
+			b.StopTimer()
+			fixture := newPostgresHarnessFixture(b)
+			requests := fixture.prepareEffectPhaseRequests(b, fmt.Sprintf("postgres-benchmark-%s-%03d", phase, size), b.N, size, phase)
+			fixture.postgresql.ResetStatementCount()
+			b.ReportAllocs()
+			b.ResetTimer()
+			b.StartTimer()
+			for iteration := range requests {
+				receipt, err := fixture.commits.CommitDecision(b.Context(), requests[iteration])
+				if err != nil {
+					b.Fatalf("commit PostgreSQL %s benchmark batch: %v", phase, err)
+				}
+				benchmarkPostgresHarnessReceipt = receipt
+			}
+			b.StopTimer()
+			b.ReportMetric(float64(size), "effects/op")
+			b.ReportMetric(float64(fixture.postgresql.StatementCount())/float64(b.N), "statements/op")
+		})
+	}
+}
+
+func (fixture *postgresHarnessFixture) prepareEffectPhaseRequests(testingContext testing.TB, prefix string, requestCount, effectCount int, phase harness.SignalKind) []harness.CommitRequest {
+	testingContext.Helper()
+	if phase != harness.SignalKindEffectsStarted && phase != harness.SignalKindEffectsSettled {
+		testingContext.Fatalf("unsupported PostgreSQL Effect benchmark phase %q", phase)
+	}
+	dispatches := fixture.prepareDispatchRequests(testingContext, prefix, requestCount, effectCount)
+	requests := make([]harness.CommitRequest, len(dispatches))
+	for requestIndex, dispatch := range dispatches {
+		if _, err := fixture.commits.CommitDecision(testingContext.Context(), dispatch); err != nil {
+			testingContext.Fatalf("prepare PostgreSQL Effect dispatch %d: %v", requestIndex, err)
+		}
+		effectIDs := make([]harness.EffectID, len(dispatch.Decision.Effects))
+		for effectIndex, effect := range dispatch.Decision.Effects {
+			effectIDs[effectIndex] = effect.ID
+		}
+		started, err := fixture.kernel.Advance(dispatch.Decision.Transition.After, harness.EffectsStartedSignal{
+			Sequence: 3, OccurredAt: 3, EffectIDs: effectIDs,
+		})
+		if err != nil {
+			testingContext.Fatalf("compile PostgreSQL Effect start %d: %v", requestIndex, err)
+		}
+		startedRequest := harnessCommitTestRequest(dispatch.ScopeKey, dispatch.Fence, started)
+		if phase == harness.SignalKindEffectsStarted {
+			requests[requestIndex] = startedRequest
+			continue
+		}
+		if _, err = fixture.commits.CommitDecision(testingContext.Context(), startedRequest); err != nil {
+			testingContext.Fatalf("prepare PostgreSQL Effect start %d: %v", requestIndex, err)
+		}
+		settlements := make([]harness.EffectSettlement, len(effectIDs))
+		for effectIndex, effectID := range effectIDs {
+			result := harnessCommitTestInput(testingContext, "test.postgres.benchmark.result", map[string]any{"index": effectIndex})
+			receipt, receiptErr := harness.NewEffectReceipt(harness.EffectReceiptSpec{Result: result})
+			if receiptErr != nil {
+				testingContext.Fatalf("prepare PostgreSQL Effect receipt %d/%d: %v", requestIndex, effectIndex, receiptErr)
+			}
+			settlements[effectIndex] = harness.EffectSettlement{EffectID: effectID, Outcome: harness.EffectOutcomeSucceeded, Receipt: &receipt}
+		}
+		settled, err := fixture.kernel.Advance(started.Transition.After, harness.EffectsSettledSignal{
+			Sequence: 4, OccurredAt: 4, Settlements: settlements,
+		})
+		if err != nil {
+			testingContext.Fatalf("compile PostgreSQL Effect settlement %d: %v", requestIndex, err)
+		}
+		requests[requestIndex] = harnessCommitTestRequest(dispatch.ScopeKey, dispatch.Fence, settled)
+	}
+	return requests
+}
+
+var benchmarkConversationClaim agentpersistence.ConversationClaim
+
+func BenchmarkConversationReadyQueuePostgreSQLClaim(b *testing.B) {
+	benchmarkConversationPostgreSQLClaim(b, false)
+}
+
+func BenchmarkConversationReadyQueuePostgreSQLLeaseTakeover(b *testing.B) {
+	benchmarkConversationPostgreSQLClaim(b, true)
+}
+
+func benchmarkConversationPostgreSQLClaim(b *testing.B, takeover bool) {
+	b.Helper()
+	b.StopTimer()
+	fixture := newPostgresHarnessFixture(b)
+	repository, authority := fixture.prepareConversationClaims(b, b.N, takeover)
+	fixture.postgresql.ResetStatementCount()
+	b.ReportAllocs()
+	b.ResetTimer()
+	b.StartTimer()
+	for index := 0; index < b.N; index++ {
+		claim, found, err := repository.Claim(b.Context(), authority.RuntimeID, "postgres-benchmark-worker", time.Minute)
+		if err != nil || !found {
+			b.Fatalf("claim PostgreSQL Ready Queue run %d: found=%t err=%v", index, found, err)
+		}
+		benchmarkConversationClaim = claim
+	}
+	b.StopTimer()
+	b.ReportMetric(float64(fixture.postgresql.StatementCount())/float64(b.N), "statements/op")
+}
+
+func (fixture *postgresHarnessFixture) prepareConversationClaims(testingContext testing.TB, count int, takeover bool) (*ConversationStore, agentsdk.ConversationAuthority) {
+	testingContext.Helper()
+	if fixture == nil || fixture.store == nil || count < 1 {
+		testingContext.Fatal("PostgreSQL Conversation claim fixture is invalid")
+	}
+	repository := newTestConversationStore(testingContext, fixture.store)
+	authority := conversationTestAuthority()
+	for index := 0; index < count; index++ {
+		identity := fmt.Sprintf("postgres-ready-%t-%09d", takeover, index)
+		conversation, err := repository.Create(testingContext.Context(), agentsdk.ConversationCreate{ClientID: identity}, authority)
+		if err != nil {
+			testingContext.Fatalf("create PostgreSQL Ready Queue conversation %d: %v", index, err)
+		}
+		send := agentsdk.ConversationSend{ClientMessageID: identity + "-message", Message: "benchmark ready queue claim"}
+		envelope := compileHarnessStoreConversationRun(testingContext, "crun_"+identity, conversation.ID, send, authority, 4)
+		if _, err = repository.EnqueueConversationRun(testingContext.Context(), conversation.ID, send, authority, envelope); err != nil {
+			testingContext.Fatalf("enqueue PostgreSQL Ready Queue run %d: %v", index, err)
+		}
+	}
+	if !takeover {
+		return repository, authority
+	}
+	for index := 0; index < count; index++ {
+		if _, found, err := repository.Claim(testingContext.Context(), authority.RuntimeID, "postgres-crashed-worker", time.Minute); err != nil || !found {
+			testingContext.Fatalf("prepare PostgreSQL lease takeover %d: found=%t err=%v", index, found, err)
+		}
+	}
+	statement, args, err := query.NewUpdateBuilder(fixture.store.Renderer(), agentRunTable).
+		Set("lease_expires_at", int64(1)).
+		Where(query.And(agentRunKindPredicate(agentRunKindConversation), query.Equal("runtime_id", authority.RuntimeID), query.Equal("status", "running"))).Build()
+	if err != nil {
+		testingContext.Fatalf("build PostgreSQL lease expiry batch: %v", err)
+	}
+	if _, err = fixture.store.Database().ExecContext(testingContext.Context(), statement, args...); err != nil {
+		testingContext.Fatalf("expire PostgreSQL leases as one batch: %v", err)
+	}
+	return repository, authority
+}
+
+func TestConversationReadyQueuePostgreSQLStatementBudget(t *testing.T) {
+	const (
+		claims                 = 3
+		statementsPerClaim     = int64(13)
+		expectedStatementCount = int64(claims) * statementsPerClaim
+	)
+	for _, takeover := range []bool{false, true} {
+		t.Run(fmt.Sprintf("takeover_%t", takeover), func(t *testing.T) {
+			fixture := newPostgresHarnessFixture(t)
+			repository, authority := fixture.prepareConversationClaims(t, claims, takeover)
+			fixture.postgresql.ResetStatementCount()
+			for index := 0; index < claims; index++ {
+				if _, found, err := repository.Claim(t.Context(), authority.RuntimeID, "postgres-statement-worker", time.Minute); err != nil || !found {
+					t.Fatalf("claim PostgreSQL Ready Queue run %d: found=%t err=%v", index, found, err)
+				}
+			}
+			if statements := fixture.postgresql.StatementCount(); statements != expectedStatementCount {
+				t.Fatalf("PostgreSQL Ready Queue statements=%d claims=%d takeover=%t want=%d", statements, claims, takeover, expectedStatementCount)
+			}
+		})
+	}
+}
+
+func TestConversationHeartbeatPostgreSQLDistinguishesTerminalReleaseFromTakeover(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	repository := newTestConversationStore(t, fixture.store)
+	authority := conversationTestAuthority()
+	conversation, err := repository.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "pg-heartbeat-terminal"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repository.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "pg-heartbeat-message", Message: "finish"}, authority); err != nil {
+		t.Fatal(err)
+	}
+	claim, found, err := repository.Claim(t.Context(), authority.RuntimeID, "pg-heartbeat-worker", time.Minute)
+	if err != nil || !found {
+		t.Fatalf("claim found=%v err=%v", found, err)
+	}
+	if err = repository.Finish(t.Context(), claim, agentsdk.ConversationModelResult{Content: "done"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	retained, err := repository.Heartbeat(t.Context(), claim, time.Minute)
+	if err != nil || !retained {
+		t.Fatalf("terminal heartbeat retained=%v err=%v", retained, err)
+	}
+	superseded := claim
+	superseded.Fence++
+	retained, err = repository.Heartbeat(t.Context(), superseded, time.Minute)
+	if err != nil || retained {
+		t.Fatalf("superseded heartbeat retained=%v err=%v", retained, err)
+	}
+}

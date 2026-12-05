@@ -32,7 +32,7 @@ func TestSubjectExitRollsBackCounterpartCancellationWhenGrantScopeIsInvalid(t *t
 	}
 	setOwner("wrong-physical-owner")
 	lifecycle := NewSubjectLifecycle(repo.store, issuer.RuntimeID)
-	if _, err := lifecycle.EraseSubjectForRequest(t.Context(), "rollback-exit", issuer.WorkspaceID, issuer.UserID, nil); err == nil {
+	if _, err := lifecycle.EraseSubjectForRequest(t.Context(), "rollback-exit", issuer.TenantID, issuer.UserID, nil); err == nil {
 		t.Fatal("wrong grant owner was accepted")
 	}
 	if _, err := repo.Get(t.Context(), d.SourceConversationID, issuer); err != nil {
@@ -46,7 +46,7 @@ func TestSubjectExitRollsBackCounterpartCancellationWhenGrantScopeIsInvalid(t *t
 		t.Fatal("failed exit invalidated original worker lease", err)
 	}
 	setOwner(executor.UserID)
-	if _, err := lifecycle.EraseSubjectForRequest(t.Context(), "rollback-exit", issuer.WorkspaceID, issuer.UserID, nil); err != nil {
+	if _, err := lifecycle.EraseSubjectForRequest(t.Context(), "rollback-exit", issuer.TenantID, issuer.UserID, nil); err != nil {
 		t.Fatal("corrected retry of original request failed", err)
 	}
 }
@@ -66,7 +66,7 @@ func TestConcurrentSubjectExitRequestsReturnTheSameDurableReceipt(t *testing.T) 
 	for i := 0; i < 2; i++ {
 		go func() {
 			<-start
-			receipt, err := lifecycle.EraseSubjectForRequest(t.Context(), "concurrent-exit", issuer.WorkspaceID, issuer.UserID, nil)
+			receipt, err := lifecycle.EraseSubjectForRequest(t.Context(), "concurrent-exit", issuer.TenantID, issuer.UserID, nil)
 			results <- outcome{receipt, err}
 		}()
 	}
@@ -79,7 +79,7 @@ func TestConcurrentSubjectExitRequestsReturnTheSameDurableReceipt(t *testing.T) 
 
 func subjectExitClaim(t *testing.T, repo *ConversationStore, issuer sdk.ConversationAuthority, d sdk.ConversationDelegation) persistence.ConversationClaim {
 	t.Helper()
-	launch, found, err := repo.LaunchConversationTask(t.Context(), issuer.RuntimeID)
+	launch, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), issuer.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || launch.Task.ID != d.TaskID {
 		t.Fatal("delegation did not launch", launch, found, err)
 	}
@@ -137,27 +137,27 @@ func TestIssuerSubjectExitStopsForeignWorkerAndKeepsCounterpartPrivateData(t *te
 	if err != nil || !noteReady {
 		t.Fatal("pending foreign inbox positive case missing", before, err)
 	}
-	otherWorkspace := issuer
-	otherWorkspace.WorkspaceID = "other-subject-workspace"
-	otherData, err := repo.Create(t.Context(), sdk.ConversationCreate{ClientID: "same-user-other-workspace"}, otherWorkspace)
+	otherTenant := issuer
+	otherTenant.TenantID = "other-subject-tenant"
+	otherData, err := repo.Create(t.Context(), sdk.ConversationCreate{ClientID: "same-user-other-tenant"}, otherTenant)
 	if err != nil {
 		t.Fatal(err)
 	}
 	lifecycle := NewSubjectLifecycle(repo.store, issuer.RuntimeID)
-	preview, err := lifecycle.PreviewSubject(t.Context(), issuer.WorkspaceID, issuer.UserID)
+	preview, err := lifecycle.PreviewSubject(t.Context(), issuer.TenantID, issuer.UserID)
 	var counts map[string]int64
 	if err != nil || unmarshalDurableJSON(preview, &counts) != nil || counts[conversationDelegationSubjectTable] != 1 || counts[conversationPeerLinkTable] < 2 {
 		t.Fatal("preview omitted collaboration indexes", string(preview), err)
 	}
-	exported, err := lifecycle.ExportSubjectForRequest(t.Context(), "export", issuer.WorkspaceID, issuer.UserID)
+	exported, err := lifecycle.ExportSubjectForRequest(t.Context(), "export", issuer.TenantID, issuer.UserID)
 	if err != nil || !bytes.Contains(exported, []byte(conversationDelegationSubjectTable)) || !bytes.Contains(exported, []byte(conversationPeerLinkTable)) || bytes.Contains(exported, []byte("COUNTERPART-PRIVATE")) {
 		t.Fatal("export omitted own routing or exposed counterpart data", string(exported), err)
 	}
-	receipt, err := lifecycle.EraseSubjectForRequest(t.Context(), "issuer-exit", issuer.WorkspaceID, issuer.UserID, nil)
+	receipt, err := lifecycle.EraseSubjectForRequest(t.Context(), "issuer-exit", issuer.TenantID, issuer.UserID, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if replay, err := lifecycle.EraseSubjectForRequest(t.Context(), "issuer-exit", issuer.WorkspaceID, issuer.UserID, nil); err != nil || !bytes.Equal(replay, receipt) {
+	if replay, err := lifecycle.EraseSubjectForRequest(t.Context(), "issuer-exit", issuer.TenantID, issuer.UserID, nil); err != nil || !bytes.Equal(replay, receipt) {
 		t.Fatal("subject exit replay changed", string(replay), err)
 	}
 	restarted := NewConversationStore(repo.store)
@@ -186,8 +186,8 @@ func TestIssuerSubjectExitStopsForeignWorkerAndKeepsCounterpartPrivateData(t *te
 	if _, err := restarted.Get(t.Context(), private.ID, executor); err != nil {
 		t.Fatal("counterpart private conversation was removed", err)
 	}
-	if _, err := restarted.Get(t.Context(), otherData.ID, otherWorkspace); err != nil {
-		t.Fatal("subject exit crossed workspace boundary", err)
+	if _, err := restarted.Get(t.Context(), otherData.ID, otherTenant); err != nil {
+		t.Fatal("subject exit crossed tenant boundary", err)
 	}
 	if inbox, err := restarted.ConversationPeerInbox(t.Context(), d.ConversationID, executor); err != nil || len(inbox) != 0 {
 		t.Fatal("original pending input remained deliverable", inbox, err)
@@ -199,7 +199,7 @@ func TestIssuerSubjectExitStopsForeignWorkerAndKeepsCounterpartPrivateData(t *te
 	if _, err := restarted.ConversationAgent(t.Context(), agent.ID, issuer); err == nil {
 		t.Fatal("exited issuer retained peer use grant")
 	}
-	if _, launched, err := restarted.LaunchConversationPeerMessage(t.Context(), issuer.RuntimeID); err != nil || launched {
+	if _, launched, err := restarted.LaunchConversationPeerMessageWithHarness(t.Context(), issuer.RuntimeID, nil, backgroundHarnessCompiler{t: t}); err != nil || launched {
 		t.Fatal("exit left stale notices blocking the peer queue", launched, err)
 	}
 }
@@ -230,7 +230,7 @@ func TestExecutorSubjectExitRetainsIssuerMetadataAndInvalidatesDependentWork(t *
 		t.Fatal(err)
 	}
 	lifecycle := NewSubjectLifecycle(repo.store, issuer.RuntimeID)
-	if _, err := lifecycle.EraseSubjectForRequest(t.Context(), "executor-exit", executor.WorkspaceID, executor.UserID, nil); err != nil {
+	if _, err := lifecycle.EraseSubjectForRequest(t.Context(), "executor-exit", executor.TenantID, executor.UserID, nil); err != nil {
 		t.Fatal(err)
 	}
 	restarted := NewConversationStore(repo.store)
@@ -304,7 +304,7 @@ func TestExecutorSubjectExitPreservesFinishedDependentTaskOutcomes(t *testing.T)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := NewSubjectLifecycle(repo.store, issuer.RuntimeID).EraseSubjectForRequest(t.Context(), "finished-upstream-exit", executor.WorkspaceID, executor.UserID, nil); err != nil {
+			if _, err := NewSubjectLifecycle(repo.store, issuer.RuntimeID).EraseSubjectForRequest(t.Context(), "finished-upstream-exit", executor.TenantID, executor.UserID, nil); err != nil {
 				t.Fatal(err)
 			}
 			restarted := NewConversationStore(repo.store)
@@ -313,14 +313,14 @@ func TestExecutorSubjectExitPreservesFinishedDependentTaskOutcomes(t *testing.T)
 				t.Fatal("finished dependent missed the upstream exit", current, err)
 			}
 			task, err := restarted.ConversationTask(t.Context(), child.TaskID, issuer)
-			if err != nil || !bytes.Equal(conversationJSON(task), conversationJSON(originalTask)) {
+			if err != nil || !bytes.Equal(agentTestDurableJSON(t, task), agentTestDurableJSON(t, originalTask)) {
 				t.Fatalf("upstream exit rewrote the finished dependent task: original=%s current=%s decode=%v", originalTask.Status, task.Status, err)
 			}
 			run, err := restarted.Run(t.Context(), child.ConversationID, originalTask.ExecutionRunID, issuer)
-			if err != nil || !bytes.Equal(conversationJSON(run), conversationJSON(originalRun)) {
+			if err != nil || !bytes.Equal(agentTestDurableJSON(t, run), agentTestDurableJSON(t, originalRun)) {
 				t.Fatal("upstream exit rewrote the finished dependent run", run, err)
 			}
-			if launch, found, err := restarted.LaunchConversationTask(t.Context(), issuer.RuntimeID); err != nil || found {
+			if launch, found, err := restarted.LaunchConversationTaskWithHarness(t.Context(), issuer.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || found {
 				t.Fatal("upstream exit launched the finished dependent again", launch, found, err)
 			}
 		})
@@ -341,14 +341,14 @@ func TestSubjectExitSupersedesDeletedDelegationNoticesBeforeForeignWake(t *testi
 		t.Fatal(err)
 	}
 	child := nestedSubjectDependency(t, repo, root, b, c, admission.Agent, "exiting-issued-child")
-	if _, err := NewSubjectLifecycle(repo.store, a.RuntimeID).EraseSubjectForRequest(t.Context(), "nested-source-exit", b.WorkspaceID, b.UserID, nil); err != nil {
+	if _, err := NewSubjectLifecycle(repo.store, a.RuntimeID).EraseSubjectForRequest(t.Context(), "nested-source-exit", b.TenantID, b.UserID, nil); err != nil {
 		t.Fatal(err)
 	}
 	restarted := NewConversationStore(repo.store)
 	if task, err := restarted.ConversationTask(t.Context(), child.TaskID, c); err != nil || task.Status != "cancelled" {
 		t.Fatal("deleted issuer left a runnable foreign task", task.Status, err)
 	}
-	if run, launched, err := restarted.LaunchConversationPeerMessage(t.Context(), a.RuntimeID); err != nil || launched {
+	if run, launched, err := restarted.LaunchConversationPeerMessageWithHarness(t.Context(), a.RuntimeID, nil, backgroundHarnessCompiler{t: t}); err != nil || launched {
 		t.Fatal("deleted delegation notice poisoned or restarted the remaining owner's message queue", run.ID, launched, err)
 	}
 	// The remaining owner can still admit and launch independent work.
@@ -364,7 +364,7 @@ func TestSubjectExitSupersedesDeletedDelegationNoticesBeforeForeignWake(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	if launch, found, err := restarted.LaunchConversationTask(t.Context(), a.RuntimeID); err != nil || !found || launch.Task.ID != work.TaskID || launch.Authority != c {
+	if launch, found, err := restarted.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !found || launch.Task.ID != work.TaskID || launch.Authority != c {
 		t.Fatal("subject exit blocked independent remaining-owner work", launch.Task.ID, found, err)
 	}
 }

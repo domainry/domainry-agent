@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"math"
 	"time"
 
@@ -71,7 +72,11 @@ func (s *ConversationStore) republishContract(ctx context.Context, tx *sql.Tx, d
 	if err != nil {
 		return d, err
 	}
-	if conversationHash(original) != in.ContractPublication.RecordDigest {
+	recordDigest, err := conversationValueHash(original)
+	if err != nil {
+		return d, fmt.Errorf("hash Conversation Contract publication record: %w", err)
+	}
+	if recordDigest != in.ContractPublication.RecordDigest {
 		return d, conversationError("conflict", "contract_record_changed")
 	}
 	for _, reader := range []sdk.ConversationAuthority{a, subjects.execution} {
@@ -93,7 +98,7 @@ func (s *ConversationStore) republishContract(ctx context.Context, tx *sql.Tx, d
 	}
 	// Store the original binding and the actual publication actor independently.
 	entry := sdk.ConversationContractPublicationReceipt{ConversationContractPublication: *in.ContractPublication, Revision: d.Revision, Publisher: a, RecipientUserID: subjects.execution.UserID, PublishedAt: d.UpdatedAt, Reason: in.Reason}
-	q, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationContractPublicationTable).Columns("owner_key", "delegation_id", "revision", "payload_json").Values(conversationOwner(delegationRecordAuthority(d, a)), d.ID, entry.Revision, conversationJSON(entry)).Build()
+	q, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationContractPublicationTable).Columns("owner_key", "delegation_id", "revision", "payload_json").Values(conversationOwner(delegationRecordAuthority(d, a)), d.ID, entry.Revision, conversationJSONParam(entry)).Build()
 	return d, conversationExec(ctx, tx, q, args, err)
 }
 
@@ -118,15 +123,14 @@ func (s *ConversationStore) ConversationContractPublicationHistory(ctx context.C
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var raw []byte
 		var item sdk.ConversationContractPublicationReceipt
 		if err = rows.Scan(&raw); err != nil {
-			return out, err
+			return out, errorsJoinClose(err, rows)
 		}
 		if err = unmarshalDurableJSON(raw, &item); err != nil {
-			return out, err
+			return out, errorsJoinClose(err, rows)
 		}
 		out.Items = append(out.Items, item)
 	}
@@ -135,7 +139,7 @@ func (s *ConversationStore) ConversationContractPublicationHistory(ctx context.C
 		out.Items = out.Items[:20]
 		out.NextBefore = out.Items[19].Revision
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }
 
 var _ persistence.ConversationContractPublicationRepository = (*ConversationStore)(nil)

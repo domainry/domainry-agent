@@ -3,25 +3,159 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/modulehost"
 	"github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-orm/query"
 )
 
-func (s *ConversationStore) saveSourceReleases(ctx context.Context, tx *sql.Tx, id, purpose string, producer, reader sdk.ConversationAuthority, refs []sdk.ConversationRunReference) error {
+const conversationSourceReleaseWriteChunk = 32
+
+type conversationSourceRunKey struct {
+	conversationID string
+	runID          string
+}
+
+func (s *ConversationStore) sourceRunAuthorities(ctx context.Context, db conversationDB, producer sdk.ConversationAuthority, refs []sdk.ConversationRunReference) (map[conversationSourceRunKey]sdk.ConversationAuthority, error) {
+	out, err := s.findSourceRunAuthorities(ctx, db, producer, refs)
+	if err != nil {
+		return nil, err
+	}
+	keys := make(map[conversationSourceRunKey]struct{}, len(refs))
+	for _, ref := range refs {
+		keys[conversationSourceRunKey{conversationID: ref.ConversationID, runID: ref.RunID}] = struct{}{}
+	}
+	if len(out) != len(keys) {
+		return nil, conversationError("not_found", "run_not_found")
+	}
+	return out, nil
+}
+
+func (s *ConversationStore) findSourceRunAuthorities(ctx context.Context, db conversationDB, producer sdk.ConversationAuthority, refs []sdk.ConversationRunReference) (map[conversationSourceRunKey]sdk.ConversationAuthority, error) {
+	keys := make(map[conversationSourceRunKey]struct{}, len(refs))
+	runIDs := make([]any, 0, len(refs))
+	seenRunIDs := make(map[string]struct{}, len(refs))
+	for _, ref := range refs {
+		key := conversationSourceRunKey{conversationID: ref.ConversationID, runID: ref.RunID}
+		keys[key] = struct{}{}
+		if _, exists := seenRunIDs[ref.RunID]; !exists {
+			seenRunIDs[ref.RunID] = struct{}{}
+			runIDs = append(runIDs, ref.RunID)
+		}
+	}
+	if len(keys) == 0 {
+		return map[conversationSourceRunKey]sdk.ConversationAuthority{}, nil
+	}
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).
+		Columns("owner_key", "conversation_id", "run_id", "runtime_id", "authority_tenant_id", "user_id", "role_key").
+		Where(query.And(agentRunKindPredicate(agentRunKindConversation), query.Equal("owner_key", conversationOwner(producer)), query.In("run_id", runIDs...))).Build()
+	if err != nil {
+		return nil, fmt.Errorf("build Conversation Source run authority batch query: %w", err)
+	}
+	rows, err := db.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read Conversation Source run authorities: %w", err)
+	}
+	out := make(map[conversationSourceRunKey]sdk.ConversationAuthority, len(keys))
+	for rows.Next() {
+		var owner, conversationID, runID string
+		authority := sdk.ConversationAuthority{Known: true}
+		if err = rows.Scan(&owner, &conversationID, &runID, &authority.RuntimeID, &authority.TenantID, &authority.UserID, &authority.RoleKey); err != nil {
+			return nil, errors.Join(fmt.Errorf("scan Conversation Source run authority: %w", err), rows.Close())
+		}
+		key := conversationSourceRunKey{conversationID: conversationID, runID: runID}
+		if _, requested := keys[key]; !requested || owner != conversationOwner(authority) || conversationOwner(authority) != conversationOwner(producer) || conversationAuthority(authority) != nil {
+			return nil, errors.Join(conversationError("forbidden", "execution_subject_mismatch"), rows.Close())
+		}
+		if _, duplicate := out[key]; duplicate {
+			return nil, errors.Join(conversationError("conflict", "source_run_identity_ambiguous"), rows.Close())
+		}
+		out[key] = authority
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, fmt.Errorf("finish Conversation Source run authority batch: %w", err)
+	}
+	return out, nil
+}
+
+type preparedConversationSourceRelease struct {
+	owner     string
+	releaseID string
+	release   persistence.ConversationSourceRelease
+}
+
+func conversationSourceReleaseInsertStatements(renderer modulehost.Dialect, releases []preparedConversationSourceRelease) ([]harnessSQLStatement, error) {
+	return conversationSourceReleaseInsertStatementsWithConflict(renderer, releases, false)
+}
+
+func conversationSourceReleaseInsertIgnoreStatements(renderer modulehost.Dialect, releases []preparedConversationSourceRelease) ([]harnessSQLStatement, error) {
+	return conversationSourceReleaseInsertStatementsWithConflict(renderer, releases, true)
+}
+
+func conversationSourceReleaseInsertStatementsWithConflict(renderer modulehost.Dialect, releases []preparedConversationSourceRelease, ignoreConflict bool) ([]harnessSQLStatement, error) {
+	statements := make([]harnessSQLStatement, 0, (len(releases)+conversationSourceReleaseWriteChunk-1)/conversationSourceReleaseWriteChunk)
+	for start := 0; start < len(releases); start += conversationSourceReleaseWriteChunk {
+		end := min(start+conversationSourceReleaseWriteChunk, len(releases))
+		insert := query.NewInsertBuilder(renderer, conversationSourceReleaseTable).Columns(conversationSourceReleaseColumns...)
+		for _, item := range releases[start:end] {
+			insert.Values(conversationSourceReleaseValues(item.owner, item.releaseID, item.release)...)
+		}
+		if ignoreConflict {
+			insert.OnConflictDoNothing("owner_key", "release_id")
+		}
+		statement, args, err := insert.Build()
+		if err != nil {
+			return nil, fmt.Errorf("build Conversation Source release batch insert: %w", err)
+		}
+		statements = append(statements, harnessSQLStatement{query: statement, args: args})
+	}
+	return statements, nil
+}
+
+func (s *ConversationStore) saveSourceReleases(ctx context.Context, db conversationDB, id, purpose string, producer, reader sdk.ConversationAuthority, refs []sdk.ConversationRunReference) error {
+	return s.saveSourceReleasesForReaders(ctx, db, id, purpose, producer, []sdk.ConversationAuthority{reader}, refs)
+}
+
+func sourceReleaseBatchKey(owner, releaseID string) string {
+	return owner + "\x00" + releaseID
+}
+
+// saveSourceReleasesForReaders plans the full readers x references set before
+// I/O. It performs one Run authority read, one existing-release read, and
+// chunk-bounded multi-row inserts; no reader loop re-enters a single write.
+func (s *ConversationStore) saveSourceReleasesForReaders(ctx context.Context, db conversationDB, id, purpose string, producer sdk.ConversationAuthority, readers []sdk.ConversationAuthority, refs []sdk.ConversationRunReference) error {
+	if len(refs) == 0 {
+		return nil
+	}
+	if len(readers) == 0 {
+		return nil
+	}
+	uniqueRefs := make([]sdk.ConversationRunReference, 0, len(refs))
+	seenRefs := make(map[sdk.ConversationRunReference]struct{}, len(refs))
 	for _, ref := range refs {
 		if ref.ConversationID == "" || ref.RunID == "" || ref.BeforeStep < 0 || ref.BeforeStep > 257 {
 			return conversationError("bad_request", "source_reference_invalid")
 		}
-		run, err := s.runRow(ctx, tx, ref.ConversationID, ref.RunID, producer)
-		if err != nil {
-			return err
+		if _, duplicate := seenRefs[ref]; duplicate {
+			continue
 		}
+		seenRefs[ref] = struct{}{}
+		uniqueRefs = append(uniqueRefs, ref)
+	}
+	authorities, err := s.sourceRunAuthorities(ctx, db, producer, uniqueRefs)
+	if err != nil {
+		return err
+	}
+	prepared := make([]preparedConversationSourceRelease, 0, len(uniqueRefs)*len(readers))
+	preparedKeys := make(map[string]struct{}, cap(prepared))
+	for _, ref := range uniqueRefs {
 		// Storage ownership is user-scoped. A publication's proof identity
 		// comes from the immutable run, including its original selected role,
 		// even when another role of that user submits the reference.
-		original := run.Authority
+		original := authorities[conversationSourceRunKey{conversationID: ref.ConversationID, runID: ref.RunID}]
 		if conversationAuthority(original) != nil || conversationOwner(original) != conversationOwner(producer) {
 			return conversationError("forbidden", "execution_subject_mismatch")
 		}
@@ -29,25 +163,80 @@ func (s *ConversationStore) saveSourceReleases(ctx context.Context, tx *sql.Tx, 
 		// original provider and recipient have the same selected role. A later
 		// role still needs this proof and current sharing/read authorization;
 		// ordinary exact-role access does not depend on the publication.
-		if original == reader && purpose != "delivery" {
-			continue
+		for _, reader := range readers {
+			if conversationAuthority(reader) != nil || !sameConversationTenant(producer, reader) {
+				return conversationError("forbidden", "execution_subject_mismatch")
+			}
+			if original == reader && purpose != "delivery" {
+				continue
+			}
+			publisher := producer
+			release := persistence.ConversationSourceRelease{DelegationID: id, Purpose: purpose, Reference: ref, Producer: original, Publisher: &publisher}
+			releaseID, hashErr := conversationValueHash(release)
+			if hashErr != nil {
+				return fmt.Errorf("hash Conversation Source release: %w", hashErr)
+			}
+			owner := conversationOwner(reader)
+			batchKey := sourceReleaseBatchKey(owner, releaseID)
+			if _, duplicate := preparedKeys[batchKey]; duplicate {
+				continue
+			}
+			preparedKeys[batchKey] = struct{}{}
+			prepared = append(prepared, preparedConversationSourceRelease{owner: owner, releaseID: releaseID, release: release})
 		}
-		publisher := producer
-		release := persistence.ConversationSourceRelease{DelegationID: id, Purpose: purpose, Reference: ref, Producer: original, Publisher: &publisher}
-		key := conversationHash(release)
-		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationSourceReleaseTable).Columns("payload_json").Where(query.And(query.Equal("owner_key", conversationOwner(reader)), query.Equal("release_id", key))).Build()
-		if err != nil {
-			return err
+	}
+	if len(prepared) == 0 {
+		return nil
+	}
+	releaseIDs, ownerKeys := make(map[string]struct{}), make(map[string]struct{})
+	byID := make(map[string]preparedConversationSourceRelease, len(prepared))
+	for _, item := range prepared {
+		releaseIDs[item.releaseID] = struct{}{}
+		ownerKeys[item.owner] = struct{}{}
+		byID[sourceReleaseBatchKey(item.owner, item.releaseID)] = item
+	}
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationSourceReleaseTable).Columns(conversationSourceReleaseColumns...).
+		Where(query.And(query.In("owner_key", orderedAdmissionValues(ownerKeys)...), query.In("release_id", orderedAdmissionValues(releaseIDs)...))).Build()
+	if err != nil {
+		return fmt.Errorf("build existing Conversation Source release batch query: %w", err)
+	}
+	rows, err := db.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return fmt.Errorf("read existing Conversation Source releases: %w", err)
+	}
+	existing := make(map[string]struct{}, len(prepared))
+	for rows.Next() {
+		owner, releaseID, stored, scanErr := scanConversationSourceRelease(rows)
+		if scanErr != nil {
+			return errors.Join(scanErr, rows.Close())
 		}
-		var raw []byte
-		if err = tx.QueryRowContext(ctx, q, args...).Scan(&raw); err == nil {
-			continue
-		} else if err != sql.ErrNoRows {
-			return err
+		batchKey := sourceReleaseBatchKey(owner, releaseID)
+		expected, found := byID[batchKey]
+		equal, compareErr := conversationValuesEqual(stored, expected.release)
+		if compareErr != nil {
+			return errors.Join(fmt.Errorf("compare Conversation Source release %q: %w", releaseID, compareErr), rows.Close())
 		}
-		q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationSourceReleaseTable).Columns("owner_key", "release_id", "producer_key", "delegation_id", "conversation_id", "run_id", "before_step", "payload_json").Values(conversationOwner(reader), key, conversationOwner(producer), id, ref.ConversationID, ref.RunID, ref.BeforeStep, conversationJSON(release)).Build()
-		if err = conversationExec(ctx, tx, q, args, err); err != nil {
-			return err
+		if !found || owner != expected.owner || !equal {
+			return errors.Join(conversationError("conflict", "source_release_projection_drift"), rows.Close())
+		}
+		existing[batchKey] = struct{}{}
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return fmt.Errorf("finish existing Conversation Source release batch: %w", err)
+	}
+	missing := make([]preparedConversationSourceRelease, 0, len(prepared)-len(existing))
+	for _, item := range prepared {
+		if _, found := existing[sourceReleaseBatchKey(item.owner, item.releaseID)]; !found {
+			missing = append(missing, item)
+		}
+	}
+	insertStatements, err := conversationSourceReleaseInsertStatements(s.store.Renderer(), missing)
+	if err != nil {
+		return err
+	}
+	for _, statement := range insertStatements {
+		if err = conversationExec(ctx, db, statement.query, statement.args, nil); err != nil {
+			return fmt.Errorf("insert Conversation Source release batch: %w", err)
 		}
 	}
 	return nil
@@ -70,20 +259,16 @@ func (s *ConversationStore) saveDelegationContractReleases(ctx context.Context, 
 	if conversationOwner(a) != conversationOwner(subjects.source) {
 		return conversationError("forbidden", "execution_subject_mismatch")
 	}
-	if err := s.saveSourceReleases(ctx, tx, d.ID, "contract", a, subjects.execution, refs); err != nil {
-		return err
-	}
+	readers := []sdk.ConversationAuthority{subjects.execution}
 	for _, grant := range d.Participants {
 		if grant.Revision < 1 {
 			continue
 		}
 		reader := a
 		reader.UserID, reader.RoleKey = grant.UserID, ""
-		if err := s.saveSourceReleases(ctx, tx, d.ID, "contract", a, reader, refs); err != nil {
-			return err
-		}
+		readers = append(readers, reader)
 	}
-	return nil
+	return s.saveSourceReleasesForReaders(ctx, tx, d.ID, "contract", a, readers, refs)
 }
 
 func (s *ConversationStore) saveDelegationDeliveryReleases(ctx context.Context, tx *sql.Tx, d sdk.ConversationDelegation, a sdk.ConversationAuthority) error {
@@ -105,10 +290,8 @@ func (s *ConversationStore) saveDelegationDeliveryReleases(ctx context.Context, 
 	if d.Verification != nil && d.Verification.Source != nil && d.Verification.ActorID == subjects.execution.UserID {
 		refs = append(refs, *d.Verification.Source)
 	}
-	if err := s.saveSourceReleases(ctx, tx, d.ID, "delivery", a, subjects.source, refs); err != nil {
-		return err
-	}
-	return s.publishDeliveryToParticipants(ctx, tx, d, a, refs)
+	readers := deliveryReleaseReaders(d, a, subjects.source)
+	return s.saveSourceReleasesForReaders(ctx, tx, d.ID, "delivery", a, readers, refs)
 }
 
 func (s *ConversationStore) ConversationSourceReleases(ctx context.Context, ref sdk.ConversationRunReference, a sdk.ConversationAuthority) ([]persistence.ConversationSourceRelease, error) {
@@ -119,7 +302,7 @@ func (s *ConversationStore) ConversationSourceReleases(ctx context.Context, ref 
 	if ref.BeforeStep > 0 {
 		prefix = query.Or(prefix, query.GreaterThanOrEqual("before_step", ref.BeforeStep))
 	}
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationSourceReleaseTable).Columns("payload_json").Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("conversation_id", ref.ConversationID), query.Equal("run_id", ref.RunID), prefix)).OrderBy(query.Ascending("release_id")).Limit(33).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationSourceReleaseTable).Columns(conversationSourceReleaseColumns...).Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("conversation_id", ref.ConversationID), query.Equal("run_id", ref.RunID), prefix)).OrderBy(query.Ascending("release_id")).Limit(33).Build()
 	if err != nil {
 		return nil, err
 	}
@@ -127,21 +310,19 @@ func (s *ConversationStore) ConversationSourceReleases(ctx context.Context, ref 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	items := []persistence.ConversationSourceRelease{}
 	for rows.Next() {
-		var raw []byte
-		var item persistence.ConversationSourceRelease
-		if err := rows.Scan(&raw); err != nil {
-			return nil, err
+		owner, _, item, scanErr := scanConversationSourceRelease(rows)
+		if scanErr != nil {
+			return nil, errorsJoinClose(scanErr, rows)
 		}
-		if err := unmarshalDurableJSON(raw, &item); err != nil {
-			return nil, err
+		if owner != conversationOwner(a) {
+			return nil, errorsJoinClose(conversationError("conflict", "source_release_projection_drift"), rows)
 		}
 		items = append(items, item)
 	}
 	if len(items) > 32 {
-		return nil, conversationError("unavailable", "source_limit_exceeded")
+		return nil, errorsJoinClose(conversationError("unavailable", "source_limit_exceeded"), rows)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

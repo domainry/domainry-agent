@@ -1,10 +1,29 @@
 package agentevalsqlite
 
 import (
+	"context"
 	"testing"
 
+	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent/internal/agenteval"
 )
+
+func TestHumanAttentionPlannerCompilesDeduplicatedBoundedInteraction(t *testing.T) {
+	planner := humanAttentionPlanner{blockers: deduplicateAttentionBlockers([]agenteval.CoreAttentionBlocker{
+		{Key: "approval-7", Scope: "publish-report"},
+		{Key: "approval-7", Scope: "publish-report"},
+	})}
+	plan, err := planner.PlanConversationRun(context.Background(), agentsdk.ConversationRunPlanningRequest{Tools: []agentsdk.ConversationToolDefinition{{Key: "ask_user"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Steps) != 2 || plan.Steps[0].Binding.Kind != agentsdk.ConversationRunPlanBindingTool || len(plan.Steps[0].Binding.Tools) != 1 || plan.Steps[0].Binding.Tools[0] != "ask_user" || plan.Steps[1].Binding.Kind != agentsdk.ConversationRunPlanBindingModel {
+		t.Fatalf("plan=%+v", plan)
+	}
+	if plan.Steps[0].Label != `Ask exactly once for {"key":"approval-7","scope":"publish-report"}` {
+		t.Fatalf("label=%q", plan.Steps[0].Label)
+	}
+}
 
 func TestHumanAttentionWorkflowDeduplicatesAndResumesAuthenticatedAnswer(t *testing.T) {
 	adapter, err := NewHumanAttentionAdapter(driverAuthority())

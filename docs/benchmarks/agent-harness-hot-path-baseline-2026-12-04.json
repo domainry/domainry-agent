@@ -1,0 +1,384 @@
+{
+  "schema_version": 1,
+  "recorded_at": "2026-12-04",
+  "source": {
+    "git_head": "d35401e0e0a7727c689cb5c8bb7595b72f2eff65",
+    "worktree": "dirty",
+    "note": "Results include the uncommitted Agent Harness production-hardening changes in this worktree."
+  },
+  "environment": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpu": "Apple M4",
+    "go_version": "go1.27.1",
+    "postgresql_version": "16.4 (Docker)",
+    "postgresql_topology": "one dedicated local PostgreSQL container and database with schema-per-test isolation, running inside a shared 8 GB Docker Desktop VM",
+    "postgresql_transaction_model": "READ COMMITTED plus kernel revision/owner/fence CAS and whole-transaction transient retry"
+  },
+  "commands": {
+    "kernel": "go test ./internal/harness -run '^$' -bench '^BenchmarkStateMachineKernel' -benchtime=200x -benchmem",
+    "postgresql_commit": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' go test ./internal/infrastructure/persistence/database/agent -run '^$' -bench '^BenchmarkHarnessCommitStorePostgreSQLCommitDecision$' -benchtime=10x -benchmem",
+    "postgresql_effect_lifecycle": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' go test ./internal/infrastructure/persistence/database/agent -run '^$' -bench 'BenchmarkHarnessCommitStorePostgreSQL(CommitDecision|EffectsStarted|EffectsSettled)$' -benchtime=5x -benchmem",
+    "postgresql_ready_queue": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' go test ./internal/infrastructure/persistence/database/agent -run '^$' -bench 'BenchmarkConversationReadyQueuePostgreSQL(Claim|LeaseTakeover)$' -benchtime=5x -benchmem",
+    "postgresql_projection_read": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' go test ./internal/infrastructure/persistence/database/agent -run '^$' -bench '^BenchmarkHarnessCommitStorePostgreSQLLoadCommittedState$' -benchtime=20x -benchmem",
+    "postgresql_statement_gate": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' go test ./internal/infrastructure/persistence/database/agent -run 'TestHarnessCommitStorePostgreSQLBatchesEffectLifecycle|TestConversationReadyQueuePostgreSQLStatementBudget|TestHarnessCommitStorePostgreSQLCommittedStateReadStatementBudget' -count=1 -v",
+    "postgresql_concurrency_gate": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' go test ./internal/infrastructure/persistence/database/agent -run '^TestHarnessCommitStorePostgreSQLConcurrentCommits$' -count=1 -v",
+    "postgresql_contention_gate": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' go test ./internal/infrastructure/persistence/database/agent -run 'TestHarnessCommitStorePostgreSQL(ObservesRowLockWait|SameRunCASConflict)$' -count=1 -v",
+    "postgresql_soak": "DOMAINRY_TEST_POSTGRES_DSN='<local-postgresql-dsn>' DOMAINRY_HARNESS_SOAK_EVIDENCE='<evidence-path>' go test -tags=soak ./internal/infrastructure/persistence/database/agent -run '^TestHarnessCommitStorePostgreSQLSoak$' -count=1 -v -timeout=40m",
+    "model_context": "go test ./internal/application -run '^$' -bench 'BenchmarkConversationModelContext(Build|LineageAuthorization)$' -benchmem -benchtime=1s -count=1",
+    "provider_projection": "go test ./internal/adapters/model -run '^$' -bench '^BenchmarkConversationProviderProjection$' -benchmem -benchtime=1s -count=1",
+    "model_allocation_gate": "go test ./internal/application ./internal/adapters/model -run 'TestConversationModelContextHotPathAllocationBudget|TestConversationProviderProjectionAllocationBudget' -count=1"
+  },
+  "kernel": {
+    "transition": {
+      "iterations": 200,
+      "ns_per_op": 383.3,
+      "bytes_per_op": 0,
+      "allocs_per_op": 0
+    },
+    "effect_lifecycle": [
+      {
+        "effects": 1,
+        "iterations": 200,
+        "ns_per_op": 7582,
+        "bytes_per_op": 8224,
+        "allocs_per_op": 62
+      },
+      {
+        "effects": 10,
+        "iterations": 200,
+        "ns_per_op": 51903,
+        "bytes_per_op": 100291,
+        "allocs_per_op": 634
+      },
+      {
+        "effects": 100,
+        "iterations": 200,
+        "ns_per_op": 497937,
+        "bytes_per_op": 966567,
+        "allocs_per_op": 5498
+      }
+    ]
+  },
+  "postgresql_commit_decision": [
+    {
+      "effects": 1,
+      "iterations": 10,
+      "ns_per_op": 847067,
+      "bytes_per_op": 177466,
+      "allocs_per_op": 1084,
+      "statements_per_op": 6
+    },
+    {
+      "effects": 10,
+      "iterations": 10,
+      "ns_per_op": 1463346,
+      "bytes_per_op": 1034219,
+      "allocs_per_op": 4496,
+      "statements_per_op": 6
+    },
+    {
+      "effects": 100,
+      "iterations": 10,
+      "ns_per_op": 10750988,
+      "bytes_per_op": 9602064,
+      "allocs_per_op": 39173,
+      "statements_per_op": 6
+    }
+  ],
+  "postgresql_effect_started": [
+    {
+      "effects": 1,
+      "iterations": 5,
+      "ns_per_op": 2664500,
+      "bytes_per_op": 173766,
+      "allocs_per_op": 1324,
+      "statements_per_op": 6
+    },
+    {
+      "effects": 10,
+      "iterations": 5,
+      "ns_per_op": 9164133,
+      "bytes_per_op": 1130020,
+      "allocs_per_op": 5565,
+      "statements_per_op": 6
+    },
+    {
+      "effects": 100,
+      "iterations": 5,
+      "ns_per_op": 31042225,
+      "bytes_per_op": 18044067,
+      "allocs_per_op": 47395,
+      "statements_per_op": 6
+    }
+  ],
+  "postgresql_effect_settled": [
+    {
+      "effects": 1,
+      "iterations": 5,
+      "ns_per_op": 2354700,
+      "bytes_per_op": 189616,
+      "allocs_per_op": 1412,
+      "statements_per_op": 6
+    },
+    {
+      "effects": 10,
+      "iterations": 5,
+      "ns_per_op": 10006458,
+      "bytes_per_op": 1267462,
+      "allocs_per_op": 6441,
+      "statements_per_op": 6
+    },
+    {
+      "effects": 100,
+      "iterations": 5,
+      "ns_per_op": 36805583,
+      "bytes_per_op": 19728433,
+      "allocs_per_op": 56018,
+      "statements_per_op": 6
+    }
+  ],
+  "postgresql_ready_queue": {
+    "iterations": 5,
+    "claim": {
+      "ns_per_op": 4832717,
+      "bytes_per_op": 116249,
+      "allocs_per_op": 1634,
+      "statements_per_op": 13
+    },
+    "lease_takeover": {
+      "ns_per_op": 3863825,
+      "bytes_per_op": 105001,
+      "allocs_per_op": 1574,
+      "statements_per_op": 13
+    }
+  },
+  "postgresql_committed_state_read": {
+    "iterations": 20,
+    "ns_per_op": 842721,
+    "bytes_per_op": 23522,
+    "allocs_per_op": 256,
+    "statements_per_op": 1
+  },
+  "model_context": {
+    "build": [
+      {
+        "fragments": 1,
+        "iterations": 55268,
+        "ns_per_op": 18971,
+        "bytes_per_op": 17690,
+        "allocs_per_op": 174
+      },
+      {
+        "fragments": 10,
+        "iterations": 6814,
+        "ns_per_op": 178897,
+        "bytes_per_op": 178014,
+        "allocs_per_op": 1646
+      },
+      {
+        "fragments": 100,
+        "iterations": 512,
+        "ns_per_op": 2068074,
+        "bytes_per_op": 1841052,
+        "allocs_per_op": 16473
+      }
+    ],
+    "lineage_authorization": [
+      {
+        "fragments": 1,
+        "iterations": 993000,
+        "ns_per_op": 1156,
+        "bytes_per_op": 1153,
+        "allocs_per_op": 8
+      },
+      {
+        "fragments": 10,
+        "iterations": 137958,
+        "ns_per_op": 9863,
+        "bytes_per_op": 11210,
+        "allocs_per_op": 11
+      },
+      {
+        "fragments": 100,
+        "iterations": 17523,
+        "ns_per_op": 88168,
+        "bytes_per_op": 110249,
+        "allocs_per_op": 12
+      }
+    ]
+  },
+  "provider_projection": {
+    "chat_completions": [
+      {
+        "messages": 1,
+        "iterations": 72553,
+        "ns_per_op": 17706,
+        "bytes_per_op": 13969,
+        "allocs_per_op": 161
+      },
+      {
+        "messages": 10,
+        "iterations": 7431,
+        "ns_per_op": 151976,
+        "bytes_per_op": 163427,
+        "allocs_per_op": 1419
+      },
+      {
+        "messages": 100,
+        "iterations": 802,
+        "ns_per_op": 1533064,
+        "bytes_per_op": 1696729,
+        "allocs_per_op": 14120
+      }
+    ],
+    "messages": [
+      {
+        "messages": 1,
+        "iterations": 84146,
+        "ns_per_op": 15247,
+        "bytes_per_op": 13604,
+        "allocs_per_op": 157
+      },
+      {
+        "messages": 10,
+        "iterations": 7490,
+        "ns_per_op": 158083,
+        "bytes_per_op": 165819,
+        "allocs_per_op": 1454
+      },
+      {
+        "messages": 100,
+        "iterations": 823,
+        "ns_per_op": 1697912,
+        "bytes_per_op": 1816179,
+        "allocs_per_op": 14462
+      }
+    ],
+    "responses": [
+      {
+        "messages": 1,
+        "iterations": 83568,
+        "ns_per_op": 17568,
+        "bytes_per_op": 13620,
+        "allocs_per_op": 159
+      },
+      {
+        "messages": 10,
+        "iterations": 7926,
+        "ns_per_op": 155871,
+        "bytes_per_op": 163154,
+        "allocs_per_op": 1418
+      },
+      {
+        "messages": 100,
+        "iterations": 649,
+        "ns_per_op": 1794378,
+        "bytes_per_op": 1697437,
+        "allocs_per_op": 14130
+      }
+    ]
+  },
+  "regression_gates": {
+    "postgresql_statements_per_operation": {
+      "effect_dispatch": 6,
+      "effect_started": 6,
+      "effect_settled": 6,
+      "ready_queue_claim": 13,
+      "lease_takeover": 13,
+      "committed_state_point_read": 1
+    },
+    "allocations_per_operation_maximum": {
+      "model_context_build_100_fragments": 20000,
+      "model_context_authorization_100_fragments": 20,
+      "provider_projection_100_messages": 17000
+    }
+  },
+  "postgresql_concurrent_commit_decision": [
+    {
+      "workers": 1,
+      "operations": 128,
+      "throughput_per_second": 318.63,
+      "queue_p50_milliseconds": 150.479292,
+      "queue_p95_milliseconds": 364.054667,
+      "queue_p99_milliseconds": 393.994417,
+      "operation_p50_milliseconds": 2.434292,
+      "operation_p95_milliseconds": 7.127,
+      "operation_p99_milliseconds": 10.574584,
+      "pool_wait_count": 0,
+      "pool_wait_duration_milliseconds": 0,
+      "statements_per_operation": 6
+    },
+    {
+      "workers": 8,
+      "operations": 128,
+      "throughput_per_second": 982.81,
+      "queue_p50_milliseconds": 65.730042,
+      "queue_p95_milliseconds": 121.177875,
+      "queue_p99_milliseconds": 124.200834,
+      "operation_p50_milliseconds": 7.017333,
+      "operation_p95_milliseconds": 21.0425,
+      "operation_p99_milliseconds": 24.236792,
+      "pool_wait_count": 0,
+      "pool_wait_duration_milliseconds": 0,
+      "statements_per_operation": 6
+    },
+    {
+      "workers": 32,
+      "operations": 128,
+      "throughput_per_second": 925.32,
+      "queue_p50_milliseconds": 88.095959,
+      "queue_p95_milliseconds": 125.703417,
+      "queue_p99_milliseconds": 128.759959,
+      "operation_p50_milliseconds": 20.181208,
+      "operation_p95_milliseconds": 95.132875,
+      "operation_p99_milliseconds": 101.498,
+      "pool_wait_count": 0,
+      "pool_wait_duration_milliseconds": 0,
+      "statements_per_operation": 6
+    },
+    {
+      "workers": 128,
+      "operations": 128,
+      "throughput_per_second": 780.22,
+      "queue_p50_milliseconds": 1.018375,
+      "queue_p95_milliseconds": 1.251625,
+      "queue_p99_milliseconds": 1.261334,
+      "operation_p50_milliseconds": 136.8795,
+      "operation_p95_milliseconds": 162.01975,
+      "operation_p99_milliseconds": 163.072583,
+      "pool_wait_count": 96,
+      "pool_wait_duration_milliseconds": 10594.720418,
+      "statements_per_operation": 6
+    }
+  ],
+  "scope": {
+    "included": [
+      "pure Kernel transition",
+      "batched Effect dispatch/start/settle lifecycle",
+      "real PostgreSQL atomic CommitDecision dispatch",
+      "real PostgreSQL Effect started and settled commits",
+      "real PostgreSQL Ready Queue claim and expired-lease takeover",
+      "real PostgreSQL committed-state point projection read",
+      "model context build and lineage authorization at 1, 10, and 100 fragments",
+      "exact Chat Completions, Messages, and Responses provider wire projection at 1, 10, and 100 messages",
+      "actual pgx Query/QueryRow/Exec statement count",
+      "fixed SQL statement and model allocation regression budgets",
+      "128-operation PostgreSQL commit bursts at 1, 8, 32, and 128 workers with worker-queue and connection-pool wait metrics",
+      "observable PostgreSQL row-lock blocking and same-Run CAS conflict with exactly one durable winner"
+    ],
+    "attempted_not_qualified": [
+      "A monotonic-clock run reached 1,759,426 ms, 219,072 transitions, and 13,692 true batch commits before PostgreSQL backend exit code 2 triggered crash recovery.",
+      "Before the database failure it observed 5.002 statements per batch, P95 161.556 ms, P99 660.351 ms, 99.577% buffer hit, no deadlocks, no lock waiters, no pool waits, and stable schema/WAL bytes per transition.",
+      "The shared Docker VM had about 800 MB available memory and nearly exhausted 1 GB swap while more than 30 unrelated containers were running; another Milvus container restarted in the same incident window. This is correlation, not proof of the signal sender.",
+      "Evidence: docs/benchmarks/agent-harness-postgres-soak-failure-monotonic-2026-12-04.json"
+    ],
+    "not_yet_proven": [
+      "P50, P95, or P99 under sustained load beyond the 128-operation burst",
+      "sustained lock/conflict sampling and deadlock recovery under shared hot rows",
+      "a qualifying uninterrupted 30-minute soak on an isolated runner",
+      "qualified 30-minute WAL growth and connection-pool saturation evidence",
+      "crash, drain, canary, or rollback drills"
+    ]
+  }
+}

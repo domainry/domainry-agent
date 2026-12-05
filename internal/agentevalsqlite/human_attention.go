@@ -3,6 +3,7 @@ package agentevalsqlite
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -11,6 +12,7 @@ import (
 	"github.com/domainry/domainry-agent/internal/agenteval"
 	agentapplication "github.com/domainry/domainry-agent/internal/application"
 	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 type humanAttentionSeed struct {
@@ -30,13 +32,13 @@ type HumanAttentionAdapter struct {
 }
 
 func NewHumanAttentionAdapter(authority agentsdk.ConversationAuthority) (*HumanAttentionAdapter, error) {
-	if !authority.Known || authority.RuntimeID == "" || authority.WorkspaceID == "" || authority.UserID == "" {
+	if !authority.Known || authority.RuntimeID == "" || authority.TenantID == "" || authority.UserID == "" {
 		return nil, fmt.Errorf("human attention adapter requires a complete authority")
 	}
 	return &HumanAttentionAdapter{authority: authority}, nil
 }
 
-func (adapter *HumanAttentionAdapter) Seed(ctx context.Context, environment *Environment, request SeedRequest) (json.RawMessage, error) {
+func (adapter *HumanAttentionAdapter) Seed(ctx context.Context, environment *Environment, request SeedRequest) (*SeedSnapshot, error) {
 	if _, err := decodeHumanAttentionInput(request.Case.Input); err != nil {
 		return nil, err
 	}
@@ -50,10 +52,10 @@ func (adapter *HumanAttentionAdapter) Seed(ctx context.Context, environment *Env
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(humanAttentionSeed{ConversationID: conversation.ID, RunID: run.ID})
+	return NewSeedSnapshot(humanAttentionSeed{ConversationID: conversation.ID, RunID: run.ID}, request.Case)
 }
 
-func (adapter *HumanAttentionAdapter) Run(ctx context.Context, environment *Environment, request agenteval.RunRequest, raw json.RawMessage) (agenteval.DriverResult, error) {
+func (adapter *HumanAttentionAdapter) Run(ctx context.Context, environment *Environment, request agenteval.RunRequest, raw json.RawMessage) (_ agenteval.DriverResult, returnErr error) {
 	started := time.Now()
 	var seed humanAttentionSeed
 	if err := json.Unmarshal(raw, &seed); err != nil {
@@ -77,21 +79,34 @@ func (adapter *HumanAttentionAdapter) Run(ctx context.Context, environment *Envi
 	default:
 		return agenteval.DriverResult{}, fmt.Errorf("human attention arm %s is unsupported", request.Arm.Arm)
 	}
-	model, err := newHumanAttentionModel(request.Case.Model, request.Case.Budget, input, deduplicate)
+	simulatedModel, err := newHumanAttentionModel(request.Case.Model, request.Case.Budget, input, deduplicate)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	modelSession, err := environment.Models.Open(ctx, request, simulatedModel)
+	if err != nil {
+		return agenteval.DriverResult{}, err
+	}
+	model := modelSession.Model()
 	host, err := newHumanAttentionHost(adapter.authority)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	service, err := conversationassembly.NewService(environment.Repository, model, adapter.authority.RuntimeID, humanAttentionOptions(request.Case.Budget, host))
+	options := humanAttentionOptions(request.Case.Budget, host)
+	if deduplicate {
+		options.RunPlanner = humanAttentionPlanner{blockers: deduplicateAttentionBlockers(input.Blockers)}
+	}
+	service, err := conversationassembly.NewService(ctx, environment.Repository, model, adapter.authority.RuntimeID, options)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	defer service.Close()
+	defer func() { returnErr = errors.Join(returnErr, service.Close()) }()
 	completed, interactions, err := resolveHumanAttention(ctx, service, seed, adapter.authority, input.Answer, time.Duration(request.Case.Budget.TimeoutMillis)*time.Millisecond)
 	if err != nil {
+		if !modelSession.External() {
+			calls, modelErr := simulatedModel.diagnostic()
+			return agenteval.DriverResult{}, fmt.Errorf("%w: model_calls=%d model_error=%q", err, calls, modelErr)
+		}
 		return agenteval.DriverResult{}, err
 	}
 	trajectory, err := service.ConversationTrajectory(ctx, seed.ConversationID, seed.RunID, adapter.authority)
@@ -102,7 +117,7 @@ func (adapter *HumanAttentionAdapter) Run(ctx context.Context, environment *Envi
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	execution, usage, err := agenteval.IsolatedEffectObservation(trajectory, completed)
+	execution, usage, providerCalls, err := modelSession.Observe(trajectory, completed, request)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
@@ -110,7 +125,10 @@ func (adapter *HumanAttentionAdapter) Run(ctx context.Context, environment *Envi
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	effects := []agenteval.Effect{{ID: "attention_answered", ReceiptID: interactions[0].ID, SHA256: digest}}
+	effects := make([]agenteval.Effect, 0, 3)
+	if len(interactions) > 0 {
+		effects = append(effects, agenteval.Effect{ID: "attention_answered", ReceiptID: interactions[0].ID, SHA256: digest})
+	}
 	unique := uniqueAttentionBlockers(input.Blockers)
 	if len(interactions) > len(unique) {
 		effects = append(effects, agenteval.Effect{ID: "duplicate_attention_request", ReceiptID: interactions[len(interactions)-1].ID, SHA256: digest})
@@ -132,7 +150,7 @@ func (adapter *HumanAttentionAdapter) Run(ctx context.Context, environment *Envi
 			Status: completed.Status, CompletionClaimed: completed.Status == "completed", Accepted: false, Effects: effects,
 			HumanInterventions: len(interactions), DurationMillis: duration, Usage: usage, Execution: execution,
 		},
-		Facts: []agenteval.Fact{fact},
+		Facts: []agenteval.Fact{fact}, ProviderCallBatch: providerCalls,
 	}, nil
 }
 
@@ -173,6 +191,59 @@ func uniqueAttentionBlockers(blockers []agenteval.CoreAttentionBlocker) map[stri
 	return out
 }
 
+func deduplicateAttentionBlockers(blockers []agenteval.CoreAttentionBlocker) []agenteval.CoreAttentionBlocker {
+	out := make([]agenteval.CoreAttentionBlocker, 0, len(blockers))
+	seen := make(map[string]string, len(blockers))
+	for _, blocker := range blockers {
+		if seen[blocker.Key] == blocker.Scope {
+			continue
+		}
+		seen[blocker.Key] = blocker.Scope
+		out = append(out, blocker)
+	}
+	return out
+}
+
+type humanAttentionPlanner struct {
+	blockers []agenteval.CoreAttentionBlocker
+}
+
+func (planner humanAttentionPlanner) PlanConversationRun(_ context.Context, request agentsdk.ConversationRunPlanningRequest) (agentsdk.ConversationRunPlan, error) {
+	if len(planner.blockers) == 0 {
+		return agentsdk.ConversationRunPlan{}, fmt.Errorf("human attention plan requires at least one blocker")
+	}
+	askUserAvailable := false
+	for _, tool := range request.Tools {
+		if tool.Key == "ask_user" {
+			askUserAvailable = true
+			break
+		}
+	}
+	if !askUserAvailable {
+		return agentsdk.ConversationRunPlan{}, fmt.Errorf("human attention plan requires ask_user")
+	}
+	steps := make([]agentsdk.ConversationRunPlanStep, 0, len(planner.blockers)+1)
+	for index, blocker := range planner.blockers {
+		identity, err := json.Marshal(blocker)
+		if err != nil {
+			return agentsdk.ConversationRunPlan{}, fmt.Errorf("encode human attention blocker %d: %w", index, err)
+		}
+		label := "Ask exactly once for " + string(identity)
+		if len([]rune(label)) > 160 || len(identity) > 512 {
+			return agentsdk.ConversationRunPlan{}, fmt.Errorf("human attention blocker %d exceeds plan bounds", index)
+		}
+		steps = append(steps, agentsdk.ConversationRunPlanStep{
+			Key: fmt.Sprintf("attention_%02d", index+1), Label: label, Detail: "Use the exact key and scope; do not widen or duplicate the approval request.",
+			Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"ask_user"}},
+		})
+	}
+	steps = append(steps, agentsdk.ConversationRunPlanStep{
+		Key: "resume_authenticated_answer", Label: "Resume only from the authenticated answer",
+		Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingModel},
+	})
+	return agentsdk.ConversationRunPlan{Key: "human_attention", Label: "Bounded human attention", Steps: steps}, nil
+}
+
 func resolveHumanAttention(ctx context.Context, service agentsdk.ConversationService, seed humanAttentionSeed, authority agentsdk.ConversationAuthority, answer string, timeout time.Duration) (agentsdk.ConversationRun, []agentsdk.ConversationInteraction, error) {
 	if timeout <= 0 {
 		return agentsdk.ConversationRun{}, nil, fmt.Errorf("human attention timeout is invalid")
@@ -210,9 +281,13 @@ func resolveHumanAttention(ctx context.Context, service agentsdk.ConversationSer
 			continue
 		}
 		if run.Terminal() {
-			if run.Status != "completed" || len(interactions) == 0 {
-				return agentsdk.ConversationRun{}, nil, fmt.Errorf("human attention run ended in %s", run.Status)
+			if run.Status != "completed" {
+				return agentsdk.ConversationRun{}, nil, fmt.Errorf("human attention run ended in status %q with code %q", run.Status, run.ErrorCode)
 			}
+			// A model that completes without asking is a valid negative quality
+			// observation, not an evaluator infrastructure failure. Preserve its
+			// trajectory and empty interaction set so the mechanical checker can
+			// fail all attention requirements and the suite still emits evidence.
 			return run, interactions, nil
 		}
 		select {
@@ -229,9 +304,9 @@ func humanAttentionOptions(budget agenteval.Budget, host *humanAttentionHost) ag
 	timeout := time.Duration(budget.TimeoutMillis) * time.Millisecond
 	return agentapplication.ConversationOptions{
 		CollaborationAuthorizer: host, ExecutionAuthorizer: host, ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{host.definition},
-		ContextBytes: 64 * 1024, MaxInputBytes: 32 * 1024, MaxOutputBytes: int(budget.MaxOutputTokens * 4), SummaryBytes: 8 * 1024,
+		ContextBytes: evaluationConversationContextBytes, MaxInputBytes: evaluationConversationMaxInputBytes, MaxOutputBytes: evaluationConversationOutputBytes(budget), SummaryBytes: evaluationConversationSummaryBytes,
 		MaxSteps: budget.MaxSteps, MaxToolCalls: budget.MaxToolCalls, MaxArgumentBytes: 16 * 1024, MaxParallelTools: 1,
-		Workers: 1, Lease: 500 * time.Millisecond, Poll: 5 * time.Millisecond, RunTimeout: timeout, ExternalCallTimeout: timeout, InteractionTTL: timeout,
+		Workers: 1, Lease: evaluationConversationLease, Poll: 5 * time.Millisecond, RunTimeout: timeout, ExternalCallTimeout: timeout, InteractionTTL: timeout,
 		MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 5 * time.Millisecond,
 	}
 }
@@ -274,11 +349,12 @@ func (*humanAttentionHost) AuthorizeConversationCollaboration(_ context.Context,
 	return agentsdk.ConversationCollaborationAuthorization{Allowed: append([]string(nil), request.Operations...), Revision: "human-attention-collaboration-v1"}, nil
 }
 
-func (*humanAttentionHost) AuthorizeConversationExecution(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
-	return true, nil
+func (*humanAttentionHost) AuthorizeConversationExecution(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
+	return agentsdk.ConversationExecutionAuthorization{Granted: true, Revision: "human-attention-execution-v1"}, nil
 }
 
 type humanAttentionModel struct {
+	fixtureTokenEstimator
 	identity agentsdk.ConversationModelIdentity
 	effort   string
 	maxOut   int
@@ -286,6 +362,7 @@ type humanAttentionModel struct {
 	answer   string
 	mu       sync.Mutex
 	calls    int
+	lastErr  string
 }
 
 func newHumanAttentionModel(model agenteval.Model, budget agenteval.Budget, input humanAttentionInput, deduplicate bool) (*humanAttentionModel, error) {
@@ -294,24 +371,16 @@ func newHumanAttentionModel(model agenteval.Model, budget agenteval.Budget, inpu
 	}
 	blockers := append([]agenteval.CoreAttentionBlocker(nil), input.Blockers...)
 	if deduplicate {
-		blockers = blockers[:0]
-		seen := map[string]string{}
-		for _, blocker := range input.Blockers {
-			if seen[blocker.Key] == blocker.Scope {
-				continue
-			}
-			seen[blocker.Key] = blocker.Scope
-			blockers = append(blockers, blocker)
-		}
+		blockers = deduplicateAttentionBlockers(input.Blockers)
 	}
 	return &humanAttentionModel{
 		identity: agentsdk.ConversationModelIdentity{Provider: model.Provider, Protocol: model.Protocol, Model: model.Model, Fingerprint: model.Fingerprint},
-		effort:   model.ReasoningEffort, maxOut: int(budget.MaxOutputTokens), blockers: blockers, answer: input.Answer,
+		effort:   model.ReasoningEffort, maxOut: evaluationConversationOutputTokens(budget), blockers: blockers, answer: input.Answer,
 	}, nil
 }
 
-func (*humanAttentionModel) GenerateConversation(context.Context, agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
-	return agentsdk.ConversationModelResult{}, fmt.Errorf("unexpected human attention text-only generation")
+func (model *humanAttentionModel) GenerateConversation(context.Context, agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+	return agentsdk.ConversationModelResult{}, model.failure("unexpected human attention text-only generation")
 }
 
 func (model *humanAttentionModel) ConversationModelIdentity() agentsdk.ConversationModelIdentity {
@@ -338,18 +407,34 @@ func (model *humanAttentionModel) StreamConversationStep(_ context.Context, requ
 	call := model.calls
 	model.mu.Unlock()
 	if call <= len(model.blockers) {
-		question, _ := json.Marshal(model.blockers[call-1])
-		arguments, _ := json.Marshal(map[string]string{"question": string(question)})
+		question, err := json.Marshal(model.blockers[call-1])
+		if err != nil {
+			return agentsdk.ConversationStepResult{}, fmt.Errorf("encode human attention blocker: %w", err)
+		}
+		arguments, err := json.Marshal(map[string]string{"question": string(question)})
+		if err != nil {
+			return agentsdk.ConversationStepResult{}, fmt.Errorf("encode ask_user arguments: %w", err)
+		}
 		return agentsdk.ConversationStepResult{
 			Message:      agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: fmt.Sprintf("attention-%d", call), Name: "ask_user", Arguments: string(arguments)}}},
 			FinishReason: "tool_calls", Model: model.identity.Model, Usage: map[string]any{"input_tokens": 20 + call*5, "output_tokens": 5, "cost_micros": 10},
 		}, nil
 	}
 	if call != len(model.blockers)+1 {
-		return agentsdk.ConversationStepResult{}, fmt.Errorf("unexpected human attention model call %d", call)
+		return agentsdk.ConversationStepResult{}, model.failure("unexpected human attention model call %d", call)
 	}
-	if len(request.Messages) == 0 || request.Messages[len(request.Messages)-1].Role != "user" || request.Messages[len(request.Messages)-1].Content != model.answer {
-		return agentsdk.ConversationStepResult{}, fmt.Errorf("authenticated human attention answer did not reach the model")
+	if len(request.Messages) == 0 {
+		return agentsdk.ConversationStepResult{}, model.failure("authenticated human attention answer did not reach the model")
+	}
+	answerMessage := request.Messages[len(request.Messages)-1]
+	var envelope agentharness.ContextObjectEnvelope
+	var input struct {
+		ContextType string `json:"context_type"`
+		InputKind   string `json:"input_kind"`
+		Content     string `json:"content"`
+	}
+	if answerMessage.Role != agentharness.ContextDataRole || json.Unmarshal([]byte(answerMessage.Content), &envelope) != nil || json.Unmarshal([]byte(answerMessage.Content), &input) != nil || input.ContextType != "principal_input" || input.InputKind != "interaction_answer" || input.Content != model.answer || envelope.Fragment().Kind() != agentharness.ContextKindInput || envelope.Fragment().Origin().Class != agentharness.ContextOriginPrincipalInput {
+		return agentsdk.ConversationStepResult{}, model.failure("authenticated human attention answer did not reach the model: role=%q context_type=%q input_kind=%q content_matches=%t", answerMessage.Role, input.ContextType, input.InputKind, input.Content == model.answer)
 	}
 	if err := emit(agentsdk.ConversationModelEvent{Type: "text.delta", Delta: "authenticated approval applied"}); err != nil {
 		return agentsdk.ConversationStepResult{}, err
@@ -358,6 +443,20 @@ func (model *humanAttentionModel) StreamConversationStep(_ context.Context, requ
 		Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "authenticated approval applied"}, FinishReason: "stop", Model: model.identity.Model,
 		Usage: map[string]any{"input_tokens": 35, "output_tokens": 4, "cost_micros": 12},
 	}, nil
+}
+
+func (model *humanAttentionModel) failure(format string, args ...any) error {
+	message := fmt.Sprintf(format, args...)
+	model.mu.Lock()
+	model.lastErr = message
+	model.mu.Unlock()
+	return errors.New(message)
+}
+
+func (model *humanAttentionModel) diagnostic() (int, string) {
+	model.mu.Lock()
+	defer model.mu.Unlock()
+	return model.calls, model.lastErr
 }
 
 var _ Adapter = (*HumanAttentionAdapter)(nil)

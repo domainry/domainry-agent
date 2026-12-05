@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"unicode/utf8"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
+	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
 
 type conversationResultPreview struct {
@@ -23,34 +26,141 @@ type conversationResultPreview struct {
 	ContentComplete bool                                 `json:"content_complete"`
 }
 
-func (s *ConversationService) conversationStepInputBytes(ctx context.Context, in agentsdk.ConversationStepRequest) (int, error) {
-	size, _, err := s.conversationStepInputMeasurement(ctx, in)
-	return size, err
+// conversationModelTokenEstimator is consumer-owned. Provider Adapters must
+// project through the same pure protocol encoder used by invoke; the Harness
+// package owns only the generic immutable estimate and context-window values.
+type conversationModelTokenEstimator interface {
+	EstimateConversationInputTokens(agentsdk.ConversationModelRequest) (harnessports.TokenEstimate, error)
+	EstimateConversationStepInputTokens(agentsdk.ConversationStepRequest) (harnessports.TokenEstimate, error)
 }
 
-func (s *ConversationService) conversationStepInputMeasurement(ctx context.Context, in agentsdk.ConversationStepRequest) (int, bool, error) {
-	if meter, ok := s.conversationModel(ctx).(agentsdk.ConversationStepInputSizer); ok {
-		size, err := meter.ConversationStepInputBytes(in)
+func conversationModelInputMeasurement(model agentsdk.ConversationModel, in agentsdk.ConversationModelRequest) (harnessports.TokenEstimate, error) {
+	if estimator, ok := model.(conversationModelTokenEstimator); ok {
+		estimate, err := estimator.EstimateConversationInputTokens(in)
 		if err != nil {
-			return 0, true, err
+			return harnessports.TokenEstimate{}, err
 		}
-		if size < 1 {
-			return 0, true, conversationFailure("unavailable", "model_context_size_invalid")
+		if !estimate.Valid() {
+			return harnessports.TokenEstimate{}, conversationFailure("unavailable", "model_context_size_invalid")
 		}
-		return size, true, nil
+		return estimate, nil
+	}
+	if in.ModelCapabilities.ContextTokenLimit > 0 {
+		return harnessports.TokenEstimate{}, conversationFailure("unavailable", "model_token_estimator_unavailable")
 	}
 	raw, err := json.Marshal(in)
-	return len(raw), false, err
+	if err != nil {
+		return harnessports.TokenEstimate{}, err
+	}
+	estimate, estimateErr := harnessports.NewTokenEstimate(len(raw), len(raw), false)
+	if estimateErr != nil {
+		return harnessports.TokenEstimate{}, errors.Join(conversationFailure("unavailable", "model_context_size_invalid"), estimateErr)
+	}
+	return estimate, nil
 }
 
-func (s *ConversationService) finalizeConversationStepContext(ctx context.Context, in agentsdk.ConversationStepRequest, contextLimit int) (agentsdk.ConversationStepRequest, error) {
+func conversationContextExceeded(window harnessports.ModelContextWindow) error {
+	diagnostic := fmt.Errorf(
+		"model context window exceeded: input_bytes=%d byte_limit=%d input_token_upper_bound=%d token_limit=%d reserved_output_tokens=%d reserved_continuation_tokens=%d",
+		window.InputBytes(), window.ByteLimit(), window.InputTokenUpperBound(), window.TokenLimit(), window.ReservedOutputTokens(), window.ReservedContinuationTokens(),
+	)
+	return errors.Join(conversationFailure("rate_limited", "execution_context_exceeded"), diagnostic)
+}
+
+func (s *conversationExecutionUseCases) admitConversationModelInput(ctx context.Context, model agentsdk.ConversationModel, in agentsdk.ConversationModelRequest) error {
+	estimate, err := conversationModelInputMeasurement(model, in)
+	if err != nil {
+		return err
+	}
+	outputTokens := 0
+	if limiter, ok := model.(agentsdk.ConversationModelOutputLimiter); ok {
+		outputTokens = limiter.ConversationModelMaxOutputTokens()
+	}
+	window, err := harnessports.NewModelContextWindow(s.conversationContextLimit(ctx), in.ModelCapabilities.ContextTokenLimit, estimate, outputTokens, 0)
+	if err != nil {
+		return errors.Join(conversationFailure("unavailable", "model_context_size_invalid"), err)
+	}
+	if !window.Fits() {
+		return conversationContextExceeded(window)
+	}
+	return nil
+}
+
+func (s *conversationExecutionUseCases) conversationStepInputBytes(ctx context.Context, in agentsdk.ConversationStepRequest) (int, error) {
+	estimate, _, err := s.conversationStepInputMeasurement(ctx, in)
+	return estimate.SerializedBytes(), err
+}
+
+func (s *conversationExecutionUseCases) conversationStepInputMeasurement(ctx context.Context, in agentsdk.ConversationStepRequest) (harnessports.TokenEstimate, bool, error) {
+	model := s.conversationModel(ctx)
+	if estimator, ok := model.(conversationModelTokenEstimator); ok {
+		estimate, err := estimator.EstimateConversationStepInputTokens(in)
+		if err != nil {
+			return harnessports.TokenEstimate{}, true, err
+		}
+		if !estimate.Valid() {
+			return harnessports.TokenEstimate{}, true, conversationFailure("unavailable", "model_context_size_invalid")
+		}
+		return estimate, true, nil
+	}
+	if meter, ok := model.(agentsdk.ConversationStepInputSizer); ok {
+		size, err := meter.ConversationStepInputBytes(in)
+		if err != nil {
+			return harnessports.TokenEstimate{}, true, err
+		}
+		estimate, estimateErr := harnessports.NewTokenEstimate(size, size, false)
+		if estimateErr != nil {
+			return harnessports.TokenEstimate{}, true, errors.Join(conversationFailure("unavailable", "model_context_size_invalid"), estimateErr)
+		}
+		return estimate, true, nil
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		return harnessports.TokenEstimate{}, false, err
+	}
+	estimate, estimateErr := harnessports.NewTokenEstimate(len(raw), len(raw), false)
+	if estimateErr != nil {
+		return harnessports.TokenEstimate{}, false, errors.Join(conversationFailure("unavailable", "model_context_size_invalid"), estimateErr)
+	}
+	return estimate, false, nil
+}
+
+func (s *conversationExecutionUseCases) conversationStepContextWindow(ctx context.Context, in agentsdk.ConversationStepRequest, byteLimit int) (harnessports.ModelContextWindow, bool, error) {
+	estimate, providerSerialized, err := s.conversationStepInputMeasurement(ctx, in)
+	if err != nil {
+		return harnessports.ModelContextWindow{}, providerSerialized, err
+	}
+	outputTokens := in.MaxOutputTokens
+	if limiter, ok := s.conversationModel(ctx).(agentsdk.ConversationModelOutputLimiter); ok && limiter.ConversationModelMaxOutputTokens() > 0 {
+		if outputTokens < 1 {
+			outputTokens = limiter.ConversationModelMaxOutputTokens()
+		} else {
+			outputTokens = min(outputTokens, limiter.ConversationModelMaxOutputTokens())
+		}
+	}
+	continuationTokens := 0
+	if in.ModelCapabilities.ContextTokenLimit > 0 && in.ModelCapabilities.ProtocolContinuation {
+		// Opaque reasoning continuation is emitted within the current output cap
+		// and may have to be carried into the next step. Reserve that full cap;
+		// this is conservative and has no provider-specific magic multiplier.
+		continuationTokens = outputTokens
+	}
+	window, err := harnessports.NewModelContextWindow(byteLimit, in.ModelCapabilities.ContextTokenLimit, estimate, outputTokens, continuationTokens)
+	if err != nil {
+		return harnessports.ModelContextWindow{}, providerSerialized, errors.Join(conversationFailure("unavailable", "model_context_size_invalid"), err)
+	}
+	return window, providerSerialized, nil
+}
+
+func (s *conversationExecutionUseCases) finalizeConversationStepContext(ctx context.Context, in agentsdk.ConversationStepRequest, contextLimit int) (agentsdk.ConversationStepRequest, error) {
 	updateConversationContextHashes(&in)
 	for iteration := 0; iteration < 16; iteration++ {
 		stable := true
-		size, exact, err := s.conversationStepInputMeasurement(ctx, in)
+		contextWindow, exact, err := s.conversationStepContextWindow(ctx, in, contextLimit)
 		if err != nil {
 			return in, err
 		}
+		size := contextWindow.InputBytes()
 		window := &agentsdk.ConversationContextWindow{LimitBytes: contextLimit, InputBytes: size, PressurePermille: min(1000, size*1000/max(1, contextLimit)), ProviderSerialized: exact}
 		if in.ContextWindow == nil || *in.ContextWindow != *window {
 			in.ContextWindow = window
@@ -78,23 +188,36 @@ func (s *ConversationService) finalizeConversationStepContext(ctx context.Contex
 // remain byte-identical. If pressure remains, the interval pass below creates
 // recoverable server checkpoints. No model is asked to invent a summary of an
 // operation's outcome or an unresolved user request.
-func (s *ConversationService) compactConversationExecution(ctx context.Context, claim persistence.ConversationClaim, in agentsdk.ConversationStepRequest) (agentsdk.ConversationStepRequest, error) {
+func (s *conversationExecutionUseCases) compactConversationExecution(ctx context.Context, claim persistence.ConversationClaim, in agentsdk.ConversationStepRequest) (agentsdk.ConversationStepRequest, error) {
 	return s.compactConversationExecutionStep(ctx, claim, in, -1)
 }
 
-func (s *ConversationService) compactConversationExecutionStep(ctx context.Context, claim persistence.ConversationClaim, in agentsdk.ConversationStepRequest, step int) (agentsdk.ConversationStepRequest, error) {
+func (s *conversationExecutionUseCases) compactConversationExecutionStep(ctx context.Context, claim persistence.ConversationClaim, in agentsdk.ConversationStepRequest, step int) (agentsdk.ConversationStepRequest, error) {
 	var err error
 	contextLimit := s.conversationContextLimit(ctx)
 	event := conversationLifecycleEventForClaim(claim, agentsdk.ConversationLifecycleContextCompacting)
 	event.Step = step
 	event.ModelKey = s.conversationLifecycleModelKey(ctx)
 	event.StepRequest = &in
-	decision, err := s.dispatchConversationLifecycle(ctx, event)
+	decision, err := s.evaluateConversationLifecyclePolicies(ctx, event)
 	if err != nil {
 		return in, err
 	}
 	if decision.ContextLimitBytes > 0 {
 		contextLimit = min(contextLimit, decision.ContextLimitBytes)
+	}
+	compactionTarget := contextLimit
+	toolCalls := 0
+	for _, message := range in.Messages {
+		toolCalls += len(message.ToolCalls)
+	}
+	if len(in.Tools) > 0 && toolCalls < in.MaxToolCalls {
+		// The hard provider limit is not a safe compaction target while another
+		// tool call is possible. Reserve one typed call/result/decision interval;
+		// otherwise a request can fit by a few bytes and its authorized result can
+		// never be delivered back to the model (especially tool_result_read pages,
+		// which deliberately cannot be replaced by another locator).
+		compactionTarget = max(1024, contextLimit-conversationExecutionContinuationHeadroom(contextLimit))
 	}
 	in, err = s.finalizeConversationStepContext(ctx, in, contextLimit)
 	if err != nil {
@@ -105,10 +228,14 @@ func (s *ConversationService) compactConversationExecutionStep(ctx context.Conte
 		return in, err
 	}
 	inputBytes := in.ContextWindow.InputBytes
-	_, storageReady := s.repo.(persistence.ConversationResultRepository)
+	hardWindow, _, err := s.conversationStepContextWindow(ctx, in, contextLimit)
+	if err != nil {
+		return in, err
+	}
+	storageReady := s.repositoryCapabilities().sources.results != nil
 	if !storageReady || !resultReadAvailable(in) {
-		if inputBytes > contextLimit {
-			return in, conversationFailure("rate_limited", "execution_context_exceeded")
+		if !hardWindow.Fits() {
+			return in, conversationContextExceeded(hardWindow)
 		}
 		return in, nil
 	}
@@ -121,7 +248,7 @@ func (s *ConversationService) compactConversationExecutionStep(ctx context.Conte
 	// Keep the newest response for the next decision while older results and
 	// complete execution intervals can shrink. A requested result page is never
 	// replaced by another locator, which would create a read loop.
-	for preserveLatest := inputBytes > contextLimit; ; preserveLatest = false {
+	for preserveLatest := true; ; preserveLatest = false {
 		// Interval compaction removes messages, so all positional protection must
 		// be recomputed on every pass from the current slice.
 		latestCall, latestResult := -1, -1
@@ -138,7 +265,7 @@ func (s *ConversationService) compactConversationExecutionStep(ctx context.Conte
 				latestResult = index
 			}
 		}
-		for _, limit := range []int{min(8192, contextLimit/4), 1024, 0} {
+		for _, limit := range []int{min(8192, compactionTarget/4), 1024, 0} {
 			for index, message := range in.Messages {
 				if index > latestCall && latestReads[message.ToolCallID] || preserveLatest && index == latestResult {
 					continue
@@ -150,7 +277,7 @@ func (s *ConversationService) compactConversationExecutionStep(ctx context.Conte
 				if err != nil {
 					return in, err
 				}
-				preview, err := previewConversationResult(result, *message.ResultReference, limit)
+				preview, err := previewConversationResult(claim, result, *message.ResultReference, limit)
 				if err != nil {
 					return in, err
 				}
@@ -158,7 +285,7 @@ func (s *ConversationService) compactConversationExecutionStep(ctx context.Conte
 					continue
 				}
 				in.Messages[index].Content = preview
-				changed[conversationDigest(message.ResultReference)] = true
+				changed[mustConversationDigest(message.ResultReference)] = true
 			}
 			if len(changed) > 0 {
 				if in.Compaction == nil {
@@ -180,12 +307,16 @@ func (s *ConversationService) compactConversationExecutionStep(ctx context.Conte
 			if err != nil {
 				return in, err
 			}
-			if inputBytes <= contextLimit {
+			if inputBytes <= compactionTarget {
 				finalized, err := s.finalizeConversationStepContext(ctx, in, contextLimit)
 				if err != nil {
 					return in, err
 				}
-				if finalized.ContextWindow.InputBytes <= contextLimit && (finalized.Compaction == nil || finalized.Compaction.AfterBytes < finalized.Compaction.BeforeBytes) {
+				window, _, measureErr := s.conversationStepContextWindow(ctx, finalized, contextLimit)
+				if measureErr != nil {
+					return in, measureErr
+				}
+				if finalized.ContextWindow.InputBytes <= compactionTarget && window.Fits() && (finalized.Compaction == nil || finalized.Compaction.AfterBytes < finalized.Compaction.BeforeBytes) {
 					return finalized, nil
 				}
 				in = finalized
@@ -206,13 +337,50 @@ func (s *ConversationService) compactConversationExecutionStep(ctx context.Conte
 			if err != nil {
 				return in, err
 			}
-			if finalized.ContextWindow.InputBytes <= contextLimit && finalized.Compaction.AfterBytes < finalized.Compaction.BeforeBytes {
+			window, _, measureErr := s.conversationStepContextWindow(ctx, finalized, contextLimit)
+			if measureErr != nil {
+				return in, measureErr
+			}
+			if finalized.ContextWindow.InputBytes <= compactionTarget && window.Fits() && finalized.Compaction.AfterBytes < finalized.Compaction.BeforeBytes {
 				return finalized, nil
 			}
 			in = finalized
 		}
+		if in.ContextWindow != nil {
+			inputBytes = in.ContextWindow.InputBytes
+		} else {
+			inputBytes, err = s.conversationStepInputBytes(ctx, in)
+			if err != nil {
+				return in, err
+			}
+		}
+		// Do not turn a soft reserve target into another retrieval round-trip.
+		// Only project the newest result to a locator when the real provider
+		// window is exceeded; older intervals have already been compacted above.
+		hardWindow, _, err = s.conversationStepContextWindow(ctx, in, contextLimit)
+		if err != nil {
+			return in, err
+		}
+		if hardWindow.Fits() {
+			break
+		}
 	}
-	return in, conversationFailure("rate_limited", "execution_context_exceeded")
+	// continuation headroom is a compaction target, not a second hard limit.
+	// The newest result may be irreducible because the next model decision must
+	// consume it. If the request still fits the real provider window, allow that
+	// decision; on the following turn the now-old interval becomes archivable.
+	finalized, finalizeErr := s.finalizeConversationStepContext(ctx, in, contextLimit)
+	if finalizeErr != nil {
+		return in, finalizeErr
+	}
+	hardWindow, _, err = s.conversationStepContextWindow(ctx, finalized, contextLimit)
+	if err != nil {
+		return in, err
+	}
+	if hardWindow.Fits() && (finalized.Compaction == nil || finalized.Compaction.AfterBytes < finalized.Compaction.BeforeBytes) {
+		return finalized, nil
+	}
+	return in, conversationContextExceeded(hardWindow)
 }
 
 type archivedConversationExecutionCall struct {
@@ -240,7 +408,7 @@ type archivedConversationExecutionInterval struct {
 // locator. The compact checkpoint retains exact arguments because execution_read
 // exposes execution metadata, not arguments. It also binds arguments and results
 // by hash; tool_result_read restores exact result bytes.
-func (s *ConversationService) compactConversationExecutionIntervals(ctx context.Context, claim persistence.ConversationClaim, in agentsdk.ConversationStepRequest, before int) (agentsdk.ConversationStepRequest, bool, error) {
+func (s *conversationExecutionUseCases) compactConversationExecutionIntervals(ctx context.Context, claim persistence.ConversationClaim, in agentsdk.ConversationStepRequest, before int) (agentsdk.ConversationStepRequest, bool, error) {
 	current, err := s.compiledConversationTools(in.Tools)
 	if err != nil {
 		return in, false, err
@@ -297,10 +465,25 @@ func (s *ConversationService) compactConversationExecutionIntervals(ctx context.
 		if !valid {
 			continue
 		}
-		content := conversationJSONText(archive)
-		replacement := agentsdk.ConversationStepMessage{Role: "assistant", Content: content}
-		oldRaw, _ := json.Marshal(in.Messages[index : index+len(message.ToolCalls)+1])
-		newRaw, _ := json.Marshal(replacement)
+		content, err := conversationContextObjectContent(conversationContextObjectSpec{
+			Authority: claim.Authority, ConversationID: claim.Run.ConversationID,
+			IDPrefix: "archived-execution", Kind: agentharness.ContextKindDerived, Trust: agentharness.ContextTrustUntrustedData,
+			OriginClass: agentharness.ContextOriginDerivedData,
+			Locator:     fmt.Sprintf("archived-execution:%s:%d", claim.Run.ID, archive.Step),
+			Payload:     archive,
+		})
+		if err != nil {
+			return in, false, fmt.Errorf("compile archived execution context: %w", err)
+		}
+		replacement := agentsdk.ConversationStepMessage{Role: agentharness.ContextDataRole, Content: content}
+		oldRaw, err := json.Marshal(in.Messages[index : index+len(message.ToolCalls)+1])
+		if err != nil {
+			return in, false, fmt.Errorf("encode archived execution source messages: %w", err)
+		}
+		newRaw, err := json.Marshal(replacement)
+		if err != nil {
+			return in, false, fmt.Errorf("encode archived execution replacement: %w", err)
+		}
 		if len(newRaw) >= len(oldRaw) {
 			continue
 		}
@@ -330,13 +513,32 @@ func (s *ConversationService) compactConversationExecutionIntervals(ctx context.
 	return in, false, nil
 }
 
-func previewConversationResult(result agentsdk.ConversationToolResult, ref agentsdk.ConversationResultReference, limit int) (string, error) {
-	raw, err := json.Marshal(result)
+func previewConversationResult(claim persistence.ConversationClaim, result agentsdk.ConversationToolResult, ref agentsdk.ConversationResultReference, limit int) (string, error) {
+	projected, err := conversationToolErrorProjection(result)
 	if err != nil {
 		return "", err
 	}
-	preview := conversationResultPreview{Representation: "stored_result_preview", Status: result.Status, ResourceID: result.ResourceID, ErrorCode: result.ErrorCode, Reference: ref, TotalBytes: len(raw)}
-	best, err := json.Marshal(preview)
+	raw, err := json.Marshal(projected)
+	if err != nil {
+		return "", err
+	}
+	preview := conversationResultPreview{Representation: "stored_result_preview", Status: projected.Status, ResourceID: projected.ResourceID, ErrorCode: projected.ErrorCode, Reference: ref, TotalBytes: len(raw)}
+	kind, trust, originClass := agentharness.ContextKindData, agentharness.ContextTrustUntrustedData, agentharness.ContextOriginToolOutput
+	if projected.Status == "failed" || projected.Status == "uncertain" {
+		kind, trust, originClass = agentharness.ContextKindError, agentharness.ContextTrustSanitizedError, agentharness.ContextOriginSanitizedError
+	}
+	encode := func(value conversationResultPreview) ([]byte, error) {
+		envelope, envelopeErr := conversationToolContextEnvelope(claim, ref.Step, ref.CallID, &ref, kind, trust, originClass, value)
+		if envelopeErr != nil {
+			return nil, envelopeErr
+		}
+		encoded, encodeErr := json.Marshal(envelope)
+		if encodeErr != nil {
+			return nil, fmt.Errorf("encode tool result preview context: %w", encodeErr)
+		}
+		return encoded, nil
+	}
+	best, err := encode(preview)
 	if err != nil {
 		return "", err
 	}
@@ -350,7 +552,7 @@ func previewConversationResult(result agentsdk.ConversationToolResult, ref agent
 			end--
 		}
 		preview.JSONPreview, preview.PreviewBytes = string(raw[:end]), end
-		encoded, err := json.Marshal(preview)
+		encoded, err := encode(preview)
 		if err != nil {
 			return "", err
 		}

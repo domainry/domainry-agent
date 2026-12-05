@@ -1,0 +1,161 @@
+{
+  "digest": "76d6396fd2803e4c3646eca8660fa34ca3eb713036b13e6735fb49e3b65af100",
+  "version": 1,
+  "entries": [
+    {
+      "path": "docs/benchmarks/agent-harness-batch-recovery-qualified-2026-12-05.json",
+      "kind": "recovery_drill",
+      "sha256": "f707c18c0a1c9f90059dac734d950ef23475ae6b42f0beb81fde16a16343840b",
+      "bytes": 5081,
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='\u003clocal-postgresql-dsn\u003e' DOMAINRY_BATCH_RECOVERY_EVIDENCE_PATH='\u003coutput\u003e' go test ./cmd/domainry-agent -run '^TestBatchEffectsRecoverAcrossDispatchStartedAndSettledProcessCrashes$' -count=1 -v",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-hot-path-baseline-2026-12-04.json",
+      "kind": "benchmark",
+      "sha256": "a204aeb7ed3e3e6cc4cf833613324867c7c8d67b7f560316cf5f387782943057",
+      "bytes": 13463,
+      "command": "Run the complete commands object embedded in this artifact against one local PostgreSQL database",
+      "source_commit": "d35401e0e0a7727c689cb5c8bb7595b72f2eff65",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-postgres-soak-failure-2026-12-04.json",
+      "kind": "failure_diagnostic",
+      "sha256": "f8a7ec8715eac628fbe871894e944646b4607eec31a1ee55bad0eab7d6acfd46",
+      "bytes": 3098,
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='\u003clocal-postgresql-dsn\u003e' DOMAINRY_HARNESS_SOAK_EVIDENCE='\u003coutput\u003e' go test -tags=soak ./internal/infrastructure/persistence/database/agent -run '^TestHarnessCommitStorePostgreSQLSoak$' -count=1 -v -timeout=40m",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-postgres-soak-failure-monotonic-2026-12-04.json",
+      "kind": "failure_diagnostic",
+      "sha256": "f4e2ec75f62d233c0b57019b42aabf9713f72b3721517bf9b375f23273ab5c15",
+      "bytes": 34964,
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='\u003clocal-postgresql-dsn\u003e' DOMAINRY_HARNESS_SOAK_EVIDENCE='\u003coutput\u003e' go test -tags=soak ./internal/infrastructure/persistence/database/agent -run '^TestHarnessCommitStorePostgreSQLSoak$' -count=1 -v -timeout=40m",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-postgres-soak-qualified-2026-12-05.json",
+      "kind": "soak",
+      "sha256": "a4fc27063026bf20b367687b16785e1948f17aa5670c5de940f7ff9ae5f86d81",
+      "bytes": 54348,
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='\u003clocal-postgresql-dsn\u003e' DOMAINRY_HARNESS_SOAK_EVIDENCE='\u003coutput\u003e' go test -tags=soak ./internal/infrastructure/persistence/database/agent -run '^TestHarnessCommitStorePostgreSQLSoak$' -count=1 -v -timeout=40m",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-projection-atomicity-qualified-2026-12-05.json",
+      "kind": "recovery_drill",
+      "sha256": "f69282eee2c04adc72548f91048dd3af6ad7c056d301370208a10a8886fef60f",
+      "bytes": 979,
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='\u003clocal-postgresql-dsn\u003e' DOMAINRY_PROJECTION_RECOVERY_EVIDENCE_PATH='\u003coutput\u003e' go test ./cmd/domainry-agent -run '^TestHarnessDecisionAndProjectionRemainAtomicAcrossProcessCrash$' -count=1 -v",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-recovery-drill-qualified-2026-12-05.json",
+      "kind": "recovery_drill",
+      "sha256": "448f81ae5dd1a112f508e6e824c469b4f012d82f5762b1179bca01bff49d3db9",
+      "bytes": 1681,
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='\u003clocal-postgresql-dsn\u003e' DOMAINRY_RECOVERY_EVIDENCE_PATH='\u003coutput\u003e' go test ./cmd/domainry-agent -run '^TestStandaloneAgentRecoversModelSettlementAfterSIGKILL$' -count=1 -v",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-retention-soak-2026-12-05.json",
+      "kind": "soak",
+      "sha256": "961bee3d023baa0773c41c433e7132ca314fc037eef4d9a0aedeb9e58d135318",
+      "bytes": 963,
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='\u003clocal-postgresql-dsn\u003e' DOMAINRY_HARNESS_RETENTION_SOAK_DURATION=30s DOMAINRY_HARNESS_RETENTION_SOAK_EVIDENCE='\u003coutput\u003e' go test ./internal/infrastructure/persistence/database/agent -run '^TestHarnessRetentionPostgreSQLSoakDoesNotBlockSettlement$' -count=1 -v",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/agent-harness-write-recovery-drill-qualified-2026-12-05.json",
+      "kind": "recovery_drill",
+      "sha256": "b150e88cc6c11ff6811b0b6aff7731fe2444e8048f466344dc7705361f0a2e66",
+      "bytes": 1850,
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='\u003clocal-postgresql-dsn\u003e' DOMAINRY_WRITE_RECOVERY_EVIDENCE_PATH='\u003coutput\u003e' go test ./cmd/domainry-agent -run '^TestStandaloneAgentReconcilesExternalWriteAfterSIGKILL$' -count=1 -v",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/agent-run-wide-table-postgres-2026-12-05.json",
+      "kind": "query_plan",
+      "sha256": "ce791b819db64be653a831c939e9863f9ca56366432a6f2df43d9407ede1dd05",
+      "bytes": 10174,
+      "command": "DOMAINRY_TEST_POSTGRES_DSN='\u003clocal-postgresql-dsn\u003e' DOMAINRY_AGENT_RUN_WIDE_TABLE_EVIDENCE='\u003coutput\u003e' go test ./internal/infrastructure/persistence/database/agent -run '^TestPostgreSQLAgentRunWideTableMeasurement$' -count=1 -v",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/longmemeval-s-lexical-only-2026-11-28.json",
+      "kind": "benchmark",
+      "sha256": "ac05fc99dca6800235db96d961323779435670e63621a9f7cd208bf706526383",
+      "bytes": 4880,
+      "command": "go run ./cmd/domainry-longmemeval -input '\u003cofficial-longmemeval-s-cleaned.json\u003e' -dataset-sha256 d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442 -split all -modes lexical -top-k 10 -output '\u003coutput\u003e'",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/longmemeval-s-qwen-online-2026-11-28.json",
+      "kind": "benchmark",
+      "sha256": "92618aadc3750bc378be62e5ef244010f181e539da4df669743737a0162b576c",
+      "bytes": 6126,
+      "command": "go run ./cmd/domainry-longmemeval -input '\u003cofficial-longmemeval-s-cleaned.json\u003e' -dataset-sha256 d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442 -split all -semantic-cache '\u003cqwen-semantic-cache.json\u003e' -top-k 10 -output '\u003coutput\u003e'",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/longmemeval-s-retrieval-2026-11-28.json",
+      "kind": "benchmark",
+      "sha256": "a0438eb5b6e6d712679e70414bbf63a9da13101aaca338a694793ec1b6d79230",
+      "bytes": 7208,
+      "command": "go run ./cmd/domainry-longmemeval -input '\u003cofficial-longmemeval-s-cleaned.json\u003e' -dataset-sha256 d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442 -split all -top-k 10 -output '\u003coutput\u003e'",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/v01-core-development-report-2026-11-29.json",
+      "kind": "evaluation_report",
+      "sha256": "f5240a420733fe6c400bc6b08644ec254db64dfa1032dfd51c0cf6ac31d92a86",
+      "bytes": 2381,
+      "command": "go run ./cmd/domainry-agent-eval -input docs/benchmarks/v01-core-development-suite-2026-11-29.json",
+      "inputs": [
+        {
+          "path": "docs/benchmarks/v01-core-development-suite-2026-11-29.json",
+          "sha256": "91ed34136d80ce61bdf5159ea5ddcf845f99eb998ffcc64583321177bd15a5e0",
+          "bytes": 43516
+        }
+      ],
+      "source_commit": "d35401e0e0a7727c689cb5c8bb7595b72f2eff65",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/v01-core-development-suite-2026-11-29.json",
+      "kind": "evaluation_suite",
+      "sha256": "91ed34136d80ce61bdf5159ea5ddcf845f99eb998ffcc64583321177bd15a5e0",
+      "bytes": 43516,
+      "command": "go run ./cmd/domainry-agent-eval -core-root '\u003cisolated-root\u003e' -core-split development -source-commit d35401e0e0a7727c689cb5c8bb7595b72f2eff65 -suite-output '\u003coutput\u003e' -report-output '\u003creport-output\u003e'",
+      "source_commit": "d35401e0e0a7727c689cb5c8bb7595b72f2eff65",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/v01-core-holdout-report-2026-11-29.json",
+      "kind": "evaluation_report",
+      "sha256": "97567979007c1cdb337a5cc4c611a5b86e35bfe30fcc0abfea6eb66c07a5a825",
+      "bytes": 2740,
+      "command": "go run ./cmd/domainry-agent-eval -input docs/benchmarks/v01-core-holdout-suite-2026-11-29.json",
+      "inputs": [
+        {
+          "path": "docs/benchmarks/v01-core-holdout-suite-2026-11-29.json",
+          "sha256": "73ae179f633a19c9e687e93e85b4c98d6864b499e7e53916095055bbcffc49bc",
+          "bytes": 46128
+        }
+      ],
+      "source_commit": "d35401e0e0a7727c689cb5c8bb7595b72f2eff65",
+      "source_identity_known": false
+    },
+    {
+      "path": "docs/benchmarks/v01-core-holdout-suite-2026-11-29.json",
+      "kind": "evaluation_suite",
+      "sha256": "73ae179f633a19c9e687e93e85b4c98d6864b499e7e53916095055bbcffc49bc",
+      "bytes": 46128,
+      "command": "go run ./cmd/domainry-agent-eval -core-root '\u003cisolated-root\u003e' -core-split holdout -formal-release -live-provider -source-commit d35401e0e0a7727c689cb5c8bb7595b72f2eff65 -suite-output '\u003coutput\u003e' -report-output '\u003creport-output\u003e' -provider-output '\u003cprovider-output\u003e' -stability-output '\u003cstability-output\u003e'",
+      "source_commit": "d35401e0e0a7727c689cb5c8bb7595b72f2eff65",
+      "source_identity_known": false
+    }
+  ]
+}

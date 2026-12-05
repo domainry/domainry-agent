@@ -14,13 +14,13 @@ type stableCollaborationAuthorization struct {
 }
 
 func (a *stableCollaborationAuthorization) AuthorizeConversationTool(_ context.Context, in sdk.ConversationToolRequest) (sdk.ConversationToolAuthorization, error) {
-	a.received = conversationDigest(in.Definition)
+	a.received = mustConversationDigest(in.Definition)
 	return sdk.ConversationToolAuthorization{Granted: a.received == a.want}, nil
 }
 
 func TestPeerToolSchemasCompile(t *testing.T) {
 	for _, d := range sdk.ConversationCollaborationTools() {
-		if _, err := compileConversationTools([]sdk.ConversationToolDefinition{d}); err != nil {
+		if _, err := compileConversationTools(standardConversationToolProtocolRegistry(), []sdk.ConversationToolDefinition{d}); err != nil {
 			t.Errorf("%s %s: %v", d.Key, d.InputSchema, err)
 		}
 		if _, err := compileConversationSchema(d.InputSchema); err != nil {
@@ -60,13 +60,13 @@ func TestPeerDelegationSchemaUsesEffectiveConversationLimits(t *testing.T) {
 			t.Errorf("model-facing schema accepted %s outside the runtime contract", name)
 		}
 	}
-	service := &ConversationService{collaborationTools: definitions}
+	service := bindConversationServiceForTest(&ConversationService{collaborationTools: definitions})
 	trusted, found := service.trustedCollaborationTool("agent_delegate")
 	static, _ := collaborationTool("agent_delegate")
-	if !found || conversationDigest(trusted) != conversationDigest(definition) || conversationDigest(trusted) == conversationDigest(static) {
+	if !found || mustConversationDigest(trusted) != mustConversationDigest(definition) || mustConversationDigest(trusted) == mustConversationDigest(static) {
 		t.Fatal("execution and source auditing did not share the specialized delegation contract")
 	}
-	policy := &stableCollaborationAuthorization{want: conversationDigest(static)}
+	policy := &stableCollaborationAuthorization{want: mustConversationDigest(static)}
 	service.options.PersonalAuthorizer = policy
 	host := &collaborationToolHost{service: service}
 	authorization, err := host.AuthorizeConversationTool(t.Context(), sdk.ConversationToolRequest{

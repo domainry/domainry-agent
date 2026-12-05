@@ -13,7 +13,7 @@ import (
 )
 
 func (s *ConversationStore) executionPublications(ctx context.Context, db conversationDB, d sdk.ConversationDelegation, reader sdk.ConversationAuthority) ([]persistence.ConversationSourceRelease, error) {
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationSourceReleaseTable).Columns("payload_json").Where(query.And(query.Equal("owner_key", conversationOwner(reader)), query.Equal("delegation_id", d.ID))).OrderBy(query.Ascending("release_id")).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationSourceReleaseTable).Columns(conversationSourceReleaseColumns...).Where(query.And(query.Equal("owner_key", conversationOwner(reader)), query.Equal("delegation_id", d.ID), query.Equal("purpose", "execution"))).OrderBy(query.Ascending("release_id")).Limit(33).Build()
 	if err != nil {
 		return nil, err
 	}
@@ -21,25 +21,21 @@ func (s *ConversationStore) executionPublications(ctx context.Context, db conver
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []persistence.ConversationSourceRelease{}
 	for rows.Next() {
-		var raw []byte
-		var release persistence.ConversationSourceRelease
-		if err := rows.Scan(&raw); err != nil {
-			return nil, err
+		owner, _, release, scanErr := scanConversationSourceRelease(rows)
+		if scanErr != nil {
+			return nil, errorsJoinClose(scanErr, rows)
 		}
-		if err := unmarshalDurableJSON(raw, &release); err != nil {
-			return nil, err
+		if owner != conversationOwner(reader) || release.Purpose != "execution" {
+			return nil, errorsJoinClose(conversationError("conflict", "source_release_projection_drift"), rows)
 		}
-		if release.Purpose == "execution" {
-			out = append(out, release)
-			if len(out) > 32 {
-				return nil, conversationError("unavailable", "source_limit_exceeded")
-			}
+		out = append(out, release)
+		if len(out) > 32 {
+			return nil, errorsJoinClose(conversationError("unavailable", "source_limit_exceeded"), rows)
 		}
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }
 
 func (s *ConversationStore) ConversationDelegationExecutions(ctx context.Context, id string, a sdk.ConversationAuthority) ([]persistence.ConversationSourceRelease, error) {
@@ -67,7 +63,7 @@ func (s *ConversationStore) ConversationDelegationExecutionPublications(ctx cont
 	}
 	out := []persistence.ConversationSourceRelease{}
 	for _, value := range values {
-		if value.Publisher != nil && value.Publisher.UserID == a.UserID && value.Producer.UserID == a.UserID && value.Publisher.RuntimeID == a.RuntimeID && value.Publisher.WorkspaceID == a.WorkspaceID && value.Producer.RuntimeID == a.RuntimeID && value.Producer.WorkspaceID == a.WorkspaceID {
+		if value.Publisher != nil && value.Publisher.UserID == a.UserID && value.Producer.UserID == a.UserID && value.Publisher.RuntimeID == a.RuntimeID && value.Publisher.TenantID == a.TenantID && value.Producer.RuntimeID == a.RuntimeID && value.Producer.TenantID == a.TenantID {
 			out = append(out, value)
 		}
 	}
@@ -83,11 +79,11 @@ func (s *ConversationStore) PublishConversationDelegationExecution(ctx context.C
 		if err := s.validatePeerMutation(ctx, tx, in.ToolRequest, a); err != nil {
 			return err
 		}
-		key := conversationHash([]string{"execution-publication", id, in.ClientID})
+		key := conversationStringsHash("execution-publication", id, in.ClientID)
 		if replay, err := s.collaborationReplay(ctx, tx, a, key, in, &out); err != nil || replay {
 			return err
 		}
-		if err := s.lockConversationWorkspaceCapacity(ctx, tx, a); err != nil {
+		if err := s.lockConversationTenantCapacity(ctx, tx, a); err != nil {
 			return err
 		}
 		d, _, err := s.participantDelegation(ctx, tx, id, a, "view")
@@ -123,45 +119,12 @@ func (s *ConversationStore) PublishConversationDelegationExecution(ctx context.C
 		if in.Withdraw {
 			// Remove only execution publications for this actual provider and
 			// exact run. Contract and delivery publications remain separate.
-			q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationSourceReleaseTable).Columns("owner_key", "release_id", "payload_json").Where(query.And(query.Equal("producer_key", conversationOwner(a)), query.Equal("delegation_id", id), query.Equal("conversation_id", in.Reference.ConversationID), query.Equal("run_id", in.Reference.RunID))).Build()
-			if err != nil {
+			q, args, err := query.NewDeleteBuilder(s.store.Renderer(), conversationSourceReleaseTable).Where(query.And(
+				query.Equal("producer_key", conversationOwner(a)), query.Equal("delegation_id", id), query.Equal("purpose", "execution"),
+				query.Equal("conversation_id", in.Reference.ConversationID), query.Equal("run_id", in.Reference.RunID),
+			)).Build()
+			if err = conversationExec(ctx, tx, q, args, err); err != nil {
 				return err
-			}
-			rows, err := tx.QueryContext(ctx, q, args...)
-			if err != nil {
-				return err
-			}
-			type deletion struct{ owner, key string }
-			deletes := []deletion{}
-			for rows.Next() {
-				var owner, key string
-				var raw []byte
-				var release persistence.ConversationSourceRelease
-				if err = rows.Scan(&owner, &key, &raw); err == nil {
-					err = unmarshalDurableJSON(raw, &release)
-				}
-				if err != nil {
-					break
-				}
-				if release.Purpose == "execution" {
-					deletes = append(deletes, deletion{owner, key})
-				}
-			}
-			if err == nil {
-				err = rows.Err()
-			}
-			closeErr := rows.Close()
-			if err != nil {
-				return err
-			}
-			if closeErr != nil {
-				return closeErr
-			}
-			for _, item := range deletes {
-				q, args, err := query.NewDeleteBuilder(s.store.Renderer(), conversationSourceReleaseTable).Where(query.And(query.Equal("owner_key", item.owner), query.Equal("release_id", item.key))).Build()
-				if err = conversationExec(ctx, tx, q, args, err); err != nil {
-					return err
-				}
 			}
 		} else {
 			readers := map[string]bool{d.OwnerUserID: true, a.UserID: true}
@@ -170,12 +133,14 @@ func (s *ConversationStore) PublishConversationDelegationExecution(ctx context.C
 					readers[grant.UserID] = true
 				}
 			}
+			readerAuthorities := make([]sdk.ConversationAuthority, 0, len(readers))
 			for user := range readers {
 				reader := a
 				reader.UserID, reader.RoleKey = user, ""
-				if err := s.saveSourceReleases(ctx, tx, id, "execution", a, reader, []sdk.ConversationRunReference{in.Reference}); err != nil {
-					return err
-				}
+				readerAuthorities = append(readerAuthorities, reader)
+			}
+			if err := s.saveSourceReleasesForReaders(ctx, tx, id, "execution", a, readerAuthorities, []sdk.ConversationRunReference{in.Reference}); err != nil {
+				return err
 			}
 		}
 		d.Revision++

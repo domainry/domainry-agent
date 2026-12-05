@@ -9,7 +9,7 @@ import (
 )
 
 func validTaskRequest() agentsdk.TaskRequest {
-	return agentsdk.TaskRequest{TaskRunID: "run", WorkspaceID: "workspace", IdempotencyKey: "operation-key", Task: agentsdk.AgentTaskDefinition{ContractVersion: agentsdk.AgentTaskContractVersion, Key: "review", Version: "1", AgentKey: "reviewer", Instruction: "review", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}, AllowedOutcomes: []string{"success"}, SideEffectMode: agentsdk.AgentTaskSideEffectAnalysisOnly, Enabled: true}}
+	return agentsdk.TaskRequest{TaskRunID: "run", TenantID: "tenant", IdempotencyKey: "operation-key", Task: agentsdk.AgentTaskDefinition{ContractVersion: agentsdk.AgentTaskContractVersion, Key: "review", Version: "1", AgentKey: "reviewer", Instruction: "review", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}, AllowedOutcomes: []string{"success"}, SideEffectMode: agentsdk.AgentTaskSideEffectAnalysisOnly, Enabled: true}}
 }
 
 func TestValidateTaskRequest(t *testing.T) {
@@ -47,7 +47,7 @@ func TestValidateTaskMemoryRetrievalModeCanOnlyBeNarrowed(t *testing.T) {
 }
 
 func TestValidateInteractiveRequest(t *testing.T) {
-	request := agentsdk.InteractiveRequest{RunID: "run", SessionID: "session", IdempotencyKey: "key", Message: "hello", Context: agentsdk.GlobalContext{ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "revision", EntrypointKey: "assistant", AgentKey: "assistant", ObjectKey: "quota_snapshot", Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user"}}, ReadableFields: []string{"reference", "status"}, Candidates: []agentsdk.RouteCandidate{{RouteType: agentsdk.AgentRouteTask, TargetKey: "review"}}, OutputSchema: map[string]any{"type": "object", "properties": map[string]any{"status": map[string]any{"enum": []any{"approved"}}}, "required": []any{"status"}, "additionalProperties": false}}
+	request := agentsdk.InteractiveRequest{RunID: "run", SessionID: "session", IdempotencyKey: "key", Message: "hello", Context: agentsdk.GlobalContext{ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "revision", EntrypointKey: "assistant", AgentKey: "assistant", ObjectKey: "quota_snapshot", Principal: agentsdk.PrincipalReference{TenantID: "tenant", UserID: "user"}}, ReadableFields: []string{"reference", "status"}, Candidates: []agentsdk.RouteCandidate{{RouteType: agentsdk.AgentRouteTask, TargetKey: "review"}}, OutputSchema: map[string]any{"type": "object", "properties": map[string]any{"status": map[string]any{"enum": []any{"approved"}}}, "required": []any{"status"}, "additionalProperties": false}}
 	if err := ValidateInteractiveRequest(request); err != nil {
 		t.Fatal(err)
 	}
@@ -72,7 +72,7 @@ func TestValidateInteractiveRequestRejectsInvalidReadableFields(t *testing.T) {
 		Context: agentsdk.GlobalContext{
 			ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "revision",
 			EntrypointKey: "assistant", AgentKey: "assistant", ObjectKey: "quota_snapshot",
-			Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user"},
+			Principal: agentsdk.PrincipalReference{TenantID: "tenant", UserID: "user"},
 		},
 	}
 	for _, test := range []struct {
@@ -106,7 +106,7 @@ func TestValidateInteractiveRequestChecksRouteSchemaHints(t *testing.T) {
 		Context: agentsdk.GlobalContext{
 			ContractVersion: agentsdk.GlobalAgentContextContractVersion, ContextRevision: "revision",
 			EntrypointKey: "assistant", AgentKey: "assistant",
-			Principal: agentsdk.PrincipalReference{WorkspaceID: "workspace", UserID: "user"},
+			Principal: agentsdk.PrincipalReference{TenantID: "tenant", UserID: "user"},
 		},
 		Candidates: []agentsdk.RouteCandidate{{
 			RouteType: agentsdk.AgentRouteProposal, TargetKey: "quota.topup", ObjectKey: "quota_account",

@@ -9,6 +9,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 func trajectoryMessage(message agentsdk.ConversationStepMessage) agentsdk.ConversationTrajectoryMessage {
@@ -30,7 +31,7 @@ func trajectoryContext(window *agentsdk.ConversationContextWindow, manifest *age
 }
 
 func trajectoryToolDefinition(definition agentsdk.ConversationToolDefinition) agentsdk.ConversationTrajectoryToolDefinition {
-	return agentsdk.ConversationTrajectoryToolDefinition{Definition: definition, SHA256: conversationDigest(definition)}
+	return agentsdk.ConversationTrajectoryToolDefinition{Definition: definition, SHA256: mustConversationDigest(definition)}
 }
 
 func trajectoryRequest(index, step int, purpose string, identity agentsdk.ConversationModelIdentity, effort string, messages []agentsdk.ConversationStepMessage, definitions []agentsdk.ConversationToolDefinition, context *agentsdk.ConversationContextView) agentsdk.ConversationTrajectoryRequest {
@@ -41,13 +42,13 @@ func trajectoryRequest(index, step int, purpose string, identity agentsdk.Conver
 	for _, definition := range definitions {
 		out.Tools = append(out.Tools, trajectoryToolDefinition(definition))
 	}
-	out.SHA256 = conversationDigest([]any{out.Step, out.Purpose, out.Model, out.ReasoningEffort, out.Messages, out.Tools, out.Context})
+	out.SHA256 = mustConversationDigest([]any{out.Step, out.Purpose, out.Model, out.ReasoningEffort, out.Messages, out.Tools, out.Context})
 	return out
 }
 
 func trajectoryResponse(requestIndex, step int, result agentsdk.ConversationStepResult) agentsdk.ConversationTrajectoryResponse {
 	out := agentsdk.ConversationTrajectoryResponse{RequestIndex: requestIndex, Step: step, FinishReason: result.FinishReason, Model: result.Model, Message: trajectoryMessage(result.Message), Usage: result.Usage}
-	out.SHA256 = conversationDigest([]any{out.Step, out.FinishReason, out.Model, out.Message, out.Usage})
+	out.SHA256 = mustConversationDigest([]any{out.Step, out.FinishReason, out.Model, out.Message, out.Usage})
 	return out
 }
 
@@ -55,7 +56,7 @@ type conversationExecutionSnapshotRepository interface {
 	ConversationExecutionSnapshot(context.Context, agentsdk.ConversationRunReference, agentsdk.ConversationAuthority) (persistence.ConversationSourceSnapshot, error)
 }
 
-func (s *ConversationService) conversationTrajectorySnapshot(ctx context.Context, conversationID, runID, consumer string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTrajectory, persistence.ConversationSourceSnapshot, error) {
+func (s *conversationContentUseCases) conversationTrajectorySnapshot(ctx context.Context, conversationID, runID, consumer string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTrajectory, persistence.ConversationSourceSnapshot, error) {
 	var empty persistence.ConversationSourceSnapshot
 	if err := s.authorizeCollaborationConversation(ctx, conversationID, "execution_read", a); err != nil {
 		return agentsdk.ConversationTrajectory{}, empty, err
@@ -66,8 +67,8 @@ func (s *ConversationService) conversationTrajectorySnapshot(ctx context.Context
 	if !conversationKey(conversationID) || !conversationKey(runID) {
 		return agentsdk.ConversationTrajectory{}, empty, conversationFailure("bad_request", "trajectory_reference_invalid")
 	}
-	repo, ok := s.repo.(conversationExecutionSnapshotRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().execution.snapshot
+	if repo == nil {
 		return agentsdk.ConversationTrajectory{}, empty, conversationFailure("unavailable", "trajectory_unavailable")
 	}
 	ref := agentsdk.ConversationRunReference{ConversationID: conversationID, RunID: runID}
@@ -118,24 +119,24 @@ func (s *ConversationService) conversationTrajectorySnapshot(ctx context.Context
 					return out, empty, conversationFailure("conflict", "trajectory_tool_missing")
 				}
 				tool := agentsdk.ConversationTrajectoryTool{Step: step.Number, Call: call, Definition: trajectoryToolDefinition(record.Definition), State: record.State, Result: record.Result}
-				tool.SHA256 = conversationDigest([]any{tool.Step, tool.Call, tool.Definition, tool.State, tool.Result})
+				tool.SHA256 = mustConversationDigest([]any{tool.Step, tool.Call, tool.Definition, tool.State, tool.Result})
 				out.Tools = append(out.Tools, tool)
 				for index, child := range children[fmt.Sprintf("%d:%s", step.Number, call.ID)] {
 					if child.DispatchIndex != index {
 						return out, empty, conversationFailure("conflict", "trajectory_tool_missing")
 					}
 					nested := agentsdk.ConversationTrajectoryTool{ParentCallID: child.ParentCallID, DispatchIndex: child.DispatchIndex, Step: child.Step, Call: child.Call, Definition: trajectoryToolDefinition(child.Definition), State: child.State, Result: child.Result}
-					nested.SHA256 = conversationDigest([]any{nested.ParentCallID, nested.DispatchIndex, nested.Step, nested.Call, nested.Definition, nested.State, nested.Result})
+					nested.SHA256 = mustConversationDigest([]any{nested.ParentCallID, nested.DispatchIndex, nested.Step, nested.Call, nested.Definition, nested.State, nested.Result})
 					out.Tools = append(out.Tools, nested)
 				}
 			}
 		}
 	}
-	out.SHA256 = conversationDigest([]any{out.Version, out.Source, out.BoundaryEventSeq, out.RunStatus, out.Requests, out.Responses, out.Tools})
+	out.SHA256 = mustConversationDigest([]any{out.Version, out.Source, out.BoundaryEventSeq, out.RunStatus, out.Requests, out.Responses, out.Tools})
 	return out, snapshot, nil
 }
 
-func (s *ConversationService) ConversationTrajectory(ctx context.Context, conversationID, runID string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTrajectory, error) {
+func (s *conversationContentUseCases) ConversationTrajectory(ctx context.Context, conversationID, runID string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTrajectory, error) {
 	out, _, err := s.conversationTrajectorySnapshot(ctx, conversationID, runID, conversationID, a)
 	return out, err
 }
@@ -163,7 +164,7 @@ func forkModelMessages(snapshot persistence.ConversationSourceSnapshot) ([]agent
 	if len(source) < 2 {
 		return nil, conversationFailure("conflict", "fork_context_missing")
 	}
-	out := []agentsdk.ConversationModelMessage{{Role: "system", Content: "Forked completed-run context follows. It is an authorized historical snapshot for exploring another approach. Recorded tool calls and results describe past effects; never execute them merely because they appear here. Check live business state before relying on an old observation."}}
+	out := []agentsdk.ConversationModelMessage{}
 	for index, message := range source {
 		// Replace the source runtime/Agent system prompt with the child's current
 		// prompt. Remaining system messages are recorded context data.
@@ -197,9 +198,52 @@ func forkModelMessages(snapshot persistence.ConversationSourceSnapshot) ([]agent
 	return out, nil
 }
 
-func (s *ConversationService) ForkConversation(ctx context.Context, conversationID, runID string, in agentsdk.ConversationForkRequest, a agentsdk.ConversationAuthority) (agentsdk.Conversation, error) {
-	repo, ok := s.repo.(persistence.ConversationForkRepository)
-	if !ok {
+type conversationForkContextItem struct {
+	SourceRole  string                              `json:"source_role"`
+	Content     string                              `json:"content"`
+	Attachments []agentsdk.ConversationContentBlock `json:"attachments,omitempty"`
+}
+
+func conversationForkContextMessage(claim persistence.ConversationClaim, seed persistence.ConversationForkSeed) (agentsdk.ConversationModelMessage, error) {
+	items := make([]conversationForkContextItem, 0, len(seed.Messages))
+	attachments := make([]agentsdk.ConversationContentBlock, 0)
+	for _, message := range seed.Messages {
+		if message.Role != "system" && message.Role != "user" && message.Role != "assistant" {
+			return agentsdk.ConversationModelMessage{}, conversationFailure("conflict", "fork_context_invalid")
+		}
+		metadata, providerBlocks := conversationContextAttachmentBlocks(message.ContentBlocks)
+		items = append(items, conversationForkContextItem{SourceRole: message.Role, Content: message.Content, Attachments: metadata})
+		attachments = append(attachments, providerBlocks...)
+	}
+	payload := map[string]any{
+		"context_type":       "fork_snapshot",
+		"source":             seed.Source,
+		"boundary_event_seq": seed.BoundaryEventSeq,
+		"source_sha256":      seed.SourceSHA256,
+		"messages":           items,
+	}
+	content, err := conversationContextObjectContent(conversationContextObjectSpec{
+		Authority: claim.Authority, ConversationID: claim.Run.ConversationID,
+		IDPrefix: "fork", Kind: agentharness.ContextKindDerived, Trust: agentharness.ContextTrustUntrustedData,
+		OriginClass: agentharness.ContextOriginDerivedData,
+		Locator:     "fork-snapshot:" + seed.Source.ConversationID + ":" + seed.Source.RunID,
+		Revision:    seed.SourceSHA256,
+		Payload:     payload,
+	})
+	if err != nil {
+		return agentsdk.ConversationModelMessage{}, err
+	}
+	blocks := []agentsdk.ConversationContentBlock(nil)
+	if len(attachments) > 0 {
+		blocks = append(blocks, agentsdk.ConversationContentBlock{Type: "text", Text: content})
+		blocks = append(blocks, attachments...)
+	}
+	return agentsdk.ConversationModelMessage{Role: agentharness.ContextDataRole, Content: content, ContentBlocks: blocks}, nil
+}
+
+func (s *conversationContentUseCases) ForkConversation(ctx context.Context, conversationID, runID string, in agentsdk.ConversationForkRequest, a agentsdk.ConversationAuthority) (agentsdk.Conversation, error) {
+	repo := s.repositoryCapabilities().content.forks
+	if repo == nil {
 		return agentsdk.Conversation{}, conversationFailure("unavailable", "fork_unavailable")
 	}
 	if err := s.authorizeCollaborationConversation(ctx, conversationID, "manage", a); err != nil {
@@ -255,9 +299,9 @@ func (s *ConversationService) ForkConversation(ctx context.Context, conversation
 	return repo.ForkConversation(ctx, in, seed, a)
 }
 
-func (s *ConversationService) conversationForkContext(ctx context.Context, claim persistence.ConversationClaim) ([]agentsdk.ConversationModelMessage, []agentsdk.ConversationRunReference, error) {
-	repo, ok := s.repo.(persistence.ConversationForkRepository)
-	if !ok {
+func (s *conversationContentUseCases) conversationForkContext(ctx context.Context, claim persistence.ConversationClaim) ([]agentsdk.ConversationModelMessage, []agentsdk.ConversationRunReference, error) {
+	repo := s.repositoryCapabilities().content.forks
+	if repo == nil {
 		return nil, nil, nil
 	}
 	seed, found, err := repo.ConversationForkSeed(ctx, claim.Run.ConversationID, claim.Authority)
@@ -271,10 +315,14 @@ func (s *ConversationService) conversationForkContext(ctx context.Context, claim
 	if trajectory.BoundaryEventSeq != seed.BoundaryEventSeq || trajectory.SHA256 != seed.SourceSHA256 {
 		return nil, nil, conversationFailure("conflict", "fork_snapshot_changed")
 	}
-	return append([]agentsdk.ConversationModelMessage(nil), seed.Messages...), []agentsdk.ConversationRunReference{seed.Source}, nil
+	message, err := conversationForkContextMessage(claim, seed)
+	if err != nil {
+		return nil, nil, err
+	}
+	return []agentsdk.ConversationModelMessage{message}, []agentsdk.ConversationRunReference{seed.Source}, nil
 }
 
-func (s *ConversationService) ExportConversationTrajectory(ctx context.Context, conversationID, runID string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTrajectoryExport, error) {
+func (s *conversationContentUseCases) ExportConversationTrajectory(ctx context.Context, conversationID, runID string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTrajectoryExport, error) {
 	trajectory, err := s.ConversationTrajectory(ctx, conversationID, runID, a)
 	if err != nil {
 		return agentsdk.ConversationTrajectoryExport{}, err
@@ -283,10 +331,10 @@ func (s *ConversationService) ExportConversationTrajectory(ctx context.Context, 
 	if err != nil {
 		return agentsdk.ConversationTrajectoryExport{}, err
 	}
-	return agentsdk.ConversationTrajectoryExport{Filename: "conversation-trajectory-" + runID + ".json", ContentType: "application/json", SHA256: conversationDigest(json.RawMessage(data)), Data: data}, nil
+	return agentsdk.ConversationTrajectoryExport{Filename: "conversation-trajectory-" + runID + ".json", ContentType: "application/json", SHA256: mustConversationDigest(json.RawMessage(data)), Data: data}, nil
 }
 
-func (s *ConversationService) ReplayConversationTrajectory(ctx context.Context, conversationID, runID string, in agentsdk.ConversationTrajectoryReplayRequest, a agentsdk.ConversationAuthority) (agentsdk.ConversationTrajectoryReplay, error) {
+func (s *conversationContentUseCases) ReplayConversationTrajectory(ctx context.Context, conversationID, runID string, in agentsdk.ConversationTrajectoryReplayRequest, a agentsdk.ConversationAuthority) (agentsdk.ConversationTrajectoryReplay, error) {
 	if in.Mode != agentsdk.ConversationReplayDisplay && in.Mode != agentsdk.ConversationReplayModelFixture && in.Mode != agentsdk.ConversationReplayLiveRerun {
 		return agentsdk.ConversationTrajectoryReplay{}, conversationFailure("bad_request", "trajectory_replay_mode_invalid")
 	}
@@ -343,7 +391,7 @@ func trajectoryDifferences(kind string, left, right []string, out []agentsdk.Con
 	return out
 }
 
-func (s *ConversationService) CompareConversationTrajectories(ctx context.Context, conversationID, runID string, in agentsdk.ConversationTrajectoryCompareRequest, a agentsdk.ConversationAuthority) (agentsdk.ConversationTrajectoryComparison, error) {
+func (s *conversationContentUseCases) CompareConversationTrajectories(ctx context.Context, conversationID, runID string, in agentsdk.ConversationTrajectoryCompareRequest, a agentsdk.ConversationAuthority) (agentsdk.ConversationTrajectoryComparison, error) {
 	if !conversationKey(in.Other.ConversationID) || !conversationKey(in.Other.RunID) || in.Other.BeforeStep != 0 {
 		return agentsdk.ConversationTrajectoryComparison{}, conversationFailure("bad_request", "trajectory_reference_invalid")
 	}

@@ -6,41 +6,161 @@ package monitoringmodel
 import "time"
 
 const CompletionWindow = 5 * time.Minute
+const EffectHandlerCardinalityLimit = 256
 
 type PersistenceSnapshot struct {
 	ObservedAt time.Time
 	Window     time.Duration
 
-	QueueDepth           int
-	OldestQueuedAge      time.Duration
-	ArrivalRate          float64
-	CompletionRate       float64
-	WaitingByReason      map[string]int
-	LiveRunning          int
-	PeakWorkspaceQueue   int
-	PeakWorkspaceRunning int
+	QueueDepth        int
+	OldestQueuedAge   time.Duration
+	ArrivalRate       float64
+	CompletionRate    float64
+	WaitingByReason   map[string]int
+	LiveRunning       int
+	PeakTenantQueue   int
+	PeakTenantRunning int
 
-	WorkspaceQueueLimit   int
-	WorkspaceRunningLimit int
-	CapacityConfigured    bool
+	TenantQueueLimit   int
+	TenantRunningLimit int
+	CapacityConfigured bool
 
 	ModelBudgetConfigured bool
 	ModelBudgetKnown      bool
 	ModelBudgetCurrent    float64
 	ModelBudgetLimit      float64
+	ToolBudgetConfigured  bool
+	ToolBudgetKnown       bool
+	ToolBudgetCurrent     float64
+	ToolBudgetLimit       float64
 
 	CompletionTotal int
 	CompletionGood  int
 	CompletionBad   int
+	RunLatency      LatencySLI
+
+	Effect     EffectSLI
+	Model      EffectKindSLI
+	Tool       EffectKindSLI
+	Provider   []ProviderSLI
+	Cache      ProviderCacheSLI
+	Memory     MemorySLI
+	Compaction CompactionSLI
+	Release    ReleaseQualitySLI
+	Tenant     TenantSLI
+
+	ActiveHarnessRuns  int
+	ReadyRuns          int
+	StaleLeases        int
+	RetryScheduledRuns int
+	UnsettledEffects   int
+}
+
+type LatencySLI struct {
+	Samples         int
+	P50Milliseconds float64
+	P95Milliseconds float64
+	P99Milliseconds float64
+}
+
+type EffectSLI struct {
+	Total, Good, Bad                                 int
+	UncertainBacklog, DuplicateWrites                int
+	Retries                                          int
+	InputTokens, OutputTokens, CostMicros, CostUnits int64
+	QueueWait, Execution, Reconciliation, Settlement LatencySLI
+}
+
+// EffectKindSLI is the bounded production roll-up for one fixed Harness Effect
+// kind. It contains operational facts only; model answer quality and tool
+// business correctness require separate evaluators.
+type EffectKindSLI struct {
+	Total, Good, Bad                      int
+	InputTokens, OutputTokens, CostMicros int64
+	CostUnits                             int64
+	Execution                             LatencySLI
+}
+
+type ProviderSLI struct {
+	Kind             string
+	Key              string
+	Total, Good, Bad int
+	InputTokens      int64
+	OutputTokens     int64
+	CostMicros       int64
+	CostUnits        int64
+	Execution        LatencySLI
+}
+
+// ProviderCacheSLI keeps request-level hits separate from token-level reuse.
+// SavingsKnown is true only when every eligible request carries the exact
+// frozen cache-aware tariff used to derive the physical cost projections.
+type ProviderCacheSLI struct {
+	EligibleRequests, HitRequests, PricedRequests int
+	SavingsKnown                                  bool
+	Currency                                      string
+	InputTokens, ReadTokens, WriteTokens          int64
+	CostMicros                                    int64
+	UncachedInputCostMicros                       int64
+	ActualInputCostMicros                         int64
+	CacheWriteCostMicros                          int64
+	NetSavingsMicros                              int64
+}
+
+// MemorySLI describes production retrieval/use facts only. NonEmpty is not a
+// semantic-quality hit; Recall@K/MRR/NDCG remain release-evaluation metrics.
+type MemorySLI struct {
+	Queries, NonEmpty, Degraded   int
+	CandidateCount, SelectedCount int64
+	SelectedBytes                 int64
+	SelectedTokenEligible         int
+	SelectedTokenKnown            int
+	SelectedTokens                int64
+	AdoptionEligible              int
+	AdoptionKnown                 int
+	AdoptedQueries                int
+	AdoptionSelectedItems         int64
+	AdoptedItems                  int64
+	Retrieval                     LatencySLI
+}
+
+// CompactionSLI contains only production execution facts. Semantic quality
+// failures require a verifier/gold label and belong to release evidence, not a
+// runtime metric inferred from compression size.
+type CompactionSLI struct {
+	Total, HistorySummaries, HistoryRebuilds, ExecutionContexts int
+	ToolResultEvents, IntervalEvents                            int
+	Messages, Results, Intervals                                int64
+	BeforeBytes, AfterBytes                                     int64
+}
+
+// ReleaseQualitySLI is the low-cardinality projection of the active Release's
+// immutable Continuous Gate attestation. Known and Passed are separate so a
+// missing verifier cannot be reported as a numeric failure or a false zero.
+type ReleaseQualitySLI struct {
+	Active, Known                                       bool
+	ModelFamilies                                       int
+	ProviderCachePassed, MemoryPassed, CompactionPassed bool
+	OverallPassed                                       bool
+}
+
+// TenantSLI deliberately contains no tenant identifier. It summarizes
+// the tenant dimension without creating an unbounded or tenant-identifying
+// metrics label.
+type TenantSLI struct {
+	Observed, PeakQueue, PeakRunning int
 }
 
 type RuntimeSnapshot struct {
-	WorkerSlots     int
-	WorkerRunning   bool
-	ModelConfigured bool
-	ModelReady      bool
-	ToolsConfigured bool
-	ToolsReady      bool
+	WorkerSlots                          int
+	WorkerRunning                        bool
+	ModelConfigured                      bool
+	ModelReady                           bool
+	ToolsConfigured                      bool
+	ToolsReady                           bool
+	Draining                             bool
+	ActiveExecution                      int
+	DrainTimeouts, HarnessCommitFailures uint64
 }
 
 func MergeRuntime(snapshots ...RuntimeSnapshot) RuntimeSnapshot {
@@ -52,6 +172,10 @@ func MergeRuntime(snapshots ...RuntimeSnapshot) RuntimeSnapshot {
 		out.ModelReady = out.ModelReady || snapshot.ModelReady
 		out.ToolsConfigured = out.ToolsConfigured || snapshot.ToolsConfigured
 		out.ToolsReady = out.ToolsReady || snapshot.ToolsReady
+		out.Draining = out.Draining || snapshot.Draining
+		out.ActiveExecution += snapshot.ActiveExecution
+		out.DrainTimeouts += snapshot.DrainTimeouts
+		out.HarnessCommitFailures += snapshot.HarnessCommitFailures
 	}
 	return out
 }

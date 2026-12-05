@@ -37,7 +37,7 @@ func (r *compactingReceiptRepository) ReadExecutionCall(_ context.Context, conve
 }
 
 func TestCompletionReceiptsAuditOnlyLargestPrefixPerRun(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
 	repo := &compactingReceiptRepository{a: a, records: map[string]persistence.ConversationToolExecution{}}
 	refs := []sdk.ConversationResultReference{}
 	for _, item := range []struct {
@@ -54,9 +54,9 @@ func TestCompletionReceiptsAuditOnlyLargestPrefixPerRun(t *testing.T) {
 		result := &sdk.ConversationToolResult{Status: "completed", Content: []byte(`{"ok":true}`)}
 		record := persistence.ConversationToolExecution{State: "completed", Step: item.step, Call: sdk.ConversationToolCall{ID: item.callID}, Result: result}
 		repo.records[fmt.Sprintf("%s\x00%s\x00%d\x00%s", item.conversationID, item.runID, item.step, item.callID)] = record
-		refs = append(refs, sdk.ConversationResultReference{ConversationID: item.conversationID, RunID: item.runID, Step: item.step, CallID: item.callID, SHA256: conversationDigest(result)})
+		refs = append(refs, sdk.ConversationResultReference{ConversationID: item.conversationID, RunID: item.runID, Step: item.step, CallID: item.callID, SHA256: mustConversationDigest(result)})
 	}
-	s := &ConversationService{runtimeID: a.RuntimeID, repo: repo}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo})
 	if err := s.checkCompletionReceipts(t.Context(), refs, a, ""); err != nil {
 		t.Fatal(err)
 	}

@@ -7,6 +7,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	"github.com/domainry/domainry-orm/query"
 )
 
@@ -30,7 +31,14 @@ func (s *ConversationStore) ConversationSourceAuthority(ctx context.Context, ref
 var _ persistence.ConversationSourceAuthorityRepository = (*ConversationStore)(nil)
 
 func (s *ConversationStore) ConversationSourceSnapshot(ctx context.Context, ref agentsdk.ConversationRunReference, a agentsdk.ConversationAuthority) (persistence.ConversationSourceSnapshot, error) {
-	return s.conversationSnapshot(ctx, ref, a, false)
+	results, err := s.ConversationSourceSnapshots(ctx, []dataaccess.ConversationSourceSnapshotQuery{{Reference: ref, Authority: a}})
+	if err != nil {
+		return persistence.ConversationSourceSnapshot{}, err
+	}
+	if len(results) != 1 {
+		return persistence.ConversationSourceSnapshot{}, conversationError("unavailable", "source_read_unavailable")
+	}
+	return results[0].Snapshot, results[0].Err
 }
 
 // Explicit trajectory/fork reads need exact frozen requests and responses.
@@ -88,60 +96,59 @@ func (s *ConversationStore) conversationSnapshot(ctx context.Context, ref agents
 		if err != nil {
 			return err
 		}
-		defer stepRows.Close()
 		for stepRows.Next() {
 			var number int
 			var sourceContext executionSourceContext
 			if len(out.Steps) >= 256 {
-				return conversationError("unavailable", "source_limit_exceeded")
+				return errorsJoinClose(conversationError("unavailable", "source_limit_exceeded"), stepRows)
 			}
 			if err = stepRows.Scan(&number, &raw); err != nil {
-				return err
+				return errorsJoinClose(err, stepRows)
 			}
 			if err = unmarshalDurableJSON(raw, &sourceContext); err != nil {
-				return err
+				return errorsJoinClose(err, stepRows)
 			}
 			projected, err := sourceContext.stepContext(number)
 			if err != nil {
-				return err
+				return errorsJoinClose(err, stepRows)
 			}
 			out.Steps = append(out.Steps, persistence.ConversationExecutionStep{Number: number, Input: agentsdk.ConversationStepRequest{Context: projected.Context, Messages: projected.Messages}})
 			if projected.Context != nil {
 				out.StepContexts = append(out.StepContexts, projected)
 			}
 		}
-		if err = stepRows.Err(); err != nil {
+		if err = closeConversationRows(stepRows); err != nil {
 			return err
 		}
-		stepRows.Close()
 		if exact {
-			for index, projected := range out.Steps {
-				var step persistence.ConversationExecutionStep
-				found, err := s.readFrozenExecutionStep(ctx, tx, query.And(predicate, query.Equal("step_no", projected.Number)), &step)
-				if err != nil {
-					return err
-				}
-				if !found {
-					return conversationError("conflict", "step_input_conflict")
-				}
-				out.Steps[index] = step
-			}
-		}
-		if row.Run.AssistantMessageID != "" {
-			q, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns("payload_json").Where(query.And(conversationItemScope(a, ref.ConversationID, conversationItemMessage), query.Equal("reference_id", row.Run.AssistantMessageID), query.Equal("run_id", ref.RunID))).Build()
+			claim := persistence.ConversationClaim{Authority: a, Run: row.Run}
+			steps, err := s.readFrozenExecutionSteps(ctx, tx, claim, stepPredicate)
 			if err != nil {
 				return err
 			}
-			var message agentsdk.ConversationMessage
-			if err = tx.QueryRowContext(ctx, q, args...).Scan(&raw); err != nil {
+			if len(steps) != len(out.Steps) {
+				return conversationError("conflict", "step_input_conflict")
+			}
+			for index := range steps {
+				if steps[index].Number != out.Steps[index].Number {
+					return conversationError("conflict", "step_input_conflict")
+				}
+			}
+			out.Steps = steps
+		}
+		if row.Run.AssistantMessageID != "" {
+			q, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns(conversationMessageRecordColumns...).Where(query.And(conversationItemScope(a, ref.ConversationID, conversationItemMessage), query.Equal("reference_id", row.Run.AssistantMessageID), query.Equal("run_id", ref.RunID))).Build()
+			if err != nil {
 				return err
 			}
-			if err = unmarshalDurableJSON(raw, &message); err != nil {
-				return err
+			record, readErr := scanConversationMessageRecord(tx.QueryRowContext(ctx, q, args...))
+			if readErr != nil {
+				return readErr
 			}
+			message := record.message
 			out.FinalMessage = &message
 		}
-		q, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).Columns("payload_json").Where(predicate).OrderBy(query.Ascending("step_no"), query.Ascending("call_key")).Limit(65).Build()
+		q, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).Columns(conversationToolRecordColumns...).Where(predicate).OrderBy(query.Ascending("step_no"), query.Ascending("call_key")).Limit(65).Build()
 		if err != nil {
 			return err
 		}
@@ -149,25 +156,23 @@ func (s *ConversationStore) conversationSnapshot(ctx context.Context, ref agents
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
 		for rows.Next() {
 			if len(out.Calls) >= 64 {
-				return conversationError("unavailable", "source_limit_exceeded")
+				return errorsJoinClose(conversationError("unavailable", "source_limit_exceeded"), rows)
 			}
-			var call persistence.ConversationToolExecution
-			if err = rows.Scan(&raw); err != nil {
-				return err
-			}
-			if err = unmarshalDurableJSON(raw, &call); err != nil {
-				return err
+			call, scanErr := scanConversationToolRecord(rows)
+			if scanErr != nil {
+				return errorsJoinClose(scanErr, rows)
 			}
 			out.Calls = append(out.Calls, call)
 		}
 		if err = rows.Err(); err != nil {
+			return errorsJoinClose(err, rows)
+		}
+		if err = rows.Close(); err != nil {
 			return err
 		}
-		rows.Close()
-		q, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns("payload_json").Where(query.And(conversationScope(a, ref.ConversationID), query.Equal("consumed_run_id", ref.RunID))).Limit(129).Build()
+		q, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns(conversationPeerMessageColumns...).Where(query.And(conversationScope(a, ref.ConversationID), query.Equal("consumed_run_id", ref.RunID))).Limit(129).Build()
 		if err != nil {
 			return err
 		}
@@ -175,24 +180,22 @@ func (s *ConversationStore) conversationSnapshot(ctx context.Context, ref agents
 		if err != nil {
 			return err
 		}
-		defer peers.Close()
 		for peers.Next() {
 			if len(out.Peers) >= 128 {
-				return conversationError("unavailable", "source_limit_exceeded")
+				return errorsJoinClose(conversationError("unavailable", "source_limit_exceeded"), peers)
 			}
-			var m agentsdk.ConversationAgentMessage
-			if err = peers.Scan(&raw); err != nil {
-				return err
-			}
-			if err = unmarshalDurableJSON(raw, &m); err != nil {
-				return err
+			m, scanErr := scanConversationPeerMessage(peers)
+			if scanErr != nil {
+				return errorsJoinClose(scanErr, peers)
 			}
 			out.Peers = append(out.Peers, m)
 		}
 		if err = peers.Err(); err != nil {
+			return errorsJoinClose(err, peers)
+		}
+		if err = peers.Close(); err != nil {
 			return err
 		}
-		peers.Close()
 		out.StepSources, err = s.readStepSourceEdges(ctx, tx, query.And(predicate, query.GreaterThanOrEqual("step_no", 0)))
 		return err
 	})

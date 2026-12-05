@@ -19,16 +19,6 @@ func conversationActiveDelegations(task *sdk.ConversationTaskExecution) map[stri
 	return ids
 }
 
-func (s *ConversationService) cancelActiveDelegationRuns(_ context.Context, id string, _ sdk.ConversationAuthority) {
-	cancels := []context.CancelCauseFunc{}
-	s.mu.Lock()
-	for _, active := range s.active {
-		if _, affected := active.delegations[id]; affected {
-			cancels = append(cancels, active.cancel)
-		}
-	}
-	s.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel(errConversationDelegationCancelled)
-	}
+func (s *conversationCollaborationUseCases) cancelActiveDelegationRuns(_ context.Context, id string, _ sdk.ConversationAuthority) {
+	s.runControl.CancelDelegation(id, errConversationDelegationCancelled)
 }

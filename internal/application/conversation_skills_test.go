@@ -73,7 +73,7 @@ func TestSkillToolLoadsFrozenBodyWorkflowAndResourcesOnlyOnDemand(t *testing.T) 
 	}
 	snapshot := &sdk.ConversationAgentSnapshot{Profile: sdk.AgentSchema{Tools: []string{read.Key}}, Skills: []sdk.SkillSchema{skill}}
 	ctx := context.WithValue(t.Context(), conversationAgentContextKey{}, snapshot)
-	host := &skillToolHost{ConversationToolHost: base, service: &ConversationService{}}
+	host := &skillToolHost{ConversationToolHost: base, service: bindConversationServiceForTest(&ConversationService{})}
 	definitions, err := host.ConversationTools(ctx, sdk.ConversationAuthority{})
 	if err != nil || len(definitions) != 2 || definitions[1].Key != "skill_load" {
 		t.Fatalf("definitions=%+v err=%v", definitions, err)
@@ -81,7 +81,7 @@ func TestSkillToolLoadsFrozenBodyWorkflowAndResourcesOnlyOnDemand(t *testing.T) 
 	definition := definitions[1]
 	request := sdk.ConversationToolRequest{Definition: definition, Call: sdk.ConversationToolCall{ID: "load", Name: "skill_load", Arguments: `{"key":"report","version":"7"}`}}
 	auth, err := host.AuthorizeConversationTool(ctx, request)
-	if err != nil || !auth.Granted || auth.Revision != conversationDigest(skill) {
+	if err != nil || !auth.Granted || auth.Revision != mustConversationDigest(skill) {
 		t.Fatalf("authorization=%+v err=%v", auth, err)
 	}
 	result, err := host.InvokeConversationTool(ctx, request)
@@ -105,7 +105,7 @@ func TestSkillLoadIsInternalAndDoesNotBypassAgentTools(t *testing.T) {
 	skill := sdk.SkillSchema{Key: "report", Version: "1", Name: "Report", Description: "Report", Instructions: "Use the frozen read tool", AllowedTools: []string{read.Key}}
 	snapshot := &sdk.ConversationAgentSnapshot{Profile: sdk.AgentSchema{Tools: []string{read.Key}}, Skills: []sdk.SkillSchema{skill}}
 	ctx := context.WithValue(t.Context(), conversationAgentContextKey{}, snapshot)
-	s := &ConversationService{options: ConversationOptions{ToolHost: &skillToolHost{ConversationToolHost: base}, ToolAvailability: catalogAvailabilityFunc(func(context.Context, sdk.ConversationAuthority, string) (bool, error) { return false, nil })}}
+	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: &skillToolHost{ConversationToolHost: base}, ToolDefinitions: []sdk.ConversationToolDefinition{read, sdk.ConversationSkillLoadTool()}, ToolAvailability: catalogAvailabilityFunc(func(context.Context, sdk.ConversationAuthority, string) (bool, error) { return false, nil })}})
 	definitions, _, err := s.executionCatalog(ctx, sdk.ConversationAuthority{})
 	if err != nil || len(definitions) != 1 || definitions[0].Key != "skill_load" {
 		t.Fatalf("internal catalog=%+v err=%v", definitions, err)
@@ -118,14 +118,14 @@ func TestSkillLoadIsInternalAndDoesNotBypassAgentTools(t *testing.T) {
 }
 
 func TestConversationSkillDetailDoesNotEraseOnDemandResource(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
-	service := &ConversationService{runtimeID: a.RuntimeID, options: ConversationOptions{
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
+	service := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, options: ConversationOptions{
 		CollaborationAuthorizer: fixedCollaborationTestPolicy{"discover"},
 		Skills: []sdk.SkillSchema{{
 			Key: "report", Version: "1", Name: "Report", Description: "Report", Instructions: "body",
 			Resources: []sdk.SkillResource{{Key: "template", Name: "Template", MediaType: "text/markdown", Content: "exact resource"}},
 		}},
-	}}
+	}})
 	detail, err := service.ConversationSkill(t.Context(), "report", "1", a)
 	if err != nil || len(detail.Definition.Resources) != 1 || detail.Definition.Resources[0].Content != "" {
 		t.Fatalf("detail=%+v err=%v", detail, err)
@@ -137,12 +137,12 @@ func TestConversationSkillDetailDoesNotEraseOnDemandResource(t *testing.T) {
 }
 
 func TestCapabilityFeedbackBindsActualTaskAgentAndAllSkillVersions(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	repo := &capabilityFeedbackRepository{task: sdk.ConversationTask{
 		ID: "task-one", Status: sdk.ConversationTaskStatusCompleted, SourceConversationID: "source", ExecutionConversationID: "execution", ExecutionRunID: "run-one",
 		Agent: &sdk.ConversationAgentSnapshot{ID: "agent-one", Revision: 7, Profile: sdk.AgentSchema{Version: "7+prompt:prompt-4"}, Skills: []sdk.SkillSchema{{Key: "report", Version: "3"}, {Key: "review", Version: "2"}}}, CreatedAt: time.Now(), UpdatedAt: time.Now(),
 	}}
-	service := &ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: fixedCollaborationTestPolicy{"configure"}}}
+	service := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: fixedCollaborationTestPolicy{"configure"}}})
 	out, err := service.CreateConversationCapabilityFeedback(t.Context(), sdk.ConversationCapabilityFeedbackCreate{ClientID: "feedback-one", TaskID: repo.task.ID, Outcome: "revised", Reason: "Changed the conclusion after review", SkillKeys: []string{"report"}}, a)
 	if err != nil || out.AgentID != "agent-one" || out.AgentRevision != 7 || out.AgentPromptVersion != "prompt-4" || len(out.TargetSkillKeys) != 1 || out.TargetSkillKeys[0] != "report" || len(out.SkillVersions) != 2 || out.SkillVersions["report"] != "3" || out.SkillVersions["review"] != "2" || repo.saved.ID != out.ID {
 		t.Fatalf("feedback=%+v saved=%+v err=%v", out, repo.saved, err)
@@ -189,15 +189,15 @@ func TestImprovementFeedbackMustTargetExactBaselineConfiguration(t *testing.T) {
 }
 
 func TestCreateSkillImprovementRequiresFeedbackForTargetAndCurrentBaseline(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	repo := &capabilityFeedbackRepository{feedbacks: []sdk.ConversationCapabilityFeedback{{ID: "feedback-one", TaskID: "task-one", RunID: "run-one", TargetSkillKeys: []string{"report"}, SkillVersions: map[string]string{"report": "3", "review": "2"}}}}
-	service := &ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{
+	service := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{
 		CollaborationAuthorizer: fixedCollaborationTestPolicy{"configure"},
 		Skills: []sdk.SkillSchema{
 			{Key: "report", Version: "3", Name: "Report", Description: "Report", Instructions: "Current report"},
 			{Key: "review", Version: "2", Name: "Review", Description: "Review", Instructions: "Current review"},
 		},
-	}}
+	}})
 	proposal := sdk.SkillSchema{Key: "report", Version: "4", Name: "Report", Description: "Report", Instructions: "Apply the reviewed correction"}
 	raw, _ := json.Marshal(proposal)
 	out, err := service.CreateConversationImprovementCandidate(t.Context(), sdk.ConversationImprovementCandidateCreate{ClientID: "candidate-one", Kind: "skill", TargetKey: "report", Version: "4", FeedbackIDs: []string{"feedback-one"}, Proposal: raw, Reason: "Apply reviewed correction"}, a)

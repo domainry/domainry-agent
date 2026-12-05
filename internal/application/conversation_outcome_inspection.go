@@ -7,7 +7,6 @@ import (
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
 func inspectOutcome(ctx context.Context, host sdk.ConversationToolHost, in sdk.ConversationToolRequest) (sdk.ConversationToolResult, error) {
@@ -31,7 +30,7 @@ func (h *assemblyConfirmationHost) InspectConversationToolOutcome(ctx context.Co
 func (h *extensionInteractionHost) InspectConversationToolOutcome(ctx context.Context, in sdk.ConversationToolRequest) (sdk.ConversationToolResult, error) {
 	return inspectOutcome(ctx, h.ConversationToolHost, in)
 }
-func (s *ConversationService) inspectDelegationOutcome(ctx context.Context, d sdk.ConversationDelegation, in sdk.ConversationDelegationUpdate, a sdk.ConversationAuthority) (sdk.ConversationDelegationDetail, error) {
+func (s *conversationContentUseCases) inspectDelegationOutcome(ctx context.Context, d sdk.ConversationDelegation, in sdk.ConversationDelegationUpdate, a sdk.ConversationAuthority) (sdk.ConversationDelegationDetail, error) {
 	var out sdk.ConversationDelegationDetail
 	if in.Inspection == nil || in.Inspection.Step < 0 || in.Inspection.Step >= 256 {
 		return out, conversationFailure("bad_request", "outcome_inspection_invalid")
@@ -45,8 +44,8 @@ func (s *ConversationService) inspectDelegationOutcome(ctx context.Context, d sd
 	if err := s.checkRunSources(ctx, sdk.ConversationRunReference{ConversationID: d.ConversationID, RunID: in.Inspection.RunID}, a); err != nil {
 		return out, err
 	}
-	repo, ok := s.repo.(persistence.ConversationOutcomeInspectionRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().execution.outcomes
+	if repo == nil {
 		return out, conversationFailure("unavailable", "outcome_inspection_unavailable")
 	}
 	inspection, err := repo.BeginConversationOutcomeInspection(ctx, d.ID, in.ExpectedRevision, *in.Inspection, in.ClientID, a)

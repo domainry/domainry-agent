@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -211,8 +212,7 @@ func compactInteractiveObjectSchema(node map[string]any, depth int) (string, boo
 		if index != 0 {
 			out.WriteByte(',')
 		}
-		encoded, _ := json.Marshal(key)
-		out.Write(encoded)
+		out.WriteString(strconv.Quote(key))
 		if !required[key] {
 			out.WriteByte('?')
 		}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
@@ -19,7 +20,7 @@ func (s *ConversationStore) BeginConversationOutcomeInspection(ctx context.Conte
 		if err := conversationAuthority(a); err != nil {
 			return err
 		}
-		if err := s.lockConversationWorkspaceCapacity(ctx, tx, a); err != nil {
+		if err := s.lockConversationTenantCapacity(ctx, tx, a); err != nil {
 			return err
 		}
 		d, err := s.conversationDelegation(ctx, tx, id, a)
@@ -73,7 +74,11 @@ func (s *ConversationStore) BeginConversationOutcomeInspection(ctx context.Conte
 		}
 		if exists {
 			i := approval.Interaction
-			if i.Status == "approved" && i.RespondedAt != nil && i.RespondedBy == a.UserID && i.ArgumentsHash == conversationHash(call.Call.Arguments) && i.DefinitionHash == conversationHash(call.Definition) {
+			argumentsHash, hashErr := conversationJSONStringHash(call.Call.Arguments)
+			if hashErr != nil {
+				return fmt.Errorf("hash inspected Conversation Tool arguments: %w", hashErr)
+			}
+			if i.Status == "approved" && i.RespondedAt != nil && i.RespondedBy == a.UserID && i.ArgumentsHash == argumentsHash && i.DefinitionHash == conversationToolDefinitionHash(call.Definition) {
 				request.ConfirmationID = i.ID
 				request.Confirmation = &sdk.ConversationConfirmation{ID: i.ID, UserID: a.UserID, ActionKey: i.ActionKey, ToolVersion: i.ToolVersion, ArgumentsHash: i.ArgumentsHash, ApprovedAt: *i.RespondedAt}
 			}
@@ -98,7 +103,18 @@ func (s *ConversationStore) inspectionRow(ctx context.Context, db conversationDB
 	if err != nil {
 		return row, call, err
 	}
-	if !found || call.Inspection == nil || call.Inspection.Token != in.OutcomeInspectionToken || call.Inspection.ActorID != in.Authority.UserID || !call.Inspection.ExpiresAt.After(time.Now()) || conversationHash(call.Call) != conversationHash(in.Call) || conversationHash(call.Definition) != conversationHash(in.Definition) || call.IdempotencyKey != in.IdempotencyKey {
+	if !found || call.Inspection == nil {
+		return row, call, conversationError("conflict", "outcome_inspection_superseded")
+	}
+	callEqual, compareErr := conversationValuesEqual(call.Call, in.Call)
+	if compareErr != nil {
+		return row, call, fmt.Errorf("compare inspected Conversation Tool call: %w", compareErr)
+	}
+	definitionEqual, compareErr := conversationValuesEqual(call.Definition, in.Definition)
+	if compareErr != nil {
+		return row, call, fmt.Errorf("compare inspected Conversation Tool definition: %w", compareErr)
+	}
+	if call.Inspection.Token != in.OutcomeInspectionToken || call.Inspection.ActorID != in.Authority.UserID || !call.Inspection.ExpiresAt.After(time.Now()) || !callEqual || !definitionEqual || call.IdempotencyKey != in.IdempotencyKey {
 		return row, call, conversationError("conflict", "outcome_inspection_superseded")
 	}
 	return row, call, nil
@@ -124,7 +140,11 @@ func (s *ConversationStore) VerifyConversationOutcomeInspection(ctx context.Cont
 		}
 		i := record.Interaction
 		c := in.Confirmation
-		valid = found && i.Status == "approved" && i.ID == in.ConfirmationID && c.ID == i.ID && i.RespondedAt != nil && c.ApprovedAt.Equal(*i.RespondedAt) && i.RespondedBy == in.Authority.UserID && c.UserID == i.RespondedBy && c.ActionKey == i.ActionKey && c.ToolVersion == i.ToolVersion && c.ArgumentsHash == i.ArgumentsHash && i.ArgumentsHash == conversationHash(in.Call.Arguments) && i.DefinitionHash == conversationHash(in.Definition)
+		argumentsHash, hashErr := conversationJSONStringHash(in.Call.Arguments)
+		if hashErr != nil {
+			return fmt.Errorf("hash Conversation Tool outcome inspection arguments: %w", hashErr)
+		}
+		valid = found && i.Status == "approved" && i.ID == in.ConfirmationID && c.ID == i.ID && i.RespondedAt != nil && c.ApprovedAt.Equal(*i.RespondedAt) && i.RespondedBy == in.Authority.UserID && c.UserID == i.RespondedBy && c.ActionKey == i.ActionKey && c.ToolVersion == i.ToolVersion && c.ArgumentsHash == i.ArgumentsHash && i.ArgumentsHash == argumentsHash && i.DefinitionHash == conversationToolDefinitionHash(in.Definition)
 		return nil
 	})
 	return valid, err

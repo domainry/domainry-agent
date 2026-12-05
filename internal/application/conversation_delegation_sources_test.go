@@ -54,12 +54,12 @@ func (r *delegationSourcesTestRepository) ConversationResult(_ context.Context, 
 }
 
 func TestDelegationSourceReadsAdmittedOriginalWithoutExecutionAndRechecksNestedPages(t *testing.T) {
-	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user", RoleKey: "reader"}
+	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "reader"}
 	producer := reader
 	producer.RoleKey = "old-professional"
 	definition := sdk.ConversationToolDefinition{Key: "specialist_read", Version: "1", ActionKey: "specialist.execute", TimeoutMillis: 1000}
 	original := persistence.ConversationToolExecution{State: "completed", Step: 0, Definition: definition, Call: sdk.ConversationToolCall{ID: "original", Name: definition.Key, Arguments: `{}`}, Result: &sdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"amount":"9007199254740993","label":"原结果"}`)}}
-	ref := sdk.ConversationResultReference{ConversationID: "old-source", RunID: "old-run", Step: 0, CallID: "original", SHA256: conversationDigest(original.Result)}
+	ref := sdk.ConversationResultReference{ConversationID: "old-source", RunID: "old-run", Step: 0, CallID: "original", SHA256: mustConversationDigest(original.Result)}
 	root := sdk.ConversationRunReference{ConversationID: ref.ConversationID, RunID: ref.RunID, BeforeStep: 2}
 	r := &delegationSourcesTestRepository{executor: reader, original: original}
 	r.d = sdk.ConversationDelegation{ID: "delegation", OwnerUserID: reader.UserID, ConversationID: "receiver", TaskID: "task", Status: "running", Requirements: sdk.ConversationAgentRequirements{Sources: []sdk.ConversationRunReference{root}}}
@@ -68,7 +68,7 @@ func TestDelegationSourceReadsAdmittedOriginalWithoutExecutionAndRechecksNestedP
 	r.reads = map[string][]sdk.ConversationAuthority{}
 	host := &deliveryReadTestHost{}
 	policy := &executionBindingTestPolicy{deniedRole: "revoked"}
-	s := &ConversationService{runtimeID: reader.RuntimeID, repo: r, options: ConversationOptions{ContextBytes: 32768, ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, CollaborationAuthorizer: policy}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, repo: r, options: ConversationOptions{ContextBytes: 32768, ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, CollaborationAuthorizer: policy}})
 	args := sdk.ConversationDelegationSourceRead{ID: r.d.ID, ConversationResultRead: sdk.ConversationResultRead{Reference: ref, MaxBytes: 8192}}
 	request := sdk.ConversationToolRequest{Authority: reader, ConversationID: r.run.ConversationID, RunID: r.run.ID}
 	page, err := s.readDelegationSource(t.Context(), request, args)

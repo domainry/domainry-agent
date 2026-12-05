@@ -15,8 +15,17 @@ import (
 func disputeClaim(conclusion, period string) sdk.ConversationDisagreementClaimInput {
 	return sdk.ConversationDisagreementClaimInput{Conclusion: conclusion, DataScope: "All report rows", Period: period, SourceVersion: "report-v1", Calculation: "Sum each included row once"}
 }
-func disputeDecision(d sdk.ConversationDelegation, outcome string) sdk.ConversationDisagreementDecision {
-	return sdk.ConversationDisagreementDecision{Outcome: outcome, BriefVersion: d.Brief.Version, AgreementRevision: d.AgreementRevision, DeliveryDigest: disagreementDeliveryDigest(d), Basis: "Compared underlying report rows", Comparison: sdk.ConversationEvidenceComparison{DataScope: "Same report scope", Period: "First claim is Q1; second also includes Q2", SourceVersion: "Same immutable report version", Calculation: "Recomputed without Q2 rows"}}
+func disputeDeliveryDigest(t *testing.T, d sdk.ConversationDelegation) string {
+	t.Helper()
+	digest, err := disagreementDeliveryDigest(d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}
+func disputeDecision(t *testing.T, d sdk.ConversationDelegation, outcome string) sdk.ConversationDisagreementDecision {
+	t.Helper()
+	return sdk.ConversationDisagreementDecision{Outcome: outcome, BriefVersion: d.Brief.Version, AgreementRevision: d.AgreementRevision, DeliveryDigest: disputeDeliveryDigest(t, d), Basis: "Compared underlying report rows", Comparison: sdk.ConversationEvidenceComparison{DataScope: "Same report scope", Period: "First claim is Q1; second also includes Q2", SourceVersion: "Same immutable report version", Calculation: "Recomputed without Q2 rows"}}
 }
 func updateDispute(t *testing.T, repo *ConversationStore, a sdk.ConversationAuthority, d sdk.ConversationDelegation, in sdk.ConversationDisagreementChange) sdk.ConversationDelegation {
 	t.Helper()
@@ -34,7 +43,7 @@ func updateDispute(t *testing.T, repo *ConversationStore, a sdk.ConversationAuth
 
 func TestPeerDisagreementBlocksAcceptancePreservesHistoryAndBindsCurrentContext(t *testing.T) {
 	repo, a, d := peerFixture(t)
-	if _, found, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID); err != nil || !found {
+	if _, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !found {
 		t.Fatal(err)
 	}
 	claim, found, err := repo.Claim(t.Context(), a.RuntimeID, "worker", time.Minute)
@@ -60,7 +69,7 @@ func TestPeerDisagreementBlocksAcceptancePreservesHistoryAndBindsCurrentContext(
 		t.Fatal("open dispute accepted", err)
 	}
 	issue := d.Disagreements[0]
-	ask := disputeDecision(d, "ask_user")
+	ask := disputeDecision(t, d, "ask_user")
 	ask.NextAction = "Confirm whether Q2 belongs in this report"
 	d = updateDispute(t, repo, a, d, sdk.ConversationDisagreementChange{Operation: "decide", ID: issue.ID, ExpectedRevision: issue.Revision, Decision: &ask})
 	if d.Disagreements[0].OwnerUserID != a.UserID || d.Disagreements[0].Status != "waiting_user" {
@@ -71,7 +80,7 @@ func TestPeerDisagreementBlocksAcceptancePreservesHistoryAndBindsCurrentContext(
 		t.Fatal(err)
 	}
 	chosen := history.Items[0].Claims[0].ID
-	adopt := disputeDecision(d, "adopt")
+	adopt := disputeDecision(t, d, "adopt")
 	adopt.AdoptClaimID = chosen
 	wrong := adopt
 	wrong.DeliveryDigest = strings.Repeat("f", 64)
@@ -79,7 +88,7 @@ func TestPeerDisagreementBlocksAcceptancePreservesHistoryAndBindsCurrentContext(
 		t.Fatal("stale delivery decision accepted", err)
 	}
 	d = updateDispute(t, repo, a, d, sdk.ConversationDisagreementChange{Operation: "decide", ID: issue.ID, ExpectedRevision: d.Disagreements[0].Revision, Decision: &adopt})
-	if d.Status != "delivered" || execution.DisagreementBlocks(d.Disagreements[0], d, disagreementDeliveryDigest(d)) {
+	if d.Status != "delivered" || execution.DisagreementBlocks(d.Disagreements[0], d, disputeDeliveryDigest(t, d)) {
 		t.Fatal("resolution auto-accepted or remained unresolved")
 	}
 	d = decidePeer(t, repo, a, d, "accept_delivery", nil)
@@ -105,7 +114,7 @@ func TestPeerDisagreementBlocksAcceptancePreservesHistoryAndBindsCurrentContext(
 	if _, err = repo.ConversationDisagreementHistory(t.Context(), d.ID, issue.ID, 0, other); err == nil {
 		t.Fatal("cross-owner issue history read")
 	}
-	adopt = disputeDecision(d, "adopt")
+	adopt = disputeDecision(t, d, "adopt")
 	adopt.AdoptClaimID = chosen
 	d = updateDispute(t, repo, a, d, sdk.ConversationDisagreementChange{Operation: "decide", ID: issue.ID, ExpectedRevision: d.Disagreements[0].Revision, Decision: &adopt})
 	brief := d.Brief
@@ -115,14 +124,14 @@ func TestPeerDisagreementBlocksAcceptancePreservesHistoryAndBindsCurrentContext(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !execution.DisagreementBlocks(d.Disagreements[0], d, disagreementDeliveryDigest(d)) {
+	if !execution.DisagreementBlocks(d.Disagreements[0], d, disputeDeliveryDigest(t, d)) {
 		t.Fatal("old decision accepted new agreement")
 	}
 }
 
 func TestPeerDisagreementResponsibilityFollowsTransferWithOriginalDecisionHistory(t *testing.T) {
 	repo, a, d := peerFixture(t)
-	if _, found, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID); err != nil || !found {
+	if _, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !found {
 		t.Fatal(err)
 	}
 	claim, found, err := repo.Claim(t.Context(), a.RuntimeID, "worker", time.Minute)
@@ -134,7 +143,7 @@ func TestPeerDisagreementResponsibilityFollowsTransferWithOriginalDecisionHistor
 	}
 	d = currentPeer(t, repo, a, d.ID)
 	d = updateDispute(t, repo, a, d, sdk.ConversationDisagreementChange{Operation: "raise", Title: "Scope conflict", Claims: []sdk.ConversationDisagreementClaimInput{disputeClaim("10", "Q1"), disputeClaim("15", "Q2")}})
-	decision := disputeDecision(d, "inspect")
+	decision := disputeDecision(t, d, "inspect")
 	decision.OwnerAgentID = d.ToAgentID
 	decision.NextAction = "Read the correct period"
 	d = updateDispute(t, repo, a, d, sdk.ConversationDisagreementChange{Operation: "decide", ID: d.Disagreements[0].ID, ExpectedRevision: 1, Decision: &decision})
@@ -162,7 +171,7 @@ func TestPeerDisagreementDecisionCannotImpersonateIssuerAndNoticesTrackExactRevi
 	if err != nil || len(first) != 1 {
 		t.Fatal(err)
 	}
-	decision := disputeDecision(d, "revise")
+	decision := disputeDecision(t, d, "revise")
 	decision.OwnerAgentID = d.ToAgentID
 	decision.NextAction = "Recompute Q1"
 	request := sdk.ConversationDelegationUpdate{ClientID: "forged", ExpectedRevision: d.Revision, Action: "disagreement", Reason: "Impersonate issuer", Disagreement: &sdk.ConversationDisagreementChange{Operation: "decide", ID: d.Disagreements[0].ID, ExpectedRevision: 1, Decision: &decision}}

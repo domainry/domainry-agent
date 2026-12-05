@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -16,18 +17,24 @@ import (
 )
 
 type PersonalConversationHost struct {
-	artifacts  *ConversationService
-	tasks      *ConversationService
-	repo       persistence.ConversationRepository
-	history    persistence.ConversationHistoryRepository
-	authorizer agentsdk.ConversationToolAuthorizer
-	timezone   *time.Location
-	now        func() time.Time
+	artifacts             *ConversationService
+	tasks                 *ConversationService
+	repo                  persistence.ConversationRepository
+	repositoryPorts       *conversationRepositoryPorts
+	repositoryPortsFrozen bool
+	history               persistence.ConversationHistoryRepository
+	authorizer            agentsdk.ConversationToolAuthorizer
+	timezone              *time.Location
+	now                   func() time.Time
 }
 
 func NewPersonalConversationHost(repo persistence.ConversationRepository, authorizer agentsdk.ConversationToolAuthorizer, timezone string) (*PersonalConversationHost, error) {
-	history, ok := repo.(persistence.ConversationHistoryRepository)
-	if !ok || authorizer == nil {
+	ports, err := compileConversationRepositoryPorts(repo, false)
+	if err != nil {
+		return nil, fmt.Errorf("compile Personal Conversation repository capabilities: %w", err)
+	}
+	history := ports.core.history
+	if history == nil || authorizer == nil {
 		return nil, fmt.Errorf("personal tools require history persistence and a host authorizer")
 	}
 	if timezone == "" {
@@ -37,7 +44,24 @@ func NewPersonalConversationHost(repo persistence.ConversationRepository, author
 	if err != nil {
 		return nil, fmt.Errorf("invalid personal tool timezone")
 	}
-	return &PersonalConversationHost{repo: repo, history: history, authorizer: authorizer, timezone: location, now: time.Now}, nil
+	return &PersonalConversationHost{repo: repo, repositoryPorts: ports, repositoryPortsFrozen: true, history: history, authorizer: authorizer, timezone: location, now: time.Now}, nil
+}
+
+func (h *PersonalConversationHost) repositoryCapabilities() *conversationRepositoryPorts {
+	if h == nil {
+		return &conversationRepositoryPorts{}
+	}
+	if h.repositoryPortsFrozen && h.repositoryPorts != nil {
+		return h.repositoryPorts
+	}
+	if h.repo == nil {
+		return &conversationRepositoryPorts{}
+	}
+	ports, err := compileConversationRepositoryPorts(h.repo, false)
+	if err != nil {
+		return &conversationRepositoryPorts{}
+	}
+	return ports
 }
 
 func (h *PersonalConversationHost) ConversationTools(ctx context.Context, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
@@ -77,7 +101,7 @@ func (h *PersonalConversationHost) AuthorizeConversationTool(ctx context.Context
 	runLoaded := false
 	if in.Definition.Key != "completion_submit" {
 		for _, definition := range append(agentPersonalConversationTools(), agentsdk.ArtifactConversationTools()...) {
-			if conversationDigest(in.Definition) == conversationDigest(definition) {
+			if sameConversationToolDefinition(in.Definition, definition) {
 				known = true
 				break
 			}
@@ -100,7 +124,7 @@ func (h *PersonalConversationHost) AuthorizeConversationTool(ctx context.Context
 		runLoaded = true
 		if run.BackgroundTask != nil {
 			expected, definitionErr := conversationTaskCompletionSubmitDefinition(run.BackgroundTask.CompletionDataSchema)
-			known = definitionErr == nil && conversationDigest(in.Definition) == conversationDigest(expected)
+			known = definitionErr == nil && sameConversationToolDefinition(in.Definition, expected)
 		}
 	}
 	if !known {
@@ -108,7 +132,10 @@ func (h *PersonalConversationHost) AuthorizeConversationTool(ctx context.Context
 	}
 	auth, err := h.authorizer.AuthorizeConversationTool(ctx, in)
 	if err == nil && auth.Granted && (in.Definition.Key == "artifact_edit" || in.Definition.Key == "artifact_export") {
-		request := artifactReadAuthorizationRequest(in)
+		request, requestErr := artifactReadAuthorizationRequest(in)
+		if requestErr != nil {
+			return agentsdk.ConversationToolAuthorization{}, requestErr
+		}
 		readAuth, readErr := h.authorizer.AuthorizeConversationTool(ctx, request)
 		if readErr != nil || !readAuth.Granted || readAuth.ConfirmationRequired {
 			return agentsdk.ConversationToolAuthorization{}, readErr
@@ -137,13 +164,21 @@ func (h *PersonalConversationHost) AuthorizeConversationTool(ctx context.Context
 		return auth, nil
 	}
 	claim := personalToolClaim(in)
-	record, found, err := h.repo.(persistence.ConversationInteractionRepository).ExecutionInteraction(ctx, claim, in.Step, in.Call.ID, "confirmation")
+	interactions := h.repositoryCapabilities().execution.interactions
+	if interactions == nil {
+		return auth, conversationFailure("unavailable", "interaction_unavailable")
+	}
+	record, found, err := interactions.ExecutionInteraction(ctx, claim, in.Step, in.Call.ID, "confirmation")
 	if err != nil {
 		return auth, err
 	}
 	i := record.Interaction
 	receipt := confirmationReceipt(i, in.Authority)
-	if found && receipt != nil && conversationDigest(receipt) == conversationDigest(in.Confirmation) && receipt.ID == in.ConfirmationID && i.DefinitionHash == conversationDigest(in.Definition) && i.ArgumentsHash == conversationDigest(in.Call.Arguments) {
+	argumentsHash, hashErr := conversationJSONStringDigest(in.Call.Arguments)
+	if hashErr != nil {
+		return auth, fmt.Errorf("hash Personal Tool confirmation arguments: %w", hashErr)
+	}
+	if found && receipt != nil && mustConversationDigest(receipt) == mustConversationDigest(in.Confirmation) && receipt.ID == in.ConfirmationID && i.DefinitionHash == conversationToolDefinitionDigest(in.Definition) && i.ArgumentsHash == argumentsHash {
 		auth.ConfirmationRequired = false
 	}
 	return auth, nil
@@ -154,6 +189,7 @@ func personalToolClaim(in agentsdk.ConversationToolRequest) persistence.Conversa
 }
 
 func (h *PersonalConversationHost) supportsPersonalTool(definition agentsdk.ConversationToolDefinition) bool {
+	ports := h.repositoryCapabilities()
 	if definition.Key == agentsdk.ConversationCodeToolKey || agentsdk.IsConversationCodingTool(definition.Key) {
 		return false
 	}
@@ -164,57 +200,43 @@ func (h *PersonalConversationHost) supportsPersonalTool(definition agentsdk.Conv
 		if h.tasks == nil || !h.supportsConversationInteractions() {
 			return false
 		}
-		_, mutations := h.repo.(persistence.ConversationTaskMutationRepository)
-		_, workers := h.repo.(persistence.ConversationTaskWorkerRepository)
-		return mutations && workers
+		return ports.tasks.mutations != nil && ports.tasks.workers != nil
 	}
 	if definition.Key == "task_get" || definition.Key == "task_list" {
-		_, reads := h.repo.(persistence.ConversationTaskReadRepository)
-		return h.tasks != nil && reads
+		return h.tasks != nil && ports.tasks.reads != nil
 	}
 	if definition.Key == "task_cancel" || definition.Key == "task_resume" || definition.Key == "task_update" || definition.Key == "task_review" {
-		_, reads := h.repo.(persistence.ConversationTaskReadRepository)
-		_, controls := h.repo.(persistence.ConversationTaskControlRepository)
 		if definition.Key == "task_review" {
-			_, completions := h.repo.(persistence.ConversationTaskCompletionRepository)
-			return h.tasks != nil && reads && controls && completions && h.supportsConversationInteractions()
+			return h.tasks != nil && ports.tasks.reads != nil && ports.tasks.controls != nil && ports.tasks.completions != nil && h.supportsConversationInteractions()
 		}
 		if definition.Key == "task_update" {
-			_, agreements := h.repo.(persistence.ConversationTaskAgreementRepository)
-			return h.tasks != nil && reads && agreements && h.supportsConversationInteractions()
+			return h.tasks != nil && ports.tasks.reads != nil && ports.tasks.agreements != nil && h.supportsConversationInteractions()
 		}
-		return h.tasks != nil && reads && controls && h.supportsConversationInteractions()
+		return h.tasks != nil && ports.tasks.reads != nil && ports.tasks.controls != nil && h.supportsConversationInteractions()
 	}
 	if definition.Key == "plan_update" {
-		_, plans := h.repo.(persistence.ConversationTaskPlanRepository)
-		_, reads := h.repo.(persistence.ConversationTaskReadRepository)
-		return h.tasks != nil && plans && reads
+		return h.tasks != nil && ports.tasks.plans != nil && ports.tasks.reads != nil
 	}
 	if definition.Key == "completion_submit" {
-		_, completions := h.repo.(persistence.ConversationTaskCompletionRepository)
-		_, reads := h.repo.(persistence.ConversationTaskReadRepository)
-		return h.tasks != nil && completions && reads
+		return h.tasks != nil && ports.tasks.completions != nil && ports.tasks.reads != nil
 	}
 	if strings.HasPrefix(definition.Key, "artifact_") {
 		if h.artifacts == nil || h.artifacts.options.ArtifactStorage == nil {
 			return false
 		}
-		if _, ok := h.repo.(persistence.ConversationSourceRepository); !ok {
+		if ports.sources.sources == nil {
 			return false
 		}
 		if definition.Effect == "write" {
-			_, ok := h.repo.(persistence.ConversationArtifactMutationRepository)
-			return ok && h.supportsConversationInteractions()
+			return ports.content.artifactMutations != nil && h.supportsConversationInteractions()
 		}
 		return true
 	}
 	if definition.Key == "execution_read" {
-		_, ok := h.repo.(persistence.ConversationExecutionReadRepository)
-		return ok
+		return ports.execution.read != nil
 	}
 	if definition.Key == "tool_result_read" {
-		_, ok := h.repo.(persistence.ConversationResultRepository)
-		return ok
+		return ports.sources.results != nil
 	}
 	if definition.Key == "ask_user" || definition.Effect == "write" {
 		if !h.supportsConversationInteractions() {
@@ -222,8 +244,7 @@ func (h *PersonalConversationHost) supportsPersonalTool(definition agentsdk.Conv
 		}
 	}
 	if definition.Effect == "write" {
-		_, ok := h.repo.(persistence.ConversationPersonalMutationRepository)
-		return ok
+		return ports.content.personalMutations != nil
 	}
 	return true
 }
@@ -233,7 +254,7 @@ func personalToolResult(value any) (agentsdk.ConversationToolResult, error) {
 	return agentsdk.ConversationToolResult{Status: "completed", Content: raw}, err
 }
 func personalToolFailure(code string) agentsdk.ConversationToolResult {
-	return agentsdk.ConversationToolResult{Status: "failed", ErrorCode: code, Content: json.RawMessage(conversationJSONText(map[string]string{"error": code}))}
+	return agentsdk.ConversationToolResult{Status: "failed", ErrorCode: code, Content: json.RawMessage(`{"error":` + strconv.Quote(code) + `}`)}
 }
 
 // conversationTaskToolView keeps the current agreement and business progress
@@ -303,19 +324,19 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 		if err != nil {
 			return personalToolFailure(conversationTaskFailureCode(err)), nil
 		}
-		return h.repo.(persistence.ConversationTaskPlanRepository).ApplyConversationTaskPlanTool(ctx, in, plan)
+		return h.repositoryCapabilities().tasks.plans.ApplyConversationTaskPlanTool(ctx, in, plan)
 	case "completion_submit":
 		completion, err := h.tasks.prepareConversationTaskCompletion(ctx, in)
 		if err != nil {
 			return personalToolFailure(conversationTaskFailureCode(err)), nil
 		}
-		return h.repo.(persistence.ConversationTaskCompletionRepository).ApplyConversationTaskCompletionTool(ctx, in, completion)
+		return h.repositoryCapabilities().tasks.completions.ApplyConversationTaskCompletionTool(ctx, in, completion)
 	case "task_start":
 		prepared, err := h.tasks.prepareConversationTask(ctx, in)
 		if err != nil {
 			return personalToolFailure(conversationTaskFailureCode(err)), nil
 		}
-		result, err := h.repo.(persistence.ConversationTaskMutationRepository).ApplyConversationTaskTool(ctx, in, prepared)
+		result, err := h.repositoryCapabilities().tasks.mutations.ApplyConversationTaskTool(ctx, in, prepared)
 		if err == nil && result.Status == "completed" && result.Completion == "accepted" {
 			h.tasks.signalConversationTasks()
 		}
@@ -324,7 +345,9 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 		var args struct {
 			ID string `json:"id"`
 		}
-		_ = json.Unmarshal([]byte(in.Call.Arguments), &args)
+		if err := json.Unmarshal([]byte(in.Call.Arguments), &args); err != nil {
+			return personalToolFailure("arguments_invalid"), nil
+		}
 		task, err := h.tasks.ConversationTask(ctx, args.ID, in.Authority)
 		if err != nil {
 			return agentsdk.ConversationToolResult{}, err
@@ -338,7 +361,9 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 			Cursor string `json:"cursor"`
 			Limit  int    `json:"limit"`
 		}
-		_ = json.Unmarshal([]byte(in.Call.Arguments), &args)
+		if err := json.Unmarshal([]byte(in.Call.Arguments), &args); err != nil {
+			return personalToolFailure("arguments_invalid"), nil
+		}
 		query := agentsdk.ConversationTaskQuery{Query: args.Query, Status: args.Status, Cursor: args.Cursor, Limit: args.Limit}
 		if args.Scope == "current_conversation" {
 			if in.ConversationID == "" {
@@ -355,7 +380,9 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 		var args struct {
 			ID string `json:"id"`
 		}
-		_ = json.Unmarshal([]byte(in.Call.Arguments), &args)
+		if err := json.Unmarshal([]byte(in.Call.Arguments), &args); err != nil {
+			return personalToolFailure("arguments_invalid"), nil
+		}
 		var task agentsdk.ConversationTaskDetail
 		var err error
 		if in.Call.Name == "task_cancel" {
@@ -369,7 +396,9 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 		return personalToolResult(map[string]any{"task": compactConversationTask(task)})
 	case "task_update":
 		var args conversationTaskAgreementToolInput
-		_ = json.Unmarshal([]byte(in.Call.Arguments), &args)
+		if err := json.Unmarshal([]byte(in.Call.Arguments), &args); err != nil {
+			return personalToolFailure("arguments_invalid"), nil
+		}
 		task, err := h.tasks.updateConversationTaskAgreement(ctx, args.ID, agentsdk.ConversationTaskAgreementUpdate{ClientID: args.ClientID, ExpectedRevision: args.ExpectedRevision, Reason: args.Reason, Brief: args.Brief}, in.Authority, false)
 		if err != nil {
 			return agentsdk.ConversationToolResult{}, err
@@ -380,7 +409,9 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 			ID string `json:"id"`
 			agentsdk.ConversationTaskCompletionReviewRequest
 		}
-		_ = json.Unmarshal([]byte(in.Call.Arguments), &args)
+		if err := json.Unmarshal([]byte(in.Call.Arguments), &args); err != nil {
+			return personalToolFailure("arguments_invalid"), nil
+		}
 		request := args.ConversationTaskCompletionReviewRequest
 		request.ToolRequest = &in
 		task, err := h.tasks.reviewConversationTaskCompletion(ctx, args.ID, request, in.Authority, false)
@@ -389,10 +420,12 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 		}
 		return personalToolResult(map[string]any{"task": compactConversationTask(task)})
 	case "memory_save", "memory_forget":
-		return h.repo.(persistence.ConversationPersonalMutationRepository).ApplyPersonalTool(ctx, in)
+		return h.repositoryCapabilities().content.personalMutations.ApplyPersonalTool(ctx, in)
 	case "time_now":
 		var args timeutil.Input
-		_ = json.Unmarshal([]byte(in.Call.Arguments), &args)
+		if err := json.Unmarshal([]byte(in.Call.Arguments), &args); err != nil {
+			return personalToolFailure("arguments_invalid"), nil
+		}
 		out, err := timeutil.Resolve(args, h.now(), h.timezone, auth.UserTimezone)
 		if err != nil {
 			return personalToolFailure("timezone_invalid"), nil
@@ -400,7 +433,9 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 		return personalToolResult(out)
 	case "calculate":
 		var args calculationInput
-		_ = json.Unmarshal([]byte(in.Call.Arguments), &args)
+		if err := json.Unmarshal([]byte(in.Call.Arguments), &args); err != nil {
+			return personalToolFailure("arguments_invalid"), nil
+		}
 		value, err := calculateConversation(args)
 		if err != nil {
 			return personalToolFailure("calculation_invalid"), nil
@@ -408,12 +443,14 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 		return personalToolResult(value)
 	case "history_search":
 		var args agentsdk.ConversationHistorySearch
-		_ = json.Unmarshal([]byte(in.Call.Arguments), &args)
+		if err := json.Unmarshal([]byte(in.Call.Arguments), &args); err != nil {
+			return personalToolFailure("arguments_invalid"), nil
+		}
 		value, err := h.history.SearchHistory(ctx, args, in.Authority)
 		if err != nil {
 			return agentsdk.ConversationToolResult{}, err
 		}
-		if _, ok := h.repo.(persistence.ConversationSourceRepository); ok {
+		if h.repositoryCapabilities().sources.sources != nil {
 			service := h.sourceService()
 			items := make([]agentsdk.ConversationHistoryHit, 0, len(value.Items))
 			for _, hit := range value.Items {
@@ -438,7 +475,9 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 			Offset         int    `json:"offset"`
 			MaxBytes       int    `json:"max_bytes"`
 		}
-		_ = json.Unmarshal([]byte(in.Call.Arguments), &args)
+		if err := json.Unmarshal([]byte(in.Call.Arguments), &args); err != nil {
+			return personalToolFailure("arguments_invalid"), nil
+		}
 		if args.ConversationID != in.ConversationID {
 			if err := h.sourceService().authorizeCollaborationConversation(ctx, args.ConversationID, "execution_read", in.Authority); err != nil {
 				return personalToolFailure(sourceAccessCode(err)), nil
@@ -469,7 +508,9 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 			IncludeDisabled bool   `json:"include_disabled"`
 			Cursor          string `json:"cursor"`
 		}
-		_ = json.Unmarshal([]byte(in.Call.Arguments), &args)
+		if err := json.Unmarshal([]byte(in.Call.Arguments), &args); err != nil {
+			return personalToolFailure("arguments_invalid"), nil
+		}
 		items, err := h.repo.Memories(ctx, in.Authority)
 		if err != nil {
 			return agentsdk.ConversationToolResult{}, err
@@ -498,7 +539,7 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 			Scope, Snapshot, Query string
 			Offset                 int
 		}
-		cursor := memoryCursor{Scope: conversationDigest([]any{in.Authority.RuntimeID, in.Authority.WorkspaceID, in.Authority.UserID, projectID, conversationID, taskID, projectOnly}), Snapshot: conversationDigest(items), Query: conversationDigest([]any{args.Query, args.Kind, args.IncludeDisabled})}
+		cursor := memoryCursor{Scope: mustConversationDigest([]any{in.Authority.RuntimeID, in.Authority.TenantID, in.Authority.UserID, projectID, conversationID, taskID, projectOnly}), Snapshot: mustConversationDigest(items), Query: mustConversationDigest([]any{args.Query, args.Kind, args.IncludeDisabled})}
 		if args.Cursor != "" {
 			raw, decodeErr := base64.RawURLEncoding.DecodeString(args.Cursor)
 			var previous memoryCursor
@@ -514,7 +555,12 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 			if !memoryApplicable(item, projectID, conversationID, taskID) || projectOnly && item.Scope.Kind != agentsdk.ConversationMemoryScopeProject || (!item.Enabled || item.Status != agentsdk.AgentMemoryStatusActive) && !args.IncludeDisabled || args.Kind != "" && item.Kind != args.Kind || !memoryLiteralMatch(item, args.Query) {
 				continue
 			}
-			if len(conversationJSONText(found))+len(conversationJSONText(item)) > in.Definition.MaxOutputBytes-1024 {
+			candidate := append(append([]agentsdk.ConversationMemory(nil), found...), item)
+			encoded, marshalErr := json.Marshal(candidate)
+			if marshalErr != nil {
+				return agentsdk.ConversationToolResult{}, fmt.Errorf("encode Memory search page: %w", marshalErr)
+			}
+			if len(encoded) > in.Definition.MaxOutputBytes-1024 {
 				complete = false
 				cursor.Offset = index
 				break
@@ -523,7 +569,10 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 		}
 		next := ""
 		if !complete {
-			raw, _ := json.Marshal(cursor)
+			raw, marshalErr := json.Marshal(cursor)
+			if marshalErr != nil {
+				return agentsdk.ConversationToolResult{}, fmt.Errorf("encode Memory cursor: %w", marshalErr)
+			}
 			next = base64.RawURLEncoding.EncodeToString(raw)
 		}
 		return personalToolResult(map[string]any{"items": found, "complete": complete, "next_cursor": next})
@@ -532,7 +581,9 @@ func (h *PersonalConversationHost) InvokeConversationTool(ctx context.Context, i
 			IncludePending    bool `json:"include_pending"`
 			IncludeSuppressed bool `json:"include_suppressed"`
 		}
-		_ = json.Unmarshal([]byte(in.Call.Arguments), &args)
+		if err := json.Unmarshal([]byte(in.Call.Arguments), &args); err != nil {
+			return personalToolFailure("arguments_invalid"), nil
+		}
 		memories, err := h.repo.Memories(ctx, in.Authority)
 		if err != nil {
 			return agentsdk.ConversationToolResult{}, err
@@ -579,7 +630,6 @@ func (h *PersonalConversationHost) AuthorizeConversationInteraction(ctx context.
 }
 
 func (h *PersonalConversationHost) supportsConversationInteractions() bool {
-	_, persistenceReady := h.repo.(persistence.ConversationInteractionRepository)
 	_, policyReady := h.authorizer.(agentsdk.ConversationInteractionAuthorizer)
-	return persistenceReady && policyReady
+	return h.repositoryCapabilities().execution.interactions != nil && policyReady
 }

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -27,11 +29,18 @@ func (s *ConversationStore) artifactHead(ctx context.Context, db conversationDB,
 	if !personalMemoryKey(id) {
 		return out, conversationError("bad_request", "artifact_invalid")
 	}
-	found, err := s.payloadRead(ctx, db, "_agent_artifacts", artifactScope(a, id), &out)
-	if err == nil && !found {
-		err = conversationError("not_found", "artifact_not_found")
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), "_agent_artifacts").Columns(conversationArtifactProjectionColumns...).Where(artifactScope(a, id)).Build()
+	if err != nil {
+		return out, err
 	}
-	return out, err
+	record, err := scanConversationArtifactRecord(db.QueryRowContext(ctx, statement, args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, conversationError("not_found", "artifact_not_found")
+	}
+	if err != nil {
+		return out, err
+	}
+	return record.artifact, nil
 }
 func (s *ConversationStore) artifactRecord(ctx context.Context, db conversationDB, id string, version int64, a agentsdk.ConversationAuthority) (persistence.ConversationArtifactRecord, error) {
 	var out persistence.ConversationArtifactRecord
@@ -65,13 +74,16 @@ func (s *ConversationStore) artifactMutation(ctx context.Context, clientID, oper
 	if !personalMemoryKey(clientID) {
 		return conversationError("bad_request", "artifact_client_id_required")
 	}
+	hash, err := conversationValueHash([]any{operation, input})
+	if err != nil {
+		return fmt.Errorf("hash Artifact mutation request: %w", err)
+	}
 	return s.transaction(ctx, func(tx *sql.Tx) error {
 		var receipt struct {
 			Hash   string
 			Result json.RawMessage
 		}
-		hash := conversationHash([]any{operation, input})
-		found, err := s.payloadRead(ctx, tx, "_agent_artifact_mutations", query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("client_key", conversationHash(clientID))), &receipt)
+		found, err := s.payloadRead(ctx, tx, "_agent_artifact_mutations", query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("client_key", conversationStringHash(clientID))), &receipt)
 		if err != nil {
 			return err
 		}
@@ -85,8 +97,12 @@ func (s *ConversationStore) artifactMutation(ctx context.Context, clientID, oper
 		if err != nil {
 			return err
 		}
-		receipt.Hash, receipt.Result = hash, conversationJSON(value)
-		statement, args, err := query.NewInsertBuilder(s.store.Renderer(), "_agent_artifact_mutations").Columns("owner_key", "client_key", "created_at", "payload_json").Values(conversationOwner(a), conversationHash(clientID), time.Now().UnixMilli(), conversationJSON(receipt)).Build()
+		resultPayload, err := marshalDurableJSON(value)
+		if err != nil {
+			return fmt.Errorf("encode Artifact mutation result: %w", err)
+		}
+		receipt.Hash, receipt.Result = hash, resultPayload
+		statement, args, err := query.NewInsertBuilder(s.store.Renderer(), "_agent_artifact_mutations").Columns("owner_key", "client_key", "created_at", "payload_json").Values(conversationOwner(a), conversationStringHash(clientID), time.Now().UnixMilli(), conversationJSONParam(receipt)).Build()
 		if err = conversationExec(ctx, tx, statement, args, err); err != nil {
 			return err
 		}
@@ -134,18 +150,17 @@ func (s *ConversationStore) saveArtifact(ctx context.Context, tx *sql.Tx, in per
 			return out, err
 		}
 	}
+	runSources := append([]agentsdk.ConversationRunReference(nil), out.Sources.Runs...)
 	if out.Artifact.SourceRunID != "" {
-		if _, err := s.runRow(ctx, tx, out.Artifact.SourceConversationID, out.Artifact.SourceRunID, a); err != nil {
-			return out, err
-		}
+		runSources = append(runSources, agentsdk.ConversationRunReference{ConversationID: out.Artifact.SourceConversationID, RunID: out.Artifact.SourceRunID})
 	}
 	for _, ref := range out.Sources.Runs {
 		if !personalMemoryKey(ref.ConversationID) || !personalMemoryKey(ref.RunID) || ref.BeforeStep < 0 || ref.BeforeStep > 257 {
 			return out, conversationError("bad_request", "artifact_sources_invalid")
 		}
-		if _, err := s.runRow(ctx, tx, ref.ConversationID, ref.RunID, a); err != nil {
-			return out, err
-		}
+	}
+	if _, err := s.sourceRunAuthorities(ctx, tx, a, runSources); err != nil {
+		return out, err
 	}
 	if in.ExpectedVersion == 0 {
 		artifactID, err := entityid.Derive("agart", "agent.conversation-artifact", conversationOwner(a), in.ClientID)
@@ -188,18 +203,30 @@ func (s *ConversationStore) saveArtifact(ctx context.Context, tx *sql.Tx, in per
 	}
 	out.Artifact.Version = in.ExpectedVersion + 1
 	out.Artifact.UpdatedAt = now
+	head := newConversationArtifactRecord(out.Artifact)
 	if in.ExpectedVersion == 0 {
-		statement, args, err := query.NewInsertBuilder(s.store.Renderer(), "_agent_artifacts").Columns("owner_key", "artifact_id", "version", "created_at", "source_conversation_id", "payload_json").Values(conversationOwner(a), out.Artifact.ID, out.Artifact.Version, out.Artifact.CreatedAt.UnixMilli(), out.Artifact.SourceConversationID, conversationJSON(out.Artifact)).Build()
+		statement, args, err := query.NewInsertBuilder(s.store.Renderer(), "_agent_artifacts").Columns(
+			"owner_key", "artifact_id", "version", "title", "search_title", "kind", "sha256", "byte_count", "source_conversation_id", "source_run_id", "created_at", "updated_at",
+		).Values(head.insertValues(conversationOwner(a))...).Build()
 		if err = conversationExec(ctx, tx, statement, args, err); err != nil {
 			return out, err
 		}
 	} else {
-		statement, args, err := query.NewUpdateBuilder(s.store.Renderer(), "_agent_artifacts").Set("version", out.Artifact.Version).Set("source_conversation_id", out.Artifact.SourceConversationID).Set("payload_json", conversationJSON(out.Artifact)).Where(query.And(artifactScope(a, out.Artifact.ID), query.Equal("version", in.ExpectedVersion))).Build()
+		statement, args, err := query.NewUpdateBuilder(s.store.Renderer(), "_agent_artifacts").
+			Set("version", out.Artifact.Version).Set("title", out.Artifact.Title).Set("search_title", strings.ToLower(out.Artifact.Title)).
+			Set("kind", out.Artifact.Kind).Set("sha256", out.Artifact.SHA256).Set("byte_count", out.Artifact.Bytes).
+			Set("source_conversation_id", out.Artifact.SourceConversationID).Set("source_run_id", out.Artifact.SourceRunID).
+			Set("updated_at", out.Artifact.UpdatedAt.UnixMilli()).
+			Where(query.And(artifactScope(a, out.Artifact.ID), query.Equal("version", in.ExpectedVersion))).Build()
 		if err = conversationCAS(ctx, tx, statement, args, err); err != nil {
 			return out, err
 		}
 	}
-	statement, args, err := query.NewInsertBuilder(s.store.Renderer(), "_agent_artifact_versions").Columns("owner_key", "artifact_id", "version", "payload_json").Values(conversationOwner(a), out.Artifact.ID, out.Artifact.Version, conversationJSON(out)).Build()
+	versionPayload, err := marshalDurableJSON(out)
+	if err != nil {
+		return out, fmt.Errorf("encode Artifact %q version %d: %w", out.Artifact.ID, out.Artifact.Version, err)
+	}
+	statement, args, err := query.NewInsertBuilder(s.store.Renderer(), "_agent_artifact_versions").Columns("owner_key", "artifact_id", "version", "payload_json").Values(conversationOwner(a), out.Artifact.ID, out.Artifact.Version, versionPayload).Build()
 	if err = conversationExec(ctx, tx, statement, args, err); err != nil {
 		return out, err
 	}

@@ -14,14 +14,14 @@ type conversationExecutionHistoryRepository interface {
 	ExecutionHistory(context.Context, persistence.ConversationClaim, int) ([]persistence.ConversationExecutionStep, []persistence.ConversationToolExecution, []int, error)
 }
 
-func (s *ConversationService) executionHistory(ctx context.Context, claim persistence.ConversationClaim, before int) (map[int]persistence.ConversationExecutionStep, map[int][]persistence.ConversationToolExecution, map[int]bool, error) {
+func (s *conversationExecutionUseCases) executionHistory(ctx context.Context, claim persistence.ConversationClaim, before int) (map[int]persistence.ConversationExecutionStep, map[int][]persistence.ConversationToolExecution, map[int]bool, error) {
 	steps := map[int]persistence.ConversationExecutionStep{}
 	tools := map[int][]persistence.ConversationToolExecution{}
 	terminalSteps := map[int]bool{}
 	if before == 0 {
 		return steps, tools, terminalSteps, nil
 	}
-	if repo, ok := s.repo.(conversationExecutionHistoryRepository); ok {
+	if repo := s.repositoryCapabilities().execution.history; repo != nil {
 		values, records, terminals, err := repo.ExecutionHistory(ctx, claim, before)
 		if err != nil {
 			return nil, nil, nil, err
@@ -43,7 +43,7 @@ func (s *ConversationService) executionHistory(ctx context.Context, claim persis
 		}
 		return steps, tools, terminalSteps, nil
 	}
-	repo := s.repo.(persistence.ConversationExecutionRepository)
+	repo := s.repositoryCapabilities().execution.execution
 	for number := 0; number < before; number++ {
 		value, found, err := repo.ExecutionStep(ctx, claim, number, nil)
 		if err != nil {
@@ -69,7 +69,7 @@ func (s *ConversationService) executionHistory(ctx context.Context, claim persis
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		if codeRepo, ok := s.repo.(persistence.ConversationCodeExecutionRepository); ok && value.Result != nil {
+		if codeRepo := s.repositoryCapabilities().execution.code; codeRepo != nil && value.Result != nil {
 			for _, call := range value.Result.Message.ToolCalls {
 				if call.Name != "run_code" {
 					continue

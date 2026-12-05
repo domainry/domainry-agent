@@ -7,6 +7,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-orm/query"
 )
 
 func TestConversationLifecycleArchivesCompleteGraphAndFencesPurge(t *testing.T) {
@@ -36,11 +37,22 @@ func TestConversationLifecycleArchivesCompleteGraphAndFencesPurge(t *testing.T) 
 		t.Fatal(err)
 	}
 	conversation.UpdatedAt = old
-	if _, err = db.ExecContext(t.Context(), `UPDATE _agent_conversations SET updated_at=?, payload_json=? WHERE owner_key=? AND conversation_id=?`, old.UnixMilli(), conversationJSON(conversation), conversationOwner(a), conversation.ID); err != nil {
+	if _, err = db.ExecContext(t.Context(), `UPDATE _agent_conversations SET created_at=?, updated_at=? WHERE owner_key=? AND conversation_id=?`, old.UnixMilli(), old.UnixMilli(), conversationOwner(a), conversation.ID); err != nil {
 		t.Fatal(err)
 	}
-	external := []byte(`{"call":{"name":"web_fetch"},"result":{"content":"retained external response"}}`)
-	if _, err = db.ExecContext(t.Context(), `INSERT INTO _agent_tool_calls(owner_key,conversation_id,run_id,step_no,payload_json,call_key) VALUES(?,?,?,?,?,?)`, conversationOwner(a), conversation.ID, run.ID, 1, external, conversationHash("web_fetch")); err != nil {
+	externalResult := agentsdk.ConversationToolResult{Status: "completed", Content: []byte(`{"content":"retained external response"}`)}
+	externalCall := agentpersistence.ConversationToolExecution{
+		Step: 1, Call: agentsdk.ConversationToolCall{ID: "web_fetch", Name: "web_fetch", Arguments: `{}`},
+		Definition:     agentsdk.ConversationToolDefinition{Key: "web_fetch", Version: "1", ActionKey: "web.fetch", Effect: "read"},
+		IdempotencyKey: "lifecycle-test", State: "completed", Result: &externalResult, CreatedAt: old, UpdatedAt: old,
+	}
+	external := agentTestDurableJSON(t, externalCall)
+	statement, args, buildErr := query.NewInsertBuilder(store.Renderer(), conversationToolCallTable).Columns(conversationToolRecordColumns...).
+		Values(conversationToolRecordValues(conversationOwner(a), conversation.ID, run.ID, 1, externalCall, external)...).Build()
+	if buildErr != nil {
+		t.Fatal(buildErr)
+	}
+	if _, err = db.ExecContext(t.Context(), statement, args...); err != nil {
 		t.Fatal(err)
 	}
 	active, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "active", Title: "Active"}, a)
@@ -50,12 +62,16 @@ func TestConversationLifecycleArchivesCompleteGraphAndFencesPurge(t *testing.T) 
 	if _, err = repo.Enqueue(t.Context(), active.ID, agentsdk.ConversationSend{ClientMessageID: "active-message", Message: "must not purge"}, a); err != nil {
 		t.Fatal(err)
 	}
+	active, err = repo.Get(t.Context(), active.ID, a)
+	if err != nil {
+		t.Fatal(err)
+	}
 	active.Archived, active.UpdatedAt = true, old
-	if _, err = db.ExecContext(t.Context(), `UPDATE _agent_conversations SET archived=1, updated_at=?, payload_json=? WHERE owner_key=? AND conversation_id=?`, old.UnixMilli(), conversationJSON(active), conversationOwner(a), active.ID); err != nil {
+	if _, err = db.ExecContext(t.Context(), `UPDATE _agent_conversations SET archived=1, created_at=?, updated_at=? WHERE owner_key=? AND conversation_id=?`, old.UnixMilli(), old.UnixMilli(), conversationOwner(a), active.ID); err != nil {
 		t.Fatal(err)
 	}
 	lifecycle := NewLifecycleStore(store)
-	candidates, err := lifecycle.ListLifecycleCandidates(t.Context(), a.WorkspaceID, agentpersistence.LifecycleQuery{PolicyKey: "agent.dialog.v1", Now: now, Retention: 24 * time.Hour, StatusRetention: map[string]time.Duration{"archived": 24 * time.Hour}})
+	candidates, err := lifecycle.ListLifecycleCandidates(t.Context(), a.TenantID, agentpersistence.LifecycleQuery{PolicyKey: "agent.dialog.v1", Now: now, Retention: 24 * time.Hour, StatusRetention: map[string]time.Duration{"archived": 24 * time.Hour}})
 	if err != nil || len(candidates) != 1 {
 		t.Fatalf("candidates=%+v err=%v", candidates, err)
 	}
@@ -63,15 +79,15 @@ func TestConversationLifecycleArchivesCompleteGraphAndFencesPurge(t *testing.T) 
 	if candidate.ResourceType != "agent.conversation" || candidate.ResourceID != conversation.ID || candidate.Revision != conversation.Revision || !candidate.UpdatedAt.Equal(old) || !bytes.Contains(candidate.Payload, []byte("retained user input")) || !bytes.Contains(candidate.Payload, []byte("retained external response")) {
 		t.Fatalf("candidate=%+v payload=%s", candidate, candidate.Payload)
 	}
-	if deleted, err := lifecycle.DeleteLifecycleCandidate(t.Context(), "another-workspace", candidate); err != nil || deleted {
-		t.Fatalf("cross-workspace deleted=%v err=%v", deleted, err)
+	if deleted, err := lifecycle.DeleteLifecycleCandidate(t.Context(), "another-tenant", candidate); err != nil || deleted {
+		t.Fatalf("cross-tenant deleted=%v err=%v", deleted, err)
 	}
 	stale := candidate
 	stale.Revision++
-	if deleted, err := lifecycle.DeleteLifecycleCandidate(t.Context(), a.WorkspaceID, stale); err != nil || deleted {
+	if deleted, err := lifecycle.DeleteLifecycleCandidate(t.Context(), a.TenantID, stale); err != nil || deleted {
 		t.Fatalf("stale deleted=%v err=%v", deleted, err)
 	}
-	if deleted, err := lifecycle.DeleteLifecycleCandidate(t.Context(), a.WorkspaceID, candidate); err != nil || !deleted {
+	if deleted, err := lifecycle.DeleteLifecycleCandidate(t.Context(), a.TenantID, candidate); err != nil || !deleted {
 		t.Fatalf("deleted=%v err=%v", deleted, err)
 	}
 	if _, err = repo.Get(t.Context(), conversation.ID, a); err == nil {

@@ -24,7 +24,7 @@ func runScheduledFollowUp(t *testing.T, repo *ConversationStore, authority agent
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch, found, err := repo.LaunchConversationTask(t.Context(), authority.RuntimeID)
+	launch, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), authority.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || launch.Task.ID != receipt.Task.ID || launch.Run.BackgroundTask == nil || launch.Run.BackgroundTask.FollowUp == nil {
 		t.Fatalf("launch=%+v found=%t err=%v", launch, found, err)
 	}
@@ -54,7 +54,7 @@ func claimFollowUp(t *testing.T, repo *ConversationStore, runtimeID string) (per
 func TestScheduledFollowUpBaselineChangeCompletionAndOutboxReplay(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
-	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "follow-up", Title: "Follow-up"}, authority)
 	if err != nil {
 		t.Fatal(err)
@@ -104,7 +104,7 @@ func TestScheduledFollowUpBaselineChangeCompletionAndOutboxReplay(t *testing.T) 
 func TestScheduledFollowUpFailureInvalidReportAndNeedsActionAreDurable(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
-	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "follow-up-errors", Title: "Follow-up errors"}, authority)
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +135,7 @@ func TestScheduledFollowUpFailureInvalidReportAndNeedsActionAreDurable(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch, launched, err := repo.LaunchConversationTask(t.Context(), authority.RuntimeID)
+	launch, launched, err := repo.LaunchConversationTaskWithHarness(t.Context(), authority.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !launched || launch.Task.ID != receipt.Task.ID {
 		t.Fatalf("action launch=%+v launched=%t err=%v", launch, launched, err)
 	}
@@ -162,16 +162,14 @@ func TestScheduledFollowUpFailureInvalidReportAndNeedsActionAreDurable(t *testin
 func TestUnifiedAgentTasksKeepTaskFollowUpStateAndEventNamespacesIndependent(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
-	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	owner, sharedID := conversationOwner(authority), "shared_task_record"
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	task := agentsdk.ConversationTask{
 		ID: sharedID, Status: agentsdk.ConversationTaskStatusQueued, Goal: "keep typed task records isolated",
 		SourceConversationID: "conversation_source", SourceRunID: "run_source", CreatedAt: now, UpdatedAt: now,
 	}
-	if _, err := store.Database().ExecContext(t.Context(), `INSERT INTO _agent_tasks(record_kind, owner_key, task_id, runtime_id, source_conversation_id, source_run_id, status, authority_json, request_hash, created_at, updated_at, payload_json) VALUES ('task', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, owner, sharedID, authority.RuntimeID, task.SourceConversationID, task.SourceRunID, task.Status, conversationJSON(authority), conversationHash(task), now.UnixMilli(), now.UnixMilli(), conversationJSON(task)); err != nil {
-		t.Fatal(err)
-	}
+	insertConversationTaskProjectionFixture(t, store, authority, task, conversationHash(task))
 	event := agentsdk.ConversationFollowUpEvent{ID: sharedID, Kind: agentsdk.ConversationFollowUpEventChanged, Authority: authority, PlanID: sharedID, TaskID: sharedID, RunID: "run_event", Goal: task.Goal, Summary: "changed", Occurrence: 1, OccurredAt: now}
 	if err := repo.transaction(t.Context(), func(tx *sql.Tx) error {
 		state := conversationFollowUpState{Status: agentsdk.ConversationFollowUpReportActive, ObservationHash: conversationHash("observation"), Occurrence: 1, LastTaskID: sharedID, CreatedAt: now.UnixMilli()}

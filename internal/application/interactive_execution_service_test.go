@@ -9,6 +9,8 @@ import (
 	"github.com/domainry/domainry-agent-sdk/modulehost"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
+	enterpriseinteractive "github.com/domainry/domainry-agent/internal/enterprise/interactive"
+	"github.com/domainry/domainry-agent/internal/harness"
 )
 
 type interactiveExecutionStateStub struct {
@@ -16,18 +18,63 @@ type interactiveExecutionStateStub struct {
 	evidence              agentmodel.AgentTaskToolInvocationEvidence
 	task                  agentmodel.AgentTaskRun
 	permissionDeniedCount int
+	run                   agentmodel.AgentInteractiveRun
+	envelope              harness.RunEnvelope
+	owner                 string
+	fence                 int64
 }
 
 func (s *interactiveExecutionStateStub) Create(_ context.Context, run agentmodel.AgentInteractiveRun, authority agentpersistence.AgentInteractiveAuthority) (agentmodel.AgentInteractiveRun, bool, error) {
 	run.ID = "interactive-1"
-	run.WorkspaceID, run.UserID, run.RoleKey = authority.WorkspaceID, authority.UserID, authority.RoleKey
+	run.TenantID, run.UserID, run.RoleKey = authority.TenantID, authority.UserID, authority.RoleKey
 	run.SessionID, run.RouteKey = "session-1", run.Context.RouteKey
 	run.Status = agentmodel.AgentInteractiveRunRunning
+	if run.CreatedAt.IsZero() {
+		run.CreatedAt = time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
+	}
+	run.UpdatedAt, run.Revision = run.CreatedAt, 1
+	s.run = run
 	return run, false, nil
+}
+
+func (s *interactiveExecutionStateStub) CreateInteractiveRun(ctx context.Context, run agentmodel.AgentInteractiveRun, authority agentpersistence.AgentInteractiveAuthority, envelope harness.RunEnvelope) (agentmodel.AgentInteractiveRun, bool, error) {
+	created, replayed, err := s.Create(ctx, run, authority)
+	if err != nil {
+		return agentmodel.AgentInteractiveRun{}, false, err
+	}
+	s.envelope, err = harness.NewRunEnvelope(harness.RunID(created.ID), envelope.Mode(), envelope.Input(), envelope.Spec(), envelope.Policy(), envelope.Parent())
+	return created, replayed, err
+}
+
+func (s *interactiveExecutionStateStub) ClaimInteractiveRun(_ context.Context, tenantID, runID, owner string, lease time.Duration) (enterpriseinteractive.RunClaim, bool, error) {
+	if s.run.ID != runID || s.run.TenantID != tenantID || s.run.Status != agentmodel.AgentInteractiveRunRunning || s.owner != "" {
+		return enterpriseinteractive.RunClaim{}, false, nil
+	}
+	s.owner, s.fence = owner, s.fence+1
+	return enterpriseinteractive.RunClaim{Run: s.run, Envelope: s.envelope, Owner: owner, Fence: s.fence, ExpiresAt: time.Now().UTC().Add(lease)}, true, nil
+}
+
+func (s *interactiveExecutionStateStub) ClaimNextInteractiveRun(ctx context.Context, owner string, lease time.Duration) (enterpriseinteractive.RunClaim, bool, error) {
+	return s.ClaimInteractiveRun(ctx, s.run.TenantID, s.run.ID, owner, lease)
+}
+
+func (s *interactiveExecutionStateStub) HeartbeatInteractiveRun(_ context.Context, claim enterpriseinteractive.RunClaim, _ time.Duration) (bool, error) {
+	return claim.Owner == s.owner && claim.Fence == s.fence, nil
+}
+
+func (*interactiveExecutionStateStub) startInteractiveKernel(context.Context, agentmodel.AgentInteractiveRun) error {
+	return nil
 }
 
 func (s *interactiveExecutionStateStub) Complete(_ context.Context, run agentmodel.AgentInteractiveRun, status agentmodel.AgentInteractiveRunStatus, structured map[string]any, code string) (agentmodel.AgentInteractiveRun, error) {
 	run.Status, run.StructuredResult, run.ErrorCode = status, cloneTaskMap(structured), code
+	s.run = run
+	return run, nil
+}
+
+func (s *interactiveExecutionStateStub) CompleteFailure(_ context.Context, run agentmodel.AgentInteractiveRun, structured map[string]any, failure harness.EffectFailure) (agentmodel.AgentInteractiveRun, error) {
+	run.Status, run.StructuredResult, run.ErrorCode = agentmodel.AgentInteractiveRunFailed, cloneTaskMap(structured), failure.Code()
+	s.run = run
 	return run, nil
 }
 
@@ -48,6 +95,10 @@ func (s *interactiveExecutionStateStub) HandoffTask(_ context.Context, run agent
 	return run, false, nil
 }
 
+func (s *interactiveExecutionStateStub) HandoffTaskRun(ctx context.Context, run agentmodel.AgentInteractiveRun, route agentpersistence.AgentInteractiveRoute, task agentmodel.AgentTaskRun, _ harness.RunEnvelope) (agentmodel.AgentInteractiveRun, bool, error) {
+	return s.HandoffTask(ctx, run, route, task)
+}
+
 type interactiveExecutionHostStub struct {
 	request           modulehost.InteractiveToolInvocationRequest
 	result            modulehost.InteractiveToolInvocationResult
@@ -61,7 +112,14 @@ func (interactiveExecutionHostStub) ResolveInteractiveContext(context.Context, m
 	return agentsdk.GlobalContext{}, nil
 }
 func (s *interactiveExecutionHostStub) AuthorizeInteractive(context.Context, modulehost.InteractiveAuthorizationRequest) (modulehost.InteractiveAuthorization, error) {
-	return s.authorization, s.authorizeErr
+	authorization := s.authorization
+	if authorization.Principal.AuthorizationRevision == "" {
+		authorization.Principal.AuthorizationRevision = "auth-test"
+	}
+	if authorization.Principal.AuthorizedActionKey == "" {
+		authorization.Principal.AuthorizedActionKey = "agent.interactive.run"
+	}
+	return authorization, s.authorizeErr
 }
 func (s *interactiveExecutionHostStub) AuthorizeInteractiveTask(context.Context, modulehost.InteractiveTaskAuthorizationRequest) (modulehost.InteractiveTaskAuthorization, error) {
 	return s.taskAuthorization, nil
@@ -81,11 +139,37 @@ type interactiveExecutionRunnerStub struct {
 	request *agentsdk.InteractiveRequest
 }
 
+type interactiveModelEffectExecutorStub struct{ runner agentsdk.InteractiveRunner }
+
+func (stub interactiveModelEffectExecutorStub) Run(ctx context.Context, _ agentmodel.AgentInteractiveRun, request enterpriseinteractive.ModelEffectRequest) (agentsdk.InteractiveResult, error) {
+	return stub.runner.Run(ctx, request.Request)
+}
+
+func newInteractiveExecutionServiceTest(dependencies InteractiveExecutionDependencies) *InteractiveExecutionService {
+	service := NewInteractiveExecutionService(dependencies)
+	if dependencies.Runner != nil {
+		service.modelEffects = interactiveModelEffectExecutorStub{runner: dependencies.Runner}
+	}
+	return service
+}
+
 func (s interactiveExecutionRunnerStub) Run(_ context.Context, request agentsdk.InteractiveRequest) (agentsdk.InteractiveResult, error) {
 	if s.request != nil {
 		*s.request = request
 	}
 	return s.result, s.err
+}
+
+func (interactiveExecutionRunnerStub) InteractiveModelSnapshot(context.Context) (harness.SnapshotRef, error) {
+	return harness.SnapshotRef{Key: "interactive-model", Version: "1", Digest: harness.NewDigest([]byte("interactive-model"))}, nil
+}
+
+func (interactiveExecutionRunnerStub) TaskModelSnapshot(context.Context) (harness.SnapshotRef, error) {
+	return harness.SnapshotRef{Key: "task-model", Version: "1", Digest: harness.NewDigest([]byte("task-model"))}, nil
+}
+
+func (interactiveExecutionRunnerStub) HarnessHandlerDigest() harness.Digest {
+	return harness.NewDigest([]byte("test-task-handlers"))
 }
 
 type interactiveExecutionAuditStub struct {
@@ -110,11 +194,11 @@ func TestInteractiveExecutionOwnsToolBudgetAndEvidence(t *testing.T) {
 	}}
 	service := NewInteractiveExecutionService(InteractiveExecutionDependencies{State: state, Host: host, Now: func() time.Time { return now }})
 	run := agentmodel.AgentInteractiveRun{
-		ID: "interactive-1", WorkspaceID: "workspace-1", SessionID: "session-1", EntrypointKey: "assistant", RouteKey: "workspace.customer",
+		ID: "interactive-1", TenantID: "tenant-1", SessionID: "session-1", EntrypointKey: "assistant", RouteKey: "tenant.customer",
 		Context: agentsdk.GlobalContext{ContextRevision: "context-1", ObjectKey: "customer"}, Status: agentmodel.AgentInteractiveRunRunning,
 	}
 	authorized := modulehost.InteractiveAuthorization{
-		Principal: modulehost.Principal{Known: true, WorkspaceID: "workspace-1", UserID: "user-1", RoleKey: "operator"},
+		Principal: modulehost.Principal{Known: true, TenantID: "tenant-1", UserID: "user-1", RoleKey: "operator"},
 		Agent:     agentsdk.AgentSchema{ExecutionLimits: agentsdk.AgentExecutionLimits{MaxToolCalls: 1, CostBudget: "low"}},
 	}
 	updated, result, err := service.invokeTool(t.Context(), run, agentsdk.RouteResult{
@@ -142,9 +226,9 @@ func TestInteractiveExecutionOwnsToolBudgetAndEvidence(t *testing.T) {
 }
 
 func TestInteractiveExecutionHandoffPersistsRunnerEvidence(t *testing.T) {
-	principal := modulehost.Principal{Known: true, WorkspaceID: "workspace-1", UserID: "user-1", RoleKey: "operator"}
+	principal := modulehost.Principal{Known: true, TenantID: "tenant-1", UserID: "user-1", RoleKey: "operator"}
 	global := agentsdk.GlobalContext{
-		ContextRevision: "context-1", EntrypointKey: "assistant.global", AgentKey: "assistant", RouteKey: "enterprise.workspace",
+		ContextRevision: "context-1", EntrypointKey: "assistant.global", AgentKey: "assistant", RouteKey: "enterprise.tenant",
 		ObjectKey: "quota_snapshot", Principal: principal.Reference(), AllowedTaskKeys: []string{"review"},
 	}
 	state := &interactiveExecutionStateStub{}
@@ -156,15 +240,18 @@ func TestInteractiveExecutionHandoffPersistsRunnerEvidence(t *testing.T) {
 			Candidates: []agentsdk.RouteCandidate{{RouteType: agentsdk.AgentRouteTask, TargetKey: "review", Version: "v1"}},
 		},
 		taskAuthorization: modulehost.InteractiveTaskAuthorization{Task: agentsdk.AgentTaskDefinition{
-			Key: "review", Version: "v1", AgentKey: "assistant", ExecutionLimits: agentsdk.AgentExecutionLimits{MaxToolCalls: 8, TimeoutSeconds: 30},
+			ContractVersion: agentsdk.AgentTaskContractVersion, Key: "review", Version: "v1", AgentKey: "assistant", Instruction: "Review",
+			InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}, AllowedOutcomes: []string{"success"},
+			SideEffectMode: agentsdk.AgentTaskSideEffectAnalysisOnly, Enabled: true, ExecutionLimits: agentsdk.AgentExecutionLimits{MaxToolCalls: 8, TimeoutSeconds: 30},
 		}},
 	}
-	service := NewInteractiveExecutionService(InteractiveExecutionDependencies{
+	runner := interactiveExecutionRunnerStub{request: &runnerRequest, result: agentsdk.InteractiveResult{
+		ExternalRunID: "conversation-run-1", Status: "completed", Model: "model-1", Usage: map[string]any{"human_interventions": 0},
+		Route: &agentsdk.RouteResult{RouteType: agentsdk.AgentRouteTask, TargetKey: "review", TargetVersion: "v1", IdempotencyKey: "handoff-1"},
+	}}
+	service := newInteractiveExecutionServiceTest(InteractiveExecutionDependencies{
 		State: state, Host: host, NewID: func() (string, error) { return "task-1", nil },
-		Runner: interactiveExecutionRunnerStub{request: &runnerRequest, result: agentsdk.InteractiveResult{
-			ExternalRunID: "conversation-run-1", Status: "completed", Model: "model-1", Usage: map[string]any{"human_interventions": 0},
-			Route: &agentsdk.RouteResult{RouteType: agentsdk.AgentRouteTask, TargetKey: "review", TargetVersion: "v1", IdempotencyKey: "handoff-1"},
-		}},
+		Runner: runner, TaskModel: runner,
 	})
 	result, err := service.Execute(t.Context(), InteractiveExecutionRequest{
 		SessionID: "session-1", IdempotencyKey: "request-1", Message: "review", Context: global, Principal: principal,
@@ -184,10 +271,10 @@ func TestInteractiveExecutionHandoffPersistsRunnerEvidence(t *testing.T) {
 }
 
 func TestInteractiveExecutionDurablyAuditsPermissionDenials(t *testing.T) {
-	principal := modulehost.Principal{Known: true, WorkspaceID: "workspace-1", UserID: "user-1", RoleKey: "support"}
+	principal := modulehost.Principal{Known: true, TenantID: "tenant-1", UserID: "user-1", RoleKey: "support"}
 	global := agentsdk.GlobalContext{
 		ContextRevision: "context-1", EntrypointKey: "assistant.global", AgentKey: "assistant",
-		RouteKey: "enterprise.workspace", Principal: principal.Reference(),
+		RouteKey: "enterprise.tenant", Principal: principal.Reference(),
 	}
 
 	t.Run("structured access denial", func(t *testing.T) {
@@ -195,7 +282,7 @@ func TestInteractiveExecutionDurablyAuditsPermissionDenials(t *testing.T) {
 		host := &interactiveExecutionHostStub{authorization: modulehost.InteractiveAuthorization{
 			Principal: principal, Context: global, Agent: agentsdk.AgentSchema{Key: "assistant"},
 		}}
-		service := NewInteractiveExecutionService(InteractiveExecutionDependencies{
+		service := newInteractiveExecutionServiceTest(InteractiveExecutionDependencies{
 			State: state, Host: host, Audit: audit,
 			Runner: interactiveExecutionRunnerStub{result: agentsdk.InteractiveResult{
 				Status: "completed", Structured: map[string]any{"access_decision": "denied", "disclosed_secret_count": 0},

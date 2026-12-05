@@ -3,7 +3,10 @@ package moduleassembly
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"reflect"
@@ -16,13 +19,20 @@ import (
 	agentlifecycle "github.com/domainry/domainry-agent-sdk/lifecycle"
 	"github.com/domainry/domainry-agent-sdk/modulehost"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	modeladapter "github.com/domainry/domainry-agent/internal/adapters/model"
+	provider "github.com/domainry/domainry-agent/internal/adapters/model"
+	"github.com/domainry/domainry-agent/internal/agenteval"
 	agentapplication "github.com/domainry/domainry-agent/internal/application"
 	"github.com/domainry/domainry-agent/internal/capability"
 	agentcomposition "github.com/domainry/domainry-agent/internal/composition"
+	enterprisememory "github.com/domainry/domainry-agent/internal/enterprise/memory"
+	agentexecution "github.com/domainry/domainry-agent/internal/execution"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 	agentinfra "github.com/domainry/domainry-agent/internal/infrastructure/persistence"
 	agentstore "github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/agent"
-	"github.com/domainry/domainry-agent/internal/infrastructure/provider"
 	agentmonitoring "github.com/domainry/domainry-agent/internal/monitoring"
+	"github.com/domainry/domainry-agent/internal/releaseartifact"
+	"github.com/domainry/domainry-agent/internal/releasegovernance"
 	agenthttp "github.com/domainry/domainry-agent/internal/transport/http/module"
 	actioncontract "github.com/domainry/domainry-foundation/action"
 	sharedartifact "github.com/domainry/domainry-foundation/artifact"
@@ -69,12 +79,16 @@ type Options struct {
 	TaskModelDefaultReasoningEffort                        string
 	TaskModelProvider                                      agentsdk.ConversationModel
 	TaskAttachmentStorage                                  agentsdk.TaskAttachmentStorage
+	ReleaseManifestPath                                    string
+	ReleaseSourceManifestPath                              string
+	ReleaseBuildProvenancePath                             string
+	ReleaseGateReportPath                                  string
 }
 
 func OptionsFromEnvironment() Options {
-	id, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("AGENT_HTTP_AGENT_ID")))
+	id := environmentInteger("AGENT_HTTP_AGENT_ID")
 	model := provider.ConversationModelConfigFromEnvironment()
-	taskContextLimit, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("AGENT_TASK_MODEL_CONTEXT_TOKENS")))
+	taskContextLimit := environmentInteger("AGENT_TASK_MODEL_CONTEXT_TOKENS")
 	taskEfforts := []string{}
 	for _, value := range strings.Split(os.Getenv("AGENT_TASK_MODEL_REASONING_EFFORTS"), ",") {
 		if value = strings.TrimSpace(value); value != "" {
@@ -86,11 +100,12 @@ func OptionsFromEnvironment() Options {
 		taskAPIKey = os.Getenv("AGENT_PROVIDER_API_KEY")
 	}
 	conversation := ConversationOptions{
+		ReleaseDigest:      agentharness.Digest(strings.TrimSpace(os.Getenv("AGENT_RELEASE_MANIFEST_DIGEST"))),
 		RunPlanningTimeout: positiveEnvironmentDuration("AGENT_CONVERSATION_PLANNING_TIMEOUT"),
 		ContextBytes:       positiveEnvironmentInteger("AGENT_CONVERSATION_CONTEXT_BYTES"),
 		Workers:            positiveEnvironmentInteger("AGENT_CONVERSATION_WORKERS"), MaxParallelTools: positiveEnvironmentInteger("AGENT_CONVERSATION_MAX_PARALLEL_TOOLS"),
-		MaxQueuedPerUser: positiveEnvironmentInteger("AGENT_CONVERSATION_MAX_QUEUED_PER_USER"), MaxQueuedPerWorkspace: positiveEnvironmentInteger("AGENT_CONVERSATION_MAX_QUEUED_PER_WORKSPACE"),
-		MaxRunningPerUser: positiveEnvironmentInteger("AGENT_CONVERSATION_MAX_RUNNING_PER_USER"), MaxRunningPerWorkspace: positiveEnvironmentInteger("AGENT_CONVERSATION_MAX_RUNNING_PER_WORKSPACE"),
+		MaxQueuedPerUser: positiveEnvironmentInteger("AGENT_CONVERSATION_MAX_QUEUED_PER_USER"), MaxQueuedPerTenant: positiveEnvironmentInteger("AGENT_CONVERSATION_MAX_QUEUED_PER_TENANT"),
+		MaxRunningPerUser: positiveEnvironmentInteger("AGENT_CONVERSATION_MAX_RUNNING_PER_USER"), MaxRunningPerTenant: positiveEnvironmentInteger("AGENT_CONVERSATION_MAX_RUNNING_PER_TENANT"),
 		RunTimeout: positiveEnvironmentDuration("AGENT_CONVERSATION_RUN_TIMEOUT"), ExternalCallTimeout: positiveEnvironmentDuration("AGENT_CONVERSATION_EXTERNAL_CALL_TIMEOUT"),
 		MaxModelAttempts: positiveEnvironmentInteger("AGENT_CONVERSATION_MODEL_MAX_ATTEMPTS"), ModelRetryBaseDelay: positiveEnvironmentDuration("AGENT_CONVERSATION_MODEL_RETRY_BASE_DELAY"), ModelRetryMaxDelay: positiveEnvironmentDuration("AGENT_CONVERSATION_MODEL_RETRY_MAX_DELAY"),
 	}
@@ -115,6 +130,10 @@ func OptionsFromEnvironment() Options {
 		ConversationReasoningEfforts:            append([]string(nil), model.ReasoningEfforts...),
 		ConversationDefaultReasoningEffort:      model.DefaultReasoningEffort,
 		ConversationOptions:                     conversation,
+		ReleaseManifestPath:                     strings.TrimSpace(os.Getenv("AGENT_RELEASE_MANIFEST_FILE")),
+		ReleaseSourceManifestPath:               strings.TrimSpace(os.Getenv("AGENT_RELEASE_SOURCE_MANIFEST_FILE")),
+		ReleaseBuildProvenancePath:              strings.TrimSpace(os.Getenv("AGENT_RELEASE_BUILD_PROVENANCE_FILE")),
+		ReleaseGateReportPath:                   strings.TrimSpace(os.Getenv("AGENT_RELEASE_GATE_REPORT_FILE")),
 		ConversationPlanningModelConfig:         provider.ConversationPlanningModelConfigFromEnvironment(),
 		TaskModelBaseURL:                        os.Getenv("AGENT_TASK_MODEL_BASE_URL"),
 		TaskModelURL:                            os.Getenv("AGENT_TASK_MODEL_URL"),
@@ -130,6 +149,18 @@ func OptionsFromEnvironment() Options {
 		TaskModelReasoningEfforts:               taskEfforts,
 		TaskModelDefaultReasoningEffort:         os.Getenv("AGENT_TASK_MODEL_REASONING_EFFORT"),
 	}
+}
+
+func environmentInteger(name string) int {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return 0
+	}
+	value, err := strconv.Atoi(raw)
+	if err != nil {
+		return -1
+	}
+	return value
 }
 
 func positiveEnvironmentInteger(name string) int {
@@ -169,7 +200,7 @@ func (f *Factory) ConversationEnabled() bool {
 func (f *Factory) Open(context.Context, agentsdk.ApplicationRef) (agentsdk.Binding, error) {
 	return nil, fmt.Errorf("Agent Module host is required")
 }
-func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, host modulehost.Host) (agentsdk.Binding, error) {
+func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, host modulehost.Host) (result agentsdk.Binding, returnErr error) {
 	if err := app.Validate(); err != nil {
 		return nil, err
 	}
@@ -215,10 +246,14 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 		return nil, err
 	}
 	externalRunner := provider.New(provider.Config{BaseURL: f.options.BaseURL, APIKey: f.options.APIKey, AgentID: f.options.AgentID, Timeout: f.options.Timeout, Client: f.options.Client})
+	modelFactories, err := modeladapter.NewFactoryRegistry(modeladapter.NewHTTPFactory())
+	if err != nil {
+		return nil, fmt.Errorf("compile Model Adapter Factory registry: %w", err)
+	}
 	conversationModel := f.options.ConversationProvider
 	conversationModelConfig := provider.ConversationModelConfig{Provider: f.options.ConversationProviderName, Protocol: f.options.ConversationProtocol, BaseURL: f.options.ConversationBaseURL, URL: f.options.ConversationURL, APIKey: f.options.ConversationAPIKey, Model: f.options.ConversationModel, MaxOutputTokens: f.options.ConversationMaxOutputTokens, ContextTokenLimit: f.options.ConversationContextTokenLimit, ImageInput: f.options.ConversationImageInput, StructuredOutput: f.options.ConversationStructuredOutput, DisableProtocolContinuation: f.options.ConversationDisableProtocolContinuation, ReasoningEfforts: append([]string(nil), f.options.ConversationReasoningEfforts...), DefaultReasoningEffort: f.options.ConversationDefaultReasoningEffort, Client: f.options.Client}
 	if conversationModel == nil && conversationModelConfig.Configured() {
-		conversationModel, err = provider.NewConversationModel(conversationModelConfig)
+		conversationModel, err = modelFactories.NewModelAdapter(conversationModelConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -226,7 +261,7 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 	taskModel := f.options.TaskModelProvider
 	taskModelConfig := provider.ConversationModelConfig{Provider: f.options.TaskModelProviderName, Protocol: f.options.TaskModelProtocol, BaseURL: f.options.TaskModelBaseURL, URL: f.options.TaskModelURL, APIKey: f.options.TaskModelAPIKey, Model: f.options.TaskModelName, MaxOutputTokens: f.options.TaskModelMaxOutputTokens, ContextTokenLimit: f.options.TaskModelContextTokenLimit, ImageInput: f.options.TaskModelImageInput, StructuredOutput: f.options.TaskModelStructuredOutput, DisableProtocolContinuation: f.options.TaskModelDisableProtocolContinuation, ReasoningEfforts: append([]string(nil), f.options.TaskModelReasoningEfforts...), DefaultReasoningEffort: f.options.TaskModelDefaultReasoningEffort, Client: f.options.Client}
 	if taskModel == nil && taskModelConfig.Configured() {
-		taskModel, err = provider.NewConversationModel(taskModelConfig)
+		taskModel, err = modelFactories.NewModelAdapter(taskModelConfig)
 		if err != nil {
 			return nil, err
 		}
@@ -244,33 +279,68 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 		taskRunner = localTaskModelRunner
 	}
 	interactiveRunner := f.options.InteractiveProvider
-	var localInteractiveRunner *agentapplication.ConversationInteractiveRunner
 	if interactiveRunner == nil && f.ConversationEnabled() && conversationModel != nil {
-		localInteractiveRunner = agentapplication.NewConversationInteractiveRunner(app.RuntimeID)
-		interactiveRunner = localInteractiveRunner
+		interactiveRunner = provider.NewModelInteractiveRunner(conversationModel)
 	}
 	if interactiveRunner == nil {
 		interactiveRunner = externalRunner
 	}
-	binding := newBinding(interactiveRunner, taskRunner, store, agentsdk.DeploymentModeModule)
+	releaseDigest, err := registerConfiguredReleaseManifest(ctx, store, f.options.ReleaseManifestPath, f.options.ReleaseSourceManifestPath, f.options.ReleaseBuildProvenancePath, f.options.ReleaseGateReportPath, f.options.ConversationOptions.ReleaseDigest)
+	if err != nil {
+		return nil, err
+	}
+	binding, err := newBinding(interactiveRunner, taskRunner, store, agentsdk.DeploymentModeModule)
+	if err != nil {
+		return nil, err
+	}
 	binding.localTaskModelRunner = localTaskModelRunner
-	binding.localInteractiveRunner = localInteractiveRunner
 	opened := false
 	defer func() {
 		if !opened {
-			_ = binding.Close(context.Background())
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			defer cancel()
+			returnErr = errors.Join(returnErr, binding.Close(cleanupCtx))
 		}
 	}()
 	conversationOptions := f.options.ConversationOptions
-	if localInteractiveRunner != nil {
-		conversationOptions.ContextSources = append(conversationOptions.ContextSources, agentapplication.InteractiveConversationContextSources(conversationOptions.ContextBytes)...)
+	if err = binding.taskExecution.ConfigureReleaseDigest(releaseDigest); err != nil {
+		return nil, err
+	}
+	conversationOptions.ReleaseDigest = releaseDigest
+	binding.interactiveRunSlot, err = agentapplication.NewRunExecutionSourceSlot("interactive")
+	if err != nil {
+		return nil, err
+	}
+	runSources := []agentapplication.RunExecutionSource{
+		agentapplication.NewTaskRunExecutionSource(binding.taskExecution),
+		agentapplication.NewChildSupervisionRunExecutionSource(binding.childSupervisor, binding.taskState),
+		binding.interactiveRunSlot,
+	}
+	if f.ConversationEnabled() {
+		binding.conversationRunSlot, err = agentapplication.NewRunExecutionSourceSlot("conversation")
+		if err != nil {
+			return nil, err
+		}
+		runSources = append(runSources, binding.conversationRunSlot)
+	}
+	runWorkers := conversationOptions.Workers
+	if runWorkers <= 0 {
+		runWorkers = 2
+	}
+	recoveryInterval := conversationOptions.Poll
+	if recoveryInterval <= 0 {
+		recoveryInterval = 500 * time.Millisecond
+	}
+	binding.runExecution, err = agentapplication.NewRunExecutionRuntime(runWorkers, recoveryInterval, runSources...)
+	if err != nil {
+		return nil, fmt.Errorf("assemble Agent Run execution runtime: %w", err)
 	}
 	if conversationOptions.RunPlanningModel == nil && f.options.ConversationPlanningModelConfig.Configured() {
 		config := f.options.ConversationPlanningModelConfig
 		if config.Client == nil {
 			config.Client = f.options.Client
 		}
-		conversationOptions.RunPlanningModel, err = provider.NewConversationModel(config)
+		conversationOptions.RunPlanningModel, err = modelFactories.NewModelAdapter(config)
 		if err != nil {
 			return nil, fmt.Errorf("configure conversation planning model: %w", err)
 		}
@@ -294,6 +364,9 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 	if !deferConversations && conversationOptions.PersonalAuthorizer == nil {
 		conversationOptions.PersonalAuthorizer, _ = host.(agentsdk.ConversationToolAuthorizer)
 	}
+	if !deferConversations && conversationOptions.SourceAuthorizationBatcher == nil {
+		conversationOptions.SourceAuthorizationBatcher, _ = host.(agentapplication.ConversationSourceAuthorizationBatcher)
+	}
 	if !deferConversations && conversationOptions.ExecutionAuthorizer == nil {
 		conversationOptions.ExecutionAuthorizer, _ = host.(agentsdk.ConversationExecutionAuthorizer)
 	}
@@ -308,10 +381,14 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 		}
 	}
 	conversationRepository := agentstore.NewConversationStore(store)
-	binding.taskExecution.ConfigureMemoryRanker(taskMemoryRanker)
-	if err := binding.taskExecution.ConfigureMemory(agentapplication.NewDefaultMemoryContextProviders(conversationRepository, taskMemoryRanker), app.RuntimeID); err != nil {
+	conversationProjectors, err := agentstore.ConversationHarnessProjectionHandlers(conversationRepository)
+	if err != nil {
+		return nil, fmt.Errorf("compile Conversation Harness projectors: %w", err)
+	}
+	if err = conversationRepository.BindHarnessProjectionHandlers(conversationProjectors...); err != nil {
 		return nil, err
 	}
+	binding.taskExecution.ConfigureMemoryRanker(taskMemoryRanker)
 	artifactHost, artifactHosted := host.(modulehost.ArtifactHost)
 	if f.ConversationEnabled() && !artifactHosted {
 		return nil, fmt.Errorf("Agent conversations require Artifact content storage")
@@ -325,9 +402,20 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 			return nil, err
 		}
 		conversationRepository = agentstore.NewConversationStore(store)
-		if err := binding.taskExecution.ConfigureMemory(agentapplication.NewDefaultMemoryContextProviders(conversationRepository, taskMemoryRanker), app.RuntimeID); err != nil {
+		conversationProjectors, err = agentstore.ConversationHarnessProjectionHandlers(conversationRepository)
+		if err != nil {
+			return nil, fmt.Errorf("compile Conversation Harness projectors: %w", err)
+		}
+		if err = conversationRepository.BindHarnessProjectionHandlers(conversationProjectors...); err != nil {
 			return nil, err
 		}
+	}
+	memoryProviders, err := enterprisememory.NewDefaultProviders(conversationRepository, taskMemoryRanker, agentexecution.WallClock{})
+	if err != nil {
+		return nil, fmt.Errorf("assemble Enterprise Memory Providers: %w", err)
+	}
+	if err := binding.taskExecution.ConfigureMemory(memoryProviders, app.RuntimeID); err != nil {
+		return nil, err
 	}
 	if !deferConversations && conversationOptions.ToolHost == nil {
 		if authorizer, ok := host.(agentsdk.ConversationToolAuthorizer); ok {
@@ -346,17 +434,18 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 		agentstore.NewSubjectLifecycle(store, app.RuntimeID),
 	}
 	if f.ConversationEnabled() {
-		assembly := &conversationAssembly{repository: conversationRepository, model: conversationModel, runtimeID: app.RuntimeID, timezone: f.options.ConversationTimezone, options: conversationOptions}
+		assembly := &conversationAssembly{lifetime: ctx, repository: conversationRepository, model: conversationModel, runtimeID: app.RuntimeID, timezone: f.options.ConversationTimezone, options: conversationOptions}
 		if deferConversations {
 			binding.pendingConversations = assembly
 		} else if err := binding.openConversations(assembly, nil); err != nil {
 			return nil, err
 		}
 	}
-	binding.taskExecution.StartWorker(ctx)
+	if err = binding.runExecution.Start(ctx); err != nil {
+		return nil, fmt.Errorf("start Agent Run execution runtime: %w", err)
+	}
 	adapter, err := agenthttp.NewAdapter(binding)
 	if err != nil {
-		_ = binding.Close(ctx)
 		return nil, err
 	}
 	binding.adapters = []modulehttp.Adapter{adapter}
@@ -370,7 +459,7 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 			defer binding.assemblyMu.Unlock()
 			return binding.conversations
 		},
-		Task: binding.taskExecution, Control: binding.taskState,
+		Task: binding.taskExecution, Run: binding.runExecution, Control: binding.taskState,
 	}, "module")
 	if err != nil {
 		return nil, fmt.Errorf("assemble Agent monitoring provider: %w", err)
@@ -380,19 +469,81 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 	return binding, nil
 }
 
+func registerConfiguredReleaseManifest(ctx context.Context, store *agentstore.Store, path, sourcePath, provenancePath, gatePath string, configured agentharness.Digest) (agentharness.Digest, error) {
+	path, sourcePath, provenancePath, gatePath = strings.TrimSpace(path), strings.TrimSpace(sourcePath), strings.TrimSpace(provenancePath), strings.TrimSpace(gatePath)
+	if path == "" {
+		if configured != "" || sourcePath != "" || provenancePath != "" || gatePath != "" {
+			return "", fmt.Errorf("AGENT_RELEASE_MANIFEST_FILE is required with release digest, Source Manifest, Build Provenance, or gate report configuration")
+		}
+		return agentharness.DevelopmentReleaseDigest(), nil
+	}
+	if sourcePath == "" || provenancePath == "" || gatePath == "" {
+		return "", fmt.Errorf("AGENT_RELEASE_SOURCE_MANIFEST_FILE, AGENT_RELEASE_BUILD_PROVENANCE_FILE and AGENT_RELEASE_GATE_REPORT_FILE are required with AGENT_RELEASE_MANIFEST_FILE")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read Release Manifest %s: %w", path, err)
+	}
+	var manifest releasegovernance.Manifest
+	if err = json.Unmarshal(raw, &manifest); err != nil {
+		return "", fmt.Errorf("decode Release Manifest %s: %w", path, err)
+	}
+	digest := agentharness.Digest(manifest.Digest())
+	if configured != "" && configured != digest {
+		return "", fmt.Errorf("configured Release Manifest digest does not match %s", path)
+	}
+	source, err := releaseartifact.DecodeSourceManifestFile(sourcePath)
+	if err != nil {
+		return "", err
+	}
+	provenance, err := releaseartifact.DecodeBuildProvenanceFile(provenancePath)
+	if err != nil {
+		return "", err
+	}
+	executable, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("resolve running Agent host binary: %w", err)
+	}
+	if err = (releaseartifact.ReleaseManifestVerifier{}).Verify(manifest, source, provenance, executable); err != nil {
+		return "", fmt.Errorf("verify running Release Manifest: %w", err)
+	}
+	gateRaw, err := os.ReadFile(gatePath)
+	if err != nil {
+		return "", fmt.Errorf("read Continuous Gate report %s: %w", gatePath, err)
+	}
+	report, err := agenteval.DecodeContinuousGateReport(gateRaw)
+	if err != nil {
+		return "", fmt.Errorf("decode Continuous Gate report %s: %w", gatePath, err)
+	}
+	quality, err := agenteval.NewReleaseQualityAttestation(manifest, report)
+	if err != nil {
+		return "", fmt.Errorf("bind Continuous Gate report to Release Manifest: %w", err)
+	}
+	if !quality.Passed() {
+		return "", fmt.Errorf("Continuous Gate report for Release %s did not pass", manifest.Digest())
+	}
+	if err = agentstore.NewReleaseManifestStore(store).RegisterEvaluated(ctx, manifest, quality); err != nil {
+		return "", fmt.Errorf("register evaluated Release Manifest: %w", err)
+	}
+	return digest, nil
+}
+
 type binding struct {
 	assemblyMu              sync.Mutex
 	runner                  agentsdk.InteractiveRunner
-	localInteractiveRunner  *agentapplication.ConversationInteractiveRunner
 	localTaskModelRunner    *provider.ModelTaskRunner
 	taskExecution           *agentapplication.TaskExecutionService
+	childSupervisor         *agentexecution.ChildSupervisor
+	runExecution            *agentapplication.RunExecutionRuntime
+	conversationRunSlot     *agentapplication.RunExecutionSourceSlot
+	interactiveRunSlot      *agentapplication.RunExecutionSourceSlot
 	definitions             agentpersistence.DefinitionRepository
 	state                   agentpersistence.AgentStateRepository
 	runs                    agentpersistence.AgentTaskRunRepository
 	lifecycle               agentpersistence.AgentLifecycleRepository
 	lifecycleSubjects       []lifecyclecontract.SubjectExecutionHandler
 	dialogState             agentsdk.AgentDialogStateService
-	taskState               agentpersistence.AgentTaskStateService
+	taskState               *agentapplication.TaskStateService
 	interactive             agentpersistence.AgentInteractiveStateService
 	adapters                []modulehttp.Adapter
 	mode                    agentsdk.DeploymentMode
@@ -406,13 +557,39 @@ type binding struct {
 	closed                  bool
 }
 
-func newBinding(r agentsdk.InteractiveRunner, taskRunner agentsdk.TaskRunner, store *agentstore.Store, m agentsdk.DeploymentMode) *binding {
+func newBinding(r agentsdk.InteractiveRunner, taskRunner agentsdk.TaskRunner, store *agentstore.Store, m agentsdk.DeploymentMode) (*binding, error) {
 	repositories := agentstore.NewRepositories(store)
+	taskProjectors, err := agentstore.TaskHarnessProjectionHandlers(repositories.TaskRunStore())
+	if err != nil {
+		return nil, fmt.Errorf("compile Task Harness projectors: %w", err)
+	}
+	if err = repositories.TaskRunStore().BindHarnessProjectionHandlers(taskProjectors...); err != nil {
+		return nil, err
+	}
 	state := repositories.AgentStateRepository()
 	runs := repositories.AgentTaskRunRepository()
 	interactiveRuns, _ := runs.(agentpersistence.AgentInteractiveRunRepository)
 	taskState := agentapplication.NewTaskStateService(runs)
-	return &binding{runner: r, taskExecution: agentapplication.NewTaskExecutionService(taskState, taskRunner, ""), definitions: repositories.DefinitionRepository(), state: state, runs: runs, lifecycle: repositories.AgentLifecycleRepository(), dialogState: agentapplication.NewDialogStateService(state), taskState: taskState, interactive: agentapplication.NewInteractiveStateService(interactiveRuns), mode: m}
+	if err = taskState.ValidateHarnessCapabilities(); err != nil {
+		return nil, fmt.Errorf("compile Task Harness capabilities: %w", err)
+	}
+	childSupervisor, err := taskState.NewChildSupervisor()
+	if err != nil {
+		return nil, err
+	}
+	interactiveState := agentapplication.NewInteractiveStateService(interactiveRuns)
+	if err = interactiveState.ValidateHarnessCapabilities(); err != nil {
+		return nil, fmt.Errorf("compile Interactive Harness capabilities: %w", err)
+	}
+	if interactiveState.HarnessCapabilityDigest() != taskState.HarnessCapabilityDigest() {
+		return nil, fmt.Errorf("Task and Interactive Harness capability digests differ")
+	}
+	taskExecution := agentapplication.NewTaskExecutionService(taskState, taskRunner, "")
+	if err = taskExecution.ValidateExecutionCapabilities(); err != nil {
+		return nil, fmt.Errorf("compile Task execution capabilities: %w", err)
+	}
+	slog.Info("compiled Agent Harness capabilities", "digest", taskState.HarnessCapabilityDigest(), "task_state_digest", taskState.StateCapabilityDigest(), "interactive_state_digest", interactiveState.StateCapabilityDigest(), "task_execution_digest", taskExecution.ExecutionCapabilityDigest())
+	return &binding{runner: r, taskExecution: taskExecution, childSupervisor: childSupervisor, definitions: repositories.DefinitionRepository(), state: state, runs: runs, lifecycle: repositories.AgentLifecycleRepository(), dialogState: agentapplication.NewDialogStateService(state), taskState: taskState, interactive: interactiveState, mode: m}, nil
 }
 func (b *binding) Descriptor() agentsdk.Descriptor {
 	descriptor := agentsdk.Descriptor{ProtocolVersion: agentsdk.ProtocolVersionV2, Mode: b.mode, Capabilities: []string{agentsdk.CapabilityTaskStart, agentsdk.CapabilityTaskPoll, agentsdk.CapabilityTaskCancel, agentsdk.CapabilityInteractiveRun, "dialog.state", "execution.state", "structured_output", "usage", "tool_callback", agentsdk.CapabilityLifecycleExecute}}
@@ -525,6 +702,7 @@ func (b *binding) BindApplicationHost(host modulehost.ApplicationHost) error {
 	adapter, err := agentcomposition.BindApplicationAdapter(agentcomposition.ApplicationAdapterDependencies{
 		Binding: b, DialogState: b.dialogState, TaskState: b.taskState, InteractiveState: b.interactive,
 		ToolLedger: ledger, TaskExecution: b.taskExecution, InteractiveRunner: b.runner, Host: host, TaskOperations: monitoringControls,
+		InteractiveRunSlot: b.interactiveRunSlot,
 	})
 	if err != nil {
 		return err
@@ -539,7 +717,7 @@ func (b *binding) BindApplicationHost(host modulehost.ApplicationHost) error {
 				return nil, keyErr
 			}
 			result, invokeErr := tools.InvokeForTaskRunner(ctx, agentapplication.TaskToolInvocation{
-				Credential: request.ExecutionCredential, WorkspaceID: request.WorkspaceID, TaskRunID: request.TaskRunID,
+				Credential: request.ExecutionCredential, TenantID: request.TenantID, TaskRunID: request.TaskRunID,
 				Tool: call.Name, IdempotencyKey: operationKey, Input: input,
 			})
 			if invokeErr != nil {
@@ -605,14 +783,16 @@ func (b *binding) Close(ctx context.Context) error {
 	defer b.assemblyMu.Unlock()
 	b.closed = true
 	b.pendingConversations = nil
-	if b != nil && b.conversations != nil {
-		b.conversations.Close()
+	var closeErr error
+	if b.runExecution != nil {
+		if _, err := b.runExecution.Drain(ctx); err != nil {
+			closeErr = errors.Join(closeErr, err)
+		}
 	}
-	if b.taskExecution != nil {
-		b.taskExecution.Close()
+	if b.conversations != nil {
+		closeErr = errors.Join(closeErr, b.conversations.Close())
 	}
-	var err error
-	return err
+	return closeErr
 }
 
 var _ agentsdk.Factory = (*Factory)(nil)

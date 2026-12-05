@@ -9,13 +9,13 @@ import (
 	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
-func (s *ConversationService) transferConversationDelegation(ctx context.Context, d sdk.ConversationDelegation, in sdk.ConversationDelegationUpdate, a sdk.ConversationAuthority) (sdk.ConversationDelegationDetail, error) {
+func (s *conversationCollaborationUseCases) transferConversationDelegation(ctx context.Context, d sdk.ConversationDelegation, in sdk.ConversationDelegationUpdate, a sdk.ConversationAuthority) (sdk.ConversationDelegationDetail, error) {
 	var out sdk.ConversationDelegationDetail
 	if in.Transfer == nil || !conversationKey(in.Transfer.AgentID) || !conversationText(in.Transfer.RemainingWork, 8192, true) || in.Brief != nil || in.StructuredInput != nil || in.Inspection != nil || in.Delivery != nil {
 		return out, conversationFailure("bad_request", "delegation_transfer_invalid")
 	}
-	repo, ok := s.repo.(persistence.ConversationDelegationTransferRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().collaboration.delegationTransfers
+	if repo == nil {
 		return out, conversationFailure("unavailable", "collaboration_unavailable")
 	}
 	manager := d.OwnerUserID != "" && d.OwnerUserID != a.UserID
@@ -215,7 +215,7 @@ func (s *ConversationService) transferConversationDelegation(ctx context.Context
 	return s.projectConversationDelegation(ctx, value, a)
 }
 
-func (s *ConversationService) checkHandoffSources(ctx context.Context, handoff *sdk.ConversationDelegationHandoff, a sdk.ConversationAuthority, consumer string) error {
+func (s *conversationCollaborationUseCases) checkHandoffSources(ctx context.Context, handoff *sdk.ConversationDelegationHandoff, a sdk.ConversationAuthority, consumer string) error {
 	if handoff == nil {
 		return nil
 	}

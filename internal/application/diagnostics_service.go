@@ -10,7 +10,7 @@ import (
 
 type DiagnosticsRequest struct {
 	Principal                             modulehost.Principal
-	Workspace, ModuleKey, ViewKey         string
+	Tenant, ModuleKey, ViewKey            string
 	ObjectKey, RecordID, DataScopeNote    string
 	AgentMode, RunMode, RiskLevel         string
 	InteractiveConfigured, ExecutionState bool
@@ -43,7 +43,7 @@ func (s *DiagnosticsService) Inspect(ctx context.Context, request DiagnosticsReq
 		}
 		filtered = append(filtered, event)
 	}
-	queue, _ := s.state.ListProposals(ctx, "", agentsdk.AgentAuthority{WorkspaceID: request.Principal.WorkspaceID, UserID: request.Principal.UserID, RoleKey: request.Principal.RoleKey})
+	queue, queueErr := s.state.ListProposals(ctx, "", agentsdk.AgentAuthority{TenantID: request.Principal.TenantID, UserID: request.Principal.UserID, RoleKey: request.Principal.RoleKey})
 	if request.ObjectKey != "" {
 		visible := queue[:0]
 		for _, proposal := range queue {
@@ -56,7 +56,7 @@ func (s *DiagnosticsService) Inspect(ctx context.Context, request DiagnosticsReq
 	runMode := valueOrDefault(request.RunMode, "suggested_write")
 	return map[string]any{
 		"runtime_context_preview": map[string]any{
-			"workspace": request.Workspace, "module_key": request.ModuleKey, "view_key": request.ViewKey,
+			"tenant": request.Tenant, "module_key": request.ModuleKey, "view_key": request.ViewKey,
 			"object_key": request.ObjectKey, "record_id": request.RecordID, "data_scope_note": request.DataScopeNote,
 			"principal": request.Principal.Reference(),
 		},
@@ -74,7 +74,7 @@ func (s *DiagnosticsService) Inspect(ctx context.Context, request DiagnosticsReq
 			diagnosticPolicyTool("approve_proposal", "high", true, runMode, request.RiskLevel),
 			diagnosticPolicyTool("reject_proposal", "medium", true, runMode, request.RiskLevel),
 		},
-		"proposal_queue": queue, "execution_logs": filtered, "execution_log_error": errorText(eventErr),
+		"proposal_queue": queue, "proposal_queue_error": errorText(queueErr), "execution_logs": filtered, "execution_log_error": errorText(eventErr),
 		"guardrails": []string{"admin_only", "no_secret_material", "server_principal_scoped", "proposal_actions_require_suggested_write", "database_access_wrapper_only"},
 	}, nil
 }

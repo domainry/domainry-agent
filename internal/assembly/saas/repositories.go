@@ -2,10 +2,14 @@ package saas
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentstate "github.com/domainry/domainry-agent-sdk/state"
+	enterpriseinteractive "github.com/domainry/domainry-agent/internal/enterprise/interactive"
+	"github.com/domainry/domainry-agent/internal/harness"
+	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
 
 func (c *client) persistenceCall(ctx context.Context, path string, payload, out any) error {
@@ -20,64 +24,64 @@ func (c *client) DefinitionSnapshot(ctx context.Context) (agentpersistence.Defin
 	err := c.persistenceCall(ctx, "/agent/v1/definitions/snapshot", struct{}{}, &out)
 	return out, err
 }
-func (c *client) List(ctx context.Context, workspaceID, kind, userID, roleKey string) ([]agentstate.AgentStateRecord, error) {
+func (c *client) List(ctx context.Context, tenantID, kind, userID, roleKey string) ([]agentstate.AgentStateRecord, error) {
 	var out []agentstate.AgentStateRecord
-	err := c.persistenceCall(ctx, "/agent/v1/internal/dialog-state/records/query", map[string]any{"workspace_id": workspaceID, "kind": kind, "user_id": userID, "role_key": roleKey}, &out)
+	err := c.persistenceCall(ctx, "/agent/v1/internal/dialog-state/records/query", map[string]any{"tenant_id": tenantID, "kind": kind, "user_id": userID, "role_key": roleKey}, &out)
 	return out, err
 }
-func (c *client) Get(ctx context.Context, workspaceID, kind, key string) (agentstate.AgentStateRecord, bool, error) {
+func (c *client) Get(ctx context.Context, tenantID, kind, key string) (agentstate.AgentStateRecord, bool, error) {
 	var out struct {
 		Value agentstate.AgentStateRecord `json:"value"`
 		Found bool                        `json:"found"`
 	}
-	err := c.persistenceCall(ctx, "/agent/v1/internal/dialog-state/records/get", map[string]string{"workspace_id": workspaceID, "kind": kind, "key": key}, &out)
+	err := c.persistenceCall(ctx, "/agent/v1/internal/dialog-state/records/get", map[string]string{"tenant_id": tenantID, "kind": kind, "key": key}, &out)
 	return out.Value, out.Found, err
 }
-func (c *client) Put(ctx context.Context, workspaceID string, value agentstate.AgentStateRecord) error {
-	return c.persistenceCall(ctx, "/agent/v1/internal/dialog-state/records/put", map[string]any{"workspace_id": workspaceID, "value": value}, &struct{}{})
+func (c *client) Put(ctx context.Context, tenantID string, value agentstate.AgentStateRecord) error {
+	return c.persistenceCall(ctx, "/agent/v1/internal/dialog-state/records/put", map[string]any{"tenant_id": tenantID, "value": value}, &struct{}{})
 }
-func (c *client) PutBatch(ctx context.Context, workspaceID string, values []agentstate.AgentStateRecord) error {
-	return c.persistenceCall(ctx, "/agent/v1/internal/dialog-state/records/put-batch", map[string]any{"workspace_id": workspaceID, "values": values}, &struct{}{})
+func (c *client) PutBatch(ctx context.Context, tenantID string, values []agentstate.AgentStateRecord) error {
+	return c.persistenceCall(ctx, "/agent/v1/internal/dialog-state/records/put-batch", map[string]any{"tenant_id": tenantID, "values": values}, &struct{}{})
 }
-func (c *client) CompareAndSwap(ctx context.Context, workspaceID string, value agentstate.AgentStateRecord, expected int64) (bool, error) {
+func (c *client) CompareAndSwap(ctx context.Context, tenantID string, value agentstate.AgentStateRecord, expected int64) (bool, error) {
 	var out struct {
 		Swapped bool `json:"swapped"`
 	}
-	err := c.persistenceCall(ctx, "/agent/v1/internal/dialog-state/records/compare-and-swap", map[string]any{"workspace_id": workspaceID, "value": value, "expected_updated_at": expected}, &out)
+	err := c.persistenceCall(ctx, "/agent/v1/internal/dialog-state/records/compare-and-swap", map[string]any{"tenant_id": tenantID, "value": value, "expected_updated_at": expected}, &out)
 	return out.Swapped, err
 }
-func (c *client) Create(ctx context.Context, value agentstate.AgentTaskRun) (agentstate.AgentTaskRun, bool, error) {
+func (c *client) CreateTaskRun(ctx context.Context, value agentstate.AgentTaskRun, envelope harness.RunEnvelope) (agentstate.AgentTaskRun, bool, error) {
 	var out struct {
-		Value   agentstate.AgentTaskRun `json:"value"`
-		Created bool                    `json:"created"`
+		Value  agentstate.AgentTaskRun `json:"value"`
+		Replay bool                    `json:"replay"`
 	}
-	err := c.persistenceCall(ctx, "/agent/v1/internal/execution-state/task-runs/create", value, &out)
-	return out.Value, out.Created, err
+	err := c.persistenceCall(ctx, "/agent/v1/internal/execution-state/task-runs/create-harness", map[string]any{"value": value, "envelope": envelope}, &out)
+	return out.Value, out.Replay, err
 }
-func (c *client) GetTask(ctx context.Context, workspaceID, runID string) (agentstate.AgentTaskRun, bool, error) {
+func (c *client) GetTask(ctx context.Context, tenantID, runID string) (agentstate.AgentTaskRun, bool, error) {
 	var out struct {
 		Value agentstate.AgentTaskRun `json:"value"`
 		Found bool                    `json:"found"`
 	}
-	err := c.persistenceCall(ctx, "/agent/v1/internal/execution-state/task-runs/get", map[string]string{"workspace_id": workspaceID, "run_id": runID}, &out)
+	err := c.persistenceCall(ctx, "/agent/v1/internal/execution-state/task-runs/get", map[string]string{"tenant_id": tenantID, "run_id": runID}, &out)
 	return out.Value, out.Found, err
 }
-func (c *client) ListTasks(ctx context.Context, workspaceID string, filter agentpersistence.AgentTaskRunFilter) ([]agentstate.AgentTaskRun, error) {
+func (c *client) ListTasks(ctx context.Context, tenantID string, filter agentpersistence.AgentTaskRunFilter) ([]agentstate.AgentTaskRun, error) {
 	var out []agentstate.AgentTaskRun
-	err := c.persistenceCall(ctx, "/agent/v1/internal/execution-state/task-runs/query", map[string]any{"workspace_id": workspaceID, "filter": filter}, &out)
+	err := c.persistenceCall(ctx, "/agent/v1/internal/execution-state/task-runs/query", map[string]any{"tenant_id": tenantID, "filter": filter}, &out)
 	return out, err
 }
-func (c *client) ClaimNext(ctx context.Context, workspaceID, owner string, now time.Time, lease time.Duration) (agentpersistence.AgentTaskClaim, bool, error) {
+func (c *client) ClaimNext(ctx context.Context, tenantID, owner string, now time.Time, lease time.Duration) (agentpersistence.AgentTaskClaim, bool, error) {
 	var out struct {
 		Value agentpersistence.AgentTaskClaim `json:"value"`
 		Found bool                            `json:"found"`
 	}
-	err := c.persistenceCall(ctx, "/agent/v1/internal/execution-state/task-runs/claim-next", map[string]any{"workspace_id": workspaceID, "owner": owner, "now": now, "lease": lease}, &out)
+	err := c.persistenceCall(ctx, "/agent/v1/internal/execution-state/task-runs/claim-next", map[string]any{"tenant_id": tenantID, "owner": owner, "now": now, "lease": lease}, &out)
 	return out.Value, out.Found, err
 }
-func (c *client) Heartbeat(ctx context.Context, workspaceID, runID, owner string, token int64, now time.Time, lease time.Duration) (agentpersistence.AgentTaskHeartbeatResult, error) {
+func (c *client) Heartbeat(ctx context.Context, tenantID, runID, owner string, token int64, now time.Time, lease time.Duration) (agentpersistence.AgentTaskHeartbeatResult, error) {
 	var out agentpersistence.AgentTaskHeartbeatResult
-	err := c.persistenceCall(ctx, "/agent/v1/internal/execution-state/task-runs/heartbeat", map[string]any{"workspace_id": workspaceID, "run_id": runID, "owner": owner, "token": token, "now": now, "lease": lease}, &out)
+	err := c.persistenceCall(ctx, "/agent/v1/internal/execution-state/task-runs/heartbeat", map[string]any{"tenant_id": tenantID, "run_id": runID, "owner": owner, "token": token, "now": now, "lease": lease}, &out)
 	return out, err
 }
 func (c *client) SaveRunning(ctx context.Context, value agentstate.AgentTaskRun, owner string, token int64) error {
@@ -92,24 +96,24 @@ func (c *client) SaveTerminalOverride(ctx context.Context, value agentstate.Agen
 func (c *client) SaveOperationalTransition(ctx context.Context, value agentstate.AgentTaskRun, expected agentstate.AgentTaskRunStatus, token int64) error {
 	return c.persistenceCall(ctx, "/agent/v1/internal/execution-state/task-runs/operate", map[string]any{"value": value, "expected": expected, "token": token}, &struct{}{})
 }
-func (c *client) RequestCancel(ctx context.Context, workspaceID, runID, reason string, now time.Time) (agentstate.AgentTaskRun, bool, error) {
+func (c *client) RequestCancel(ctx context.Context, tenantID, runID, reason string, now time.Time) (agentstate.AgentTaskRun, bool, error) {
 	var out struct {
 		Value   agentstate.AgentTaskRun `json:"value"`
 		Changed bool                    `json:"changed"`
 	}
-	err := c.persistenceCall(ctx, "/agent/v1/internal/execution-state/task-runs/request-cancel", map[string]any{"workspace_id": workspaceID, "run_id": runID, "reason": reason, "now": now}, &out)
+	err := c.persistenceCall(ctx, "/agent/v1/internal/execution-state/task-runs/request-cancel", map[string]any{"tenant_id": tenantID, "run_id": runID, "reason": reason, "now": now}, &out)
 	return out.Value, out.Changed, err
 }
-func (c *client) ListLifecycleCandidates(ctx context.Context, workspaceID string, query agentpersistence.LifecycleQuery) ([]agentpersistence.LifecycleCandidate, error) {
+func (c *client) ListLifecycleCandidates(ctx context.Context, tenantID string, query agentpersistence.LifecycleQuery) ([]agentpersistence.LifecycleCandidate, error) {
 	var out []agentpersistence.LifecycleCandidate
-	err := c.persistenceCall(ctx, "/agent/v1/lifecycle/executions/query", map[string]any{"workspace_id": workspaceID, "query": query}, &out)
+	err := c.persistenceCall(ctx, "/agent/v1/lifecycle/executions/query", map[string]any{"tenant_id": tenantID, "query": query}, &out)
 	return out, err
 }
-func (c *client) DeleteLifecycleCandidate(ctx context.Context, workspaceID string, value agentpersistence.LifecycleCandidate) (bool, error) {
+func (c *client) DeleteLifecycleCandidate(ctx context.Context, tenantID string, value agentpersistence.LifecycleCandidate) (bool, error) {
 	var out struct {
 		Deleted bool `json:"deleted"`
 	}
-	err := c.persistenceCall(ctx, "/agent/v1/lifecycle/executions/delete", map[string]any{"workspace_id": workspaceID, "value": value}, &out)
+	err := c.persistenceCall(ctx, "/agent/v1/lifecycle/executions/delete", map[string]any{"tenant_id": tenantID, "value": value}, &out)
 	return out.Deleted, err
 }
 
@@ -117,8 +121,36 @@ type taskRepository struct {
 	client *client
 }
 
+func (r taskRepository) CommitDecision(ctx context.Context, request harness.CommitRequest) (harness.CommitReceipt, error) {
+	var out harness.CommitReceipt
+	err := r.client.persistenceCall(ctx, "/agent/v1/internal/harness/runs/commit", request, &out)
+	return out, err
+}
+
+func (r taskRepository) LoadCommittedState(ctx context.Context, namespace, scopeKey string, runID harness.RunID) (harness.CommittedState, bool, error) {
+	var out struct {
+		Value harness.CommittedState `json:"value"`
+		Found bool                   `json:"found"`
+	}
+	err := r.client.persistenceCall(ctx, "/agent/v1/internal/harness/runs/state", map[string]any{
+		"run_namespace": namespace, "scope_key": scopeKey, "run_id": runID,
+	}, &out)
+	return out.Value, out.Found, err
+}
+
+func (r taskRepository) LoadPreparedEffects(ctx context.Context, namespace, scopeKey string, runID harness.RunID, effectIDs []harness.EffectID) ([]harnessports.PreparedEffectRecord, error) {
+	var out []harnessports.PreparedEffectRecord
+	err := r.client.persistenceCall(ctx, "/agent/v1/internal/harness/runs/effects", map[string]any{
+		"run_namespace": namespace, "scope_key": scopeKey, "run_id": runID, "effect_ids": effectIDs,
+	}, &out)
+	return out, err
+}
+
 func (r taskRepository) Create(c context.Context, v agentstate.AgentTaskRun) (agentstate.AgentTaskRun, bool, error) {
-	return r.client.Create(c, v)
+	return agentstate.AgentTaskRun{}, false, fmt.Errorf("legacy Task Run admission without a frozen Harness envelope is not supported")
+}
+func (r taskRepository) CreateTaskRun(c context.Context, v agentstate.AgentTaskRun, envelope harness.RunEnvelope) (agentstate.AgentTaskRun, bool, error) {
+	return r.client.CreateTaskRun(c, v, envelope)
 }
 func (r taskRepository) Get(c context.Context, w, id string) (agentstate.AgentTaskRun, bool, error) {
 	return r.client.GetTask(c, w, id)
@@ -165,15 +197,18 @@ func (r taskRepository) ClaimAgentTaskRun(c context.Context, w, id, o string, n 
 		Value agentpersistence.AgentTaskClaim `json:"value"`
 		Found bool                            `json:"found"`
 	}
-	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/task-runs/claim", map[string]any{"workspace_id": w, "run_id": id, "owner": o, "now": n, "lease": l}, &out)
+	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/task-runs/claim", map[string]any{"tenant_id": w, "run_id": id, "owner": o, "now": n, "lease": l}, &out)
 	return out.Value, out.Found, err
 }
 func (r taskRepository) CreateInteractiveRun(c context.Context, v agentstate.AgentInteractiveRun) (agentstate.AgentInteractiveRun, bool, error) {
+	return agentstate.AgentInteractiveRun{}, false, fmt.Errorf("legacy Interactive Run admission without a frozen Harness envelope is not supported")
+}
+func (r taskRepository) CreateInteractiveHarnessRun(c context.Context, v agentstate.AgentInteractiveRun, envelope harness.RunEnvelope) (agentstate.AgentInteractiveRun, bool, error) {
 	var out struct {
 		Value  agentstate.AgentInteractiveRun `json:"value"`
 		Replay bool                           `json:"replay"`
 	}
-	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/interactive-runs/create", v, &out)
+	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/interactive-runs/create-harness", map[string]any{"value": v, "envelope": envelope}, &out)
 	return out.Value, out.Replay, err
 }
 func (r taskRepository) GetInteractiveRun(c context.Context, w, id string) (agentstate.AgentInteractiveRun, bool, error) {
@@ -181,28 +216,56 @@ func (r taskRepository) GetInteractiveRun(c context.Context, w, id string) (agen
 		Value agentstate.AgentInteractiveRun `json:"value"`
 		Found bool                           `json:"found"`
 	}
-	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/interactive-runs/get", map[string]string{"workspace_id": w, "run_id": id}, &out)
+	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/interactive-runs/get", map[string]string{"tenant_id": w, "run_id": id}, &out)
 	return out.Value, out.Found, err
 }
 func (r taskRepository) ListInteractiveRuns(c context.Context, w, session, user string, f agentpersistence.AgentInteractiveRunFilter) ([]agentstate.AgentInteractiveRun, error) {
 	var out []agentstate.AgentInteractiveRun
-	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/interactive-runs/query", map[string]any{"workspace_id": w, "session_id": session, "user_id": user, "filter": f}, &out)
+	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/interactive-runs/query", map[string]any{"tenant_id": w, "session_id": session, "user_id": user, "filter": f}, &out)
 	return out, err
 }
 func (r taskRepository) SaveInteractiveRun(c context.Context, v agentstate.AgentInteractiveRun, expected int64) (bool, error) {
+	_ = c
+	_ = v
+	_ = expected
+	return false, fmt.Errorf("unfenced Interactive Run save is not supported")
+}
+func (r taskRepository) ClaimInteractiveRun(c context.Context, tenantID, runID, owner string, now time.Time, lease time.Duration) (enterpriseinteractive.RunClaim, bool, error) {
+	var out struct {
+		Value enterpriseinteractive.RunClaim `json:"value"`
+		Found bool                           `json:"found"`
+	}
+	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/interactive-runs/claim", map[string]any{
+		"tenant_id": tenantID, "run_id": runID, "owner": owner, "now": now, "lease": lease,
+	}, &out)
+	return out.Value, out.Found, err
+}
+func (r taskRepository) ClaimNextInteractiveRun(c context.Context, owner string, now time.Time, lease time.Duration) (enterpriseinteractive.RunClaim, bool, error) {
+	var out struct {
+		Value enterpriseinteractive.RunClaim `json:"value"`
+		Found bool                           `json:"found"`
+	}
+	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/interactive-runs/claim-next", map[string]any{"owner": owner, "now": now, "lease": lease}, &out)
+	return out.Value, out.Found, err
+}
+func (r taskRepository) HeartbeatInteractiveRun(c context.Context, claim enterpriseinteractive.RunLease, now time.Time, lease time.Duration) (bool, error) {
+	var out struct {
+		Renewed bool `json:"renewed"`
+	}
+	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/interactive-runs/heartbeat", map[string]any{"claim": claim, "now": now, "lease": lease}, &out)
+	return out.Renewed, err
+}
+func (r taskRepository) SaveClaimedInteractiveRun(c context.Context, value agentstate.AgentInteractiveRun, expected int64, owner string, fence int64) (bool, error) {
 	var out struct {
 		Saved bool `json:"saved"`
 	}
-	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/interactive-runs/save", map[string]any{"value": v, "expected_updated_at": expected}, &out)
+	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/interactive-runs/save-claimed", map[string]any{
+		"value": value, "expected_revision": expected, "owner": owner, "fence": fence,
+	}, &out)
 	return out.Saved, err
 }
 func (r taskRepository) CommitInteractiveTaskHandoff(c context.Context, v agentstate.AgentInteractiveRun, expected int64, task agentstate.AgentTaskRun) (agentstate.AgentInteractiveRun, bool, error) {
-	var out struct {
-		Value  agentstate.AgentInteractiveRun `json:"value"`
-		Replay bool                           `json:"replay"`
-	}
-	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/interactive-runs/handoff", map[string]any{"value": v, "expected_updated_at": expected, "task": task}, &out)
-	return out.Value, out.Replay, err
+	return agentstate.AgentInteractiveRun{}, false, fmt.Errorf("legacy Interactive Task handoff outside Harness Runtime is not supported")
 }
 func (r taskRepository) BeginAgentToolCall(c context.Context, v agentpersistence.AgentToolCallStart) (string, int, error) {
 	var out struct {
@@ -222,5 +285,8 @@ var _ agentpersistence.AgentTaskRunRepository = taskRepository{}
 var _ agentpersistence.AgentTaskRunSystemWorkerRepository = taskRepository{}
 var _ agentpersistence.AgentTaskRunDirectClaimRepository = taskRepository{}
 var _ agentpersistence.AgentInteractiveRunRepository = taskRepository{}
+var _ enterpriseinteractive.ExecutionRepository = taskRepository{}
 var _ agentpersistence.AgentToolCallLedger = taskRepository{}
 var _ agentpersistence.AgentLifecycleRepository = (*client)(nil)
+var _ harnessports.CommitDecisionStore = taskRepository{}
+var _ harnessports.PreparedEffectStore = taskRepository{}

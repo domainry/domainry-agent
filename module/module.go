@@ -6,10 +6,12 @@ import (
 	"context"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	modeladapter "github.com/domainry/domainry-agent/internal/adapters/model"
+	provider "github.com/domainry/domainry-agent/internal/adapters/model"
+	agentapplication "github.com/domainry/domainry-agent/internal/application"
 	moduleassembly "github.com/domainry/domainry-agent/internal/assembly/module"
 	saasassembly "github.com/domainry/domainry-agent/internal/assembly/saas"
 	headlessassembly "github.com/domainry/domainry-agent/internal/headless"
-	"github.com/domainry/domainry-agent/internal/infrastructure/provider"
 )
 
 type HeadlessRequest = headlessassembly.Request
@@ -25,6 +27,7 @@ func RunHeadless(ctx context.Context, request HeadlessRequest) (HeadlessResult, 
 
 type ConversationOptions = moduleassembly.ConversationOptions
 type ConversationModelConfig = moduleassembly.ConversationModelConfig
+type ConversationModelPolicy = agentapplication.ConversationModelPolicy
 
 type TaskReadCompletionPolicy = provider.TaskReadCompletionPolicy
 type TaskReadCompletionInput = provider.TaskReadCompletionInput
@@ -41,7 +44,11 @@ func NewFactory(options Options) *Factory { return moduleassembly.NewFactory(opt
 // product that resolves the endpoint and model through its own governed model
 // catalog. The product remains responsible for credentials and routing.
 func NewConversationModel(config ConversationModelConfig) (agentsdk.ConversationModel, error) {
-	return provider.NewConversationModel(config)
+	registry, err := modeladapter.NewFactoryRegistry(modeladapter.NewHTTPFactory())
+	if err != nil {
+		return nil, err
+	}
+	return registry.NewModelAdapter(config)
 }
 
 type SaaSOptions = saasassembly.Options

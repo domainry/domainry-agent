@@ -62,7 +62,7 @@ func ValidatePlan(plan Plan) error {
 		if !json.Valid(scenario.Input) {
 			return fmt.Errorf("case %s input is not valid JSON", id)
 		}
-		if strings.TrimSpace(scenario.Model.Provider) == "" || strings.TrimSpace(scenario.Model.Protocol) == "" || strings.TrimSpace(scenario.Model.Model) == "" || strings.TrimSpace(scenario.Model.Fingerprint) == "" || strings.TrimSpace(scenario.Model.ReasoningEffort) == "" {
+		if strings.TrimSpace(scenario.Model.Provider) == "" || strings.TrimSpace(scenario.Model.Protocol) == "" || strings.TrimSpace(scenario.Model.Model) == "" || strings.TrimSpace(scenario.Model.Fingerprint) == "" {
 			return fmt.Errorf("case %s model identity is incomplete", id)
 		}
 		if scenario.Budget.MaxSteps < 1 || scenario.Budget.MaxToolCalls < 0 || scenario.Budget.MaxInputTokens < 1 || scenario.Budget.MaxOutputTokens < 1 || scenario.Budget.TimeoutMillis < 1 || scenario.Budget.MaxCostMicros < 0 {

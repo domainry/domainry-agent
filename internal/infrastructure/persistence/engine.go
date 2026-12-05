@@ -40,11 +40,11 @@ func engineFor(driver string) (ormdriver.Profile, ormdialect.Name, error) {
 func Renderer(driver, schema string) (modulehost.Dialect, error) {
 	_, name, err := engineFor(driver)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("resolve Agent database renderer: %w", err)
 	}
 	dialect, err := ormdialect.New(name)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("initialize Agent database renderer: %w", err)
 	}
 	return dialect.WithSchema(strings.TrimSpace(schema)), nil
 }
@@ -52,9 +52,13 @@ func Renderer(driver, schema string) (modulehost.Dialect, error) {
 func NewAgentStore(database modulehost.Database, renderer modulehost.Dialect, driver, installationID string) (*agentstore.Store, error) {
 	profile, _, err := engineFor(driver)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("resolve Agent store database profile: %w", err)
 	}
-	return agentstore.NewStore(database, renderer, profile, installationID)
+	store, err := agentstore.NewStore(database, renderer, profile, installationID)
+	if err != nil {
+		return nil, fmt.Errorf("initialize Agent store: %w", err)
+	}
+	return store, nil
 }
 
 // EnsureSchema installs shared Foundation kernels and Agent-owned tables into
@@ -63,28 +67,28 @@ func NewAgentStore(database modulehost.Database, renderer modulehost.Dialect, dr
 func EnsureSchema(ctx context.Context, database modulehost.Database, driver, schema string) error {
 	renderer, err := Renderer(driver, schema)
 	if err != nil {
-		return err
+		return fmt.Errorf("initialize Agent schema renderer: %w", err)
 	}
 	profile, _, err := engineFor(driver)
 	if err != nil {
-		return err
+		return fmt.Errorf("initialize Agent schema database profile: %w", err)
 	}
 	registrar := &migrationhost.Registrar{DatabaseDriver: driver, Namespace: strings.TrimSpace(schema), Profile: profile, DB: database, Renderer: renderer}
 	if err := registrar.Prepare(ctx); err != nil {
-		return err
+		return fmt.Errorf("prepare Agent migration host: %w", err)
 	}
 	if _, err := sharedoperation.Open(ctx, database, sharedoperation.AdaptDialect(renderer), registrar); err != nil {
-		return err
+		return fmt.Errorf("install shared Operation schema: %w", err)
 	}
 	if _, err := sharedworkerscope.Open(ctx, database, renderer, registrar); err != nil {
-		return err
+		return fmt.Errorf("install shared Worker Scope schema: %w", err)
 	}
 	subjectDialect, ok := renderer.(sharedsubjectlifecycle.Dialect)
 	if !ok {
 		return fmt.Errorf("Agent database dialect does not support shared Subject Lifecycle")
 	}
 	if err := sharedsubjectlifecycle.EnsureSchema(ctx, subjectDialect, registrar); err != nil {
-		return err
+		return fmt.Errorf("install shared Subject Lifecycle schema: %w", err)
 	}
 	definitionDialect, ok := renderer.(shareddefinition.Dialect)
 	if !ok {
@@ -92,14 +96,14 @@ func EnsureSchema(ctx context.Context, database modulehost.Database, driver, sch
 	}
 	definitionMigrations, err := shareddefinition.SchemaMigrationsForDialect(definitionDialect)
 	if err != nil {
-		return err
+		return fmt.Errorf("build shared Definition migrations: %w", err)
 	}
 	if err := registrar.ApplyOwnedMigrations(ctx, shareddefinition.MigrationOwner, definitionMigrations); err != nil {
 		return fmt.Errorf("apply shared Definition migrations: %w", err)
 	}
 	agentMigrations, err := agentstore.SchemaMigrations(driver, schema)
 	if err != nil {
-		return err
+		return fmt.Errorf("build Agent migrations: %w", err)
 	}
 	if err := registrar.ApplyOwnedMigrations(ctx, agentstore.MigrationOwner, agentMigrations); err != nil {
 		return fmt.Errorf("apply Agent migrations: %w", err)

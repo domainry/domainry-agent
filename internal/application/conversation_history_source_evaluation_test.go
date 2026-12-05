@@ -2,18 +2,56 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"testing"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
+	enterprisememory "github.com/domainry/domainry-agent/internal/enterprise/memory"
 )
 
 type modelHistorySourceGraph struct {
 	privatePeerSources
-	snapshots map[string]persistence.ConversationSourceSnapshot
-	reads     int
+	snapshots        map[string]persistence.ConversationSourceSnapshot
+	reads            int
+	batchReads       int
+	batchItems       int
+	invalidatedSteps []int
+	invalidatedCodes []string
+	memorySourceErr  error
+	memoryBatchCalls int
+}
+
+func (r *modelHistorySourceGraph) ConversationMemorySources(_ context.Context, queries []enterprisememory.SourceQuery) ([]enterprisememory.SourceResult, error) {
+	r.memoryBatchCalls++
+	results := make([]enterprisememory.SourceResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		if r.memorySourceErr != nil {
+			results[index].Err = r.memorySourceErr
+			continue
+		}
+		revision, err := strconv.ParseInt(query.Item.Revision, 10, 64)
+		if err != nil {
+			results[index].Err = err
+			continue
+		}
+		results[index].Memory = &sdk.ConversationMemory{ID: query.Item.ID, Kind: sdk.ConversationMemoryKindUserPreference, Enabled: true, Status: sdk.AgentMemoryStatusActive, Scope: sdk.ConversationMemoryScope{Kind: sdk.ConversationMemoryScopeTenant}, Revision: revision}
+	}
+	return results, nil
+}
+
+func (r *modelHistorySourceGraph) InvalidateConversationInput(_ context.Context, _ persistence.ConversationClaim, step int, revision int64, code string) (bool, error) {
+	if revision != 1 {
+		return false, fmt.Errorf("unexpected input revision %d", revision)
+	}
+	r.invalidatedSteps = append(r.invalidatedSteps, step)
+	r.invalidatedCodes = append(r.invalidatedCodes, code)
+	return true, nil
 }
 
 func (r *modelHistorySourceGraph) ConversationSourceSnapshot(_ context.Context, ref sdk.ConversationRunReference, a sdk.ConversationAuthority) (persistence.ConversationSourceSnapshot, error) {
@@ -25,12 +63,28 @@ func (r *modelHistorySourceGraph) ConversationSourceSnapshot(_ context.Context, 
 	return snapshot, nil
 }
 
+func (r *modelHistorySourceGraph) ConversationSourceSnapshots(_ context.Context, queries []dataaccess.ConversationSourceSnapshotQuery) ([]dataaccess.ConversationSourceSnapshotResult, error) {
+	r.batchReads++
+	r.batchItems += len(queries)
+	results := make([]dataaccess.ConversationSourceSnapshotResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		snapshot, exists := r.snapshots[query.Reference.RunID]
+		if !exists || snapshot.Authority != query.Authority || snapshot.Run.ConversationID != query.Reference.ConversationID {
+			results[index].Err = conversationFailure("forbidden", "history_owner_denied")
+			continue
+		}
+		results[index].Snapshot = snapshot
+	}
+	return results, nil
+}
+
 func modelHistorySourceFixture(count int) (*ConversationService, *modelHistorySourceGraph, *productSourceReadProbe, sdk.ConversationAuthority, []sdk.ConversationMessage) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user", RoleKey: "reader"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "reader"}
 	definition := sdk.ConversationToolDefinition{Key: "crm_fixture_read", Version: "1", Effect: "read"}
 	host := &productSourceReadProbe{}
 	repo := &modelHistorySourceGraph{snapshots: map[string]persistence.ConversationSourceSnapshot{}}
-	s := &ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, BeginSourceAuthorizationScope: func(ctx context.Context) (context.Context, func() error) { return ctx, func() error { return nil } }}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, sourceSnapshots: repo, options: ConversationOptions{ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, SourceAuthorizationBatcher: host, BeginSourceAuthorizationScope: func(ctx context.Context) (context.Context, func() error) { return ctx, func() error { return nil } }}})
 	history := []sdk.ConversationMessage{}
 	sources := []sdk.ConversationRunReference{}
 	for i := 0; i < count; i++ {
@@ -44,18 +98,17 @@ func modelHistorySourceFixture(count int) (*ConversationService, *modelHistorySo
 	return s, repo, host, a, history
 }
 
-func TestModelHistoryPreservesSnapshotsWithoutReopeningBusinessSources(t *testing.T) {
+func TestModelHistoryReauthorizesBusinessSourcesBeforeRelease(t *testing.T) {
 	const count = 12
-	s, repo, host, _, history := modelHistorySourceFixture(count)
+	s, repo, host, authority, history := modelHistorySourceFixture(count)
 	starts, finishes := 0, 0
 	s.options.BeginSourceAuthorizationScope = func(ctx context.Context) (context.Context, func() error) {
 		starts++
 		return ctx, func() error { finishes++; return nil }
 	}
-	host.err = errors.New("current record permission revoked")
-	roots, err := s.modelHistorySources(t.Context(), history)
-	if err != nil || starts != 1 || finishes != 1 || host.results != 0 || repo.reads != 0 {
-		t.Fatalf("repeated historical checks: err=%v starts=%d finishes=%d results=%d snapshots=%d", err, starts, finishes, host.results, repo.reads)
+	roots, err := s.modelHistorySources(t.Context(), history, authority, "conversation")
+	if err != nil || starts != 1 || finishes != 1 || host.results != count || host.batchCalls != 1 || repo.batchReads != 1 || repo.batchItems != count || repo.reads != 0 {
+		t.Fatalf("historical source checks: err=%v starts=%d finishes=%d results=%d batch_reads=%d batch_items=%d single_reads=%d", err, starts, finishes, host.results, repo.batchReads, repo.batchItems, repo.reads)
 	}
 	for i, message := range history {
 		if message.Role == "user" && message.Content != "user correction" {
@@ -65,23 +118,168 @@ func TestModelHistoryPreservesSnapshotsWithoutReopeningBusinessSources(t *testin
 			t.Fatal("historical snapshot or direct trace locator changed", i)
 		}
 	}
-	_, err = s.modelHistorySources(t.Context(), history)
-	if err != nil || starts != 2 || finishes != 2 || host.results != 0 || repo.reads != 0 {
-		t.Fatal("next input preparation reopened historical sources", err, starts, finishes, host.results, repo.reads)
+	host.err = errors.New("current record permission revoked")
+	if roots, err = s.modelHistorySources(t.Context(), history, authority, "conversation"); !errors.Is(err, host.err) || roots != nil || starts != 2 || finishes != 2 || host.results != count*2 || host.batchCalls != 2 || repo.batchReads != 2 || repo.batchItems != count*2 || repo.reads != 0 {
+		t.Fatal("revoked source released historical assistant text", roots, err, starts, finishes, host.results, repo.batchReads, repo.batchItems, repo.reads)
+	}
+}
+
+func TestModelHistorySourceFrontierUsesOneBatchForOneTenAndHundredRuns(t *testing.T) {
+	for _, count := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("runs_%d", count), func(t *testing.T) {
+			s, repo, host, authority, history := modelHistorySourceFixture(count)
+			roots, err := s.modelHistorySources(t.Context(), history, authority, "conversation")
+			if err != nil || repo.batchReads != 1 || repo.batchItems != count || repo.reads != 0 || host.results != count || host.batchCalls != 1 || len(roots) != len(history) {
+				t.Fatalf("count=%d err=%v batch_reads=%d batch_items=%d single_reads=%d authorized=%d roots=%d", count, err, repo.batchReads, repo.batchItems, repo.reads, host.results, len(roots))
+			}
+		})
+	}
+}
+
+func TestSourceAuditBatchesNewlyDiscoveredStepFrontier(t *testing.T) {
+	for _, count := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("children_%d", count), func(t *testing.T) {
+			authority := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "reader"}
+			repo := &modelHistorySourceGraph{snapshots: map[string]persistence.ConversationSourceSnapshot{}}
+			root := sdk.ConversationRunReference{ConversationID: "conversation", RunID: "root"}
+			children := make([]sdk.ConversationRunReference, count)
+			for index := range children {
+				children[index] = sdk.ConversationRunReference{ConversationID: "conversation", RunID: fmt.Sprintf("child-%d", index)}
+				repo.snapshots[children[index].RunID] = persistence.ConversationSourceSnapshot{Authority: authority, Run: sdk.ConversationRun{ID: children[index].RunID, ConversationID: children[index].ConversationID}}
+			}
+			repo.snapshots[root.RunID] = persistence.ConversationSourceSnapshot{Authority: authority, Run: sdk.ConversationRun{ID: root.RunID, ConversationID: root.ConversationID}, StepSources: []persistence.ConversationStepSources{{Step: 0, Sources: children}}}
+			service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repo, sourceSnapshots: repo})
+			history := []sdk.ConversationMessage{{Role: "assistant", ConversationID: root.ConversationID, RunID: root.RunID, Content: "saved answer"}}
+			if _, err := service.modelHistorySources(t.Context(), history, authority, root.ConversationID); err != nil || repo.batchReads != 2 || repo.batchItems != count+1 || repo.reads != 0 {
+				t.Fatalf("count=%d err=%v batch_reads=%d batch_items=%d single_reads=%d", count, err, repo.batchReads, repo.batchItems, repo.reads)
+			}
+		})
+	}
+}
+
+func TestSourceAuditBatchesDynamicHistoryResultFrontier(t *testing.T) {
+	for _, count := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("history_results_%d", count), func(t *testing.T) {
+			authority := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "reader"}
+			repo := &modelHistorySourceGraph{snapshots: map[string]persistence.ConversationSourceSnapshot{}}
+			root := sdk.ConversationRunReference{ConversationID: "conversation", RunID: "root"}
+			page := sdk.ConversationHistorySearchResult{Complete: true}
+			for index := 0; index < count; index++ {
+				child := sdk.ConversationRunReference{ConversationID: root.ConversationID, RunID: fmt.Sprintf("history-child-%d", index)}
+				page.Items = append(page.Items, sdk.ConversationHistoryHit{ConversationID: child.ConversationID, RunID: child.RunID, Role: "assistant"})
+				repo.snapshots[child.RunID] = persistence.ConversationSourceSnapshot{Authority: authority, Run: sdk.ConversationRun{ID: child.RunID, ConversationID: child.ConversationID}}
+			}
+			definition, _ := historyResultReadDefinition("history_search")
+			content, err := json.Marshal(page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo.snapshots[root.RunID] = persistence.ConversationSourceSnapshot{Authority: authority, Run: sdk.ConversationRun{ID: root.RunID, ConversationID: root.ConversationID}, Calls: []persistence.ConversationToolExecution{{State: "completed", Definition: definition, Call: sdk.ConversationToolCall{ID: "history", Name: definition.Key, Arguments: `{"query":"saved"}`}, Result: &sdk.ConversationToolResult{Status: "completed", Content: content}}}}
+			service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repo, sourceSnapshots: repo})
+			history := []sdk.ConversationMessage{{Role: "assistant", ConversationID: root.ConversationID, RunID: root.RunID, Content: "saved answer"}}
+			if _, err = service.modelHistorySources(t.Context(), history, authority, root.ConversationID); err != nil || repo.batchReads != 2 || repo.batchItems != count+1 || repo.reads != 0 {
+				t.Fatalf("count=%d err=%v batch_reads=%d batch_items=%d single_reads=%d", count, err, repo.batchReads, repo.batchItems, repo.reads)
+			}
+		})
+	}
+}
+
+func TestSourceAuditBatchesDynamicDependencyContractsPerLayer(t *testing.T) {
+	for _, count := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("dependency_results_%d", count), func(t *testing.T) {
+			authority := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "reader"}
+			repo := &modelHistorySourceGraph{snapshots: map[string]persistence.ConversationSourceSnapshot{}}
+			root := sdk.ConversationRunReference{ConversationID: "conversation", RunID: "root"}
+			detail := sdk.ConversationDelegationDetail{}
+			for index := 0; index < count; index++ {
+				detail.Dependencies = append(detail.Dependencies, sdk.ConversationTaskDependency{ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: fmt.Sprintf("dependency-%03d", index), AgreementRevision: 1, BriefVersion: 1}})
+			}
+			content, err := json.Marshal(detail)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo.snapshots[root.RunID] = persistence.ConversationSourceSnapshot{Authority: authority, Run: sdk.ConversationRun{ID: root.RunID, ConversationID: root.ConversationID}, Calls: []persistence.ConversationToolExecution{{State: "completed", Call: sdk.ConversationToolCall{ID: "delegation", Name: "delegation_get"}, Result: &sdk.ConversationToolResult{Status: "completed", Content: content}}}}
+			probe := &dependencyContractBatchProbe{}
+			service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repo, sourceSnapshots: repo, contractSources: probe})
+			if err = service.sourceAudit(authority, root.ConversationID).preloadGraph(t.Context(), []sdk.ConversationRunReference{root}); err != nil || probe.calls != 1 || len(probe.widths) != 1 || probe.widths[0] != count {
+				t.Fatalf("count=%d calls=%d widths=%v err=%v", count, probe.calls, probe.widths, err)
+			}
+		})
+	}
+}
+
+func TestSourceAuditPrefetchesBranchingGraphBreadthFirst(t *testing.T) {
+	for _, width := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("width_%d", width), func(t *testing.T) {
+			authority := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "reader"}
+			repo := &modelHistorySourceGraph{snapshots: map[string]persistence.ConversationSourceSnapshot{}}
+			root := sdk.ConversationRunReference{ConversationID: "conversation", RunID: "root"}
+			children := make([]sdk.ConversationRunReference, width)
+			for index := range children {
+				child := sdk.ConversationRunReference{ConversationID: root.ConversationID, RunID: fmt.Sprintf("child-%d", index)}
+				grandchild := sdk.ConversationRunReference{ConversationID: root.ConversationID, RunID: fmt.Sprintf("grandchild-%d", index)}
+				children[index] = child
+				repo.snapshots[child.RunID] = persistence.ConversationSourceSnapshot{Authority: authority, Run: sdk.ConversationRun{ID: child.RunID, ConversationID: child.ConversationID}, StepSources: []persistence.ConversationStepSources{{Step: 0, Sources: []sdk.ConversationRunReference{grandchild}}}}
+				repo.snapshots[grandchild.RunID] = persistence.ConversationSourceSnapshot{Authority: authority, Run: sdk.ConversationRun{ID: grandchild.RunID, ConversationID: grandchild.ConversationID}}
+			}
+			repo.snapshots[root.RunID] = persistence.ConversationSourceSnapshot{Authority: authority, Run: sdk.ConversationRun{ID: root.RunID, ConversationID: root.ConversationID}, StepSources: []persistence.ConversationStepSources{{Step: 0, Sources: children}}}
+			service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repo, sourceSnapshots: repo})
+			history := []sdk.ConversationMessage{{Role: "assistant", ConversationID: root.ConversationID, RunID: root.RunID, Content: "saved answer"}}
+			if _, err := service.modelHistorySources(t.Context(), history, authority, root.ConversationID); err != nil || repo.batchReads != 3 || repo.batchItems != 1+2*width || repo.reads != 0 {
+				t.Fatalf("width=%d err=%v batch_reads=%d batch_items=%d single_reads=%d", width, err, repo.batchReads, repo.batchItems, repo.reads)
+			}
+		})
 	}
 }
 
 func TestModelHistoryFinalOwnerChangeRejectsTheWholeProjection(t *testing.T) {
-	s, _, _, _, history := modelHistorySourceFixture(3)
+	s, _, _, authority, history := modelHistorySourceFixture(3)
 	denied := errors.New("owner revision changed before model input release")
 	s.options.BeginSourceAuthorizationScope = func(ctx context.Context) (context.Context, func() error) { return ctx, func() error { return denied } }
-	roots, err := s.modelHistorySources(t.Context(), history)
+	roots, err := s.modelHistorySources(t.Context(), history, authority, "conversation")
 	if !errors.Is(err, denied) || roots != nil {
 		t.Fatal("late owner denial released model input", roots, err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := s.modelHistorySources(ctx, history); !errors.Is(err, context.Canceled) {
+	if _, err := s.modelHistorySources(ctx, history, authority, "conversation"); !errors.Is(err, context.Canceled) {
 		t.Fatal("history assembly ignored cancellation", err)
+	}
+}
+
+func TestFrozenModelInputRechecksSummarySourcesAtEveryBoundary(t *testing.T) {
+	s, _, host, authority, _ := modelHistorySourceFixture(1)
+	claim := persistence.ConversationClaim{Authority: authority, Run: sdk.ConversationRun{ID: "current-run", ConversationID: "conversation"}}
+	input := sdk.ConversationModelRequest{Purpose: "reply", Sources: &sdk.ConversationSources{Version: 1, Runs: []sdk.ConversationRunReference{{ConversationID: "conversation", RunID: "run-0"}}}}
+	if err := s.authorizeConversationModelInput(t.Context(), claim, input); err != nil {
+		t.Fatal(err)
+	}
+	host.err = conversationFailure("forbidden", "tool_access_denied")
+	if err := s.authorizeConversationModelInput(t.Context(), claim, input); !errors.Is(err, host.err) {
+		t.Fatalf("frozen summary source bypassed current revocation: %v", err)
+	}
+	repo := s.repo.(*modelHistorySourceGraph)
+	if len(repo.invalidatedSteps) != 1 || repo.invalidatedSteps[0] != -1 || len(repo.invalidatedCodes) != 1 || repo.invalidatedCodes[0] != "tool_access_denied" {
+		t.Fatalf("revoked input was not durably invalidated: steps=%v codes=%v", repo.invalidatedSteps, repo.invalidatedCodes)
+	}
+}
+
+func TestFrozenModelInputRechecksMemorySourcesAsOneBatchAndInvalidatesOnRevocation(t *testing.T) {
+	s, repo, _, authority, _ := modelHistorySourceFixture(0)
+	claim := persistence.ConversationClaim{Authority: authority, Run: sdk.ConversationRun{ID: "memory-run", ConversationID: "conversation", Attempt: 1}}
+	item := sdk.MemoryContextItem{
+		ID: "memory-one", ProviderKey: sdk.AgentMemoryProviderPersonal, Revision: "3", Status: sdk.AgentMemoryStatusActive,
+		Source: sdk.AgentMemorySource{ProviderKey: sdk.AgentMemoryProviderPersonal, SourceID: "memory-one", SourceRevision: "3"},
+	}
+	input := sdk.ConversationModelRequest{Purpose: "reply", MemoryContext: &sdk.MemoryContextSnapshot{ID: "snapshot", Items: []sdk.MemoryContextItem{item}}}
+	if err := s.authorizeConversationModelInput(t.Context(), claim, input); err != nil || repo.memoryBatchCalls != 1 {
+		t.Fatalf("current Memory snapshot rejected or not batched: calls=%d err=%v", repo.memoryBatchCalls, err)
+	}
+	repo.memorySourceErr = conversationFailure("forbidden", "memory_source_revoked")
+	if err := s.authorizeConversationModelInput(t.Context(), claim, input); err == nil || repo.memoryBatchCalls != 2 {
+		t.Fatalf("revoked Memory snapshot reached model: calls=%d err=%v", repo.memoryBatchCalls, err)
+	}
+	if len(repo.invalidatedSteps) != 1 || repo.invalidatedSteps[0] != -1 || repo.invalidatedCodes[0] != "memory_source_revoked" {
+		t.Fatalf("revoked Memory input was not invalidated: steps=%v codes=%v", repo.invalidatedSteps, repo.invalidatedCodes)
 	}
 }

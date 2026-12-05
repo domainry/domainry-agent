@@ -1,19 +1,24 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/modulehost"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	sharedartifact "github.com/domainry/domainry-foundation/artifact"
 	"github.com/domainry/domainry-foundation/entityid"
 	sharedoperation "github.com/domainry/domainry-foundation/operation"
@@ -21,7 +26,10 @@ import (
 )
 
 type ConversationStore struct {
-	store *Store
+	store            *Store
+	readyQueue       *runReadyQueueScheduler
+	harnessCommits   *HarnessCommitStore
+	harnessCommitErr error
 
 	artifactStore   sharedartifact.ManagedStore
 	artifactContent sharedartifact.ContentStore
@@ -35,9 +43,29 @@ type ConversationStore struct {
 func NewConversationStore(s *Store) *ConversationStore {
 	value := &ConversationStore{store: s}
 	if s != nil {
+		value.readyQueue = &runReadyQueueScheduler{store: s}
 		value.artifactStore, value.artifactContent, value.artifactWriter = s.artifactStore, s.artifactContent, s.artifactWriter
 	}
 	return value
+}
+
+// BindHarnessProjectionHandlers is a startup-only Assembly boundary. The SQL
+// store never guesses which Enterprise projectors exist: Assembly compiles the
+// complete registry and binds it before workers or services become visible.
+func (s *ConversationStore) BindHarnessProjectionHandlers(handlers ...HarnessProjectionHandler) error {
+	if s == nil || s.store == nil {
+		return errors.New("conversation store is unavailable")
+	}
+	if s.harnessCommits != nil || s.harnessCommitErr != nil {
+		return errors.New("conversation Harness projection registry is already bound")
+	}
+	commits, err := NewHarnessCommitStore(s.store, handlers...)
+	if err != nil {
+		s.harnessCommitErr = err
+		return fmt.Errorf("bind conversation Harness projection registry: %w", err)
+	}
+	s.harnessCommits = commits
+	return nil
 }
 
 // BindArtifactPersistence supplies the deployment-owned shared Artifact
@@ -55,7 +83,16 @@ func (s *ConversationStore) BindArtifactPersistence(store sharedartifact.Managed
 }
 
 func (s *ConversationStore) Ready(ctx context.Context) error {
-	for _, table := range []string{"_agent_conversations", conversationItemTable, "_agent_user_memories", conversationRunStepTable, conversationStepInputTable, conversationToolCatalogTable, conversationToolCallTable, conversationStepSourceTable, conversationForkTable, interactionTable, conversationTaskTable, conversationPeerLinkTable, conversationAgentMessageTable, conversationDelegationSubjectTable, conversationSourceReleaseTable} {
+	if s == nil || s.store == nil {
+		return errors.New("conversation store is unavailable")
+	}
+	if s.harnessCommits == nil {
+		return errors.New("conversation Harness projection registry is not bound")
+	}
+	if s.harnessCommitErr != nil {
+		return fmt.Errorf("initialize conversation Harness commit store: %w", s.harnessCommitErr)
+	}
+	for _, table := range []string{"_agent_conversations", conversationItemTable, "_agent_user_memories", conversationRunStepTable, conversationStepInputTable, conversationContextFragmentTable, conversationContextParentTable, conversationToolCatalogTable, conversationToolCallTable, conversationStepSourceTable, conversationForkTable, interactionTable, conversationTaskTable, conversationPeerLinkTable, conversationAgentMessageTable, conversationDelegationSubjectTable, conversationSourceReleaseTable} {
 		q, args, err := query.NewSelectBuilder(s.store.Renderer(), table).Columns("owner_key").Limit(1).Build()
 		if err != nil {
 			return err
@@ -82,6 +119,15 @@ func (s *ConversationStore) Ready(ctx context.Context) error {
 	if err = s.store.Database().QueryRowContext(ctx, q, args...).Scan(&runtimeID); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
+	for _, table := range []string{conversationWorkReservationTable, conversationWorkAllocationTable, conversationWorkToolFingerprintTable} {
+		q, args, err = query.NewSelectBuilder(s.store.Renderer(), table).Columns("runtime_id").Limit(1).Build()
+		if err != nil {
+			return err
+		}
+		if err = s.store.Database().QueryRowContext(ctx, q, args...).Scan(&runtimeID); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -89,6 +135,102 @@ type conversationDB interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+var conversationProjectionColumns = []string{
+	"conversation_id", "request_hash", "binding_kind", "binding_key",
+	"runtime_id", "authority_tenant_id", "user_id", "delegation_id", "agent_id",
+	"fork_conversation_id", "fork_run_id", "fork_boundary_event_seq", "fork_created_at",
+	"title", "title_origin", "title_status", "memory_enabled", "memory_preference_mode", "memory_retrieval_mode", "memory_project_only", "memory_project_id",
+	"created_at", "updated_at", "archived", "revision", "last_seq", "active_run_id", "summary_id",
+}
+
+var conversationInsertColumns = []string{
+	"owner_key", "conversation_id", "client_id", "request_hash", "binding_kind", "binding_key", "binding_hash",
+	"runtime_id", "authority_tenant_id", "user_id", "delegation_id", "agent_id",
+	"fork_conversation_id", "fork_run_id", "fork_boundary_event_seq", "fork_created_at",
+	"title", "search_title", "title_origin", "title_status", "memory_enabled",
+	"memory_preference_mode", "memory_retrieval_mode", "memory_project_only", "memory_project_id",
+	"created_at", "updated_at", "archived", "revision", "last_seq", "active_run_id", "summary_id",
+}
+
+type conversationRowScanner interface {
+	Scan(...any) error
+}
+
+func scanConversationProjection(scanner conversationRowScanner, leading ...any) (agentsdk.Conversation, string, error) {
+	var conversation agentsdk.Conversation
+	var conversationID, requestHash, bindingKind, bindingKey string
+	var runtimeID, tenantID, userID, delegationID, agentID string
+	var forkConversationID, forkRunID, title, titleOrigin, titleStatus string
+	var memoryPreferenceMode, memoryRetrievalMode, memoryProjectID, activeRunID, summaryID string
+	var forkBoundaryEventSeq, forkCreatedAt, createdAt, updatedAt, archived, revision, lastSeq int64
+	var memoryEnabled, memoryProjectOnly bool
+	destinations := append(append([]any(nil), leading...),
+		&conversationID, &requestHash, &bindingKind, &bindingKey,
+		&runtimeID, &tenantID, &userID, &delegationID, &agentID,
+		&forkConversationID, &forkRunID, &forkBoundaryEventSeq, &forkCreatedAt,
+		&title, &titleOrigin, &titleStatus, &memoryEnabled, &memoryPreferenceMode, &memoryRetrievalMode, &memoryProjectOnly, &memoryProjectID,
+		&createdAt, &updatedAt, &archived, &revision, &lastSeq, &activeRunID, &summaryID,
+	)
+	if err := scanner.Scan(destinations...); err != nil {
+		return conversation, "", err
+	}
+	if conversationID == "" || runtimeID == "" || tenantID == "" || userID == "" || revision < 1 || createdAt <= 0 || updatedAt < createdAt || lastSeq < 0 || archived < 0 || archived > 1 {
+		return agentsdk.Conversation{}, "", conversationError("conflict", "conversation_projection_drift")
+	}
+	if (bindingKind == "") != (bindingKey == "") || forkConversationID == "" && (forkRunID != "" || forkBoundaryEventSeq != 0 || forkCreatedAt != 0) || forkConversationID != "" && (forkRunID == "" || forkBoundaryEventSeq < 1 || forkCreatedAt <= 0) {
+		return agentsdk.Conversation{}, "", conversationError("conflict", "conversation_projection_drift")
+	}
+	conversation = agentsdk.Conversation{
+		ID: conversationID, DelegationID: delegationID, AgentID: agentID, Title: title, TitleOrigin: titleOrigin, TitleStatus: titleStatus,
+		RuntimeID: runtimeID, TenantID: tenantID, UserID: userID, Archived: archived == 1, MemoryEnabled: memoryEnabled,
+		MemoryPreference: agentsdk.AgentMemoryPreference{Mode: memoryPreferenceMode, RetrievalMode: memoryRetrievalMode, ProjectOnly: memoryProjectOnly, ProjectID: memoryProjectID},
+		LastSeq:          lastSeq, ActiveRunID: activeRunID, SummaryID: summaryID, Revision: revision,
+		CreatedAt: time.UnixMilli(createdAt).UTC(), UpdatedAt: time.UnixMilli(updatedAt).UTC(),
+	}
+	if bindingKind != "" {
+		conversation.Binding = &agentsdk.ConversationProductBinding{Kind: bindingKind, Key: bindingKey}
+	}
+	if forkConversationID != "" {
+		conversation.Fork = &agentsdk.ConversationForkOrigin{ConversationID: forkConversationID, RunID: forkRunID, BoundaryEventSeq: forkBoundaryEventSeq, CreatedAt: time.UnixMilli(forkCreatedAt).UTC()}
+	}
+	return conversation, requestHash, nil
+}
+
+func conversationForkProjection(c agentsdk.Conversation) (string, string, int64, int64) {
+	if c.Fork == nil {
+		return "", "", 0, 0
+	}
+	return c.Fork.ConversationID, c.Fork.RunID, c.Fork.BoundaryEventSeq, c.Fork.CreatedAt.UnixMilli()
+}
+
+func conversationBindingProjection(c agentsdk.Conversation) (string, string) {
+	if c.Binding == nil {
+		return "", ""
+	}
+	return c.Binding.Kind, c.Binding.Key
+}
+
+func setConversationInsertProjection(builder *query.InsertBuilder, owner, clientID, requestHash, bindingHash string, c agentsdk.Conversation) *query.InsertBuilder {
+	bindingKind, bindingKey := conversationBindingProjection(c)
+	forkConversationID, forkRunID, forkBoundaryEventSeq, forkCreatedAt := conversationForkProjection(c)
+	return builder.Columns(conversationInsertColumns...).Values(
+		owner, c.ID, clientID, requestHash, bindingKind, bindingKey, bindingHash,
+		c.RuntimeID, c.TenantID, c.UserID, c.DelegationID, c.AgentID,
+		forkConversationID, forkRunID, forkBoundaryEventSeq, forkCreatedAt,
+		c.Title, strings.ToLower(c.Title), c.TitleOrigin, c.TitleStatus, c.MemoryEnabled,
+		c.MemoryPreference.Mode, c.MemoryPreference.RetrievalMode, c.MemoryPreference.ProjectOnly, c.MemoryPreference.ProjectID,
+		c.CreatedAt.UnixMilli(), c.UpdatedAt.UnixMilli(), boolNumber(c.Archived), c.Revision, c.LastSeq, c.ActiveRunID, c.SummaryID,
+	)
+}
+
+func readConversationProjection(ctx context.Context, db conversationDB, renderer modulehost.Dialect, predicate query.Predicate) (agentsdk.Conversation, string, error) {
+	statement, args, err := query.NewSelectBuilder(renderer, "_agent_conversations").Columns(conversationProjectionColumns...).Where(predicate).Build()
+	if err != nil {
+		return agentsdk.Conversation{}, "", err
+	}
+	return scanConversationProjection(db.QueryRowContext(ctx, statement, args...))
 }
 
 func conversationID(prefix string) string {
@@ -101,27 +243,95 @@ func conversationID(prefix string) string {
 func derivedConversationID(namespace string, parts ...string) (string, error) {
 	return entityid.Derive("conv", namespace, parts...)
 }
-func conversationHash(v any) string {
-	b, _ := json.Marshal(v)
-	h := sha256.Sum256(b)
+func conversationBytesHash(value []byte) string {
+	h := sha256.Sum256(value)
 	return hex.EncodeToString(h[:])
 }
-func conversationJSON(v any) []byte { b, _ := marshalDurableJSON(v); return b }
-func conversationAPIJSON(v any) []byte {
-	b, _ := json.Marshal(v)
-	return b
+
+func conversationStringHash(value string) string {
+	return conversationBytesHash([]byte(value))
+}
+
+func conversationJSONStringHash(value string) (string, error) {
+	digest, err := enterpriseconversation.JSONStringDigest(value)
+	if err != nil {
+		return "", err
+	}
+	return string(digest), nil
+}
+
+// conversationStringsHash uses an unambiguous length-prefixed encoding. It is
+// infallible for strings and avoids routing known scalar identities through a
+// generic JSON encoder that can fail.
+func conversationStringsHash(parts ...string) string {
+	encoded := make([]byte, 0, len(parts)*16)
+	for _, part := range parts {
+		encoded = strconv.AppendInt(encoded, int64(len(part)), 10)
+		encoded = append(encoded, ':')
+		encoded = append(encoded, part...)
+	}
+	return conversationBytesHash(encoded)
+}
+
+func conversationInt64Hash(value int64) string {
+	return conversationBytesHash(strconv.AppendInt(nil, value, 10))
+}
+
+func conversationValueHash(value any) (string, error) {
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return "", fmt.Errorf("encode Conversation hash input: %w", err)
+	}
+	return conversationBytesHash(payload), nil
+}
+
+func conversationValuesEqual(left, right any) (bool, error) {
+	leftPayload, err := marshalDurableJSON(left)
+	if err != nil {
+		return false, fmt.Errorf("encode left Conversation comparison value: %w", err)
+	}
+	rightPayload, err := marshalDurableJSON(right)
+	if err != nil {
+		return false, fmt.Errorf("encode right Conversation comparison value: %w", err)
+	}
+	return bytes.Equal(leftPayload, rightPayload), nil
+}
+
+type conversationJSONParameter struct{ value any }
+
+func (parameter conversationJSONParameter) Value() (driver.Value, error) {
+	payload, err := marshalDurableJSON(parameter.value)
+	if err != nil {
+		return nil, fmt.Errorf("encode durable Conversation JSON parameter: %w", err)
+	}
+	return payload, nil
+}
+
+// conversationJSONParam defers encoding to database/sql so a marshal failure
+// aborts the statement/transaction instead of being replaced by an empty
+// payload. Callers that need bytes outside SQL must encode explicitly and
+// return the error with their own operation context.
+func conversationJSONParam(value any) driver.Valuer {
+	return conversationJSONParameter{value: value}
+}
+func conversationAPIJSON(value any) ([]byte, error) {
+	payload, err := json.Marshal(value)
+	if err != nil {
+		return nil, fmt.Errorf("encode Conversation API JSON: %w", err)
+	}
+	return payload, nil
 }
 func conversationError(class agentsdk.ErrorClass, code string) error {
 	return &agentsdk.Error{Class: class, Code: "agent.conversation." + code}
 }
 func conversationAuthority(a agentsdk.ConversationAuthority) error {
-	if !a.Known || strings.TrimSpace(a.RuntimeID) == "" || strings.TrimSpace(a.WorkspaceID) == "" || strings.TrimSpace(a.UserID) == "" || len(a.RuntimeID) > 255 || len(a.WorkspaceID) > 255 || len(a.UserID) > 255 {
+	if !a.Known || strings.TrimSpace(a.RuntimeID) == "" || strings.TrimSpace(a.TenantID) == "" || strings.TrimSpace(a.UserID) == "" || len(a.RuntimeID) > 255 || len(a.TenantID) > 255 || len(a.UserID) > 255 {
 		return conversationError("forbidden", "principal_required")
 	}
 	return nil
 }
 func conversationOwner(a agentsdk.ConversationAuthority) string {
-	return conversationHash([]string{a.RuntimeID, a.WorkspaceID, a.UserID})
+	return conversationStringsHash(a.RuntimeID, a.TenantID, a.UserID)
 }
 func conversationScope(a agentsdk.ConversationAuthority, id string) query.Predicate {
 	return query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("conversation_id", id))
@@ -161,14 +371,7 @@ func conversationCAS(ctx context.Context, db conversationDB, statement string, a
 }
 func (s *ConversationStore) transaction(ctx context.Context, fn func(*sql.Tx) error) error {
 	for attempt := 0; ; attempt++ {
-		tx, err := s.store.Database().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
-		if err == nil {
-			err = fn(tx)
-			if err == nil {
-				err = tx.Commit()
-			}
-			_ = tx.Rollback()
-		}
+		err := s.transactionOnce(ctx, fn)
 		if err == nil || attempt >= 4 || !s.store.IsTransientError(err) {
 			return err
 		}
@@ -179,30 +382,55 @@ func (s *ConversationStore) transaction(ctx context.Context, fn func(*sql.Tx) er
 		}
 	}
 }
+
+func (s *ConversationStore) transactionOnce(ctx context.Context, fn func(*sql.Tx) error) (returnErr error) {
+	tx, err := s.store.Database().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return fmt.Errorf("begin Conversation transaction: %w", err)
+	}
+	defer rollbackSQLTransaction(tx, "Conversation transaction", &returnErr)
+	if err := fn(tx); err != nil {
+		return fmt.Errorf("execute Conversation transaction: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return conversationTransactionCommitError(ctx, err)
+	}
+	return nil
+}
+
+func conversationTransactionCommitError(ctx context.Context, commitErr error) error {
+	err := fmt.Errorf("commit Conversation transaction: %w", commitErr)
+	if ctx != nil && ctx.Err() != nil {
+		return errors.Join(ctx.Err(), err)
+	}
+	return err
+}
 func (s *ConversationStore) get(ctx context.Context, db conversationDB, id string, a agentsdk.ConversationAuthority) (agentsdk.Conversation, error) {
-	var c agentsdk.Conversation
 	if err := conversationAuthority(a); err != nil {
-		return c, err
+		return agentsdk.Conversation{}, err
 	}
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), "_agent_conversations").Columns("payload_json").Where(conversationScope(a, id)).Build()
-	if err != nil {
-		return c, err
-	}
-	var raw []byte
-	err = db.QueryRowContext(ctx, q, args...).Scan(&raw)
+	conversation, _, err := readConversationProjection(ctx, db, s.store.Renderer(), conversationScope(a, id))
 	if errors.Is(err, sql.ErrNoRows) {
-		return c, conversationError("not_found", "not_found")
+		return agentsdk.Conversation{}, conversationError("not_found", "not_found")
 	}
-	if err != nil {
-		return c, err
-	}
-	err = unmarshalDurableJSON(raw, &c)
-	return c, err
+	return conversation, err
 }
 func (s *ConversationStore) save(ctx context.Context, tx *sql.Tx, c agentsdk.Conversation, expected int64, a agentsdk.ConversationAuthority) error {
 	c.Revision = expected + 1
 	c.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
-	q, args, err := query.NewUpdateBuilder(s.store.Renderer(), "_agent_conversations").Set("payload_json", conversationJSON(c)).Set("updated_at", c.UpdatedAt.UnixMilli()).Set("revision", c.Revision).Set("title", strings.ToLower(c.Title)).Set("archived", boolNumber(c.Archived)).Where(query.And(conversationScope(a, c.ID), query.Equal("revision", expected))).Build()
+	bindingKind, bindingKey := conversationBindingProjection(c)
+	forkConversationID, forkRunID, forkBoundaryEventSeq, forkCreatedAt := conversationForkProjection(c)
+	q, args, err := query.NewUpdateBuilder(s.store.Renderer(), "_agent_conversations").
+		Set("binding_kind", bindingKind).Set("binding_key", bindingKey).
+		Set("runtime_id", c.RuntimeID).Set("authority_tenant_id", c.TenantID).Set("user_id", c.UserID).
+		Set("delegation_id", c.DelegationID).Set("agent_id", c.AgentID).
+		Set("fork_conversation_id", forkConversationID).Set("fork_run_id", forkRunID).Set("fork_boundary_event_seq", forkBoundaryEventSeq).Set("fork_created_at", forkCreatedAt).
+		Set("title", c.Title).Set("search_title", strings.ToLower(c.Title)).Set("title_origin", c.TitleOrigin).Set("title_status", c.TitleStatus).
+		Set("memory_enabled", c.MemoryEnabled).Set("memory_preference_mode", c.MemoryPreference.Mode).Set("memory_retrieval_mode", c.MemoryPreference.RetrievalMode).
+		Set("memory_project_only", c.MemoryPreference.ProjectOnly).Set("memory_project_id", c.MemoryPreference.ProjectID).
+		Set("updated_at", c.UpdatedAt.UnixMilli()).Set("revision", c.Revision).Set("archived", boolNumber(c.Archived)).
+		Set("last_seq", c.LastSeq).Set("active_run_id", c.ActiveRunID).Set("summary_id", c.SummaryID).
+		Where(query.And(conversationScope(a, c.ID), query.Equal("revision", expected))).Build()
 	return conversationCAS(ctx, tx, q, args, err)
 }
 func boolNumber(v bool) int {
@@ -228,23 +456,19 @@ func (s *ConversationStore) Create(ctx context.Context, in agentsdk.Conversation
 	if in.Binding != nil && (!personalMemoryKey(in.Binding.Kind) || !personalMemoryKey(in.Binding.Key)) {
 		return c, conversationError("bad_request", "binding_invalid")
 	}
-	hash := conversationHash(in)
+	hash, err := conversationValueHash(in)
+	if err != nil {
+		return c, fmt.Errorf("hash Conversation create request: %w", err)
+	}
 	lookup := func() (agentsdk.Conversation, error) {
-		var old agentsdk.Conversation
-		var raw []byte
-		var oldHash string
-		q, args, err := query.NewSelectBuilder(s.store.Renderer(), "_agent_conversations").Columns("payload_json", "request_hash").Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("client_id", in.ClientID))).Build()
+		old, oldHash, err := readConversationProjection(ctx, s.store.Database(), s.store.Renderer(), query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("client_id", in.ClientID)))
 		if err != nil {
-			return old, err
-		}
-		if err = s.store.Database().QueryRowContext(ctx, q, args...).Scan(&raw, &oldHash); err != nil {
 			return old, err
 		}
 		if oldHash != hash {
 			return old, conversationError("conflict", "idempotency_conflict")
 		}
-		err = unmarshalDurableJSON(raw, &old)
-		return old, err
+		return old, nil
 	}
 	if old, err := lookup(); err == nil {
 		return old, nil
@@ -253,21 +477,12 @@ func (s *ConversationStore) Create(ctx context.Context, in agentsdk.Conversation
 	}
 	bindingKind, bindingKey, bindingHash := "", "", ""
 	lookupBinding := func() (agentsdk.Conversation, error) {
-		var old agentsdk.Conversation
-		var raw []byte
-		q, args, err := query.NewSelectBuilder(s.store.Renderer(), "_agent_conversations").Columns("payload_json").Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("binding_hash", bindingHash))).Build()
-		if err != nil {
-			return old, err
-		}
-		if err = s.store.Database().QueryRowContext(ctx, q, args...).Scan(&raw); err != nil {
-			return old, err
-		}
-		err = unmarshalDurableJSON(raw, &old)
+		old, _, err := readConversationProjection(ctx, s.store.Database(), s.store.Renderer(), query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("binding_hash", bindingHash)))
 		return old, err
 	}
 	if in.Binding != nil {
 		bindingKind, bindingKey = in.Binding.Kind, in.Binding.Key
-		bindingHash = conversationHash([]string{bindingKind, bindingKey})
+		bindingHash = conversationStringsHash(bindingKind, bindingKey)
 		if old, err := lookupBinding(); err == nil {
 			if old.Archived {
 				return c, conversationError("conflict", "binding_archived")
@@ -282,14 +497,14 @@ func (s *ConversationStore) Create(ctx context.Context, in agentsdk.Conversation
 	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	titleOrigin, titleStatus := conversationTitleState(in.Title)
-	c = agentsdk.Conversation{ID: conversationID("conv_"), AgentID: in.AgentID, Title: in.Title, TitleOrigin: titleOrigin, TitleStatus: titleStatus, RuntimeID: a.RuntimeID, WorkspaceID: a.WorkspaceID, UserID: a.UserID, MemoryEnabled: in.MemoryEnabled, MemoryPreference: in.MemoryPreference, Revision: 1, CreatedAt: now, UpdatedAt: now}
+	c = agentsdk.Conversation{ID: conversationID("conv_"), AgentID: in.AgentID, Title: in.Title, TitleOrigin: titleOrigin, TitleStatus: titleStatus, RuntimeID: a.RuntimeID, TenantID: a.TenantID, UserID: a.UserID, MemoryEnabled: in.MemoryEnabled, MemoryPreference: in.MemoryPreference, Revision: 1, CreatedAt: now, UpdatedAt: now}
 	if in.Binding != nil {
 		binding := *in.Binding
 		c.Binding = &binding
 	} else {
 		bindingHash = c.ID
 	}
-	q, args, err := query.NewInsertBuilder(s.store.Renderer(), "_agent_conversations").Columns("owner_key", "conversation_id", "client_id", "request_hash", "binding_kind", "binding_key", "binding_hash", "title", "updated_at", "archived", "revision", "payload_json").Values(conversationOwner(a), c.ID, in.ClientID, hash, bindingKind, bindingKey, bindingHash, strings.ToLower(c.Title), now.UnixMilli(), 0, 1, conversationJSON(c)).Build()
+	q, args, err := setConversationInsertProjection(query.NewInsertBuilder(s.store.Renderer(), "_agent_conversations"), conversationOwner(a), in.ClientID, hash, bindingHash, c).Build()
 	if err = conversationExec(ctx, s.store.Database(), q, args, err); err != nil {
 		if old, replayErr := lookup(); replayErr == nil {
 			return old, nil
@@ -344,7 +559,7 @@ func (s *ConversationStore) List(ctx context.Context, in agentsdk.ConversationQu
 				query.LikeEscaped("search_text", "%"+term+"%"),
 			))
 		p = append(p, query.Or(
-			query.LikeEscaped("title", "%"+term+"%"),
+			query.LikeEscaped("search_title", "%"+term+"%"),
 			query.InSubquery("conversation_id", messages),
 		))
 	}
@@ -355,7 +570,8 @@ func (s *ConversationStore) List(ctx context.Context, in agentsdk.ConversationQu
 		p = append(p, query.Equal("binding_kind", in.BindingKind), query.Equal("binding_key", in.BindingKey))
 	}
 	limit := conversationLimit(in.Limit)
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), "_agent_conversations").Columns("id", "payload_json").Where(query.And(p...)).OrderBy(query.Descending("updated_at"), query.Descending("id")).Limit(limit + 1).Build()
+	columns := append([]string{"id"}, conversationProjectionColumns...)
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), "_agent_conversations").Columns(columns...).Where(query.And(p...)).OrderBy(query.Descending("updated_at"), query.Descending("id")).Limit(limit + 1).Build()
 	if err != nil {
 		return out, err
 	}
@@ -363,18 +579,13 @@ func (s *ConversationStore) List(ctx context.Context, in agentsdk.ConversationQu
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
 	n := 0
 	last := ""
 	for rows.Next() {
 		var physicalID int64
-		var raw []byte
-		var c agentsdk.Conversation
-		if err = rows.Scan(&physicalID, &raw); err != nil {
-			return out, err
-		}
-		if err = unmarshalDurableJSON(raw, &c); err != nil {
-			return out, err
+		c, _, scanErr := scanConversationProjection(rows, &physicalID)
+		if scanErr != nil {
+			return out, errorsJoinClose(scanErr, rows)
 		}
 		n++
 		if n > limit {
@@ -384,7 +595,7 @@ func (s *ConversationStore) List(ctx context.Context, in agentsdk.ConversationQu
 		last = base64.RawURLEncoding.EncodeToString([]byte(strconv.FormatInt(c.UpdatedAt.UnixMilli(), 10) + ":" + strconv.FormatInt(physicalID, 10)))
 		out.Items = append(out.Items, c)
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }
 func (s *ConversationStore) Update(ctx context.Context, id string, in agentsdk.ConversationUpdate, a agentsdk.ConversationAuthority) (agentsdk.Conversation, error) {
 	var out agentsdk.Conversation
@@ -422,7 +633,8 @@ func (s *ConversationStore) Update(ctx context.Context, id string, in agentsdk.C
 	return out, err
 }
 func (s *ConversationStore) Delete(ctx context.Context, id string, revision int64, a agentsdk.ConversationAuthority) error {
-	_, err := s.DeleteForRequest(ctx, "conversation-delete:"+conversationHash([]any{conversationOwner(a), id, revision}), id, revision, a)
+	requestID := "conversation-delete:" + conversationStringsHash(conversationOwner(a), id, strconv.FormatInt(revision, 10))
+	_, err := s.DeleteForRequest(ctx, requestID, id, revision, a)
 	return err
 }
 
@@ -432,9 +644,12 @@ func (s *ConversationStore) DeleteForRequest(ctx context.Context, requestID, id 
 		return nil, conversationError("bad_request", "deletion_request_invalid")
 	}
 	owner := conversationOwner(a)
-	command := agentOperationCommand("agent.conversation_delete", "conversation.delete", requestID, []any{id, revision}, a)
+	command, err := agentOperationCommand("agent.conversation_delete", "conversation.delete", requestID, []any{id, revision}, a)
+	if err != nil {
+		return nil, err
+	}
 	var receipt json.RawMessage
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	err = s.transaction(ctx, func(tx *sql.Tx) error {
 		claimedReceipt, claimed, claimErr := s.store.operations.Claim(sharedoperation.WithExecutor(ctx, tx), command)
 		if claimErr = agentOperationError(claimErr); claimErr != nil {
 			return claimErr
@@ -471,7 +686,7 @@ func (s *ConversationStore) DeleteForRequest(ctx context.Context, requestID, id 
 		if err = conversationCAS(ctx, tx, q, args, e); err != nil {
 			return err
 		}
-		for _, table := range []string{conversationItemTable, conversationRunStepTable, conversationStepInputTable, conversationToolCallTable, conversationStepSourceTable, conversationToolCatalogTable, conversationForkTable, interactionTable} {
+		for _, table := range []string{conversationItemTable, conversationRunStepTable, conversationStepInputTable, conversationContextParentTable, conversationContextFragmentTable, conversationToolCallTable, conversationStepSourceTable, conversationToolCatalogTable, conversationForkTable, interactionTable} {
 			q, args, e := query.NewDeleteBuilder(s.store.Renderer(), table).Where(conversationScope(a, id)).Build()
 			if err = conversationExec(ctx, tx, q, args, e); err != nil {
 				return err
@@ -488,12 +703,13 @@ func (s *ConversationStore) DeleteForRequest(ctx context.Context, requestID, id 
 		if err = conversationExec(ctx, tx, q, args, e); err != nil {
 			return err
 		}
-		q, args, e = query.NewWorkspaceDeleteBuilder(s.store.Renderer(), conversationWorkBudgetTable, a.WorkspaceID).
-			Where(query.And(query.Equal("runtime_id", a.RuntimeID), query.Equal("root_conversation_id", id))).Build()
-		if err = conversationExec(ctx, tx, q, args, e); err != nil {
+		if _, err = s.deleteConversationWorkRows(ctx, tx, workLedgerScope(a, id)); err != nil {
 			return err
 		}
-		receipt, _ = marshalDurableJSON(map[string]any{"request_id": requestID, "conversation_id": id, "revision": revision, "completed_at": time.Now().UTC()})
+		receipt, err = marshalDurableJSON(map[string]any{"request_id": requestID, "conversation_id": id, "revision": revision, "completed_at": time.Now().UTC()})
+		if err != nil {
+			return fmt.Errorf("encode Conversation deletion receipt: %w", err)
+		}
 		return s.store.operations.Complete(sharedoperation.WithExecutor(ctx, tx), sharedoperation.Completion{OperationID: command.OperationID, Scope: command.Scope, Owner: command.Owner, Kind: command.Kind, IdempotencyKey: command.IdempotencyKey, RequestFingerprint: command.RequestFingerprint, Result: receipt, CompletedAt: time.Now().UTC()})
 	})
 	return receipt, err
@@ -515,7 +731,7 @@ func (s *ConversationStore) Messages(ctx context.Context, id string, in agentsdk
 	if in.AfterSeq > 0 {
 		order = query.Ascending("seq")
 	}
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns("payload_json").Where(query.And(p...)).OrderBy(order).Limit(limit + 1).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns(conversationMessageRecordColumns...).Where(query.And(p...)).OrderBy(order).Limit(limit + 1).Build()
 	if err != nil {
 		return out, err
 	}
@@ -523,16 +739,12 @@ func (s *ConversationStore) Messages(ctx context.Context, id string, in agentsdk
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
 	for rows.Next() {
-		var raw []byte
-		var m agentsdk.ConversationMessage
-		if err = rows.Scan(&raw); err != nil {
-			return out, err
+		record, scanErr := scanConversationMessageRecord(rows)
+		if scanErr != nil {
+			return out, errorsJoinClose(scanErr, rows)
 		}
-		if err = unmarshalDurableJSON(raw, &m); err != nil {
-			return out, err
-		}
+		m := record.message
 		if len(out.Items) == limit {
 			if in.AfterSeq > 0 {
 				out.NextAfterSeq = out.Items[len(out.Items)-1].Seq
@@ -546,7 +758,7 @@ func (s *ConversationStore) Messages(ctx context.Context, id string, in agentsdk
 	for i, j := 0, len(out.Items)-1; in.AfterSeq == 0 && i < j; i, j = i+1, j-1 {
 		out.Items[i], out.Items[j] = out.Items[j], out.Items[i]
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }
 func (s *ConversationStore) History(ctx context.Context, id string, after, through int64, limit int, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationMessage, error) {
 	if _, err := s.Get(ctx, id, a); err != nil {
@@ -555,7 +767,7 @@ func (s *ConversationStore) History(ctx context.Context, id string, after, throu
 	if limit <= 0 || limit > 1000 {
 		limit = 1000
 	}
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns("payload_json").Where(query.And(conversationItemScope(a, id, conversationItemMessage), query.GreaterThan("seq", after), query.LessThanOrEqual("seq", through))).OrderBy(query.Ascending("seq")).Limit(limit).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns(conversationMessageRecordColumns...).Where(query.And(conversationItemScope(a, id, conversationItemMessage), query.GreaterThan("seq", after), query.LessThanOrEqual("seq", through))).OrderBy(query.Ascending("seq")).Limit(limit).Build()
 	if err != nil {
 		return nil, err
 	}
@@ -563,24 +775,21 @@ func (s *ConversationStore) History(ctx context.Context, id string, after, throu
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := []agentsdk.ConversationMessage{}
 	for rows.Next() {
-		var raw []byte
-		var m agentsdk.ConversationMessage
-		if err = rows.Scan(&raw); err != nil {
-			return nil, err
+		record, scanErr := scanConversationMessageRecord(rows)
+		if scanErr != nil {
+			return nil, errorsJoinClose(scanErr, rows)
 		}
-		if err = unmarshalDurableJSON(raw, &m); err != nil {
-			return nil, err
-		}
-		out = append(out, m)
+		out = append(out, record.message)
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }
 
 func (s *ConversationStore) insertMessage(ctx context.Context, tx *sql.Tx, m agentsdk.ConversationMessage, a agentsdk.ConversationAuthority) error {
-	q, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationItemTable).Columns("owner_key", "conversation_id", "item_kind", "item_key", "reference_id", "run_id", "seq", "search_text", "payload_json").Values(conversationOwner(a), m.ConversationID, conversationItemMessage, strconv.FormatInt(m.Seq, 10), m.ID, m.RunID, m.Seq, conversationMessageSearchText(m), conversationJSON(m)).Build()
+	q, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationItemTable).
+		Columns("owner_key", "conversation_id", "item_kind", "item_key", "reference_id", "run_id", "seq", "message_role", "message_has_content", "created_at", "search_text", "payload_json").
+		Values(conversationOwner(a), m.ConversationID, conversationItemMessage, strconv.FormatInt(m.Seq, 10), m.ID, m.RunID, m.Seq, m.Role, strings.TrimSpace(m.Content) != "", timeMillisValue(m.CreatedAt), conversationMessageSearchText(m), conversationMessagePayloadParam(m)).Build()
 	return conversationExec(ctx, tx, q, args, err)
 }
 

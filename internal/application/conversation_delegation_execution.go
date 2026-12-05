@@ -5,10 +5,9 @@ import (
 	"strings"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
-func (s *ConversationService) prepareAgentExecutionBinding(ctx context.Context, in sdk.ConversationAgentWrite, a sdk.ConversationAuthority) error {
+func (s *conversationCollaborationUseCases) prepareAgentExecutionBinding(ctx context.Context, in sdk.ConversationAgentWrite, a sdk.ConversationAuthority) error {
 	if in.DelegationExecution == nil || *in.DelegationExecution == "caller" {
 		return nil
 	}
@@ -37,7 +36,7 @@ func delegationExecutorContext(ctx context.Context) context.Context {
 func bindDelegationSnapshot(snapshot *sdk.ConversationAgentSnapshot, a sdk.ConversationAuthority) {
 	snapshot.DelegationRoleKey = a.RoleKey
 	snapshot.Digest = ""
-	snapshot.Digest = conversationDigest(*snapshot)
+	snapshot.Digest = mustConversationDigest(*snapshot)
 }
 
 func delegationExecutor(d sdk.ConversationDelegation, a sdk.ConversationAuthority) bool {
@@ -46,7 +45,7 @@ func delegationExecutor(d sdk.ConversationDelegation, a sdk.ConversationAuthorit
 
 // Resolve only the configuration owner's explicit binding. Neither a public
 // request nor a model can supply a different execution user or selected role.
-func (s *ConversationService) delegationExecutionAgent(ctx context.Context, id string, issuer sdk.ConversationAuthority) (*sdk.ConversationAgentSnapshot, sdk.ConversationAuthority, error) {
+func (s *conversationCollaborationUseCases) delegationExecutionAgent(ctx context.Context, id string, issuer sdk.ConversationAuthority) (*sdk.ConversationAgentSnapshot, sdk.ConversationAuthority, error) {
 	agent, err := s.conversationAgent(ctx, id, issuer)
 	if err != nil {
 		return nil, issuer, err
@@ -87,10 +86,10 @@ func (s *ConversationService) delegationExecutionAgent(ctx context.Context, id s
 	return snapshot, executor, nil
 }
 
-func (s *ConversationService) delegationTaskRecord(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) (sdk.ConversationTask, error) {
+func (s *conversationCollaborationUseCases) delegationTaskRecord(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) (sdk.ConversationTask, error) {
 	if d.ExecutionSubject != nil && d.ExecutionSubject.UserID != a.UserID {
-		repo, ok := s.repo.(persistence.ConversationDelegationExecutionRepository)
-		if !ok {
+		repo := s.repositoryCapabilities().collaboration.delegationExecution
+		if repo == nil {
 			return sdk.ConversationTask{}, conversationFailure("unavailable", "delegation_execution_unavailable")
 		}
 		return repo.ConversationDelegationTask(ctx, d.ID, a)
@@ -98,12 +97,12 @@ func (s *ConversationService) delegationTaskRecord(ctx context.Context, d sdk.Co
 	return s.conversationTaskRecord(ctx, d.TaskID, a)
 }
 
-func (s *ConversationService) authorizeDelegationExecutionBinding(ctx context.Context, d sdk.ConversationDelegation, snapshot *sdk.ConversationAgentSnapshot, executor sdk.ConversationAuthority) error {
+func (s *conversationCollaborationUseCases) authorizeDelegationExecutionBinding(ctx context.Context, d sdk.ConversationDelegation, snapshot *sdk.ConversationAgentSnapshot, executor sdk.ConversationAuthority) error {
 	if snapshot == nil || snapshot.DelegationRoleKey == "" {
 		return nil
 	}
-	repo, ok := s.repo.(persistence.ConversationDelegationExecutionRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().collaboration.delegationExecution
+	if repo == nil {
 		return conversationFailure("unavailable", "delegation_execution_unavailable")
 	}
 	subjects, err := repo.ConversationDelegationAuthorities(ctx, d.ID, executor)
@@ -127,14 +126,14 @@ func (s *ConversationService) authorizeDelegationExecutionBinding(ctx context.Co
 	return nil
 }
 
-func (s *ConversationService) authorizeDelegationResume(ctx context.Context, d sdk.ConversationDelegation, actor sdk.ConversationAuthority) error {
+func (s *conversationCollaborationUseCases) authorizeDelegationResume(ctx context.Context, d sdk.ConversationDelegation, actor sdk.ConversationAuthority) error {
 	task, err := s.delegationTaskRecord(ctx, d, actor)
 	if err != nil {
 		return err
 	}
 	executionCtx := delegationExecutorContext(ctx)
-	subjects, ok := s.repo.(persistence.ConversationDelegationExecutionRepository)
-	if !ok {
+	subjects := s.repositoryCapabilities().collaboration.delegationExecution
+	if subjects == nil {
 		if task.Agent != nil && task.Agent.DelegationRoleKey != "" {
 			return conversationFailure("unavailable", "delegation_execution_unavailable")
 		}

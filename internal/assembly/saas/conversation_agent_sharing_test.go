@@ -30,7 +30,7 @@ func (s *sharingConfigurationService) WriteConversationAgent(_ context.Context, 
 
 func TestSaaSAgentSharingPreservesActualActorAndOmittedVersusEmptyGrants(t *testing.T) {
 	source := &sharingConfigurationService{}
-	svc, err := server.New(server.Config{APIKey: "sharing-runtime-secret", Conversations: source, ConversationRuntimeID: "runtime", ConversationWorkspaceID: "workspace"})
+	svc, err := server.New(server.Config{APIKey: "sharing-runtime-secret", Conversations: source, ConversationRuntimeID: "runtime", ConversationTenantID: "tenant"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,7 +42,7 @@ func TestSaaSAgentSharingPreservesActualActorAndOmittedVersusEmptyGrants(t *test
 	}
 	defer opened.Close(context.Background())
 	client := opened.(sdk.ConversationBinding).Conversations().(sdk.ConversationCollaborationService)
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "configuration-owner"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "configuration-owner"}
 	users, empty := []string{"caller"}, []string{}
 	for _, sharing := range []*[]string{&users, nil, &empty} {
 		in := sdk.ConversationAgentWrite{ClientID: "share-write", ExpectedRevision: 4, SharedWithUserIDs: sharing}
@@ -56,8 +56,8 @@ func TestSaaSAgentSharingPreservesActualActorAndOmittedVersusEmptyGrants(t *test
 		t.Fatal("current ownership denial lost", out, err)
 	}
 	before := source.calls
-	a.WorkspaceID = "foreign"
+	a.TenantID = "foreign"
 	if _, err := client.WriteConversationAgent(t.Context(), "agent", sdk.ConversationAgentWrite{}, a); err == nil || before != source.calls {
-		t.Fatal("foreign workspace reached configuration owner", err)
+		t.Fatal("foreign tenant reached configuration owner", err)
 	}
 }

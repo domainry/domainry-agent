@@ -15,7 +15,7 @@ import (
 var stableDefinitionKey = regexp.MustCompile(`^[a-z][a-z0-9_.-]*$`)
 
 func ValidateTaskRequest(request agentsdk.TaskRequest) error {
-	if strings.TrimSpace(request.TaskRunID) == "" || strings.TrimSpace(request.WorkspaceID) == "" || strings.TrimSpace(request.IdempotencyKey) == "" {
+	if strings.TrimSpace(request.TaskRunID) == "" || strings.TrimSpace(request.TenantID) == "" || strings.TrimSpace(request.IdempotencyKey) == "" {
 		return fmt.Errorf("Agent task execution identity is incomplete")
 	}
 	if err := ValidateTaskDefinition(request.Task); err != nil {
@@ -180,7 +180,7 @@ func ValidateAgentDefinition(agent agentsdk.AgentSchema) error {
 		if err != nil || len(raw) > 16<<10 {
 			return fmt.Errorf("Agent interactive output schema is invalid or exceeds 16 KiB")
 		}
-		if _, err = execution.CompileSchema(raw); err != nil {
+		if _, err = execution.CompileJSONContract(raw); err != nil {
 			return fmt.Errorf("Agent interactive output schema is invalid: %w", err)
 		}
 	}
@@ -326,7 +326,7 @@ func ValidateInteractiveRequest(request agentsdk.InteractiveRequest) error {
 	if request.Context.ContractVersion != agentsdk.GlobalAgentContextContractVersion || strings.TrimSpace(request.Context.ContextRevision) == "" || strings.TrimSpace(request.Context.EntrypointKey) == "" || strings.TrimSpace(request.Context.AgentKey) == "" {
 		return fmt.Errorf("interactive Agent context is invalid")
 	}
-	if strings.TrimSpace(request.Context.Principal.WorkspaceID) == "" || strings.TrimSpace(request.Context.Principal.UserID) == "" {
+	if strings.TrimSpace(request.Context.Principal.TenantID) == "" || strings.TrimSpace(request.Context.Principal.UserID) == "" {
 		return fmt.Errorf("interactive Agent principal is incomplete")
 	}
 	if err := validateInteractiveReadableFields(request.Context.ObjectKey, request.ReadableFields); err != nil {
@@ -345,7 +345,7 @@ func ValidateInteractiveRequest(request agentsdk.InteractiveRequest) error {
 		if err != nil || len(raw) > 16<<10 {
 			return fmt.Errorf("interactive Agent output schema is invalid or exceeds 16 KiB")
 		}
-		if _, err = execution.CompileSchema(raw); err != nil {
+		if _, err = execution.CompileJSONContract(raw); err != nil {
 			return fmt.Errorf("interactive Agent output schema is invalid: %w", err)
 		}
 	}
@@ -421,7 +421,7 @@ func validateInteractiveRouteCandidate(candidate agentsdk.RouteCandidate) error 
 		if err != nil || len(raw) > agentsdk.AgentRouteCandidateMaxBytes {
 			return fmt.Errorf("Agent route candidate input schema is invalid or exceeds 16 KiB")
 		}
-		if _, err = execution.CompileSchema(raw); err != nil {
+		if _, err = execution.CompileJSONContract(raw); err != nil {
 			return fmt.Errorf("Agent route candidate input schema is invalid: %w", err)
 		}
 	}

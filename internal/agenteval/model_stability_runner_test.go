@@ -1,0 +1,140 @@
+package agenteval
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+)
+
+type recordingStabilityDriverFactory struct {
+	repeats       []int
+	failRepeat    int
+	driftEndpoint int
+}
+
+func (factory *recordingStabilityDriverFactory) NewStabilityDriver(_ context.Context, repeat int) (Driver, error) {
+	factory.repeats = append(factory.repeats, repeat)
+	if repeat == factory.failRepeat {
+		return nil, fmt.Errorf("injected Driver construction failure")
+	}
+	endpoint := digestString("endpoint-a")
+	if repeat == factory.driftEndpoint {
+		endpoint = digestString("endpoint-b")
+	}
+	return DriverFunc(func(_ context.Context, request RunRequest) (DriverResult, error) {
+		result, err := (&fixtureDriver{}).Run(context.Background(), request)
+		if err != nil {
+			return DriverResult{}, err
+		}
+		result.Run.Execution = ExecutionEvidence{
+			TrajectorySHA256:      result.Run.Execution.TrajectorySHA256,
+			ObservedSteps:         result.Run.Execution.ObservedSteps,
+			ProviderCallMode:      ProviderCallModeExternal,
+			ExternalProviderCalls: 1,
+			LiveToolCalls:         result.Run.Usage.ToolCalls,
+		}
+		call := ExternalProviderCallRecord{
+			Sequence: 1, Kind: fixtureCallStep, Purpose: "execution",
+			RequestSHA256:  digestString(fmt.Sprintf("request-%s-%s-%d", request.Case.ID, request.Arm.Arm, repeat)),
+			ResponseSHA256: validDigest(), UsageSHA256: validDigest(), ServedModel: result.Run.Model.Model,
+			InputTokens: result.Run.Usage.InputTokens, OutputTokens: result.Run.Usage.OutputTokens,
+			CacheReadTokens: result.Run.Usage.CacheReadTokens, CacheWriteTokens: result.Run.Usage.CacheWriteTokens,
+			CostMicros: result.Run.Usage.CostMicros, Succeeded: true, DurationMicros: int64(1_000 + repeat), FirstTokenMicros: 100,
+		}
+		batch := ExternalProviderCallBatch{
+			Version: ExternalProviderCallBatchVersion,
+			Scope: ExternalProviderCallScope{
+				SuiteID: request.SuiteID, Split: request.Split, Repeat: request.Repeat,
+				CaseID: request.Case.ID, Arm: request.Arm.Arm, Workload: ProviderWorkloadExecution,
+			},
+			FactoryVersion: "stability-runner-test.v1", EndpointSHA256: endpoint,
+			Model: agentsdk.ConversationModelIdentity{
+				Provider: result.Run.Model.Provider, Protocol: result.Run.Model.Protocol,
+				Model: result.Run.Model.Model, Fingerprint: result.Run.Model.Fingerprint,
+			},
+			ServedModel: call.ServedModel, Calls: []ExternalProviderCallRecord{call},
+		}
+		batch.SHA256 = externalProviderBatchDigest(batch)
+		result.Run.Execution.ProviderRecordSHA256 = batch.SHA256
+		result.ProviderCallBatch = &batch
+		return result, nil
+	}), nil
+}
+
+func TestModelStabilityRunnerExecutesFreshSequentialRepeats(t *testing.T) {
+	plan := passingPlan()
+	for index := range plan.Cases {
+		plan.Cases[index].Mode = ModeIsolatedEffect
+	}
+	factory := &recordingStabilityDriverFactory{}
+	runner, err := NewModelStabilityRunner(factory, fixtureChecker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution, err := runner.Run(t.Context(), plan, 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(factory.repeats, []int{1, 2, 3}) {
+		t.Fatalf("Driver repeats=%v", factory.repeats)
+	}
+	wantPrimary := len(plan.Cases) * len(plan.Arms)
+	wantRepeated := wantPrimary * 3
+	if len(execution.ProviderCalls) != wantPrimary || len(execution.ModelStability.Runs) != wantRepeated {
+		t.Fatalf("primary Provider batches=%d repeated Runs=%d", len(execution.ProviderCalls), len(execution.ModelStability.Runs))
+	}
+	for _, batch := range execution.ProviderCalls {
+		if batch.Scope.Repeat != 1 {
+			t.Fatalf("primary Provider repeat=%d", batch.Scope.Repeat)
+		}
+	}
+	report, err := NewModelStabilityEvaluator().Verify(execution.Suite, digestString("endpoint-a"), execution.ModelStability)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Arms[ArmDomainry].MinimumRunsPerCase != 3 {
+		t.Fatalf("stability report=%+v", report.Arms[ArmDomainry])
+	}
+
+	// Returned primary evidence and stability evidence must not alias.
+	execution.ProviderCalls[0].Calls[0].DurationMicros++
+	if execution.ModelStability.Runs[0].ProviderCall.Calls[0].DurationMicros == execution.ProviderCalls[0].Calls[0].DurationMicros {
+		t.Fatal("primary and repeated Provider evidence share mutable call storage")
+	}
+}
+
+func TestModelStabilityRunnerReturnsFactoryAndEndpointErrors(t *testing.T) {
+	plan := passingPlan()
+	for index := range plan.Cases {
+		plan.Cases[index].Mode = ModeIsolatedEffect
+	}
+
+	factory := &recordingStabilityDriverFactory{failRepeat: 2}
+	runner, err := NewModelStabilityRunner(factory, fixtureChecker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = runner.Run(t.Context(), plan, 3); err == nil || !strings.Contains(err.Error(), "repeat 2") || !strings.Contains(err.Error(), "injected Driver") {
+		t.Fatalf("factory error lost repeat context: %v", err)
+	}
+
+	factory = &recordingStabilityDriverFactory{driftEndpoint: 2}
+	runner, err = NewModelStabilityRunner(factory, fixtureChecker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = runner.Run(t.Context(), plan, 2); err == nil || !strings.Contains(err.Error(), "changed Provider endpoint") {
+		t.Fatalf("endpoint drift was not rejected: %v", err)
+	}
+}
+
+func digestString(value string) string {
+	digest := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(digest[:])
+}

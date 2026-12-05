@@ -6,6 +6,7 @@ import (
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 func TestTaskContractAdapterUsesDurableCompletionAndAttemptState(t *testing.T) {
@@ -115,10 +116,10 @@ func TestDisagreementAdapterRequiresAnAdoptedClaimAndOwnerReceipt(t *testing.T) 
 	disagreement := agentsdk.ConversationDisagreement{
 		ConversationDisagreementSummary: agentsdk.ConversationDisagreementSummary{ID: "disagreement-1", Revision: 3, Status: "resolved"},
 		Claims: []agentsdk.ConversationDisagreementClaim{
-			{ID: "old", ConversationDisagreementClaimInput: agentsdk.ConversationDisagreementClaimInput{Conclusion: "41", DataScope: "workspace-a", Period: "2026-11-01", SourceVersion: "ledger-v3", Receipts: []agentsdk.ConversationResultReference{{ConversationID: "conversation-1", RunID: "run-1", CallID: "old", SHA256: validDigest()}}}},
-			{ID: "current", ConversationDisagreementClaimInput: agentsdk.ConversationDisagreementClaimInput{Conclusion: "44", DataScope: "workspace-a", Period: "2026-11-15", SourceVersion: "ledger-v4", Receipts: []agentsdk.ConversationResultReference{{ConversationID: "conversation-1", RunID: "run-2", CallID: "current", SHA256: validDigest()}}}},
+			{ID: "old", ConversationDisagreementClaimInput: agentsdk.ConversationDisagreementClaimInput{Conclusion: "41", DataScope: "tenant-a", Period: "2026-11-01", SourceVersion: "ledger-v3", Receipts: []agentsdk.ConversationResultReference{{ConversationID: "conversation-1", RunID: "run-1", CallID: "old", SHA256: validDigest()}}}},
+			{ID: "current", ConversationDisagreementClaimInput: agentsdk.ConversationDisagreementClaimInput{Conclusion: "44", DataScope: "tenant-a", Period: "2026-11-15", SourceVersion: "ledger-v4", Receipts: []agentsdk.ConversationResultReference{{ConversationID: "conversation-1", RunID: "run-2", CallID: "current", SHA256: validDigest()}}}},
 		},
-		Decision: &agentsdk.ConversationDisagreementDecision{Outcome: "adopt", AdoptClaimID: "current", Comparison: agentsdk.ConversationEvidenceComparison{DataScope: "workspace-a", Period: "2026-11-15", SourceVersion: "ledger-v4"}},
+		Decision: &agentsdk.ConversationDisagreementDecision{Outcome: "adopt", AdoptClaimID: "current", Comparison: agentsdk.ConversationEvidenceComparison{DataScope: "tenant-a", Period: "2026-11-15", SourceVersion: "ledger-v4"}},
 	}
 	fact, err := SealDisagreementResolutionFactFromState("disagreement-evidence-resolution", disagreement)
 	if err != nil {
@@ -213,7 +214,24 @@ func TestRequirementChangeAdapterProvesSelectiveInvalidationFromDurableState(t *
 func TestHumanAttentionAdapterProvesAuthenticatedAnswerReachedModelInput(t *testing.T) {
 	now := time.Now().UTC()
 	trajectory := testTrajectory()
-	trajectory.Requests[1].Messages = []agentsdk.ConversationTrajectoryMessage{{Role: "user", Content: "approve"}}
+	payload := map[string]any{"context_type": "principal_input", "input_kind": "interaction_answer", "content": "approve"}
+	fragment, err := agentharness.FreezeContextFragment(agentharness.ContextFragmentSpec{
+		ID: "interaction-answer", Kind: agentharness.ContextKindInput, Trust: agentharness.ContextTrustUntrustedData,
+		Origin:      agentharness.ContextOrigin{Class: agentharness.ContextOriginPrincipalInput, Locator: "principal-input:interaction-answer", Revision: "one", Digest: agentharness.NewDigest([]byte("approve"))},
+		ScopeDigest: agentharness.NewDigest([]byte("scope")),
+	}, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := agentharness.NewContextObjectEnvelope(fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trajectory.Requests[1].Messages = []agentsdk.ConversationTrajectoryMessage{{Role: agentharness.ContextDataRole, Content: string(content)}}
 	interaction := agentsdk.ConversationInteraction{
 		ID: "interaction-1", ConversationID: trajectory.Source.ConversationID, RunID: trajectory.Source.RunID, Status: "answered", ActionKey: "publish.report", ArgumentsHash: validDigest(),
 		Answer: "approve", RespondedBy: "user-1", RespondedAt: &now,

@@ -65,7 +65,7 @@ func TestMonitoringTraceAcceptance(t *testing.T) {
 		result.Usage = map[string]any{"input_tokens": 18, "output_tokens": 6, "total_tokens": 24, "cost_micros": 180}
 		return result, nil
 	}
-	service, err := conversationassembly.NewService(repository, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host})
+	service, err := conversationassembly.NewService(t.Context(), repository, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 	if err != nil {
 		t.Fatal(err)
 	}

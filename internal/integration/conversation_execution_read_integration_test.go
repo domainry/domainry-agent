@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -12,6 +11,8 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent/internal/application"
+	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 type historyResultHost struct {
@@ -53,6 +54,23 @@ func executionAnswer(text string) agentsdk.ConversationStepResult {
 	return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: text}, FinishReason: "stop"}
 }
 
+func recentExecutionLinks(message agentsdk.ConversationStepMessage) ([]agentsdk.ConversationExecutionRead, bool) {
+	if message.Role != agentharness.ContextDataRole {
+		return nil, false
+	}
+	var payload struct {
+		Links []agentsdk.ConversationExecutionRead `json:"links"`
+	}
+	fragment, ok := conversationContextPayload(message.Content, "recent_execution_links", &payload)
+	if !ok {
+		return nil, false
+	}
+	if fragment.Kind() != agentharness.ContextKindReference || fragment.Trust() != agentharness.ContextTrustOpaqueReference {
+		return nil, false
+	}
+	return payload.Links, true
+}
+
 func TestExecutionReferencesSurviveTurnsSummariesAndServiceRestart(t *testing.T) {
 	repo := conversationRepository(t)
 	host := &historyResultHost{resultHost: &resultHost{allowed: true, reader: true, index: true, payload: "原始费用证据"}}
@@ -66,17 +84,17 @@ func TestExecutionReferencesSurviveTurnsSummariesAndServiceRestart(t *testing.T)
 	var reads atomic.Int32
 	model.step = func(_ int, in agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
 		last := in.Messages[len(in.Messages)-1]
-		if last.Role == "user" {
-			switch last.Content {
+		if principal, ok := principalInputText(last); ok {
+			switch principal {
 			case "启动对账任务":
 				return resultToolCall("large_operation", "original-operation", map[string]string{"title": "对账"}), nil
 			case "核对刚才实际返回的资源":
 				for _, message := range in.Messages {
-					if !strings.HasPrefix(message.Content, "Recent execution links") {
+					links, found := recentExecutionLinks(message)
+					if !found {
 						continue
 					}
-					var links []agentsdk.ConversationExecutionRead
-					if json.Unmarshal([]byte(strings.Split(message.Content, "\n")[1]), &links) != nil || len(links) != 1 {
+					if len(links) != 1 {
 						return agentsdk.ConversationStepResult{}, fmt.Errorf("automatic run link missing")
 					}
 					return resultToolCall("execution_read", "inspect", links[0]), nil
@@ -116,9 +134,29 @@ func TestExecutionReferencesSurviveTurnsSummariesAndServiceRestart(t *testing.T)
 			}
 			return resultToolCall("execution_read", "inspect", agentsdk.ConversationExecutionRead{ConversationID: message.ConversationID, RunID: message.RunID}), nil
 		case "inspect":
+			if len(result.Content) == 0 {
+				var preview struct {
+					Representation string                               `json:"representation"`
+					Reference      agentsdk.ConversationResultReference `json:"reference"`
+				}
+				if json.Unmarshal([]byte(last.Content), &preview) != nil || preview.Representation != "stored_result_preview" || preview.Reference.CallID != "inspect" {
+					return agentsdk.ConversationStepResult{}, fmt.Errorf("missing compacted execution reference: %s", last.Content)
+				}
+				return resultToolCall("tool_result_read", "inspect-page", agentsdk.ConversationResultRead{Reference: preview.Reference}), nil
+			}
 			var page agentsdk.ConversationExecutionReadResult
 			if json.Unmarshal(result.Content, &page) != nil || len(page.Items) != 1 || !page.Complete || page.Omitted || page.Items[0].Reference == nil || page.Items[0].ResourceID != "work-item-awaiting-review" {
 				return agentsdk.ConversationStepResult{}, fmt.Errorf("missing actual execution reference: %s", result.Content)
+			}
+			return resultToolCall("tool_result_read", "full-result", agentsdk.ConversationResultRead{Reference: *page.Items[0].Reference}), nil
+		case "inspect-page":
+			var slice agentsdk.ConversationResultSlice
+			if json.Unmarshal(result.Content, &slice) != nil || !slice.Complete {
+				return agentsdk.ConversationStepResult{}, fmt.Errorf("compacted execution page missing: %s", result.Content)
+			}
+			var page agentsdk.ConversationExecutionReadResult
+			if json.Unmarshal([]byte(slice.JSONText), &page) != nil || len(page.Items) != 1 || !page.Complete || page.Omitted || page.Items[0].Reference == nil || page.Items[0].ResourceID != "work-item-awaiting-review" {
+				return agentsdk.ConversationStepResult{}, fmt.Errorf("restored execution page invalid: %s", slice.JSONText)
 			}
 			return resultToolCall("tool_result_read", "full-result", agentsdk.ConversationResultRead{Reference: *page.Items[0].Reference}), nil
 		case "full-result":
@@ -131,8 +169,8 @@ func TestExecutionReferencesSurviveTurnsSummariesAndServiceRestart(t *testing.T)
 		}
 		return agentsdk.ConversationStepResult{}, fmt.Errorf("unexpected tool")
 	}
-	options := application.ConversationOptions{ToolHost: host, ContextBytes: 32768, SummaryBytes: 512, Poll: 5 * time.Millisecond}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+	options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), ContextBytes: 32768, SummaryBytes: 512, Poll: 5 * time.Millisecond}
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -150,7 +188,7 @@ func TestExecutionReferencesSurviveTurnsSummariesAndServiceRestart(t *testing.T)
 		}
 		final := waitConversation(t, service, sourceConversation, run.ID)
 		if final.Status != "completed" {
-			t.Fatalf("%s failed: %s", id, final.ErrorCode)
+			t.Fatalf("%s failed: code=%s run=%+v", id, final.ErrorCode, final)
 		}
 		return final
 	}
@@ -167,7 +205,7 @@ func TestExecutionReferencesSurviveTurnsSummariesAndServiceRestart(t *testing.T)
 		t.Fatal("test did not replace the summary repeatedly")
 	}
 	service.Close()
-	service, err = conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+	service, err = conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,8 +237,8 @@ func TestExecutionReadPaginationIsolationAndRevocation(t *testing.T) {
 				}
 				return executionAnswer("已提交。"), nil
 			}
-			options := application.ConversationOptions{ToolHost: host, Poll: 5 * time.Millisecond}
-			service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+			options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Poll: 5 * time.Millisecond}
+			service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -222,13 +260,13 @@ func TestExecutionReadPaginationIsolationAndRevocation(t *testing.T) {
 			if err != nil || len(first.Items) != 2 || first.Complete || first.NextCursor == "" {
 				t.Fatal("ledger page missing", err)
 			}
-			for _, scope := range []string{"user", "workspace", "runtime"} {
+			for _, scope := range []string{"user", "tenant", "runtime"} {
 				other := conversationAuthority()
 				switch scope {
 				case "user":
 					other.UserID = "other"
-				case "workspace":
-					other.WorkspaceID = "other"
+				case "tenant":
+					other.TenantID = "other"
 				case "runtime":
 					other.RuntimeID = "other"
 				}
@@ -289,7 +327,7 @@ func TestExecutionReadPaginationIsolationAndRevocation(t *testing.T) {
 				}
 				return executionAnswer("已查看记录。"), nil
 			}
-			service, err = conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+			service, err = conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -310,7 +348,7 @@ func TestExecutionReadPaginationIsolationAndRevocation(t *testing.T) {
 				host.mu.Lock()
 				host.allowed = false
 				host.mu.Unlock()
-				service, err = conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+				service, err = conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -351,7 +389,7 @@ func TestExecutionReadPaginationIsolationAndRevocation(t *testing.T) {
 					}
 					return executionAnswer("原工具权限已撤销。"), nil
 				}
-				service, err = conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+				service, err = conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -359,8 +397,8 @@ func TestExecutionReadPaginationIsolationAndRevocation(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if result := waitConversation(t, service, reader.ID, nested.ID); result.Status != "completed" {
-					t.Fatal(result.ErrorCode)
+				if result := waitConversation(t, service, reader.ID, nested.ID); result.Status != "failed" || result.ErrorCode != "tool_access_denied" {
+					t.Fatalf("revoked original source remained readable through nested result: status=%s code=%s", result.Status, result.ErrorCode)
 				}
 			}
 		})

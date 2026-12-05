@@ -4,6 +4,7 @@ import (
 	"fmt"
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/harness"
 	"testing"
 	"time"
 )
@@ -60,7 +61,7 @@ func TestPeerDelegationIndependentContextAndDurableInbox(t *testing.T) {
 	if d.ConversationID == d.SourceConversationID || d.FromAgentID == d.ToAgentID {
 		t.Fatal("identities or contexts collapsed")
 	}
-	for _, other := range []sdk.ConversationAuthority{{Known: true, RuntimeID: a.RuntimeID, WorkspaceID: a.WorkspaceID, UserID: "other"}, {Known: true, RuntimeID: a.RuntimeID, WorkspaceID: "other", UserID: a.UserID}} {
+	for _, other := range []sdk.ConversationAuthority{{Known: true, RuntimeID: a.RuntimeID, TenantID: a.TenantID, UserID: "other"}, {Known: true, RuntimeID: a.RuntimeID, TenantID: "other", UserID: a.UserID}} {
 		if _, err := repo.ConversationDelegation(t.Context(), d.ID, other); err == nil {
 			t.Fatal("cross-owner read")
 		}
@@ -77,7 +78,7 @@ func TestPeerDelegationIndependentContextAndDurableInbox(t *testing.T) {
 	if _, err = repo.SendConversationAgentMessage(t.Context(), d.ID, send, "unrelated", a); err == nil {
 		t.Fatal("forged sender")
 	}
-	launch, ok, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID)
+	launch, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !ok || launch.Run.ConversationID != d.ConversationID {
 		t.Fatalf("launch %+v %v", launch, err)
 	}
@@ -112,21 +113,25 @@ func TestPeerDelegationIndependentContextAndDurableInbox(t *testing.T) {
 	if err != nil || len(notice) != 1 || notice[0].Kind != "task_completed" {
 		t.Fatalf("notice %+v %v", notice, err)
 	}
-	callback, found, err := NewConversationStore(repo.store).LaunchConversationPeerMessage(t.Context(), a.RuntimeID)
+	callback, found, err := NewConversationStore(repo.store).LaunchConversationPeerMessageWithHarness(t.Context(), a.RuntimeID, nil, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || callback.ConversationID != d.SourceConversationID {
 		t.Fatalf("callback %+v %v", callback, err)
+	}
+	callbackRow, rowErr := repo.runRow(t.Context(), repo.store.Database(), callback.ConversationID, callback.ID, a)
+	if rowErr != nil || callbackRow.HarnessEnvelope == nil || callbackRow.HarnessEnvelope.Mode() != harness.RunModeDelegated || callbackRow.HarnessEnvelope.ID() != harness.RunID(callback.ID) {
+		t.Fatalf("peer Harness envelope was not committed atomically: row=%+v err=%v", callbackRow, rowErr)
 	}
 	history, err := repo.Messages(t.Context(), d.SourceConversationID, sdk.ConversationMessageQuery{}, a)
 	if err != nil || len(history.Items) == 0 || history.Items[len(history.Items)-1].PeerEvent == nil || history.Items[len(history.Items)-1].PeerEvent.FromAgentID != d.ToAgentID {
 		t.Fatalf("callback lost actual peer event identity: %+v %v", history, err)
 	}
-	if _, found, err = repo.LaunchConversationPeerMessage(t.Context(), a.RuntimeID); err != nil || found {
+	if _, found, err = repo.LaunchConversationPeerMessageWithHarness(t.Context(), a.RuntimeID, nil, backgroundHarnessCompiler{t: t}); err != nil || found {
 		t.Fatalf("duplicate callback %v %v", found, err)
 	}
 }
 func TestPeerBriefUpdateAtomicallyStopsOldRunAndResumesNewVersion(t *testing.T) {
 	repo, a, d := peerFixture(t)
-	_, _, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID)
+	_, _, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +167,7 @@ func TestPeerBriefUpdateAtomicallyStopsOldRunAndResumesNewVersion(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch, ok, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID)
+	launch, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !ok || launch.Run.ID == claim.Run.ID || launch.Run.BackgroundTask.BriefVersion != 2 || launch.Run.BackgroundTask.Budget.MaxSteps != 5 {
 		t.Fatalf("new version launch %+v %v", launch, err)
 	}
@@ -205,7 +210,7 @@ func TestPeerCapacityCycleAndSchemaMetadata(t *testing.T) {
 	if _, ok, err := repo.Claim(t.Context(), a.RuntimeID, "first", time.Minute); err != nil || !ok {
 		t.Fatal(err)
 	}
-	if _, _, err = repo.LaunchConversationTask(t.Context(), a.RuntimeID); err != nil {
+	if _, _, err = repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok, err := repo.Claim(t.Context(), a.RuntimeID, "second", time.Minute); err != nil || ok {
@@ -244,7 +249,7 @@ func TestPeerInboxSkipsMoreThanOnePageOfPausedWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, ok, err := repo.LaunchConversationPeerMessage(t.Context(), a.RuntimeID)
+	run, ok, err := repo.LaunchConversationPeerMessageWithHarness(t.Context(), a.RuntimeID, nil, backgroundHarnessCompiler{t: t})
 	if err != nil || !ok || run.ConversationID != d.SourceConversationID {
 		t.Fatalf("blocked by paused inbox: %+v %v", run, err)
 	}

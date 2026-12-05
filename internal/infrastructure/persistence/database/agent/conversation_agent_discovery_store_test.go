@@ -17,7 +17,7 @@ func TestPeerDiscoveryLoadFollowsDurableTaskAndRunTransitions(t *testing.T) {
 		}
 	}
 	check(1, 0)
-	if _, ok, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID); err != nil || !ok {
+	if _, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !ok {
 		t.Fatalf("launch %v %v", ok, err)
 	}
 	check(1, 0) // task launch must not count both a queued task and its run

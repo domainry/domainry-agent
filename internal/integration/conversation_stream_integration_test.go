@@ -15,7 +15,7 @@ import (
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent/internal/infrastructure/provider"
+	provider "github.com/domainry/domainry-agent/internal/adapters/model"
 	agentserver "github.com/domainry/domainry-agent/internal/transport/http/saas"
 	agentmodule "github.com/domainry/domainry-agent/module"
 	"github.com/domainry/domainry-foundation/modulehttp"
@@ -51,7 +51,7 @@ func TestConversationModelToPersistedBrowserStreamAndDisconnectReplay(t *testing
 			if mode == "module" {
 				binding, err = newAgentModuleFactory(agentmodule.Options{ConversationProvider: model, ConversationOptions: conversationOptions()}).OpenModule(ctx, agentsdk.ApplicationRef{RuntimeID: a.RuntimeID}, newSQLiteModuleHost(t, a.RuntimeID))
 			} else {
-				service, e := conversationassembly.NewService(conversationRepository(t), model, a.RuntimeID, conversationOptions())
+				service, e := conversationassembly.NewService(t.Context(), conversationRepository(t), model, a.RuntimeID, conversationOptions())
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -84,7 +84,7 @@ func TestConversationModelToPersistedBrowserStreamAndDisconnectReplay(t *testing
 				t.Fatal("missing conversation browser adapter")
 			}
 			browser := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				identity := identitysdk.RequestIdentity{Principal: identitysdk.Principal{Known: true, WorkspaceID: a.WorkspaceID, UserID: a.UserID}}
+				identity := identitysdk.RequestIdentity{Principal: identitysdk.Principal{Known: true, TenantID: a.TenantID, UserID: a.UserID}}
 				adapter.Handler().ServeHTTP(w, r.WithContext(identitysdk.WithRequestIdentity(r.Context(), identity)))
 			}))
 			defer browser.Close()
@@ -174,7 +174,7 @@ func TestConversationModelToPersistedBrowserStreamAndDisconnectReplay(t *testing
 			}
 			stopped, err := svc.Cancel(ctx, c.ID, next.ID, a)
 			if err != nil || stopped.Status != "cancelled" {
-				t.Fatal("cancel failed", err)
+				t.Fatalf("cancel failed: status=%s code=%s err=%v", stopped.Status, stopped.ErrorCode, err)
 			}
 			select {
 			case <-providerCancelled:

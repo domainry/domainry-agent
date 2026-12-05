@@ -36,9 +36,9 @@ func TestDelegationParticipantScopeMessagesAndRevocation(t *testing.T) {
 		t.Fatal("participant grant opened private conversation")
 	}
 	foreign := viewer
-	foreign.WorkspaceID = "foreign"
+	foreign.TenantID = "foreign"
 	if _, err := repo.ConversationDelegation(t.Context(), d.ID, foreign); err == nil {
-		t.Fatal("participant escaped workspace")
+		t.Fatal("participant escaped tenant")
 	}
 	foreign = viewer
 	foreign.RuntimeID = "foreign"
@@ -54,7 +54,7 @@ func TestDelegationParticipantScopeMessagesAndRevocation(t *testing.T) {
 	if err != nil || replayed.ID != message.ID || replayed.ParticipantRevision != message.ParticipantRevision {
 		t.Fatal("recipient snapshot changed sender idempotency", replayed, err)
 	}
-	launch, ok, err := repo.LaunchConversationTask(t.Context(), owner.RuntimeID)
+	launch, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), owner.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !ok || launch.Authority.UserID != owner.UserID {
 		t.Fatal("participant changed executor", launch, err)
 	}

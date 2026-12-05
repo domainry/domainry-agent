@@ -52,19 +52,19 @@ func TestTaskOperationsRequireTheCurrentExactAction(t *testing.T) {
 	service := NewTaskOperationsService(state, &authorizationAuditHostStub{}, nil)
 
 	listPrincipal := authorizedApplicationPrincipal(agentsdk.ActionAgentTasksList)
-	if _, err := service.List(t.Context(), "workspace-1", agentpersistence.AgentTaskRunFilter{}, listPrincipal); err != nil || state.listCalls != 1 {
+	if _, err := service.List(t.Context(), "tenant-1", agentpersistence.AgentTaskRunFilter{}, listPrincipal); err != nil || state.listCalls != 1 {
 		t.Fatalf("list calls=%d err=%v", state.listCalls, err)
 	}
-	if _, _, err := service.Get(t.Context(), "workspace-1", "task-1", listPrincipal); executionErrorCode(err) != "agent.authorization.action_denied" || state.getCalls != 0 {
+	if _, _, err := service.Get(t.Context(), "tenant-1", "task-1", listPrincipal); executionErrorCode(err) != "agent.authorization.action_denied" || state.getCalls != 0 {
 		t.Fatalf("sibling get calls=%d err=%v", state.getCalls, err)
 	}
 
 	resolvePrincipal := authorizedApplicationPrincipal(agentsdk.ActionAgentTasksResolve)
-	if _, _, err := service.Operate(t.Context(), "workspace-1", "task-1", "retry", "retry-1", "retry", resolvePrincipal); executionErrorCode(err) != "agent.authorization.action_denied" || state.operationKey != "" {
+	if _, _, err := service.Operate(t.Context(), "tenant-1", "task-1", "retry", "retry-1", "retry", resolvePrincipal); executionErrorCode(err) != "agent.authorization.action_denied" || state.operationKey != "" {
 		t.Fatalf("sibling retry operation=%q err=%v", state.operationKey, err)
 	}
 	retryPrincipal := authorizedApplicationPrincipal(agentsdk.ActionAgentTasksRetry)
-	if _, _, err := service.Operate(t.Context(), "workspace-1", "task-1", "retry", "retry-1", "retry", retryPrincipal); err != nil || state.operationKey != "retry" {
+	if _, _, err := service.Operate(t.Context(), "tenant-1", "task-1", "retry", "retry-1", "retry", retryPrincipal); err != nil || state.operationKey != "retry" {
 		t.Fatalf("authorized retry operation=%q err=%v", state.operationKey, err)
 	}
 }
@@ -122,5 +122,5 @@ func TestTaskExecutionRequiresTheCurrentServiceAction(t *testing.T) {
 }
 
 func authorizedApplicationPrincipal(actionKey string) modulehost.Principal {
-	return modulehost.Principal{Known: true, WorkspaceID: "workspace-1", UserID: "operator-1", RoleKey: "operator", AuthorizedActionKey: actionKey}
+	return modulehost.Principal{Known: true, TenantID: "tenant-1", UserID: "operator-1", RoleKey: "operator", AuthorizedActionKey: actionKey}
 }

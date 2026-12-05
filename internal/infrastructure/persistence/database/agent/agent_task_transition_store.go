@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
@@ -11,39 +13,57 @@ import (
 	"github.com/domainry/domainry-orm/query"
 )
 
-func (s *AgentTaskRunStore) Heartbeat(ctx context.Context, workspaceID, runID string, owner string, token int64, now time.Time, duration time.Duration) (agentpersistence.AgentTaskHeartbeatResult, error) {
+func (s *AgentTaskRunStore) Heartbeat(ctx context.Context, tenantID, runID string, owner string, token int64, now time.Time, duration time.Duration) (heartbeatResult agentpersistence.AgentTaskHeartbeatResult, returnErr error) {
 	expires := now.Add(duration)
-	statement, args, buildErr := query.NewWorkspaceUpdateBuilder(s.store.Renderer(), agentRunTable, workspaceID).
-		Set("lease_expires_at", expires.UnixMilli()).Set("updated_at", now.UnixMilli()).Where(query.And(
-		agentRunKindPredicate(agentRunKindTask), query.Equal("run_id", runID), query.Equal("status", string(agentmodel.AgentTaskRunRunning)),
-		query.Equal("lease_owner", owner), query.Equal("fencing_token", token), query.GreaterThan("lease_expires_at", now.UnixMilli()),
-	)).Build()
-	if buildErr != nil {
-		return agentpersistence.AgentTaskHeartbeatResult{}, buildErr
-	}
-	result, err := s.db.ExecContext(ctx, statement, args...)
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return agentpersistence.AgentTaskHeartbeatResult{}, err
 	}
-	oneRow, rowsErr := agentTaskExactlyOneRow(result)
-	if rowsErr != nil {
-		return agentpersistence.AgentTaskHeartbeatResult{}, rowsErr
-	}
-	if !oneRow {
-		return agentpersistence.AgentTaskHeartbeatResult{Lost: true}, nil
-	}
-	run, found, err := s.Get(ctx, workspaceID, runID)
-	if err != nil || !found {
-		return agentpersistence.AgentTaskHeartbeatResult{}, err
-	}
-	run.Lease.ExpiresAt, run.UpdatedAt, run.Revision = expires, now, run.Revision+1
-	payload, _ := marshalDurableJSON(run)
-	persist, persistArgs, buildErr := query.NewWorkspaceUpdateBuilder(s.store.Renderer(), agentRunTable, workspaceID).
-		Set("payload_json", payload).Where(agentTaskLeasePredicate(runID, owner, token)).Build()
+	defer func() {
+		if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+			returnErr = errors.Join(returnErr, fmt.Errorf("rollback Agent Task heartbeat: %w", rollbackErr))
+		}
+	}()
+	leasePredicate := query.And(
+		agentRunKindPredicate(agentRunKindTask), query.Equal("run_id", runID), query.Equal("status", string(agentmodel.AgentTaskRunRunning)),
+		query.Equal("lease_owner", owner), query.Equal("fencing_token", token), query.GreaterThan("lease_expires_at", now.UnixMilli()),
+	)
+	read, readArgs, buildErr := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, tenantID).
+		Columns(agentTaskProjectionColumns()...).Where(leasePredicate).Limit(1).Build()
 	if buildErr != nil {
 		return agentpersistence.AgentTaskHeartbeatResult{}, buildErr
 	}
-	if _, err := s.db.ExecContext(ctx, persist, persistArgs...); err != nil {
+	run, _, err := scanAgentTaskProjection(tx.QueryRowContext(ctx, read, readArgs...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return agentpersistence.AgentTaskHeartbeatResult{Lost: true}, nil
+	}
+	if err != nil {
+		return agentpersistence.AgentTaskHeartbeatResult{}, err
+	}
+	previousRevision := run.Revision
+	run.Lease.ExpiresAt, run.UpdatedAt, run.Revision = expires, now, run.Revision+1
+	payload, marshalErr := marshalAgentTaskValueSnapshot(run)
+	if marshalErr != nil {
+		return agentpersistence.AgentTaskHeartbeatResult{}, fmt.Errorf("encode heartbeat Agent Task Run: %w", marshalErr)
+	}
+	persistBuilder := query.NewTenantUpdateBuilder(s.store.Renderer(), agentRunTable, tenantID).
+		Set("lease_expires_at", expires.UnixMilli()).Set("payload_json", payload).Set("updated_at", now.UnixMilli()).Where(query.And(leasePredicate, query.Equal("task_revision", previousRevision)))
+	persist, persistArgs, buildErr := setAgentTaskRuntimeProjection(persistBuilder, run).Build()
+	if buildErr != nil {
+		return agentpersistence.AgentTaskHeartbeatResult{}, buildErr
+	}
+	result, err := tx.ExecContext(ctx, persist, persistArgs...)
+	if err != nil {
+		return agentpersistence.AgentTaskHeartbeatResult{}, err
+	}
+	updated, rowsErr := agentTaskExactlyOneRow(result)
+	if rowsErr != nil {
+		return agentpersistence.AgentTaskHeartbeatResult{}, rowsErr
+	}
+	if !updated {
+		return agentpersistence.AgentTaskHeartbeatResult{Lost: true}, nil
+	}
+	if err = tx.Commit(); err != nil {
 		return agentpersistence.AgentTaskHeartbeatResult{}, err
 	}
 	return agentpersistence.AgentTaskHeartbeatResult{Lease: agentmodel.AgentTaskLease{Owner: owner, FencingToken: token, ExpiresAt: expires}}, nil
@@ -55,46 +75,41 @@ func (s *AgentTaskRunStore) SaveRunning(ctx context.Context, run agentmodel.Agen
 	})
 }
 
-func (s *AgentTaskRunStore) saveRunningOnce(ctx context.Context, run agentmodel.AgentTaskRun, owner string, token int64) error {
+func (s *AgentTaskRunStore) saveRunningOnce(ctx context.Context, run agentmodel.AgentTaskRun, owner string, token int64) (returnErr error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-	read, readArgs, buildErr := query.NewWorkspaceSelectBuilder(s.store.Renderer(), agentRunTable, run.WorkspaceID).
-		Columns("payload_json").Where(agentTaskLeasePredicate(run.ID, owner, token)).Limit(1).Build()
+	defer rollbackSQLTransaction(tx, "running Agent Task projection", &returnErr)
+	read, readArgs, buildErr := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, run.TenantID).
+		Columns(agentTaskProjectionColumns()...).Where(agentTaskLeasePredicate(run.ID, owner, token)).Limit(1).Build()
 	if buildErr != nil {
 		return buildErr
 	}
-	var currentPayload []byte
-	if err := tx.QueryRowContext(ctx, read, readArgs...).Scan(&currentPayload); err == sql.ErrNoRows {
+	current, _, err := scanAgentTaskProjection(tx.QueryRowContext(ctx, read, readArgs...))
+	if err == sql.ErrNoRows {
 		return agentError("conflict", "agent.task.terminal_fence_rejected")
 	} else if err != nil {
 		return err
 	}
-	var current agentmodel.AgentTaskRun
-	if err := unmarshalDurableJSON(currentPayload, &current); err != nil {
-		return err
-	}
+	previousRevision := current.Revision
 
 	run.ToolCallCount = current.ToolCallCount
 	run.MemoryPreference = current.MemoryPreference
 	run.MemoryContext = current.MemoryContext
 	run.Evidence.Memory = mergeAgentMemoryEvidence(current.Evidence.Memory, run.Evidence.Memory)
-	run.Evidence.Authorization = mergeAgentAuthorizationEvidence(current.Evidence.Authorization, run.Evidence.Authorization)
-	run.Evidence.ToolInvocationRefs = current.Evidence.ToolInvocationRefs
-	run.Evidence.ToolInvocations = current.Evidence.ToolInvocations
 	if run.Revision <= current.Revision {
 		run.Revision = current.Revision + 1
 	}
-	payload, err := marshalDurableJSON(run)
+	payload, err := marshalAgentTaskValueSnapshot(run)
 	if err != nil {
 		return err
 	}
 	next := timeMillis(run.NextAttemptAt)
-	statement, args, buildErr := query.NewWorkspaceUpdateBuilder(s.store.Renderer(), agentRunTable, run.WorkspaceID).
-		Set("status", string(run.Status)).Set("next_attempt_at", next).Set("memory_candidate_state", memoryCandidateState(run.Evidence.Memory)).Set("payload_json", payload).Set("updated_at", run.UpdatedAt.UnixMilli()).
-		Where(agentTaskLeasePredicate(run.ID, owner, token)).Build()
+	statementBuilder := query.NewTenantUpdateBuilder(s.store.Renderer(), agentRunTable, run.TenantID).
+		Set("status", string(run.Status)).Set("ready_at", next).Set("kernel_retry_at", next).Set("memory_candidate_state", memoryCandidateState(run.Evidence.Memory)).Set("payload_json", payload).Set("updated_at", run.UpdatedAt.UnixMilli()).
+		Where(query.And(agentTaskLeasePredicate(run.ID, owner, token), query.Equal("task_revision", previousRevision)))
+	statement, args, buildErr := setAgentTaskRuntimeProjection(statementBuilder, run).Build()
 	if buildErr != nil {
 		return buildErr
 	}
@@ -135,60 +150,23 @@ func mergeAgentMemoryEvidence(frozen, incoming *agentsdk.AgentMemoryEvidence) *a
 	return &out
 }
 
-func mergeAgentAuthorizationEvidence(current, incoming []agentmodel.AgentAuthorizationEvidence) []agentmodel.AgentAuthorizationEvidence {
-	merged := make([]agentmodel.AgentAuthorizationEvidence, 0, len(current)+len(incoming))
-	seen := make(map[string]struct{}, len(current)+len(incoming))
-	for _, values := range [][]agentmodel.AgentAuthorizationEvidence{current, incoming} {
-		for _, value := range values {
-			raw, _ := marshalDurableJSON(value)
-			key := string(raw)
-			if _, found := seen[key]; found {
-				continue
-			}
-			seen[key] = struct{}{}
-			merged = append(merged, value)
-		}
+func (s *AgentTaskRunStore) SaveWaitingApproval(ctx context.Context, run agentmodel.AgentTaskRun, expectedRevision int64) (returnErr error) {
+	if run.Approval == nil || run.Approval.ProposalID == "" {
+		return agentError("conflict", "agent.task.approval_state_conflict")
 	}
-	return merged
-}
-
-func (s *AgentTaskRunStore) SaveWaitingApproval(ctx context.Context, run agentmodel.AgentTaskRun, expectedRevision int64) error {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-	read, readArgs, buildErr := agentTaskPayloadSelect(s.store, run.WorkspaceID, run.ID, string(agentmodel.AgentTaskRunWaitingApproval))
-	if buildErr != nil {
-		return buildErr
-	}
-	var payload []byte
-	if err := tx.QueryRowContext(ctx, read, readArgs...).Scan(&payload); err == sql.ErrNoRows {
-		return agentError("conflict", "agent.task.approval_state_conflict")
-	} else if err != nil {
-		return err
-	}
-	var current agentmodel.AgentTaskRun
-	if err := unmarshalDurableJSON(payload, &current); err != nil {
-		return err
-	}
-	if current.Revision != expectedRevision {
-		return agentError("conflict", "agent.task.approval_state_conflict")
-	}
-	if current.Approval == nil {
-		return agentError("conflict", "agent.task.approval_state_conflict")
-	}
-	if run.Approval == nil {
-		return agentError("conflict", "agent.task.approval_state_conflict")
-	}
-	if current.Approval.ProposalID != run.Approval.ProposalID {
-		return agentError("conflict", "agent.task.approval_state_conflict")
-	}
-	payload, err = marshalDurableJSON(run)
+	defer rollbackSQLTransaction(tx, "waiting Agent Task approval", &returnErr)
+	payload, err := marshalAgentTaskValueSnapshot(run)
 	if err != nil {
 		return err
 	}
-	statement, args, buildErr := agentTaskStatusUpdate(s.store, run, payload, agentmodel.AgentTaskRunWaitingApproval)
+	statement, args, buildErr := agentTaskStatusUpdate(
+		s.store, run, payload, agentmodel.AgentTaskRunWaitingApproval, expectedRevision,
+		query.Equal("task_approval_proposal_id", run.Approval.ProposalID),
+	)
 	if buildErr != nil {
 		return buildErr
 	}
@@ -206,7 +184,7 @@ func (s *AgentTaskRunStore) SaveWaitingApproval(ctx context.Context, run agentmo
 	return tx.Commit()
 }
 
-func (s *AgentTaskRunStore) SaveTerminalOverride(ctx context.Context, run agentmodel.AgentTaskRun, expectedRevision int64) error {
+func (s *AgentTaskRunStore) SaveTerminalOverride(ctx context.Context, run agentmodel.AgentTaskRun, expectedRevision int64) (returnErr error) {
 	if !run.Status.Terminal() {
 		return agentError("conflict", "agent.task.override_terminal_required")
 	}
@@ -214,30 +192,16 @@ func (s *AgentTaskRunStore) SaveTerminalOverride(ctx context.Context, run agentm
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-	read, readArgs, buildErr := agentTaskPayloadSelect(s.store, run.WorkspaceID, run.ID, string(run.Status))
-	if buildErr != nil {
-		return buildErr
-	}
-	var payload []byte
-	if err := tx.QueryRowContext(ctx, read, readArgs...).Scan(&payload); err == sql.ErrNoRows {
-		return agentError("conflict", "agent.task.override_state_conflict")
-	} else if err != nil {
-		return err
-	}
-	var current agentmodel.AgentTaskRun
-	if err := unmarshalDurableJSON(payload, &current); err != nil {
-		return err
-	}
-	if current.Revision != expectedRevision {
-		return agentError("conflict", "agent.task.override_state_conflict")
-	}
-	payload, err = marshalDurableJSON(run)
+	defer rollbackSQLTransaction(tx, "terminal Agent Task override", &returnErr)
+	payload, err := marshalAgentTaskValueSnapshot(run)
 	if err != nil {
 		return err
 	}
-	statement, args, buildErr := query.NewWorkspaceUpdateBuilder(s.store.Renderer(), agentRunTable, run.WorkspaceID).
-		Set("payload_json", payload).Set("updated_at", run.UpdatedAt.UnixMilli()).Where(agentTaskStatusPredicate(run.ID, run.Status)).Build()
+	statementBuilder := query.NewTenantUpdateBuilder(s.store.Renderer(), agentRunTable, run.TenantID).
+		Set("payload_json", payload).Set("updated_at", run.UpdatedAt.UnixMilli()).Where(query.And(
+		agentTaskStatusPredicate(run.ID, run.Status), query.Equal("task_revision", expectedRevision),
+	))
+	statement, args, buildErr := setAgentTaskRuntimeProjection(statementBuilder, run).Build()
 	if buildErr != nil {
 		return buildErr
 	}
@@ -252,27 +216,31 @@ func (s *AgentTaskRunStore) SaveTerminalOverride(ctx context.Context, run agentm
 	if !updated {
 		return agentError("conflict", "agent.task.override_state_conflict")
 	}
+	if err = s.persistPendingAgentTaskOperatorAction(ctx, tx, run); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
-func (s *AgentTaskRunStore) RequestCancel(ctx context.Context, workspaceID, runID, reason string, now time.Time) (agentmodel.AgentTaskRun, bool, error) {
-	run, found, err := s.Get(ctx, workspaceID, runID)
+func (s *AgentTaskRunStore) RequestCancel(ctx context.Context, tenantID, runID, reason string, now time.Time) (agentmodel.AgentTaskRun, bool, error) {
+	run, found, err := s.Get(ctx, tenantID, runID)
 	if err != nil || !found {
 		return run, false, err
 	}
 	if run.Status.Terminal() || run.CancelRequestedAt != nil {
 		return run, true, nil
 	}
-	previousUpdatedAt := run.UpdatedAt
+	previousRevision := run.Revision
 	run.CancelRequestedAt, run.CancellationReason, run.UpdatedAt, run.Revision = &now, reason, now, run.Revision+1
-	if run.Status == agentmodel.AgentTaskRunPending || run.Status == agentmodel.AgentTaskRunRetryScheduled {
-		run.Status, run.CompletedAt = agentmodel.AgentTaskRunCancelled, &now
+	payload, marshalErr := marshalAgentTaskValueSnapshot(run)
+	if marshalErr != nil {
+		return agentmodel.AgentTaskRun{}, false, fmt.Errorf("encode cancelled Agent Task Run: %w", marshalErr)
 	}
-	payload, _ := marshalDurableJSON(run)
-	statement, args, buildErr := query.NewWorkspaceUpdateBuilder(s.store.Renderer(), agentRunTable, workspaceID).
+	statementBuilder := query.NewTenantUpdateBuilder(s.store.Renderer(), agentRunTable, tenantID).
 		Set("status", string(run.Status)).Set("payload_json", payload).Set("updated_at", now.UnixMilli()).Where(query.And(
-		agentRunKindPredicate(agentRunKindTask), query.Equal("run_id", runID), query.Equal("updated_at", previousUpdatedAt.UnixMilli()),
-	)).Build()
+		agentRunKindPredicate(agentRunKindTask), query.Equal("run_id", runID), query.Equal("task_revision", previousRevision), query.Equal("task_cancel_requested_at", int64(0)),
+	))
+	statement, args, buildErr := setAgentTaskRuntimeProjection(statementBuilder, run).Build()
 	if buildErr != nil {
 		return agentmodel.AgentTaskRun{}, false, buildErr
 	}
@@ -285,37 +253,23 @@ func (s *AgentTaskRunStore) RequestCancel(ctx context.Context, workspaceID, runI
 		return agentmodel.AgentTaskRun{}, false, rowsErr
 	}
 	if !updated {
-		latest, _, getErr := s.Get(ctx, workspaceID, runID)
+		latest, _, getErr := s.Get(ctx, tenantID, runID)
 		return latest, true, getErr
 	}
 	return run, false, nil
 }
 
-func (s *AgentTaskRunStore) SaveOperationalTransition(ctx context.Context, run agentmodel.AgentTaskRun, expectedStatus agentmodel.AgentTaskRunStatus, expectedRevision int64) error {
+func (s *AgentTaskRunStore) SaveOperationalTransition(ctx context.Context, run agentmodel.AgentTaskRun, expectedStatus agentmodel.AgentTaskRunStatus, expectedRevision int64) (returnErr error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
-	read, readArgs, buildErr := agentTaskPayloadSelect(s.store, run.WorkspaceID, run.ID, string(expectedStatus))
-	if buildErr != nil {
-		return buildErr
-	}
-	var currentPayload []byte
-	if err := tx.QueryRowContext(ctx, read, readArgs...).Scan(&currentPayload); err == sql.ErrNoRows {
-		return agentError("conflict", "agent.task.operation_state_conflict")
-	} else if err != nil {
-		return err
-	}
-	var current agentmodel.AgentTaskRun
-	if unmarshalDurableJSON(currentPayload, &current) != nil || current.Revision != expectedRevision {
-		return agentError("conflict", "agent.task.operation_state_conflict")
-	}
-	payload, err := marshalDurableJSON(run)
+	defer rollbackSQLTransaction(tx, "Agent Task operational transition", &returnErr)
+	payload, err := marshalAgentTaskValueSnapshot(run)
 	if err != nil {
 		return err
 	}
-	statement, args, buildErr := agentTaskStatusUpdate(s.store, run, payload, expectedStatus)
+	statement, args, buildErr := agentTaskStatusUpdate(s.store, run, payload, expectedStatus, expectedRevision)
 	if buildErr != nil {
 		return buildErr
 	}
@@ -329,6 +283,9 @@ func (s *AgentTaskRunStore) SaveOperationalTransition(ctx context.Context, run a
 	}
 	if !updated {
 		return agentError("conflict", "agent.task.operation_state_conflict")
+	}
+	if err = s.persistPendingAgentTaskOperatorAction(ctx, tx, run); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

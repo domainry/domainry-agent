@@ -11,6 +11,7 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentmodulehost "github.com/domainry/domainry-agent-sdk/modulehost"
 	agentapplication "github.com/domainry/domainry-agent/internal/application"
+	"github.com/domainry/domainry-foundation/logging"
 	"github.com/domainry/domainry-foundation/requestcontext"
 	identitysdk "github.com/domainry/domainry-identity-sdk"
 )
@@ -62,7 +63,7 @@ func (s *adapter) streamInteractive(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	acceptedID := interactiveStreamEventID(request.Principal.WorkspaceID, request.Principal.UserID, request.IdempotencyKey, "accepted")
+	acceptedID := interactiveStreamEventID(request.Principal.TenantID, request.Principal.UserID, request.IdempotencyKey, "accepted")
 	if cursor := strings.TrimSpace(r.Header.Get("Last-Event-ID")); cursor != "" && cursor != acceptedID {
 		writeCode(w, http.StatusConflict, "agent.interactive.stream_cursor_invalid")
 		return
@@ -72,7 +73,10 @@ func (s *adapter) streamInteractive(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
 	if strings.TrimSpace(r.Header.Get("Last-Event-ID")) == "" {
-		_, _ = w.Write([]byte("id: " + acceptedID + "\nevent: accepted\ndata: {\"status\":\"running\"}\n\n"))
+		if _, writeErr := w.Write([]byte("id: " + acceptedID + "\nevent: accepted\ndata: {\"status\":\"running\"}\n\n")); writeErr != nil {
+			logging.RecordFailure(r.Context(), "agent_interactive_accept_write_failed", writeErr, logging.Failure{Stage: "interactive_stream", Dependency: "http_client"})
+			return
+		}
 		flushInteractiveEvent(w)
 	}
 	result, runErr := s.execution.Execute(r.Context(), request)
@@ -84,18 +88,21 @@ func (s *adapter) streamInteractive(w http.ResponseWriter, r *http.Request) {
 	if marshalErr != nil {
 		encoded, event = []byte(`{"code":"agent.interactive.response_invalid"}`), "error"
 	}
-	eventID := interactiveStreamEventID(request.Principal.WorkspaceID, request.Principal.UserID, request.IdempotencyKey, event)
-	_, _ = w.Write([]byte("id: " + eventID + "\nevent: " + event + "\ndata: " + string(encoded) + "\n\n"))
+	eventID := interactiveStreamEventID(request.Principal.TenantID, request.Principal.UserID, request.IdempotencyKey, event)
+	if _, writeErr := w.Write([]byte("id: " + eventID + "\nevent: " + event + "\ndata: " + string(encoded) + "\n\n")); writeErr != nil {
+		logging.RecordFailure(r.Context(), "agent_interactive_result_write_failed", writeErr, logging.Failure{Stage: "interactive_stream", Dependency: "http_client"})
+		return
+	}
 	flushInteractiveEvent(w)
 }
 
 func (s *adapter) interactiveExecutionRequest(r *http.Request, payload interactiveRunRequest) (agentapplication.InteractiveExecutionRequest, error) {
 	identity, ok := identitysdk.RequestIdentityFromContext(r.Context())
 	if !ok || !identity.Principal.Known {
-		return agentapplication.InteractiveExecutionRequest{}, &agentsdk.Error{Class: "forbidden", Code: "backend.workspace_scope_required"}
+		return agentapplication.InteractiveExecutionRequest{}, &agentsdk.Error{Class: "forbidden", Code: "backend.tenant_scope_required"}
 	}
 	principal := agentmodulehost.Principal{
-		Known: true, WorkspaceID: strings.TrimSpace(identity.Principal.WorkspaceID), UserID: strings.TrimSpace(identity.Principal.UserID),
+		Known: true, TenantID: strings.TrimSpace(identity.Principal.TenantID), UserID: strings.TrimSpace(identity.Principal.UserID),
 		RoleKey: strings.TrimSpace(identity.Principal.RoleKey), AuthorizationRevision: strings.TrimSpace(identity.Principal.AuthorizationRevision),
 		RequestID: requestcontext.RequestID(r.Context()),
 	}
@@ -126,7 +133,7 @@ func externalSessionID(requested string, principal agentmodulehost.Principal) st
 	if requested = strings.TrimSpace(requested); requested != "" {
 		return requested
 	}
-	return "workspace:" + sessionPart(principal.WorkspaceID) + ":user:" + sessionPart(principal.UserID) + ":dialog"
+	return "tenant:" + sessionPart(principal.TenantID) + ":user:" + sessionPart(principal.UserID) + ":dialog"
 }
 
 func sessionPart(value string) string {
@@ -183,8 +190,8 @@ func valueOr(value, fallback string) string {
 	return strings.TrimSpace(fallback)
 }
 
-func interactiveStreamEventID(workspaceID, userID, key, event string) string {
-	digest := sha256.Sum256([]byte(strings.TrimSpace(workspaceID) + "\x00" + strings.TrimSpace(userID) + "\x00" + strings.TrimSpace(key)))
+func interactiveStreamEventID(tenantID, userID, key, event string) string {
+	digest := sha256.Sum256([]byte(strings.TrimSpace(tenantID) + "\x00" + strings.TrimSpace(userID) + "\x00" + strings.TrimSpace(key)))
 	sequence := "1"
 	if event != "accepted" {
 		sequence = "2"

@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
+	"errors"
 	"net/http/httptest"
 	"strings"
 	"sync"
@@ -14,6 +14,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent/internal/application"
+	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
 	agentserver "github.com/domainry/domainry-agent/internal/transport/http/saas"
 	agentmodule "github.com/domainry/domainry-agent/module"
 )
@@ -80,6 +81,66 @@ func (h *interactionHost) AuthorizeConversationTool(ctx context.Context, in agen
 	}
 	return auth, err
 }
+func (h *interactionHost) AuthorizeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	authorizations := make([]agentsdk.ConversationToolAuthorization, len(requests))
+	itemErrors := make([]error, len(requests))
+	for index, request := range requests {
+		h.authorizes++
+		authorization := agentsdk.ConversationToolAuthorization{Granted: h.allowed && request.Authority.UserID == conversationAuthority().UserID, Revision: "authorization-1"}
+		if h.confirm && request.Definition.Effect == "write" {
+			authorization.ConfirmationRequired = true
+			if receipt := request.Confirmation; receipt != nil {
+				raw, _ := json.Marshal(request.Call.Arguments)
+				digest := sha256.Sum256(raw)
+				if receipt.ID == request.ConfirmationID && receipt.UserID == request.Authority.UserID && receipt.ActionKey == request.Definition.ActionKey && receipt.ToolVersion == request.Definition.Version && receipt.ArgumentsHash == hex.EncodeToString(digest[:]) && !receipt.ApprovedAt.IsZero() {
+					authorization.ConfirmationRequired = false
+				}
+			}
+			if h.denyApproved && request.Confirmation != nil {
+				authorization.Granted = false
+			}
+		}
+		authorizations[index] = authorization
+	}
+	return authorizations, itemErrors, nil
+}
+func (h *interactionHost) InvokeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	results := make([]agentsdk.ConversationToolResult, len(requests))
+	itemErrors := make([]error, len(requests))
+	content := h.content
+	if len(content) == 0 {
+		content = json.RawMessage(`{"id":"created-id"}`)
+	}
+	for index, request := range requests {
+		h.invokes++
+		h.keys = append(h.keys, request.IdempotencyKey)
+		if h.uncertain {
+			itemErrors[index] = errors.New("connection lost after effect")
+			continue
+		}
+		results[index] = agentsdk.ConversationToolResult{Status: "completed", Content: append(json.RawMessage(nil), content...), ResourceID: "created-id", Citations: append(h.citations[:0:0], h.citations...)}
+	}
+	if h.revokeAfterInvoke {
+		h.allowed = false
+	}
+	return results, itemErrors, nil
+}
+func (h *interactionHost) ReconcileConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	results := make([]agentsdk.ConversationToolResult, len(requests))
+	itemErrors := make([]error, len(requests))
+	for index, request := range requests {
+		h.reconciles++
+		h.keys = append(h.keys, request.IdempotencyKey)
+		results[index] = agentsdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"id":"created-id"}`), ResourceID: "created-id"}
+	}
+	return results, itemErrors, nil
+}
 func (h *interactionHost) AuthorizeConversationInteraction(_ context.Context, a agentsdk.ConversationAuthority, _ agentsdk.ConversationInteraction) (agentsdk.ConversationToolAuthorization, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -96,13 +157,14 @@ func TestConversationQuestionPersistsAcrossServiceRestartAndContinuesSameCall(t 
 		}
 		last := in.Messages[len(in.Messages)-1]
 		tool := in.Messages[len(in.Messages)-2]
-		if tool.Role != "tool" || tool.ToolCallID != "question" || last.Role != "user" || last.Content != "详细版，按项目组织" || !strings.Contains(tool.Content, last.Content) {
+		answer, ok := interactionAnswerText(last)
+		if tool.Role != "tool" || tool.ToolCallID != "question" || !ok || answer != "详细版，按项目组织" || !strings.Contains(tool.Content, answer) {
 			t.Error("answer not paired with original call")
 		}
 		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "已按项目组织。"}, FinishReason: "stop"}, nil
 	}
-	options := application.ConversationOptions{ToolHost: host, Workers: 1, Poll: 10 * time.Millisecond}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+	options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Workers: 1, Poll: 10 * time.Millisecond}
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +180,7 @@ func TestConversationQuestionPersistsAcrossServiceRestartAndContinuesSameCall(t 
 		t.Fatal("missing question")
 	}
 	service.Close()
-	service, err = conversationassembly.NewService(repo, model, a.RuntimeID, options)
+	service, err = conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +225,7 @@ func TestConversationConfirmationDuplicatesAndUnknownResultKeepOriginalAuthoriza
 		}
 		return model.answerResult(), nil
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -223,11 +285,11 @@ func TestConversationConfirmationRejectsChangedToolsAndRevokedAccess(t *testing.
 			model.step = func(int, agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
 				return model.callResult(`{"title":"one"}`), nil
 			}
-			options := application.ConversationOptions{ToolHost: host, Poll: 10 * time.Millisecond}
+			options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Poll: 10 * time.Millisecond}
 			if change == "expired" {
 				options.InteractionTTL = 50 * time.Millisecond
 			}
-			service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+			service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -291,7 +353,7 @@ func TestConversationQuestionCannotShareAStepWithOtherCalls(t *testing.T) {
 	model.step = func(int, agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
 		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: "one", Name: "ask_user", Arguments: `{"question":"第一项？"}`}, {ID: "two", Name: "ask_user", Arguments: `{"question":"第二项？"}`}}}, FinishReason: "tool_calls"}, nil
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,12 +384,12 @@ func TestConversationInteractionRemoteRoundTrip(t *testing.T) {
 		if number == 1 {
 			return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: "ask", Name: "ask_user", Arguments: `{"question":"请选择格式"}`}}}, FinishReason: "tool_calls"}, nil
 		}
-		if in.Messages[len(in.Messages)-1].Content != "按项目分组" {
+		if answer, ok := interactionAnswerText(in.Messages[len(in.Messages)-1]); !ok || answer != "按项目分组" {
 			t.Error("remote answer lost")
 		}
 		return model.answerResult(), nil
 	}
-	service, err := conversationassembly.NewService(repo, model, a.RuntimeID, application.ConversationOptions{ToolHost: host})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -19,12 +20,16 @@ func (h *PersonalConversationHost) sourceService() *ConversationService {
 		return h.artifacts
 	}
 	policy, _ := h.authorizer.(agentsdk.ConversationCollaborationAuthorizer)
-	return &ConversationService{repo: h.repo, options: ConversationOptions{PersonalAuthorizer: h.authorizer, CollaborationAuthorizer: policy}}
+	return (&ConversationService{repo: h.repo, options: ConversationOptions{PersonalAuthorizer: h.authorizer, CollaborationAuthorizer: policy}}).bindConversationUseCases()
 }
 
-func artifactReadAuthorizationRequest(in agentsdk.ConversationToolRequest) agentsdk.ConversationToolRequest {
+func artifactReadAuthorizationRequest(in agentsdk.ConversationToolRequest) (agentsdk.ConversationToolRequest, error) {
 	request := in
-	request.Definition, _ = artifactTool("artifact_read")
+	definition, ok := artifactTool("artifact_read")
+	if !ok {
+		return agentsdk.ConversationToolRequest{}, conversationFailure("unavailable", "artifact_tool_unavailable")
+	}
+	request.Definition = definition
 	request.Call = agentsdk.ConversationToolCall{}
 	if in.Call.Arguments != "" {
 		var args struct {
@@ -32,14 +37,20 @@ func artifactReadAuthorizationRequest(in agentsdk.ConversationToolRequest) agent
 			Version         int64  `json:"version"`
 			ExpectedVersion int64  `json:"expected_version"`
 		}
-		_ = json.Unmarshal([]byte(in.Call.Arguments), &args)
+		if err := json.Unmarshal([]byte(in.Call.Arguments), &args); err != nil {
+			return agentsdk.ConversationToolRequest{}, fmt.Errorf("decode Artifact read authorization arguments: %w", err)
+		}
 		version := args.Version
 		if in.Call.Name == "artifact_edit" {
 			version = args.ExpectedVersion
 		}
-		request.Call = agentsdk.ConversationToolCall{ID: in.Call.ID, Name: "artifact_read", Arguments: conversationJSONText(map[string]any{"id": args.ID, "version": version})}
+		arguments, err := marshalConversationJSONText(map[string]any{"id": args.ID, "version": version})
+		if err != nil {
+			return agentsdk.ConversationToolRequest{}, err
+		}
+		request.Call = agentsdk.ConversationToolCall{ID: in.Call.ID, Name: "artifact_read", Arguments: arguments}
 	}
-	return request
+	return request, nil
 }
 
 func (h *PersonalConversationHost) invokeArtifactTool(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
@@ -61,7 +72,7 @@ func (h *PersonalConversationHost) invokeArtifactTool(ctx context.Context, in ag
 		if !auth.Granted || auth.ConfirmationRequired {
 			return personalToolFailure("tool_access_denied"), nil
 		}
-		return h.repo.(persistence.ConversationArtifactMutationRepository).ApplyArtifactTool(ctx, in, prepared)
+		return h.repositoryCapabilities().content.artifactMutations.ApplyArtifactTool(ctx, in, prepared)
 	}
 	switch in.Call.Name {
 	case "artifact_list":
@@ -123,14 +134,14 @@ func artifactPreparationFailure(err error) agentsdk.ConversationToolResult {
 			code = candidate
 		}
 	}
-	raw, _ := json.Marshal(map[string]string{"error": code, "message": message})
+	raw := []byte(`{"error":` + strconv.Quote(code) + `,"message":` + strconv.Quote(message) + `}`)
 	return agentsdk.ConversationToolResult{Status: "failed", ErrorCode: code, Content: raw}
 }
 
-func (s *ConversationService) prepareArtifactTool(ctx context.Context, in agentsdk.ConversationToolRequest) (persistence.ConversationArtifactToolMutation, error) {
+func (s *conversationArtifactUseCases) prepareArtifactTool(ctx context.Context, in agentsdk.ConversationToolRequest) (persistence.ConversationArtifactToolMutation, error) {
 	var out persistence.ConversationArtifactToolMutation
-	clientID := "tool_" + conversationDigest(in.IdempotencyKey)
-	digest := conversationDigest([]any{in.Definition, in.Call})
+	clientID := "tool_" + mustConversationDigest(in.IdempotencyKey)
+	digest := mustConversationDigest([]any{in.Definition, in.Call})
 	if in.Call.Name == "artifact_export" {
 		var args struct {
 			ID string `json:"id"`
@@ -274,7 +285,10 @@ func artifactReadPage(value agentsdk.ConversationArtifactVersion, in agentsdk.Co
 			row = append(row, table.Rows[i][index])
 		}
 		out.Table.Rows = append(out.Table.Rows, row)
-		raw, _ := json.Marshal(out)
+		raw, err := json.Marshal(out)
+		if err != nil {
+			return out, fmt.Errorf("encode Artifact table page: %w", err)
+		}
 		if len(raw) > 512*1024 {
 			out.Table.Rows = out.Table.Rows[:len(out.Table.Rows)-1]
 			out.RowTooLarge = len(out.Table.Rows) == 0

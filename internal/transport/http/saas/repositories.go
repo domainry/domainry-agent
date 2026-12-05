@@ -6,6 +6,10 @@ import (
 
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentstate "github.com/domainry/domainry-agent-sdk/state"
+	enterpriseinteractive "github.com/domainry/domainry-agent/internal/enterprise/interactive"
+	enterprisetask "github.com/domainry/domainry-agent/internal/enterprise/task"
+	"github.com/domainry/domainry-agent/internal/harness"
+	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
 
 func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, operation string) {
@@ -54,16 +58,16 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 		writeJSON(w, 200, value)
 	case "state.list":
 		var input struct {
-			WorkspaceID string `json:"workspace_id"`
-			Kind        string `json:"kind"`
-			UserID      string `json:"user_id"`
-			RoleKey     string `json:"role_key"`
+			TenantID string `json:"tenant_id"`
+			Kind     string `json:"kind"`
+			UserID   string `json:"user_id"`
+			RoleKey  string `json:"role_key"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
 			return
 		}
-		value, err := state.List(r.Context(), input.WorkspaceID, input.Kind, input.UserID, input.RoleKey)
+		value, err := state.List(r.Context(), input.TenantID, input.Kind, input.UserID, input.RoleKey)
 		if err != nil {
 			fail(err)
 			return
@@ -71,15 +75,15 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 		writeJSON(w, 200, value)
 	case "state.get":
 		var input struct {
-			WorkspaceID string `json:"workspace_id"`
-			Kind        string `json:"kind"`
-			Key         string `json:"key"`
+			TenantID string `json:"tenant_id"`
+			Kind     string `json:"kind"`
+			Key      string `json:"key"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
 			return
 		}
-		value, found, err := state.Get(r.Context(), input.WorkspaceID, input.Kind, input.Key)
+		value, found, err := state.Get(r.Context(), input.TenantID, input.Kind, input.Key)
 		if err != nil {
 			fail(err)
 			return
@@ -87,70 +91,138 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 		writeJSON(w, 200, map[string]any{"value": value, "found": found})
 	case "state.put":
 		var input struct {
-			WorkspaceID string                      `json:"workspace_id"`
-			Value       agentstate.AgentStateRecord `json:"value"`
+			TenantID string                      `json:"tenant_id"`
+			Value    agentstate.AgentStateRecord `json:"value"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
 			return
 		}
-		if err := state.Put(r.Context(), input.WorkspaceID, input.Value); err != nil {
+		if err := state.Put(r.Context(), input.TenantID, input.Value); err != nil {
 			fail(err)
 			return
 		}
 		writeJSON(w, 200, struct{}{})
 	case "state.put_batch":
 		var input struct {
-			WorkspaceID string                        `json:"workspace_id"`
-			Values      []agentstate.AgentStateRecord `json:"values"`
+			TenantID string                        `json:"tenant_id"`
+			Values   []agentstate.AgentStateRecord `json:"values"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
 			return
 		}
-		if err := state.PutBatch(r.Context(), input.WorkspaceID, input.Values); err != nil {
+		if err := state.PutBatch(r.Context(), input.TenantID, input.Values); err != nil {
 			fail(err)
 			return
 		}
 		writeJSON(w, 200, struct{}{})
 	case "state.compare_and_swap":
 		var input struct {
-			WorkspaceID string                      `json:"workspace_id"`
-			Value       agentstate.AgentStateRecord `json:"value"`
-			Expected    int64                       `json:"expected_updated_at"`
+			TenantID string                      `json:"tenant_id"`
+			Value    agentstate.AgentStateRecord `json:"value"`
+			Expected int64                       `json:"expected_updated_at"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
 			return
 		}
-		swapped, err := state.CompareAndSwap(r.Context(), input.WorkspaceID, input.Value, input.Expected)
+		swapped, err := state.CompareAndSwap(r.Context(), input.TenantID, input.Value, input.Expected)
 		if err != nil {
 			fail(err)
 			return
 		}
 		writeJSON(w, 200, map[string]bool{"swapped": swapped})
-	case "task.create":
-		var input agentstate.AgentTaskRun
+	case "harness.commit":
+		var input harness.CommitRequest
 		if err := decode(r, &input); err != nil {
 			bad(err)
 			return
 		}
-		value, created, err := tasks.Create(r.Context(), input)
+		repository, ok := tasks.(harnessports.CommitDecisionStore)
+		if !ok {
+			writeError(w, 503, "agent.saas.repository_unavailable", "Harness commit store unavailable")
+			return
+		}
+		value, err := repository.CommitDecision(r.Context(), input)
 		if err != nil {
 			fail(err)
 			return
 		}
-		writeJSON(w, 200, map[string]any{"value": value, "created": created})
-	case "task.get":
+		writeJSON(w, 200, value)
+	case "harness.load_state":
 		var input struct {
-			WorkspaceID string `json:"workspace_id"`
-			RunID       string `json:"run_id"`
+			RunNamespace string        `json:"run_namespace"`
+			ScopeKey     string        `json:"scope_key"`
+			RunID        harness.RunID `json:"run_id"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
 			return
 		}
-		value, found, err := tasks.Get(r.Context(), input.WorkspaceID, input.RunID)
+		repository, ok := tasks.(harnessports.CommitDecisionStore)
+		if !ok {
+			writeError(w, 503, "agent.saas.repository_unavailable", "Harness commit store unavailable")
+			return
+		}
+		value, found, err := repository.LoadCommittedState(r.Context(), input.RunNamespace, input.ScopeKey, input.RunID)
+		if err != nil {
+			fail(err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"value": value, "found": found})
+	case "harness.load_effects":
+		var input struct {
+			RunNamespace string             `json:"run_namespace"`
+			ScopeKey     string             `json:"scope_key"`
+			RunID        harness.RunID      `json:"run_id"`
+			EffectIDs    []harness.EffectID `json:"effect_ids"`
+		}
+		if err := decode(r, &input); err != nil {
+			bad(err)
+			return
+		}
+		repository, ok := tasks.(harnessports.PreparedEffectStore)
+		if !ok {
+			writeError(w, 503, "agent.saas.repository_unavailable", "Harness prepared Effect store unavailable")
+			return
+		}
+		value, err := repository.LoadPreparedEffects(r.Context(), input.RunNamespace, input.ScopeKey, input.RunID, input.EffectIDs)
+		if err != nil {
+			fail(err)
+			return
+		}
+		writeJSON(w, 200, value)
+	case "task.create_harness":
+		var input struct {
+			Value    agentstate.AgentTaskRun `json:"value"`
+			Envelope harness.RunEnvelope     `json:"envelope"`
+		}
+		if err := decode(r, &input); err != nil {
+			bad(err)
+			return
+		}
+		repository, ok := tasks.(enterprisetask.AdmissionRepository)
+		if !ok {
+			writeError(w, 503, "agent.saas.repository_unavailable", "Task Harness admission repository unavailable")
+			return
+		}
+		value, replay, err := repository.CreateTaskRun(r.Context(), input.Value, input.Envelope)
+		if err != nil {
+			fail(err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"value": value, "replay": replay})
+	case "task.get":
+		var input struct {
+			TenantID string `json:"tenant_id"`
+			RunID    string `json:"run_id"`
+		}
+		if err := decode(r, &input); err != nil {
+			bad(err)
+			return
+		}
+		value, found, err := tasks.Get(r.Context(), input.TenantID, input.RunID)
 		if err != nil {
 			fail(err)
 			return
@@ -158,14 +230,14 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 		writeJSON(w, 200, map[string]any{"value": value, "found": found})
 	case "task.list":
 		var input struct {
-			WorkspaceID string                              `json:"workspace_id"`
-			Filter      agentpersistence.AgentTaskRunFilter `json:"filter"`
+			TenantID string                              `json:"tenant_id"`
+			Filter   agentpersistence.AgentTaskRunFilter `json:"filter"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
 			return
 		}
-		value, err := tasks.List(r.Context(), input.WorkspaceID, input.Filter)
+		value, err := tasks.List(r.Context(), input.TenantID, input.Filter)
 		if err != nil {
 			fail(err)
 			return
@@ -173,16 +245,16 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 		writeJSON(w, 200, value)
 	case "task.claim_next":
 		var input struct {
-			WorkspaceID string        `json:"workspace_id"`
-			Owner       string        `json:"owner"`
-			Now         time.Time     `json:"now"`
-			Lease       time.Duration `json:"lease"`
+			TenantID string        `json:"tenant_id"`
+			Owner    string        `json:"owner"`
+			Now      time.Time     `json:"now"`
+			Lease    time.Duration `json:"lease"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
 			return
 		}
-		value, found, err := tasks.ClaimNext(r.Context(), input.WorkspaceID, input.Owner, input.Now, input.Lease)
+		value, found, err := tasks.ClaimNext(r.Context(), input.TenantID, input.Owner, input.Now, input.Lease)
 		if err != nil {
 			fail(err)
 			return
@@ -190,18 +262,18 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 		writeJSON(w, 200, map[string]any{"value": value, "found": found})
 	case "task.heartbeat":
 		var input struct {
-			WorkspaceID string        `json:"workspace_id"`
-			RunID       string        `json:"run_id"`
-			Owner       string        `json:"owner"`
-			Token       int64         `json:"token"`
-			Now         time.Time     `json:"now"`
-			Lease       time.Duration `json:"lease"`
+			TenantID string        `json:"tenant_id"`
+			RunID    string        `json:"run_id"`
+			Owner    string        `json:"owner"`
+			Token    int64         `json:"token"`
+			Now      time.Time     `json:"now"`
+			Lease    time.Duration `json:"lease"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
 			return
 		}
-		value, err := tasks.Heartbeat(r.Context(), input.WorkspaceID, input.RunID, input.Owner, input.Token, input.Now, input.Lease)
+		value, err := tasks.Heartbeat(r.Context(), input.TenantID, input.RunID, input.Owner, input.Token, input.Now, input.Lease)
 		if err != nil {
 			fail(err)
 			return
@@ -217,16 +289,16 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 		s.saveTask(w, r, tasks, "transition", bad, fail)
 	case "task.request_cancel":
 		var input struct {
-			WorkspaceID string    `json:"workspace_id"`
-			RunID       string    `json:"run_id"`
-			Reason      string    `json:"reason"`
-			Now         time.Time `json:"now"`
+			TenantID string    `json:"tenant_id"`
+			RunID    string    `json:"run_id"`
+			Reason   string    `json:"reason"`
+			Now      time.Time `json:"now"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
 			return
 		}
-		value, changed, err := tasks.RequestCancel(r.Context(), input.WorkspaceID, input.RunID, input.Reason, input.Now)
+		value, changed, err := tasks.RequestCancel(r.Context(), input.TenantID, input.RunID, input.Reason, input.Now)
 		if err != nil {
 			fail(err)
 			return
@@ -276,11 +348,11 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 		writeJSON(w, 200, map[string]any{"value": value, "found": found})
 	case "task.direct_claim":
 		var input struct {
-			WorkspaceID string        `json:"workspace_id"`
-			RunID       string        `json:"run_id"`
-			Owner       string        `json:"owner"`
-			Now         time.Time     `json:"now"`
-			Lease       time.Duration `json:"lease"`
+			TenantID string        `json:"tenant_id"`
+			RunID    string        `json:"run_id"`
+			Owner    string        `json:"owner"`
+			Now      time.Time     `json:"now"`
+			Lease    time.Duration `json:"lease"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
@@ -291,24 +363,27 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 			writeError(w, 503, "agent.saas.repository_unavailable", "direct claim repository unavailable")
 			return
 		}
-		value, found, err := repository.ClaimAgentTaskRun(r.Context(), input.WorkspaceID, input.RunID, input.Owner, input.Now, input.Lease)
+		value, found, err := repository.ClaimAgentTaskRun(r.Context(), input.TenantID, input.RunID, input.Owner, input.Now, input.Lease)
 		if err != nil {
 			fail(err)
 			return
 		}
 		writeJSON(w, 200, map[string]any{"value": value, "found": found})
-	case "interactive.create":
-		var input agentstate.AgentInteractiveRun
+	case "interactive.create_harness":
+		var input struct {
+			Value    agentstate.AgentInteractiveRun `json:"value"`
+			Envelope harness.RunEnvelope            `json:"envelope"`
+		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
 			return
 		}
-		repository, ok := tasks.(agentpersistence.AgentInteractiveRunRepository)
+		repository, ok := tasks.(enterpriseinteractive.AdmissionRepository)
 		if !ok {
-			writeError(w, 503, "agent.saas.repository_unavailable", "interactive repository unavailable")
+			writeError(w, 503, "agent.saas.repository_unavailable", "Interactive Harness admission repository unavailable")
 			return
 		}
-		value, replay, err := repository.CreateInteractiveRun(r.Context(), input)
+		value, replay, err := repository.CreateInteractiveHarnessRun(r.Context(), input.Value, input.Envelope)
 		if err != nil {
 			fail(err)
 			return
@@ -316,8 +391,8 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 		writeJSON(w, 200, map[string]any{"value": value, "replay": replay})
 	case "interactive.get":
 		var input struct {
-			WorkspaceID string `json:"workspace_id"`
-			RunID       string `json:"run_id"`
+			TenantID string `json:"tenant_id"`
+			RunID    string `json:"run_id"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
@@ -328,7 +403,7 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 			writeError(w, 503, "agent.saas.repository_unavailable", "interactive repository unavailable")
 			return
 		}
-		value, found, err := repository.GetInteractiveRun(r.Context(), input.WorkspaceID, input.RunID)
+		value, found, err := repository.GetInteractiveRun(r.Context(), input.TenantID, input.RunID)
 		if err != nil {
 			fail(err)
 			return
@@ -336,10 +411,10 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 		writeJSON(w, 200, map[string]any{"value": value, "found": found})
 	case "interactive.list":
 		var input struct {
-			WorkspaceID string                                     `json:"workspace_id"`
-			SessionID   string                                     `json:"session_id"`
-			UserID      string                                     `json:"user_id"`
-			Filter      agentpersistence.AgentInteractiveRunFilter `json:"filter"`
+			TenantID  string                                     `json:"tenant_id"`
+			SessionID string                                     `json:"session_id"`
+			UserID    string                                     `json:"user_id"`
+			Filter    agentpersistence.AgentInteractiveRunFilter `json:"filter"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
@@ -350,53 +425,99 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 			writeError(w, 503, "agent.saas.repository_unavailable", "interactive repository unavailable")
 			return
 		}
-		value, err := repository.ListInteractiveRuns(r.Context(), input.WorkspaceID, input.SessionID, input.UserID, input.Filter)
+		value, err := repository.ListInteractiveRuns(r.Context(), input.TenantID, input.SessionID, input.UserID, input.Filter)
 		if err != nil {
 			fail(err)
 			return
 		}
 		writeJSON(w, 200, value)
-	case "interactive.save":
+	case "interactive.claim":
 		var input struct {
-			Value    agentstate.AgentInteractiveRun `json:"value"`
-			Expected int64                          `json:"expected_updated_at"`
+			TenantID string        `json:"tenant_id"`
+			RunID    string        `json:"run_id"`
+			Owner    string        `json:"owner"`
+			Now      time.Time     `json:"now"`
+			Lease    time.Duration `json:"lease"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
 			return
 		}
-		repository, ok := tasks.(agentpersistence.AgentInteractiveRunRepository)
+		repository, ok := tasks.(enterpriseinteractive.ExecutionRepository)
 		if !ok {
-			writeError(w, 503, "agent.saas.repository_unavailable", "interactive repository unavailable")
+			writeError(w, 503, "agent.saas.repository_unavailable", "Interactive execution repository unavailable")
 			return
 		}
-		saved, err := repository.SaveInteractiveRun(r.Context(), input.Value, input.Expected)
+		value, found, err := repository.ClaimInteractiveRun(r.Context(), input.TenantID, input.RunID, input.Owner, input.Now, input.Lease)
+		if err != nil {
+			fail(err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"value": value, "found": found})
+	case "interactive.claim_next":
+		var input struct {
+			Owner string        `json:"owner"`
+			Now   time.Time     `json:"now"`
+			Lease time.Duration `json:"lease"`
+		}
+		if err := decode(r, &input); err != nil {
+			bad(err)
+			return
+		}
+		repository, ok := tasks.(enterpriseinteractive.ExecutionRepository)
+		if !ok {
+			writeError(w, 503, "agent.saas.repository_unavailable", "Interactive execution repository unavailable")
+			return
+		}
+		value, found, err := repository.ClaimNextInteractiveRun(r.Context(), input.Owner, input.Now, input.Lease)
+		if err != nil {
+			fail(err)
+			return
+		}
+		writeJSON(w, 200, map[string]any{"value": value, "found": found})
+	case "interactive.heartbeat":
+		var input struct {
+			Claim enterpriseinteractive.RunLease `json:"claim"`
+			Now   time.Time                      `json:"now"`
+			Lease time.Duration                  `json:"lease"`
+		}
+		if err := decode(r, &input); err != nil {
+			bad(err)
+			return
+		}
+		repository, ok := tasks.(enterpriseinteractive.ExecutionRepository)
+		if !ok {
+			writeError(w, 503, "agent.saas.repository_unavailable", "Interactive execution repository unavailable")
+			return
+		}
+		renewed, err := repository.HeartbeatInteractiveRun(r.Context(), input.Claim, input.Now, input.Lease)
+		if err != nil {
+			fail(err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"renewed": renewed})
+	case "interactive.save_claimed":
+		var input struct {
+			Value    agentstate.AgentInteractiveRun `json:"value"`
+			Expected int64                          `json:"expected_revision"`
+			Owner    string                         `json:"owner"`
+			Fence    int64                          `json:"fence"`
+		}
+		if err := decode(r, &input); err != nil {
+			bad(err)
+			return
+		}
+		repository, ok := tasks.(enterpriseinteractive.ExecutionRepository)
+		if !ok {
+			writeError(w, 503, "agent.saas.repository_unavailable", "Interactive execution repository unavailable")
+			return
+		}
+		saved, err := repository.SaveClaimedInteractiveRun(r.Context(), input.Value, input.Expected, input.Owner, input.Fence)
 		if err != nil {
 			fail(err)
 			return
 		}
 		writeJSON(w, 200, map[string]bool{"saved": saved})
-	case "interactive.handoff":
-		var input struct {
-			Value    agentstate.AgentInteractiveRun `json:"value"`
-			Expected int64                          `json:"expected_updated_at"`
-			Task     agentstate.AgentTaskRun        `json:"task"`
-		}
-		if err := decode(r, &input); err != nil {
-			bad(err)
-			return
-		}
-		repository, ok := tasks.(agentpersistence.AgentInteractiveRunRepository)
-		if !ok {
-			writeError(w, 503, "agent.saas.repository_unavailable", "interactive repository unavailable")
-			return
-		}
-		value, replay, err := repository.CommitInteractiveTaskHandoff(r.Context(), input.Value, input.Expected, input.Task)
-		if err != nil {
-			fail(err)
-			return
-		}
-		writeJSON(w, 200, map[string]any{"value": value, "replay": replay})
 	case "tool.begin":
 		var input agentpersistence.AgentToolCallStart
 		if err := decode(r, &input); err != nil {
@@ -432,8 +553,8 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 		writeJSON(w, 200, struct{}{})
 	case "lifecycle.list":
 		var input struct {
-			WorkspaceID string                          `json:"workspace_id"`
-			Query       agentpersistence.LifecycleQuery `json:"query"`
+			TenantID string                          `json:"tenant_id"`
+			Query    agentpersistence.LifecycleQuery `json:"query"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
@@ -443,7 +564,7 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 			writeError(w, 503, "agent.saas.repository_unavailable", "lifecycle repository unavailable")
 			return
 		}
-		value, err := lifecycles.ListLifecycleCandidates(r.Context(), input.WorkspaceID, input.Query)
+		value, err := lifecycles.ListLifecycleCandidates(r.Context(), input.TenantID, input.Query)
 		if err != nil {
 			fail(err)
 			return
@@ -451,8 +572,8 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 		writeJSON(w, 200, value)
 	case "lifecycle.delete":
 		var input struct {
-			WorkspaceID string                              `json:"workspace_id"`
-			Value       agentpersistence.LifecycleCandidate `json:"value"`
+			TenantID string                              `json:"tenant_id"`
+			Value    agentpersistence.LifecycleCandidate `json:"value"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
@@ -462,7 +583,7 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 			writeError(w, 503, "agent.saas.repository_unavailable", "lifecycle repository unavailable")
 			return
 		}
-		value, err := lifecycles.DeleteLifecycleCandidate(r.Context(), input.WorkspaceID, input.Value)
+		value, err := lifecycles.DeleteLifecycleCandidate(r.Context(), input.TenantID, input.Value)
 		if err != nil {
 			fail(err)
 			return

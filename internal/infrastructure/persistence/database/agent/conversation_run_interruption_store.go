@@ -39,19 +39,21 @@ func (s *ConversationStore) ConversationRunInterruptions(ctx context.Context, ru
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	now := time.Now().UnixMilli()
 	for rows.Next() {
 		var id, status, owner string
 		var fence, expires int64
 		if err = rows.Scan(&id, &status, &owner, &fence, &expires); err != nil {
-			return nil, err
+			return nil, errorsJoinClose(err, rows)
 		}
 		if expected, ok := fences[id]; ok && status == "running" && owner == owners[id] && fence == expected && expires > now {
 			delete(interrupted, id)
 		}
 	}
 	if err = rows.Err(); err != nil {
+		return nil, errorsJoinClose(err, rows)
+	}
+	if err = rows.Close(); err != nil {
 		return nil, err
 	}
 	out := make([]string, 0, len(interrupted))

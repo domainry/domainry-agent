@@ -4,19 +4,33 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	agentsdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
-	"github.com/domainry/domainry-agent/internal/execution"
 	"math"
 	"slices"
 	"strings"
 	"time"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/execution"
 )
 
 type conversationPeerRequestKey struct{}
 type conversationPeerRequest struct {
 	ConversationID, RunID string
 	ToolRequest           *agentsdk.ConversationToolRequest
+}
+
+// Conversation work accounting is a read-only application port. Hard-budget
+// mutations are synchronous Harness projections; exposing Reserve/Start/
+// Release methods here would recreate a second write path outside the Effect
+// receipt transaction.
+type conversationWorkBudgetReader interface {
+	ConversationWorkBudget(context.Context, string, agentsdk.ConversationAuthority) (agentsdk.ConversationWorkBudget, agentsdk.ConversationWorkUsage, error)
+}
+
+type conversationWorkAccountingReader interface {
+	conversationWorkBudgetReader
+	ConversationWorkAllocation(context.Context, string, agentsdk.ConversationAuthority) (agentsdk.ConversationWorkAllocation, error)
 }
 
 func validConversationBrief(in agentsdk.ConversationTaskBrief) bool {
@@ -62,7 +76,7 @@ func validConversationWorkBudget(value agentsdk.ConversationWorkBudget) bool {
 	return *value.MaxModelCost > 0 && !math.IsNaN(*value.MaxModelCost) && !math.IsInf(*value.MaxModelCost, 0) && len(value.Currency) > 0 && len(value.Currency) <= 16
 }
 
-func (s *ConversationService) CreateConversationDelegation(ctx context.Context, in agentsdk.ConversationDelegationCreate, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
+func (s *conversationCollaborationUseCases) CreateConversationDelegation(ctx context.Context, in agentsdk.ConversationDelegationCreate, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
 	var out agentsdk.ConversationDelegationDetail
 	if err := s.authorizeCollaboration(ctx, "initiate", nil, a); err != nil {
 		return out, err
@@ -252,8 +266,8 @@ func (s *ConversationService) CreateConversationDelegation(ctx context.Context, 
 	return s.projectConversationDelegation(ctx, d, a)
 }
 
-func (s *ConversationService) projectConversationDelegation(ctx context.Context, d agentsdk.ConversationDelegation, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
-	if repo, ok := s.repo.(persistence.ConversationWorkBudgetRepository); ok {
+func (s *conversationCollaborationUseCases) projectConversationDelegation(ctx context.Context, d agentsdk.ConversationDelegation, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
+	if repo := s.repositoryCapabilities().tasks.workBudget; repo != nil {
 		budget, usage, err := repo.ConversationWorkBudget(ctx, d.ID, a)
 		if err == nil {
 			d.WorkBudget, d.WorkUsage = &budget, &usage
@@ -276,7 +290,7 @@ func (s *ConversationService) projectConversationDelegation(ctx context.Context,
 	return s.projectUnavailableDelegation(ctx, d, a)
 }
 
-func (s *ConversationService) projectUnavailableDelegation(ctx context.Context, d agentsdk.ConversationDelegation, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
+func (s *conversationCollaborationUseCases) projectUnavailableDelegation(ctx context.Context, d agentsdk.ConversationDelegation, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
 	access, accessErr := s.collaborationAccess(ctx, d, a)
 	if accessErr != nil {
 		return agentsdk.ConversationDelegationDetail{}, accessErr
@@ -296,7 +310,7 @@ func (s *ConversationService) projectUnavailableDelegation(ctx context.Context, 
 	}}, nil
 }
 
-func (s *ConversationService) projectConversationDelegationContent(ctx context.Context, d agentsdk.ConversationDelegation, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
+func (s *conversationCollaborationUseCases) projectConversationDelegationContent(ctx context.Context, d agentsdk.ConversationDelegation, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
 	access, accessErr := s.collaborationAccess(ctx, d, a)
 	if accessErr != nil {
 		return agentsdk.ConversationDelegationDetail{}, accessErr
@@ -341,7 +355,7 @@ func (s *ConversationService) projectConversationDelegationContent(ctx context.C
 	}
 
 	if d.Delivery != nil && d.Verification == nil {
-		if verifier, ok := s.repo.(persistence.ConversationDeliveryVerificationRepository); ok {
+		if verifier := s.repositoryCapabilities().collaboration.deliveryVerification; verifier != nil {
 			report, err := verifier.PreviewConversationDeliveryVerification(ctx, d.ID, a)
 			if err != nil {
 				return agentsdk.ConversationDelegationDetail{}, err
@@ -367,7 +381,7 @@ func (s *ConversationService) projectConversationDelegationContent(ctx context.C
 	if err := s.checkHandoffSources(ctx, d.Handoff, a, ""); err != nil {
 		return agentsdk.ConversationDelegationDetail{}, err
 	}
-	if assignments, ok := s.repo.(persistence.ConversationDelegationTransferRepository); ok {
+	if assignments := s.repositoryCapabilities().collaboration.delegationTransfers; assignments != nil {
 		var err error
 		out.Assignments, err = assignments.ConversationDelegationAssignments(ctx, d.ID, a)
 		if err != nil {
@@ -485,7 +499,7 @@ func (s *ConversationService) projectConversationDelegationContent(ctx context.C
 	return out, nil
 }
 
-func (s *ConversationService) ConversationDelegation(ctx context.Context, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
+func (s *conversationCollaborationUseCases) ConversationDelegation(ctx context.Context, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
 	if err := s.authorize(a); err != nil {
 		return agentsdk.ConversationDelegationDetail{}, err
 	}
@@ -500,7 +514,7 @@ func (s *ConversationService) ConversationDelegation(ctx context.Context, id str
 	return s.projectConversationDelegation(ctx, d, a)
 }
 
-func (s *ConversationService) ConversationDelegations(ctx context.Context, conversationID string, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationPage, error) {
+func (s *conversationCollaborationUseCases) ConversationDelegations(ctx context.Context, conversationID string, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationPage, error) {
 	out := agentsdk.ConversationDelegationPage{Items: []agentsdk.ConversationDelegationDetail{}, Complete: true}
 	if err := s.authorizeCollaboration(ctx, "view", nil, a); err != nil {
 		return out, err
@@ -529,7 +543,7 @@ func (s *ConversationService) ConversationDelegations(ctx context.Context, conve
 	return out, nil
 }
 
-func (s *ConversationService) UpdateConversationDelegation(ctx context.Context, id string, in agentsdk.ConversationDelegationUpdate, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
+func (s *conversationCollaborationUseCases) UpdateConversationDelegation(ctx context.Context, id string, in agentsdk.ConversationDelegationUpdate, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
 	var out agentsdk.ConversationDelegationDetail
 	if err := s.authorize(a); err != nil {
 		return out, err
@@ -737,7 +751,7 @@ func delegationManagementReceipt(d agentsdk.ConversationDelegation) agentsdk.Con
 	}}
 }
 
-func (s *ConversationService) validateConversationDelivery(ctx context.Context, d agentsdk.ConversationDelegation, delivery *agentsdk.ConversationDelegationDelivery, a agentsdk.ConversationAuthority) error {
+func (s *conversationCollaborationUseCases) validateConversationDelivery(ctx context.Context, d agentsdk.ConversationDelegation, delivery *agentsdk.ConversationDelegationDelivery, a agentsdk.ConversationAuthority) error {
 	if delivery != nil && (max(1, delivery.AgreementRevision) != max(1, d.AgreementRevision) || len(d.PendingChanges) > 0) {
 		return conversationFailure("bad_request", "delegation_delivery_invalid")
 	}
@@ -776,7 +790,7 @@ func (s *ConversationService) validateConversationDelivery(ctx context.Context, 
 	return nil
 }
 
-func (s *ConversationService) SendConversationAgentMessage(ctx context.Context, id string, in agentsdk.ConversationAgentMessageSend, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgentMessage, error) {
+func (s *conversationCollaborationUseCases) SendConversationAgentMessage(ctx context.Context, id string, in agentsdk.ConversationAgentMessageSend, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgentMessage, error) {
 	var out agentsdk.ConversationAgentMessage
 	if err := s.authorize(a); err != nil {
 		return out, err
@@ -826,7 +840,7 @@ func (s *ConversationService) SendConversationAgentMessage(ctx context.Context, 
 	}
 	in.ExecutionAgent = nil
 	recipient := a
-	if executionRepo, ok := s.repo.(persistence.ConversationDelegationExecutionRepository); ok {
+	if executionRepo := s.repositoryCapabilities().collaboration.delegationExecution; executionRepo != nil {
 		subjects, err := executionRepo.ConversationDelegationAuthorities(ctx, d.ID, a)
 		if err != nil {
 			return out, err

@@ -14,6 +14,7 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentapplication "github.com/domainry/domainry-agent/internal/application"
 	"github.com/domainry/domainry-agent/internal/capability"
+	"github.com/domainry/domainry-foundation/logging"
 	"github.com/domainry/domainry-foundation/modulehttp"
 	"github.com/domainry/domainry-foundation/telemetry"
 	identitysdk "github.com/domainry/domainry-identity-sdk"
@@ -65,7 +66,7 @@ func (s *conversationAdapter) handle(op string) http.HandlerFunc {
 			return
 		}
 		principal := identity.Principal
-		in := agentsdk.ConversationRPCRequest{Authority: agentsdk.ConversationAuthority{Known: principal.Known, RuntimeID: s.runtimeID, WorkspaceID: principal.WorkspaceID, UserID: principal.UserID, RoleKey: principal.RoleKey}, ConversationID: r.PathValue("conversationID"), RunID: r.PathValue("runID"), MemoryID: r.PathValue("memoryID")}
+		in := agentsdk.ConversationRPCRequest{Authority: agentsdk.ConversationAuthority{Known: principal.Known, RuntimeID: s.runtimeID, TenantID: principal.TenantID, UserID: principal.UserID, RoleKey: principal.RoleKey}, ConversationID: r.PathValue("conversationID"), RunID: r.PathValue("runID"), MemoryID: r.PathValue("memoryID")}
 		q := r.URL.Query()
 		in.TaskID = r.PathValue("taskID")
 		in.AgentID = r.PathValue("agentID")
@@ -265,7 +266,9 @@ func (s *conversationAdapter) handle(op string) http.HandlerFunc {
 			w.Header().Set("Cache-Control", "private, no-store")
 			w.Header().Set("X-Content-SHA256", download.SHA256)
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(download.Data)
+			if _, writeErr := w.Write(download.Data); writeErr != nil {
+				logging.RecordFailure(r.Context(), "agent_conversation_export_write_failed", writeErr, logging.Failure{Stage: "conversation_download", Dependency: "http_client"})
+			}
 			return
 		}
 		if op == "artifacts_download" || op == "delegations_export" {
@@ -280,7 +283,9 @@ func (s *conversationAdapter) handle(op string) http.HandlerFunc {
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("Cache-Control", "private, no-store")
 			w.WriteHeader(http.StatusOK)
-			_, _ = w.Write(download.Data)
+			if _, writeErr := w.Write(download.Data); writeErr != nil {
+				logging.RecordFailure(r.Context(), "agent_conversation_artifact_write_failed", writeErr, logging.Failure{Stage: "conversation_download", Dependency: "http_client"})
+			}
 			return
 		}
 		if op == "attachments_download" {
@@ -350,7 +355,15 @@ func (s *conversationAdapter) stream(w http.ResponseWriter, r *http.Request, in 
 	defer ticker.Stop()
 	for {
 		for _, event := range page.Items {
-			raw, _ := json.Marshal(event)
+			raw, marshalErr := json.Marshal(event)
+			if marshalErr != nil {
+				logging.RecordFailure(r.Context(), "agent_conversation_stream_encode_failed", fmt.Errorf("encode conversation event: %w", marshalErr), logging.Failure{Stage: "conversation_stream", Dependency: "conversation_projection"})
+				if _, writeErr := fmt.Fprint(w, "event: stream.error\ndata: {\"code\":\"agent.conversation.stream_interrupted\"}\n\n"); writeErr != nil {
+					logging.RecordFailure(r.Context(), "agent_conversation_stream_error_write_failed", writeErr, logging.Failure{Stage: "conversation_stream", Dependency: "http_client"})
+				}
+				flusher.Flush()
+				return
+			}
 			if _, err = fmt.Fprintf(w, "id: %d\nevent: %s\ndata: %s\n\n", event.Seq, event.Type, raw); err != nil {
 				return
 			}
@@ -374,7 +387,10 @@ func (s *conversationAdapter) stream(w http.ResponseWriter, r *http.Request, in 
 		}
 		page, err = s.service.Events(r.Context(), in.ConversationID, in.RunID, in.AfterSeq, 100, in.Authority)
 		if err != nil {
-			_, _ = fmt.Fprint(w, "event: stream.error\ndata: {\"code\":\"agent.conversation.stream_interrupted\"}\n\n")
+			logging.RecordFailure(r.Context(), "agent_conversation_stream_read_failed", err, logging.Failure{Stage: "conversation_stream", Dependency: "conversation_service"})
+			if _, writeErr := fmt.Fprint(w, "event: stream.error\ndata: {\"code\":\"agent.conversation.stream_interrupted\"}\n\n"); writeErr != nil {
+				logging.RecordFailure(r.Context(), "agent_conversation_stream_error_write_failed", writeErr, logging.Failure{Stage: "conversation_stream", Dependency: "http_client"})
+			}
 			flusher.Flush()
 			return
 		}

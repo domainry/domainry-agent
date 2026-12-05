@@ -48,18 +48,18 @@ func (f *ContentFiles) Close() error {
 	return f.root.Close()
 }
 
-func (f *ContentFiles) PutImmutable(ctx context.Context, workspaceID, identity string, content []byte) (sharedartifact.ContentInfo, error) {
+func (f *ContentFiles) PutImmutable(ctx context.Context, tenantID, identity string, content []byte) (_ sharedartifact.ContentInfo, returnErr error) {
 	if err := ctx.Err(); err != nil {
 		return sharedartifact.ContentInfo{}, err
 	}
 	if strings.TrimSpace(identity) == "" || int64(len(content)) > maxArtifactContentBytes {
 		return sharedartifact.ContentInfo{}, fmt.Errorf("shared artifact content identity or size is invalid")
 	}
-	root, err := f.workspace(workspaceID, true)
+	root, err := f.tenant(tenantID, true)
 	if err != nil {
 		return sharedartifact.ContentInfo{}, err
 	}
-	defer root.Close()
+	defer func() { returnErr = errors.Join(returnErr, root.Close()) }()
 	contentDigest := sha256.Sum256(content)
 	identityDigest := sha256.Sum256([]byte(strings.TrimSpace(identity)))
 	reference := "artifact_" + hex.EncodeToString(identityDigest[:16]) + "_" + hex.EncodeToString(contentDigest[:])
@@ -80,9 +80,16 @@ func (f *ContentFiles) PutImmutable(ctx context.Context, workspaceID, identity s
 	if err != nil {
 		return sharedartifact.ContentInfo{}, err
 	}
-	defer root.Remove(pending)
+	fileClosed := false
+	defer func() {
+		if !fileClosed {
+			returnErr = errors.Join(returnErr, file.Close())
+		}
+		if removeErr := root.Remove(pending); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			returnErr = errors.Join(returnErr, fmt.Errorf("remove pending shared artifact content: %w", removeErr))
+		}
+	}()
 	if n, writeErr := file.Write(content); writeErr != nil || n != len(content) {
-		_ = file.Close()
 		if writeErr != nil {
 			return sharedartifact.ContentInfo{}, writeErr
 		}
@@ -90,8 +97,7 @@ func (f *ContentFiles) PutImmutable(ctx context.Context, workspaceID, identity s
 	}
 	if err = file.Sync(); err == nil {
 		err = file.Close()
-	} else {
-		_ = file.Close()
+		fileClosed = err == nil
 	}
 	if err != nil {
 		return sharedartifact.ContentInfo{}, err
@@ -105,19 +111,25 @@ func (f *ContentFiles) PutImmutable(ctx context.Context, workspaceID, identity s
 	return sharedartifact.ContentInfo{Reference: reference, SHA256: hex.EncodeToString(contentDigest[:]), Size: int64(len(content))}, nil
 }
 
-func (f *ContentFiles) Open(ctx context.Context, workspaceID, reference string) (io.ReadCloser, error) {
+func (f *ContentFiles) Open(ctx context.Context, tenantID, reference string) (io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if !artifactReferencePattern.MatchString(reference) {
 		return nil, fmt.Errorf("shared artifact content reference is invalid")
 	}
-	root, err := f.workspace(workspaceID, false)
+	root, err := f.tenant(tenantID, false)
 	if err != nil {
 		return nil, err
 	}
 	file, err := root.Open(reference + ".blob")
-	_ = root.Close()
+	closeRootErr := root.Close()
+	if closeRootErr != nil {
+		if file != nil {
+			closeRootErr = errors.Join(closeRootErr, file.Close())
+		}
+		return nil, fmt.Errorf("close shared artifact tenant after open: %w", closeRootErr)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, sharedartifact.ErrContentNotFound
 	}
@@ -126,24 +138,23 @@ func (f *ContentFiles) Open(ctx context.Context, workspaceID, reference string) 
 	}
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > maxArtifactContentBytes {
-		_ = file.Close()
-		return nil, fmt.Errorf("shared artifact content file is invalid")
+		return nil, errors.Join(fmt.Errorf("shared artifact content file is invalid"), err, file.Close())
 	}
 	return file, nil
 }
 
-func (f *ContentFiles) Stat(ctx context.Context, workspaceID, reference string) (sharedartifact.ContentInfo, error) {
+func (f *ContentFiles) Stat(ctx context.Context, tenantID, reference string) (_ sharedartifact.ContentInfo, returnErr error) {
 	if err := ctx.Err(); err != nil {
 		return sharedartifact.ContentInfo{}, err
 	}
 	if !artifactReferencePattern.MatchString(reference) {
 		return sharedartifact.ContentInfo{}, fmt.Errorf("shared artifact content reference is invalid")
 	}
-	root, err := f.workspace(workspaceID, false)
+	root, err := f.tenant(tenantID, false)
 	if err != nil {
 		return sharedartifact.ContentInfo{}, err
 	}
-	defer root.Close()
+	defer func() { returnErr = errors.Join(returnErr, root.Close()) }()
 	info, found, err := statContent(root, reference)
 	if err != nil {
 		return sharedartifact.ContentInfo{}, err
@@ -154,33 +165,33 @@ func (f *ContentFiles) Stat(ctx context.Context, workspaceID, reference string) 
 	return info, nil
 }
 
-func (f *ContentFiles) Delete(ctx context.Context, workspaceID, reference string) error {
+func (f *ContentFiles) Delete(ctx context.Context, tenantID, reference string) (returnErr error) {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if !artifactReferencePattern.MatchString(reference) {
 		return fmt.Errorf("shared artifact content reference is invalid")
 	}
-	root, err := f.workspace(workspaceID, false)
+	root, err := f.tenant(tenantID, false)
 	if errors.Is(err, sharedartifact.ErrContentNotFound) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer func() { returnErr = errors.Join(returnErr, root.Close()) }()
 	if err = root.Remove(reference + ".blob"); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
 	return syncRoot(root)
 }
 
-func (f *ContentFiles) workspace(workspaceID string, create bool) (*os.Root, error) {
-	workspaceID = strings.TrimSpace(workspaceID)
-	if workspaceID == "" || len(workspaceID) > 255 || f == nil || f.root == nil {
-		return nil, fmt.Errorf("shared artifact workspace is invalid")
+func (f *ContentFiles) tenant(tenantID string, create bool) (*os.Root, error) {
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" || len(tenantID) > 255 || f == nil || f.root == nil {
+		return nil, fmt.Errorf("shared artifact tenant is invalid")
 	}
-	digest := sha256.Sum256([]byte(workspaceID))
+	digest := sha256.Sum256([]byte(tenantID))
 	name := hex.EncodeToString(digest[:])
 	if create {
 		if err := f.root.Mkdir(name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
@@ -192,12 +203,12 @@ func (f *ContentFiles) workspace(workspaceID string, create bool) (*os.Root, err
 		return nil, sharedartifact.ErrContentNotFound
 	}
 	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return nil, fmt.Errorf("shared artifact workspace directory is invalid")
+		return nil, fmt.Errorf("shared artifact tenant directory is invalid")
 	}
 	return f.root.OpenRoot(name)
 }
 
-func statContent(root *os.Root, reference string) (sharedartifact.ContentInfo, bool, error) {
+func statContent(root *os.Root, reference string) (_ sharedartifact.ContentInfo, _ bool, returnErr error) {
 	file, err := root.Open(reference + ".blob")
 	if errors.Is(err, os.ErrNotExist) {
 		return sharedartifact.ContentInfo{}, false, nil
@@ -205,7 +216,7 @@ func statContent(root *os.Root, reference string) (sharedartifact.ContentInfo, b
 	if err != nil {
 		return sharedartifact.ContentInfo{}, false, err
 	}
-	defer file.Close()
+	defer func() { returnErr = errors.Join(returnErr, file.Close()) }()
 	info, err := file.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > maxArtifactContentBytes {
 		return sharedartifact.ContentInfo{}, false, fmt.Errorf("shared artifact content file is invalid")

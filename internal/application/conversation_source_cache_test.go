@@ -28,12 +28,12 @@ func TestSharedSourceTraversalIsMemoizedOnlyWithinOneRead(t *testing.T) {
 }
 
 func TestSourceMemoCannotAuthorizeRawCollaborationAfterDeliveryProjection(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
 	def, _ := collaborationTool("delegation_get")
 	body := conversationJSONText(sdk.ConversationDelegationDetail{ConversationDelegation: sdk.ConversationDelegation{ID: "released"}, Messages: []sdk.ConversationAgentMessage{{ID: "private", Content: "private working message"}}})
 	repo := &historyReceiptRepository{personalReceiptRepository: &personalReceiptRepository{a: a}}
 	repo.snapshot.Calls = []persistence.ConversationToolExecution{{State: "completed", Definition: def, Call: sdk.ConversationToolCall{ID: "source-call", Name: def.Key, Arguments: `{"id":"released"}`}, Result: &sdk.ConversationToolResult{Status: "completed", ResourceID: "released", Content: []byte(body)}}}
-	s := &ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}})
 	audit := s.sourceAudit(a)
 	ref := sdk.ConversationRunReference{ConversationID: "source", RunID: "source-run"}
 	ctx := deliverySourceContext(t.Context(), "released")

@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	agentsdk "github.com/domainry/domainry-agent-sdk"
@@ -38,15 +39,15 @@ func conversationProfileAllows(ctx context.Context, key string, defaults map[str
 	return defaults[key]
 }
 
-func (s *ConversationService) collaborationRepository() (persistence.ConversationCollaborationRepository, error) {
-	repo, ok := s.repo.(persistence.ConversationCollaborationRepository)
-	if !ok {
+func (s *conversationAgentUseCases) collaborationRepository() (persistence.ConversationCollaborationRepository, error) {
+	repo := s.repositoryCapabilities().collaboration.collaboration
+	if repo == nil {
 		return nil, conversationFailure("unavailable", "collaboration_unavailable")
 	}
 	return repo, nil
 }
 
-func (s *ConversationService) conversationModel(ctx context.Context) agentsdk.ConversationModel {
+func (s *conversationAgentUseCases) conversationModel(ctx context.Context) agentsdk.ConversationModel {
 	if model, ok := ctx.Value(conversationRunPlanningModelContextKey{}).(agentsdk.ConversationModel); ok {
 		return model
 	}
@@ -54,12 +55,12 @@ func (s *ConversationService) conversationModel(ctx context.Context) agentsdk.Co
 		return s.conversationModelByKey(selection.Key)
 	}
 	if agent := selectedConversationAgent(ctx); agent != nil && agent.ModelKey != "default" {
-		return s.options.AgentModels[agent.ModelKey]
+		return s.conversationModelByKey(agent.ModelKey)
 	}
 	return s.model
 }
 
-func (s *ConversationService) defaultConversationAgent(ctx context.Context, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgent, error) {
+func (s *conversationAgentUseCases) defaultConversationAgent(ctx context.Context, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgent, error) {
 	ctx = context.WithValue(ctx, conversationAgentContextKey{}, (*agentsdk.ConversationAgentSnapshot)(nil))
 	agent := agentsdk.ConversationAgent{OwnerUserID: a.UserID, ID: "default", Name: "默认 Agent", Instructions: conversationExecutionSystem, ModelKey: "default", Enabled: s.model != nil, MaxConcurrent: s.options.Workers, Revision: 1, Tools: []string{}, SkillKeys: []string{}}
 	if s.options.Agent != nil {
@@ -80,7 +81,7 @@ func (s *ConversationService) defaultConversationAgent(ctx context.Context, a ag
 	return agent, nil
 }
 
-func (s *ConversationService) conversationAgent(ctx context.Context, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgent, error) {
+func (s *conversationAgentUseCases) conversationAgent(ctx context.Context, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgent, error) {
 	if id == "" || id == "default" {
 		return s.defaultConversationAgent(ctx, a)
 	}
@@ -91,8 +92,11 @@ func (s *ConversationService) conversationAgent(ctx context.Context, id string, 
 	agent, err := repo.ConversationAgent(ctx, id, a)
 	if err != nil {
 		var coded *agentsdk.Error
-		definition := s.agentDefinition(id)
-		if definition == nil || !errors.As(err, &coded) || coded.Class != "not_found" {
+		definition, found, definitionErr := s.agentDefinition(id)
+		if definitionErr != nil {
+			return agent, definitionErr
+		}
+		if !found || !errors.As(err, &coded) || coded.Class != "not_found" {
 			return agent, err
 		}
 		// Source-owned Agent definitions are executable profiles in their own
@@ -101,7 +105,7 @@ func (s *ConversationService) conversationAgent(ctx context.Context, id string, 
 		agent = agentsdk.ConversationAgent{
 			ID: id, OwnerUserID: a.UserID, Name: definition.Name, Description: definition.Description,
 			Instructions: definition.Instructions, Tools: append([]string(nil), definition.Tools...), SkillKeys: append([]string(nil), definition.SkillKeys...),
-			DefinitionKey: definition.Key, DefinitionVersion: definition.Version, DefinitionDigest: conversationDigest(definition),
+			DefinitionKey: definition.Key, DefinitionVersion: definition.Version, DefinitionDigest: mustConversationDigest(definition),
 			ModelKey: "default", Enabled: true, MaxConcurrent: max(1, s.options.Workers), Revision: 1,
 		}
 		err = nil
@@ -112,7 +116,7 @@ func (s *ConversationService) conversationAgent(ctx context.Context, id string, 
 	return agent, err
 }
 
-func (s *ConversationService) ConversationAgents(ctx context.Context, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgentPage, error) {
+func (s *conversationAgentUseCases) ConversationAgents(ctx context.Context, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgentPage, error) {
 	ctx, end := s.beginCatalogEvaluation(ctx)
 	defer end()
 	page, err := s.conversationAgentDirectory(ctx, a)
@@ -127,7 +131,7 @@ func (s *ConversationService) ConversationAgents(ctx context.Context, a agentsdk
 	return page, err
 }
 
-func (s *ConversationService) conversationAgentDirectory(ctx context.Context, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgentPage, error) {
+func (s *conversationAgentUseCases) conversationAgentDirectory(ctx context.Context, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgentPage, error) {
 	out := agentsdk.ConversationAgentPage{Items: []agentsdk.ConversationAgent{}, Tools: []agentsdk.ConversationToolDefinition{}, Models: []string{"default"}, ModelCatalog: []agentsdk.ConversationModelDescriptor{}, Complete: true}
 	if err := s.authorizeCollaboration(ctx, "discover", nil, a); err != nil {
 		return out, err
@@ -163,9 +167,13 @@ func (s *ConversationService) conversationAgentDirectory(ctx context.Context, a 
 	if s.options.ToolHost != nil {
 		out.Tools, _, err = s.executionCatalog(context.WithValue(ctx, conversationAgentCatalogKey{}, true), a)
 	}
-	for key := range s.options.AgentModels {
-		if key != "default" {
-			out.Models = append(out.Models, key)
+	if s.models != nil {
+		out.Models = s.models.modelKeys(false)
+	} else {
+		for key := range s.options.AgentModels {
+			if key != "default" && key != "planning" {
+				out.Models = append(out.Models, key)
+			}
 		}
 	}
 	sort.Strings(out.Models)
@@ -189,7 +197,7 @@ func (s *ConversationService) conversationAgentDirectory(ctx context.Context, a 
 	return out, err
 }
 
-func (s *ConversationService) WriteConversationAgent(ctx context.Context, id string, in agentsdk.ConversationAgentWrite, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgent, error) {
+func (s *conversationAgentUseCases) WriteConversationAgent(ctx context.Context, id string, in agentsdk.ConversationAgentWrite, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgent, error) {
 	var out agentsdk.ConversationAgent
 	if err := s.authorizeCollaboration(ctx, "configure", nil, a); err != nil {
 		return out, err
@@ -202,11 +210,14 @@ func (s *ConversationService) WriteConversationAgent(ctx context.Context, id str
 	}
 	in.DefinitionVersion, in.DefinitionDigest = "", ""
 	if in.DefinitionKey != "" {
-		d := s.agentDefinition(in.DefinitionKey)
-		if d == nil {
+		d, found, err := s.agentDefinition(in.DefinitionKey)
+		if err != nil {
+			return out, err
+		}
+		if !found {
 			return out, conversationFailure("bad_request", "agent_definition_unavailable")
 		}
-		in.DefinitionVersion, in.DefinitionDigest = d.Version, conversationDigest(d)
+		in.DefinitionVersion, in.DefinitionDigest = d.Version, mustConversationDigest(d)
 		in.Instructions, in.Tools, in.SkillKeys = d.Instructions, append([]string{}, d.Tools...), append([]string{}, d.SkillKeys...)
 		if in.Description == "" {
 			in.Description = d.Description
@@ -222,7 +233,7 @@ func (s *ConversationService) WriteConversationAgent(ctx context.Context, id str
 	} else if in.ModelKey == "" {
 		in.ModelKey = "default"
 	}
-	if in.External == nil && in.ModelKey != "default" && s.options.AgentModels[in.ModelKey] == nil {
+	if in.External == nil && s.conversationModelByKey(in.ModelKey) == nil {
 		return out, conversationFailure("bad_request", "agent_model_unavailable")
 	}
 	if in.External == nil {
@@ -261,7 +272,7 @@ func (s *ConversationService) WriteConversationAgent(ctx context.Context, id str
 	return repo.WriteConversationAgent(ctx, id, in, a)
 }
 
-func (s *ConversationService) freezeConversationAgent(ctx context.Context, id string, a agentsdk.ConversationAuthority) (*agentsdk.ConversationAgentSnapshot, error) {
+func (s *conversationAgentUseCases) freezeConversationAgent(ctx context.Context, id string, a agentsdk.ConversationAuthority) (*agentsdk.ConversationAgentSnapshot, error) {
 	agent, err := s.conversationAgent(ctx, id, a)
 	if err != nil {
 		return nil, err
@@ -271,10 +282,14 @@ func (s *ConversationService) freezeConversationAgent(ctx context.Context, id st
 	}
 	var capabilityDefinition *agentsdk.AgentSchema
 	if agent.DefinitionKey != "" {
-		capabilityDefinition = s.agentDefinition(agent.DefinitionKey)
-		if capabilityDefinition == nil || capabilityDefinition.Version != agent.DefinitionVersion || conversationDigest(capabilityDefinition) != agent.DefinitionDigest {
+		definition, found, definitionErr := s.agentDefinition(agent.DefinitionKey)
+		if definitionErr != nil {
+			return nil, definitionErr
+		}
+		if !found || definition.Version != agent.DefinitionVersion || mustConversationDigest(definition) != agent.DefinitionDigest {
 			return nil, conversationFailure("conflict", "agent_definition_changed")
 		}
+		capabilityDefinition = &definition
 	}
 	snapshot := &agentsdk.ConversationAgentSnapshot{ID: agent.ID, Revision: agent.Revision, ModelKey: agent.ModelKey, ReasoningEffort: agent.ReasoningEffort, External: agent.External, Profile: agentsdk.AgentSchema{Key: agent.ID, Version: strconv.FormatInt(agent.Revision, 10), Name: agent.Name, Description: agent.Description, Instructions: agent.Instructions, Tools: append([]string{}, agent.Tools...), SkillKeys: append([]string{}, agent.SkillKeys...)}}
 	snapshot.OwnerUserID = agent.OwnerUserID
@@ -314,14 +329,14 @@ func (s *ConversationService) freezeConversationAgent(ctx context.Context, id st
 		snapshot.Profile.Config = cloneTaskMap(capabilityDefinition.Config)
 	}
 	if agent.External != nil {
-		snapshot.ModelIdentity = agentsdk.ConversationModelIdentity{Provider: "external_agent", Protocol: agent.External.Protocol, Model: agent.ID, Fingerprint: conversationDigest(*agent.External)}
+		snapshot.ModelIdentity = agentsdk.ConversationModelIdentity{Provider: "external_agent", Protocol: agent.External.Protocol, Model: agent.ID, Fingerprint: mustConversationDigest(*agent.External)}
 		snapshot.ModelCapabilities = agentsdk.ConversationModelCapabilities{StructuredOutput: agent.External.Capabilities.StructuredOutput, ProtocolContinuation: agent.External.Capabilities.Resume}
-		snapshot.Digest = conversationDigest(*snapshot)
+		snapshot.Digest = mustConversationDigest(*snapshot)
 		return snapshot, nil
 	}
 	model := s.model
 	if agent.ModelKey != "default" {
-		model = s.options.AgentModels[agent.ModelKey]
+		model = s.conversationModelByKey(agent.ModelKey)
 	}
 	agentModel, ok := model.(agentsdk.ConversationAgentModel)
 	if !ok {
@@ -339,20 +354,28 @@ func (s *ConversationService) freezeConversationAgent(ctx context.Context, id st
 		return nil, conversationFailure("conflict", "model_changed")
 	}
 	snapshot.ModelCapabilities = descriptor.Capabilities
-	snapshot.Digest = conversationDigest(*snapshot)
+	snapshot.Digest = mustConversationDigest(*snapshot)
 	return snapshot, nil
 }
 
-func (s *ConversationService) agentDefinition(key string) *agentsdk.AgentSchema {
+func (s *conversationAgentUseCases) agentDefinition(key string) (agentsdk.AgentSchema, bool, error) {
 	for i := range s.options.AgentDefinitions {
 		if s.options.AgentDefinitions[i].Key == key {
-			return &s.options.AgentDefinitions[i]
+			raw, err := json.Marshal(s.options.AgentDefinitions[i])
+			if err != nil {
+				return agentsdk.AgentSchema{}, false, fmt.Errorf("copy Conversation Agent definition %q: %w", key, err)
+			}
+			var cloned agentsdk.AgentSchema
+			if err = json.Unmarshal(raw, &cloned); err != nil {
+				return agentsdk.AgentSchema{}, false, fmt.Errorf("copy Conversation Agent definition %q: %w", key, err)
+			}
+			return cloned, true, nil
 		}
 	}
-	return nil
+	return agentsdk.AgentSchema{}, false, nil
 }
 
-func (s *ConversationService) selectConversationAgent(ctx context.Context, snapshot *agentsdk.ConversationAgentSnapshot, a agentsdk.ConversationAuthority) (context.Context, error) {
+func (s *conversationAgentUseCases) selectConversationAgent(ctx context.Context, snapshot *agentsdk.ConversationAgentSnapshot, a agentsdk.ConversationAuthority) (context.Context, error) {
 	if snapshot == nil {
 		return ctx, nil
 	}
@@ -361,7 +384,7 @@ func (s *ConversationService) selectConversationAgent(ctx context.Context, snaps
 	}
 	copy := *snapshot
 	copy.Digest = ""
-	if snapshot.Digest == "" || conversationDigest(copy) != snapshot.Digest {
+	if snapshot.Digest == "" || mustConversationDigest(copy) != snapshot.Digest {
 		return ctx, conversationFailure("conflict", "agent_snapshot_invalid")
 	}
 	current, err := s.conversationAgent(ctx, snapshot.ID, a)
@@ -395,7 +418,7 @@ func (s *ConversationService) selectConversationAgent(ctx context.Context, snaps
 		fresh.ExecutionSubject = nil
 		fresh.OwnerUserID = ""
 		fresh.Digest = ""
-		fresh.Digest = conversationDigest(*fresh)
+		fresh.Digest = mustConversationDigest(*fresh)
 	}
 	if fresh.Digest != snapshot.Digest {
 		return ctx, conversationFailure("conflict", "agent_changed")
@@ -409,13 +432,13 @@ func (s *ConversationService) selectConversationAgent(ctx context.Context, snaps
 	}
 	model, ok := s.conversationModelByKey(snapshot.ModelKey).(agentsdk.ConversationAgentModel)
 	descriptor, descriptorErr := s.conversationModelDescriptor(snapshot.ModelKey)
-	if !ok || descriptorErr != nil || model.ConversationModelIdentity() != snapshot.ModelIdentity || conversationDigest(descriptor.Capabilities) != conversationDigest(snapshot.ModelCapabilities) || !conversationModelDescriptorSupports(descriptor, snapshot.ReasoningEffort) {
+	if !ok || descriptorErr != nil || model.ConversationModelIdentity() != snapshot.ModelIdentity || mustConversationDigest(descriptor.Capabilities) != mustConversationDigest(snapshot.ModelCapabilities) || !conversationModelDescriptorSupports(descriptor, snapshot.ReasoningEffort) {
 		return ctx, conversationFailure("conflict", "model_changed")
 	}
 	return ctx, nil
 }
 
-func (s *ConversationService) conversationProfile(ctx context.Context) (*definition.Profile, error) {
+func (s *conversationAgentUseCases) conversationProfile(ctx context.Context) (*definition.Profile, error) {
 	if selected := selectedConversationAgent(ctx); selected != nil {
 		profile, err := definition.CompileProfile(selected.Profile, selected.Skills, selected.Profile.Tools)
 		if err != nil {

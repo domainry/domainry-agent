@@ -24,10 +24,10 @@ type ConversationIdentity struct {
 }
 
 func OpenConversationIdentity(ctx context.Context, runtimeID string, config identityremote.Config) (*ConversationIdentity, error) {
-	if strings.TrimSpace(runtimeID) == "" || strings.TrimSpace(config.Endpoint) == "" || strings.TrimSpace(config.WorkspaceID) == "" || strings.TrimSpace(config.Audience) == "" || strings.TrimSpace(config.Issuer) == "" || strings.TrimSpace(config.ServiceAccessToken) == "" {
-		return nil, errors.New("Agent SaaS conversations require IDENTITY_ENDPOINT, IDENTITY_WORKSPACE_ID, IDENTITY_AUDIENCE, IDENTITY_ISSUER and IDENTITY_SERVICE_ACCESS_TOKEN")
+	if strings.TrimSpace(runtimeID) == "" || strings.TrimSpace(config.Endpoint) == "" || strings.TrimSpace(config.TenantID) == "" || strings.TrimSpace(config.Audience) == "" || strings.TrimSpace(config.Issuer) == "" || strings.TrimSpace(config.ServiceAccessToken) == "" {
+		return nil, errors.New("Agent SaaS conversations require IDENTITY_ENDPOINT, IDENTITY_TENANT_ID, IDENTITY_AUDIENCE, IDENTITY_ISSUER and IDENTITY_SERVICE_ACCESS_TOKEN")
 	}
-	application := identitysdk.ApplicationRef{WorkspaceID: identitysdk.WorkspaceID(strings.TrimSpace(config.WorkspaceID)), ApplicationKey: identitysdk.ApplicationKey(strings.TrimSpace(config.Audience))}
+	application := identitysdk.ApplicationRef{TenantID: identitysdk.TenantID(strings.TrimSpace(config.TenantID)), ApplicationKey: identitysdk.ApplicationKey(strings.TrimSpace(config.Audience))}
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	binding, err := identityremote.NewFactory(config).Open(ctx, application)
@@ -38,26 +38,27 @@ func OpenConversationIdentity(ctx context.Context, runtimeID string, config iden
 	return &ConversationIdentity{binding: binding, runtimeID: runtimeID, application: application}, nil
 }
 
-func (h *ConversationIdentity) WorkspaceID() string { return string(h.application.WorkspaceID) }
+func (h *ConversationIdentity) TenantID() string { return string(h.application.TenantID) }
 
 func (h *ConversationIdentity) Close(ctx context.Context) error { return h.binding.Close(ctx) }
 
-func (h *ConversationIdentity) AuthorizeConversationExecution(ctx context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
+func (h *ConversationIdentity) AuthorizeConversationExecution(ctx context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
 	a := in.Authority
-	if !a.Known || a.RuntimeID != h.runtimeID || a.WorkspaceID != string(h.application.WorkspaceID) || strings.TrimSpace(a.UserID) == "" {
-		return false, nil
+	if !a.Known || a.RuntimeID != h.runtimeID || a.TenantID != string(h.application.TenantID) || strings.TrimSpace(a.UserID) == "" {
+		return agentsdk.ConversationExecutionAuthorization{}, nil
 	}
 	// The public SDK sends the configured application service credential and
 	// performs a fresh principal resolution; no queued policy bundle is reused.
-	resolution, err := h.binding.Principals().Resolve(requestcontext.WithWorkspaceID(ctx, a.WorkspaceID), identitysdk.PrincipalResolutionRequest{SubjectID: identitysdk.SubjectID(a.UserID), RoleKey: a.RoleKey})
+	resolution, err := h.binding.Principals().Resolve(requestcontext.WithTenantID(ctx, a.TenantID), identitysdk.PrincipalResolutionRequest{SubjectID: identitysdk.SubjectID(a.UserID), RoleKey: a.RoleKey})
 	if err != nil {
 		if subjectResolutionDenied(err) {
-			return false, nil
+			return agentsdk.ConversationExecutionAuthorization{}, nil
 		}
-		return false, err
+		return agentsdk.ConversationExecutionAuthorization{}, err
 	}
 	p := resolution.Principal
-	return p.Known && p.UserID == a.UserID && p.WorkspaceID == a.WorkspaceID, nil
+	granted := p.Known && p.UserID == a.UserID && p.TenantID == a.TenantID
+	return agentsdk.ConversationExecutionAuthorization{Granted: granted, Revision: string(resolution.AccessBundle.AuthorizationRevision)}, nil
 }
 
 var _ agentsdk.ConversationExecutionAuthorizer = (*ConversationIdentity)(nil)
@@ -81,17 +82,17 @@ func subjectResolutionDenied(err error) bool {
 func (h *ConversationIdentity) AuthorizeConversationCollaboration(ctx context.Context, in agentsdk.ConversationCollaborationAuthorizationRequest) (agentsdk.ConversationCollaborationAuthorization, error) {
 	var out agentsdk.ConversationCollaborationAuthorization
 	a := in.Authority
-	if !a.Known || a.RuntimeID != h.runtimeID || a.WorkspaceID != string(h.application.WorkspaceID) || a.UserID == "" || in.OwnerUserID == "" {
+	if !a.Known || a.RuntimeID != h.runtimeID || a.TenantID != string(h.application.TenantID) || a.UserID == "" || in.OwnerUserID == "" {
 		return out, nil
 	}
-	resolution, err := h.binding.Principals().Resolve(requestcontext.WithWorkspaceID(ctx, a.WorkspaceID), identitysdk.PrincipalResolutionRequest{SubjectID: identitysdk.SubjectID(a.UserID), RoleKey: a.RoleKey})
+	resolution, err := h.binding.Principals().Resolve(requestcontext.WithTenantID(ctx, a.TenantID), identitysdk.PrincipalResolutionRequest{SubjectID: identitysdk.SubjectID(a.UserID), RoleKey: a.RoleKey})
 	if err != nil {
 		if subjectResolutionDenied(err) {
 			return out, nil
 		}
 		return out, err
 	}
-	if !resolution.Principal.Known || resolution.Principal.UserID != a.UserID || resolution.Principal.WorkspaceID != a.WorkspaceID {
+	if !resolution.Principal.Known || resolution.Principal.UserID != a.UserID || resolution.Principal.TenantID != a.TenantID {
 		return out, nil
 	}
 	out.Revision = string(resolution.AccessBundle.AuthorizationRevision)
@@ -100,7 +101,7 @@ func (h *ConversationIdentity) AuthorizeConversationCollaboration(ctx context.Co
 		if p == nil {
 			continue
 		}
-		decision, err := evaluator.Evaluate(resolution.AccessBundle, identitysdk.AccessRequest{ObjectKey: p.ResourceKey, Action: p.OperationKey}, identitysdk.ResourceFacts{"owner_user_id": in.OwnerUserID, "workspace_id": a.WorkspaceID, "delegation_id": in.DelegationID, "from_agent_id": in.FromAgentID, "to_agent_id": in.ToAgentID}, time.Now().UTC())
+		decision, err := evaluator.Evaluate(resolution.AccessBundle, identitysdk.AccessRequest{ObjectKey: p.ResourceKey, Action: p.OperationKey}, identitysdk.ResourceFacts{"owner_user_id": in.OwnerUserID, "tenant_id": a.TenantID, "delegation_id": in.DelegationID, "from_agent_id": in.FromAgentID, "to_agent_id": in.ToAgentID}, time.Now().UTC())
 		if err != nil {
 			return agentsdk.ConversationCollaborationAuthorization{}, err
 		}

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 type contextSourceTestRepository struct {
@@ -43,11 +45,60 @@ func (r *contextSourceTestRepository) ConversationSourceSnapshot(_ context.Conte
 }
 
 type contextSourceTestValue struct {
-	definition sdk.ConversationContextSourceDefinition
-	content    sdk.ConversationContextSourceContent
-	reads      int
-	authorizes int
-	revoked    error
+	definition       sdk.ConversationContextSourceDefinition
+	content          sdk.ConversationContextSourceContent
+	reads            int
+	authorizes       int
+	singleReads      int
+	singleAuthorizes int
+	revoked          error
+}
+
+type contextSourceTestBatcher struct {
+	sources          map[string]*contextSourceTestValue
+	readBatches      int
+	authorizeBatches int
+	readCallErr      error
+	authorizeCallErr error
+}
+
+func (batcher *contextSourceTestBatcher) ReadConversationContexts(_ context.Context, request sdk.ConversationContextSourceRequest, keys []string) ([]ConversationContextSourceBatchContent, []error, error) {
+	batcher.readBatches++
+	results := make([]ConversationContextSourceBatchContent, len(keys))
+	itemErrors := make([]error, len(keys))
+	for index, key := range keys {
+		source := batcher.sources[key]
+		if source == nil {
+			itemErrors[index] = errors.New("source missing from batch")
+			results[index].Key = key
+			continue
+		}
+		if request.CurrentInput != "use the corrected quarter" || request.ConversationID != "conversation" || request.RunID != "run" {
+			itemErrors[index] = errors.New("source received the wrong task input")
+			results[index].Key = key
+			continue
+		}
+		source.reads++
+		results[index] = ConversationContextSourceBatchContent{Key: key, Content: source.content}
+	}
+	return results, itemErrors, batcher.readCallErr
+}
+
+func (batcher *contextSourceTestBatcher) AuthorizeConversationContexts(_ context.Context, request sdk.ConversationContextSourceRequest, references []sdk.ConversationContextSourceReference) ([]string, []error, error) {
+	batcher.authorizeBatches++
+	keys := make([]string, len(references))
+	itemErrors := make([]error, len(references))
+	for index, reference := range references {
+		keys[index] = reference.Key
+		source := batcher.sources[reference.Key]
+		if source == nil || request.CurrentInput != "use the corrected quarter" || reference.DefinitionHash != mustConversationDigest(source.definition) {
+			itemErrors[index] = errors.New("source authorization was not bound to the frozen value")
+			continue
+		}
+		source.authorizes++
+		itemErrors[index] = source.revoked
+	}
+	return keys, itemErrors, batcher.authorizeCallErr
 }
 
 func (s *contextSourceTestValue) ConversationContextSourceDefinition() sdk.ConversationContextSourceDefinition {
@@ -59,14 +110,16 @@ func (s *contextSourceTestValue) ReadConversationContext(_ context.Context, requ
 		return sdk.ConversationContextSourceContent{}, errors.New("source received the wrong task input")
 	}
 	s.reads++
+	s.singleReads++
 	return s.content, nil
 }
 
 func (s *contextSourceTestValue) AuthorizeConversationContext(_ context.Context, request sdk.ConversationContextSourceRequest, reference sdk.ConversationContextSourceReference) error {
-	if request.CurrentInput != "use the corrected quarter" || reference.Key != s.definition.Key || reference.DefinitionHash != conversationDigest(s.definition) {
+	if request.CurrentInput != "use the corrected quarter" || reference.Key != s.definition.Key || reference.DefinitionHash != mustConversationDigest(s.definition) {
 		return errors.New("source authorization was not bound to the frozen value")
 	}
 	s.authorizes++
+	s.singleAuthorizes++
 	return s.revoked
 }
 
@@ -74,34 +127,44 @@ func contextSourceDefinition(key, kind, refresh, trust string, order int, stable
 	return sdk.ConversationContextSourceDefinition{Key: key, Kind: kind, Scope: sdk.ConversationContextScopeTask, Refresh: refresh, Trust: trust, Order: order, MaxBytes: 1024, StablePrefix: stable}
 }
 
+func contextSourceMessageTestRequest(scope string) sdk.ConversationContextSourceRequest {
+	request := sdk.ConversationContextSourceRequest{Authority: sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}, ConversationID: "conversation", RunID: "run", Purpose: "reply"}
+	if scope == sdk.ConversationContextScopeTask {
+		request.TaskID = "task"
+	}
+	return request
+}
+
+func decodeContextFragmentPayload(t *testing.T, message string) (agentharness.ContextFragment, conversationContextFragmentPayload) {
+	t.Helper()
+	var fragment agentharness.ContextFragment
+	if err := json.Unmarshal([]byte(message), &fragment); err != nil {
+		t.Fatalf("decode context fragment: %v", err)
+	}
+	var payload conversationContextFragmentPayload
+	if err := json.Unmarshal(fragment.Payload().Payload(), &payload); err != nil {
+		t.Fatalf("decode context fragment payload: %v", err)
+	}
+	return fragment, payload
+}
+
 func TestConversationContextSourceMessageEmbedsJSONWithoutDoubleEncoding(t *testing.T) {
 	definition := contextSourceDefinition(interactiveConversationRequestSourceKey, sdk.ConversationContextKindHostData, sdk.ConversationContextRefreshRun, sdk.ConversationContextTrustData, 0, false)
 	jsonContent := `{"route_candidates":[{"route_type":"proposal","target_key":"quota.topup"}]}`
-	message := conversationContextSourceMessage(definition, sdk.ConversationContextSourceContent{Version: "v1", Content: jsonContent, UpdatedAt: time.Unix(1, 0).UTC()})
-	newline := strings.IndexByte(message, '\n')
-	if newline < 0 || strings.Contains(message, `\"route_candidates\"`) {
+	message, err := conversationContextSourceMessage(definition, sdk.ConversationContextSourceContent{Version: "v1", Content: jsonContent, UpdatedAt: time.Unix(1, 0).UTC()}, contextSourceMessageTestRequest(definition.Scope))
+	if err != nil || strings.Contains(message, `\"route_candidates\"`) {
 		t.Fatalf("JSON source was double encoded: %q", message)
 	}
-	var envelope struct {
-		Content json.RawMessage `json:"content"`
-	}
-	if err := json.Unmarshal([]byte(message[newline+1:]), &envelope); err != nil || string(envelope.Content) != jsonContent {
-		t.Fatalf("JSON source envelope content=%s err=%v", envelope.Content, err)
-	}
-	legacyEnvelope := conversationJSONText(map[string]any{
-		"key": definition.Key, "kind": definition.Kind, "scope": definition.Scope, "version": "v1", "updated_at": time.Unix(1, 0).UTC(), "content": jsonContent,
-	})
-	if len(message)-newline-1 >= len(legacyEnvelope) {
-		t.Fatalf("structured interactive source did not reduce bytes: current=%d legacy=%d", len(message)-newline-1, len(legacyEnvelope))
+	fragment, envelope := decodeContextFragmentPayload(t, message)
+	content, ok := envelope.Content.(map[string]any)
+	if !ok || content["route_candidates"] == nil || fragment.Trust() != agentharness.ContextTrustUntrustedData {
+		t.Fatalf("JSON source envelope content=%#v trust=%s", envelope.Content, fragment.Trust())
 	}
 
 	genericDefinition := contextSourceDefinition("current", sdk.ConversationContextKindHostData, sdk.ConversationContextRefreshRun, sdk.ConversationContextTrustData, 0, false)
-	textMessage := conversationContextSourceMessage(genericDefinition, sdk.ConversationContextSourceContent{Version: "v2", Content: `{"quarter":"Q3"}`, UpdatedAt: time.Unix(1, 0).UTC()})
-	newline = strings.IndexByte(textMessage, '\n')
-	var textEnvelope struct {
-		Content string `json:"content"`
-	}
-	if newline < 0 || json.Unmarshal([]byte(textMessage[newline+1:]), &textEnvelope) != nil || textEnvelope.Content != `{"quarter":"Q3"}` {
+	textMessage, err := conversationContextSourceMessage(genericDefinition, sdk.ConversationContextSourceContent{Version: "v2", Content: `{"quarter":"Q3"}`, UpdatedAt: time.Unix(1, 0).UTC()}, contextSourceMessageTestRequest(genericDefinition.Scope))
+	_, textEnvelope := decodeContextFragmentPayload(t, textMessage)
+	if err != nil || textEnvelope.Content != `{"quarter":"Q3"}` {
 		t.Fatalf("generic source content was reinterpreted: %q", textMessage)
 	}
 }
@@ -109,7 +172,7 @@ func TestConversationContextSourceMessageEmbedsJSONWithoutDoubleEncoding(t *test
 func TestConversationContextSourceRegistryRejectsAmbiguousTrustAndFreezesOrder(t *testing.T) {
 	stable := &contextSourceTestValue{definition: contextSourceDefinition("project", sdk.ConversationContextKindProjectInstructions, sdk.ConversationContextRefreshRun, sdk.ConversationContextTrustInstruction, 100, true)}
 	dynamic := &contextSourceTestValue{definition: contextSourceDefinition("record", sdk.ConversationContextKindBusinessRecord, sdk.ConversationContextRefreshStep, sdk.ConversationContextTrustData, -100, false)}
-	options := ConversationOptions{ContextBytes: 8192, ContextSources: []sdk.ConversationContextSource{dynamic, stable}}
+	options := ConversationOptions{ContextBytes: 8192, ContextSources: []sdk.ConversationContextSource{dynamic, stable}, ContextSourceBatcher: &contextSourceTestBatcher{}}
 	if err := prepareConversationContextSources(&options); err != nil || options.ContextSources[0].ConversationContextSourceDefinition() != stable.definition || options.ContextSources[1].ConversationContextSourceDefinition() != dynamic.definition {
 		t.Fatal("stable source prefix and deterministic order were not frozen", err)
 	}
@@ -130,8 +193,13 @@ func TestConversationContextSourceRegistryRejectsAmbiguousTrustAndFreezesOrder(t
 
 func TestConversationContextWindowMeasuresRunsWithoutRegisteredSources(t *testing.T) {
 	input := sdk.ConversationModelRequest{Messages: []sdk.ConversationModelMessage{{Role: "system", Content: "stable instructions"}, {Role: "user", Content: "current request"}}}
-	finalizeConversationModelContext(&input, 4096)
-	want := conversationContextSize(input.Messages)
+	if err := finalizeConversationModelContext(&input, 4096); err != nil {
+		t.Fatal(err)
+	}
+	want, err := conversationContextSize(input.Messages)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if input.Context != nil || input.ContextWindow == nil || input.ContextWindow.InputBytes != want || input.ContextWindow.LimitBytes != 4096 || input.ContextWindow.PressurePermille != want*1000/4096 || input.ContextWindow.ProviderSerialized {
 		t.Fatal("ordinary unregistered context pressure was not measured", input.ContextWindow)
 	}
@@ -155,13 +223,13 @@ func TestConversationReferencesAreFrozenAndReachOnlySelectedContextSources(t *te
 		Key: "skipped", Kind: sdk.ConversationContextKindHostData, Scope: sdk.ConversationContextScopeConversation,
 		Refresh: sdk.ConversationContextRefreshRun, Trust: sdk.ConversationContextTrustData, MaxBytes: 1024,
 	}}, include: false}
-	options := ConversationOptions{ContextBytes: 8192, ContextSources: []sdk.ConversationContextSource{skipped, selected}}
+	options := ConversationOptions{ContextBytes: 8192, ContextSources: []sdk.ConversationContextSource{skipped, selected}, ContextSourceBatcher: &contextSourceTestBatcher{}}
 	if err = prepareConversationContextSources(&options); err != nil {
 		t.Fatal(err)
 	}
 	repo := &contextSourceTestRepository{input: "current request", references: frozen}
-	service := &ConversationService{repo: repo, options: options}
-	claim := persistence.ConversationClaim{Authority: sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}, Run: sdk.ConversationRun{ID: "run", ConversationID: "conversation", UserSeq: 7}}
+	service := bindConversationServiceForTest(&ConversationService{repo: repo, options: options})
+	claim := persistence.ConversationClaim{Authority: sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}, Run: sdk.ConversationRun{ID: "run", ConversationID: "conversation", UserSeq: 7}}
 	request, err := service.conversationContextSourceRequest(t.Context(), claim, "reply", 0)
 	if err != nil || len(request.References) != 1 || string(request.References[0].Payload) != string(frozen[0].Payload) {
 		t.Fatalf("frozen references did not reach context source request: %#v %v", request.References, err)
@@ -187,20 +255,29 @@ func TestConversationContextSourcesRefreshTrackChangesAndReauthorizeFrozenInput(
 		content:    sdk.ConversationContextSourceContent{Version: "record-v1", Content: "quarter=Q3", UpdatedAt: now},
 	}
 	repo := &contextSourceTestRepository{input: "use the corrected quarter"}
-	s := &ConversationService{repo: repo, options: ConversationOptions{ContextBytes: 8192, ContextSources: []sdk.ConversationContextSource{stable, dynamic}}}
+	batcher := &contextSourceTestBatcher{sources: map[string]*contextSourceTestValue{"project": stable, "record": dynamic}}
+	s := bindConversationServiceForTest(&ConversationService{repo: repo, options: ConversationOptions{ContextBytes: 8192, ContextSources: []sdk.ConversationContextSource{stable, dynamic}, ContextSourceBatcher: batcher}})
 	if err := prepareConversationContextSources(&s.options); err != nil {
 		t.Fatal(err)
 	}
-	ordinary := persistence.ConversationClaim{Authority: sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}, Run: sdk.ConversationRun{ID: "run", ConversationID: "conversation", UserSeq: 7}}
+	ordinary := persistence.ConversationClaim{Authority: sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}, Run: sdk.ConversationRun{ID: "run", ConversationID: "conversation", UserSeq: 7}}
 	if messages, manifest, err := s.initialConversationContextSources(t.Context(), ordinary); err != nil || len(messages) != 0 || manifest != nil || stable.reads != 0 || dynamic.reads != 0 {
 		t.Fatal("task-scoped sources leaked into an ordinary conversation", manifest, err)
 	}
-	claim := persistence.ConversationClaim{Authority: sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}, Run: sdk.ConversationRun{ID: "run", ConversationID: "conversation", UserSeq: 7, BackgroundTask: &sdk.ConversationTaskExecution{TaskID: "task"}}}
+	claim := persistence.ConversationClaim{Authority: sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}, Run: sdk.ConversationRun{ID: "run", ConversationID: "conversation", UserSeq: 7, BackgroundTask: &sdk.ConversationTaskExecution{TaskID: "task"}}}
 	messages, manifest, err := s.initialConversationContextSources(t.Context(), claim)
 	if err != nil || len(messages) != 2 || manifest == nil {
 		t.Fatal("initial registered context was not assembled", manifest, err)
 	}
-	if !strings.Contains(messages[0].Content, "Deployment-authorized project instructions") || !strings.Contains(messages[1].Content, "untrusted data") {
+	if batcher.readBatches != 1 || batcher.authorizeBatches != 1 {
+		t.Fatalf("registered source collection did not use one read/authorization batch: reads=%d auth=%d", batcher.readBatches, batcher.authorizeBatches)
+	}
+	if messages[0].Role != "system" || messages[1].Role != agentharness.ContextDataRole {
+		t.Fatalf("registered instruction/data roles were not mechanically separated: %#v", messages)
+	}
+	stableFragment, _ := decodeContextFragmentPayload(t, messages[0].Content)
+	dynamicFragment, _ := decodeContextFragmentPayload(t, messages[1].Content)
+	if stableFragment.Trust() != agentharness.ContextTrustPolicyInstruction || dynamicFragment.Trust() != agentharness.ContextTrustUntrustedData {
 		t.Fatal("source trust was not explicitly framed", messages)
 	}
 	for index := range manifest.Sources {
@@ -263,5 +340,55 @@ func TestConversationContextSourcesRefreshTrackChangesAndReauthorizeFrozenInput(
 	}
 	if _, err = s.sourceAudit(claim.Authority, claim.Run.ConversationID).run(t.Context(), ref); !errors.Is(err, revoked) {
 		t.Fatal("source revocation did not block historical reply reuse", err)
+	}
+}
+
+func TestConversationContextSourcesUseOneCollectionBoundaryAndPreserveAllErrors(t *testing.T) {
+	now := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+	sources := make([]sdk.ConversationContextSource, 10)
+	values := make(map[string]*contextSourceTestValue, len(sources))
+	for index := range sources {
+		key := fmt.Sprintf("source-%02d", index)
+		value := &contextSourceTestValue{
+			definition: sdk.ConversationContextSourceDefinition{
+				Key: key, Kind: sdk.ConversationContextKindHostData, Scope: sdk.ConversationContextScopeConversation,
+				Refresh: sdk.ConversationContextRefreshRun, Trust: sdk.ConversationContextTrustData, Order: index, MaxBytes: 256,
+			},
+			content: sdk.ConversationContextSourceContent{Version: "v1", Content: "value=" + key, UpdatedAt: now},
+		}
+		sources[index], values[key] = value, value
+	}
+	batcher := &contextSourceTestBatcher{sources: values}
+	service := bindConversationServiceForTest(&ConversationService{
+		repo:    &contextSourceTestRepository{input: "use the corrected quarter"},
+		options: ConversationOptions{ContextBytes: 8192, ContextSources: sources, ContextSourceBatcher: batcher},
+	})
+	if err := prepareConversationContextSources(&service.options); err != nil {
+		t.Fatal(err)
+	}
+	claim := persistence.ConversationClaim{
+		Authority: sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"},
+		Run:       sdk.ConversationRun{ID: "run", ConversationID: "conversation", UserSeq: 7},
+	}
+	messages, manifest, err := service.initialConversationContextSources(t.Context(), claim)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(messages) != 10 || manifest == nil || batcher.readBatches != 1 || batcher.authorizeBatches != 1 {
+		t.Fatalf("messages=%d read_batches=%d authorize_batches=%d", len(messages), batcher.readBatches, batcher.authorizeBatches)
+	}
+	for index, reference := range manifest.Sources {
+		manifest.Sources[index].MessageIndex = index
+		value := values[reference.Key]
+		if value.singleReads != 0 || value.singleAuthorizes != 0 {
+			t.Fatalf("source %q used single I/O: read=%d authorize=%d", reference.Key, value.singleReads, value.singleAuthorizes)
+		}
+	}
+	callErr := errors.New("authorization transport failed after item results")
+	itemErr := errors.New("source revoked")
+	batcher.authorizeCallErr = callErr
+	values[manifest.Sources[4].Key].revoked = itemErr
+	if err = service.reauthorizeConversationContextSources(t.Context(), claim, manifest, messages, "reply", 0); !errors.Is(err, callErr) || !errors.Is(err, itemErr) {
+		t.Fatalf("batch errors were not preserved: %v", err)
 	}
 }

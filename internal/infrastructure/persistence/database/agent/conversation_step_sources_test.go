@@ -2,15 +2,36 @@ package agent
 
 import (
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/infrastructure/persistence/sqlite"
 	ormdialect "github.com/domainry/domainry-orm/dialect"
 )
+
+func TestConversationStepSourceEdgesCompileToOneBatchStatement(t *testing.T) {
+	store, _ := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	authority := conversationTestAuthority()
+	claim := persistence.ConversationClaim{Authority: authority, Run: sdk.ConversationRun{ID: "batch-run", ConversationID: "batch-conversation"}}
+	for _, size := range []int{1, 10, 64} {
+		t.Run(fmt.Sprintf("items_%d", size), func(t *testing.T) {
+			sources := make([]sdk.ConversationRunReference, 0, size)
+			for index := 0; index < size; index++ {
+				sources = append(sources, sdk.ConversationRunReference{ConversationID: fmt.Sprintf("source-%d", index), RunID: fmt.Sprintf("run-%d", index), BeforeStep: index % 3})
+			}
+			statement, args, exists, err := repo.stepSourceEdgeStatement(claim, 0, sources)
+			if err != nil || !exists || statement == "" || len(args) != size*8 {
+				t.Fatalf("size=%d exists=%t args=%d want=%d err=%v", size, exists, len(args), size*8, err)
+			}
+		})
+	}
+}
 
 func TestConversationStepSourcesSurviveDatabaseReopenAndCannotChangeOnReplay(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sources.db")

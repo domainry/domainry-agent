@@ -6,18 +6,116 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-foundation/logging"
 	"go.uber.org/zap"
 )
 
 type conversationLifecycleBinding struct {
-	extension agentsdk.ConversationLifecycleExtension
-	snapshot  agentsdk.ConversationLifecycleExtensionSnapshot
-	stages    map[agentsdk.ConversationLifecycleStage]bool
+	extension   agentsdk.ConversationLifecycleExtension
+	snapshot    agentsdk.ConversationLifecycleExtensionSnapshot
+	stages      map[agentsdk.ConversationLifecycleStage]bool
+	criticality harness.ExtensionCriticality
+	determinism harness.ExtensionDeterminism
+}
+
+// ConversationLifecyclePolicyRegistration and
+// ConversationLifecycleObserverRegistration are deliberately separate. The
+// SDK extension interface is only the host callback shape; registration here
+// freezes the role and the control-plane contract used by this Runtime.
+type ConversationLifecyclePolicyRegistration struct {
+	Extension   agentsdk.ConversationLifecycleExtension
+	Criticality harness.ExtensionCriticality
+	Determinism harness.ExtensionDeterminism
+}
+
+type ConversationLifecycleObserverRegistration struct {
+	Extension   agentsdk.ConversationLifecycleExtension
+	Criticality harness.ExtensionCriticality
+	Determinism harness.ExtensionDeterminism
+}
+
+type ConversationLifecycleRegistrationContract struct {
+	Criticality harness.ExtensionCriticality
+	Determinism harness.ExtensionDeterminism
+}
+
+// ConversationLifecycleContractProvider is required at the module-host
+// boundary because the older SDK callback shape does not carry criticality or
+// determinism. Assembly refuses to guess either property.
+type ConversationLifecycleContractProvider interface {
+	ConversationLifecycleRegistrationContract() ConversationLifecycleRegistrationContract
+}
+
+func ClassifyConversationLifecycleRegistrations(extensions []agentsdk.ConversationLifecycleExtension) ([]ConversationLifecyclePolicyRegistration, []ConversationLifecycleObserverRegistration, error) {
+	policies := make([]ConversationLifecyclePolicyRegistration, 0, len(extensions))
+	observers := make([]ConversationLifecycleObserverRegistration, 0, len(extensions))
+	for _, extension := range extensions {
+		definition, err := conversationLifecycleDefinition(extension)
+		if err != nil {
+			return nil, nil, err
+		}
+		provider, ok := extension.(ConversationLifecycleContractProvider)
+		if !ok {
+			return nil, nil, fmt.Errorf("conversation lifecycle extension %q must declare criticality and determinism", definition.Key)
+		}
+		contract := provider.ConversationLifecycleRegistrationContract()
+		switch definition.Kind {
+		case agentsdk.ConversationLifecycleKindPolicy:
+			policies = append(policies, ConversationLifecyclePolicyRegistration{Extension: extension, Criticality: contract.Criticality, Determinism: contract.Determinism})
+		case agentsdk.ConversationLifecycleKindObserver:
+			observers = append(observers, ConversationLifecycleObserverRegistration{Extension: extension, Criticality: contract.Criticality, Determinism: contract.Determinism})
+		default:
+			return nil, nil, fmt.Errorf("conversation lifecycle extension %q has invalid role", definition.Key)
+		}
+	}
+	return policies, observers, nil
+}
+
+type conversationLifecycleDiagnostic struct {
+	ExtensionKey string
+	Stage        agentsdk.ConversationLifecycleStage
+	Code         string
+	OccurredAt   time.Time
+}
+
+// conversationLifecycleDiagnosticQueue is a bounded, sanitized diagnostic
+// sink. It never stores callback error text or event payloads.
+type conversationLifecycleDiagnosticQueue struct {
+	mu       sync.Mutex
+	capacity int
+	items    []conversationLifecycleDiagnostic
+}
+
+func newConversationLifecycleDiagnosticQueue(capacity int) *conversationLifecycleDiagnosticQueue {
+	return &conversationLifecycleDiagnosticQueue{capacity: capacity}
+}
+
+func (queue *conversationLifecycleDiagnosticQueue) record(value conversationLifecycleDiagnostic) error {
+	if queue == nil || queue.capacity < 1 || queue.capacity > 4096 || value.ExtensionKey == "" || value.Stage == "" || value.Code == "" || value.OccurredAt.IsZero() {
+		return fmt.Errorf("invalid conversation lifecycle diagnostic")
+	}
+	queue.mu.Lock()
+	defer queue.mu.Unlock()
+	queue.items = append(queue.items, value)
+	if len(queue.items) > queue.capacity {
+		queue.items = append([]conversationLifecycleDiagnostic(nil), queue.items[len(queue.items)-queue.capacity:]...)
+	}
+	return nil
+}
+
+func (queue *conversationLifecycleDiagnosticQueue) snapshot() []conversationLifecycleDiagnostic {
+	if queue == nil {
+		return nil
+	}
+	queue.mu.Lock()
+	defer queue.mu.Unlock()
+	return append([]conversationLifecycleDiagnostic(nil), queue.items...)
 }
 
 type conversationLifecycleContextLimitKey struct{}
@@ -34,29 +132,21 @@ func conversationLifecycleDefinition(extension agentsdk.ConversationLifecycleExt
 	return extension.ConversationLifecycleDefinition(), nil
 }
 
-func validConversationLifecycleStage(stage agentsdk.ConversationLifecycleStage) bool {
+func conversationLifecyclePolicyStage(stage agentsdk.ConversationLifecycleStage) bool {
 	switch stage {
 	case agentsdk.ConversationLifecycleInputAdmitting,
-		agentsdk.ConversationLifecycleInputReceived,
 		agentsdk.ConversationLifecycleContextAssembling,
 		agentsdk.ConversationLifecycleContextCompacting,
-		agentsdk.ConversationLifecycleContextAssembled,
 		agentsdk.ConversationLifecycleModelRequest,
-		agentsdk.ConversationLifecycleModelCompleted,
 		agentsdk.ConversationLifecycleModelFailed,
-		agentsdk.ConversationLifecycleModelRetry,
-		agentsdk.ConversationLifecycleToolBefore,
-		agentsdk.ConversationLifecycleToolCompleted,
-		agentsdk.ConversationLifecycleToolFailed,
-		agentsdk.ConversationLifecycleRunFinished,
-		agentsdk.ConversationLifecycleTaskFinished:
+		agentsdk.ConversationLifecycleToolBefore:
 		return true
 	default:
 		return false
 	}
 }
 
-func conversationLifecyclePostEffectStage(stage agentsdk.ConversationLifecycleStage) bool {
+func conversationLifecycleObserverStage(stage agentsdk.ConversationLifecycleStage) bool {
 	switch stage {
 	case agentsdk.ConversationLifecycleInputReceived,
 		agentsdk.ConversationLifecycleModelCompleted,
@@ -71,88 +161,118 @@ func conversationLifecyclePostEffectStage(stage agentsdk.ConversationLifecycleSt
 	}
 }
 
-func prepareConversationLifecycle(extensions []agentsdk.ConversationLifecycleExtension) ([]conversationLifecycleBinding, *agentsdk.ConversationLifecycleManifest, error) {
-	if len(extensions) == 0 {
-		return nil, nil, nil
+func prepareConversationLifecycle(policies []ConversationLifecyclePolicyRegistration, observers []ConversationLifecycleObserverRegistration) ([]conversationLifecycleBinding, []conversationLifecycleBinding, *agentsdk.ConversationLifecycleManifest, error) {
+	if len(policies) == 0 && len(observers) == 0 {
+		return nil, nil, nil, nil
 	}
-	if len(extensions) > 64 {
-		return nil, nil, fmt.Errorf("too many conversation lifecycle extensions")
+	if len(policies)+len(observers) > 64 {
+		return nil, nil, nil, fmt.Errorf("too many conversation lifecycle extensions")
 	}
-	bindings := make([]conversationLifecycleBinding, 0, len(extensions))
+	policyBindings := make([]conversationLifecycleBinding, 0, len(policies))
+	observerBindings := make([]conversationLifecycleBinding, 0, len(observers))
 	keys := map[string]bool{}
-	for _, extension := range append([]agentsdk.ConversationLifecycleExtension(nil), extensions...) {
+	compile := func(extension agentsdk.ConversationLifecycleExtension, expectedKind string, criticality harness.ExtensionCriticality, determinism harness.ExtensionDeterminism) (conversationLifecycleBinding, error) {
 		definition, err := conversationLifecycleDefinition(extension)
 		if err != nil {
-			return nil, nil, err
+			return conversationLifecycleBinding{}, err
 		}
 		if !conversationKey(definition.Key) || !conversationText(definition.Version, 128, true) || strings.TrimSpace(definition.Version) != definition.Version || !conversationText(definition.ConfigurationVersion, 128, true) || strings.TrimSpace(definition.ConfigurationVersion) != definition.ConfigurationVersion || definition.Order < 0 || definition.Order > 1_000_000 || keys[definition.Key] {
-			return nil, nil, fmt.Errorf("invalid conversation lifecycle extension definition")
+			return conversationLifecycleBinding{}, fmt.Errorf("invalid conversation lifecycle extension definition")
 		}
-		if definition.Kind != agentsdk.ConversationLifecycleKindPolicy && definition.Kind != agentsdk.ConversationLifecycleKindObserver {
-			return nil, nil, fmt.Errorf("invalid conversation lifecycle extension kind")
+		if definition.Kind != expectedKind {
+			return conversationLifecycleBinding{}, fmt.Errorf("conversation lifecycle extension %q registered under the wrong role", definition.Key)
 		}
-		if definition.FailureMode != agentsdk.ConversationLifecycleFailureFailClosed && definition.FailureMode != agentsdk.ConversationLifecycleFailureContinue {
-			return nil, nil, fmt.Errorf("invalid conversation lifecycle failure mode")
+		if expectedKind == agentsdk.ConversationLifecycleKindPolicy && (definition.FailureMode != agentsdk.ConversationLifecycleFailureFailClosed || criticality != harness.ExtensionCriticalityCritical || determinism != harness.ExtensionDeterministic) {
+			return conversationLifecycleBinding{}, fmt.Errorf("conversation lifecycle Policy %q must be critical, deterministic and fail closed", definition.Key)
 		}
-		if definition.Kind == agentsdk.ConversationLifecycleKindObserver && definition.FailureMode != agentsdk.ConversationLifecycleFailureContinue {
-			return nil, nil, fmt.Errorf("conversation lifecycle observers must continue on failure")
+		// Critical audit/publication/projection work belongs in an atomic Commit
+		// participant or the typed Effect Observer pipeline. This legacy event
+		// observer is deliberately diagnostic-only and cannot fail an operation.
+		if expectedKind == agentsdk.ConversationLifecycleKindObserver && (definition.FailureMode != agentsdk.ConversationLifecycleFailureContinue || criticality != harness.ExtensionCriticalityNonCritical || determinism != harness.ExtensionDeterministic && determinism != harness.ExtensionIdempotent) {
+			return conversationLifecycleBinding{}, fmt.Errorf("conversation lifecycle Observer %q must be non-critical, record-only and deterministic or idempotent", definition.Key)
 		}
 		if len(definition.Stages) == 0 || len(definition.Stages) > 16 {
-			return nil, nil, fmt.Errorf("conversation lifecycle stages are required")
+			return conversationLifecycleBinding{}, fmt.Errorf("conversation lifecycle stages are required")
 		}
 		stages := make(map[agentsdk.ConversationLifecycleStage]bool, len(definition.Stages))
 		canonical := append([]agentsdk.ConversationLifecycleStage(nil), definition.Stages...)
 		for _, stage := range canonical {
-			if !validConversationLifecycleStage(stage) || stages[stage] {
-				return nil, nil, fmt.Errorf("invalid conversation lifecycle stage")
-			}
-			if definition.FailureMode == agentsdk.ConversationLifecycleFailureFailClosed && conversationLifecyclePostEffectStage(stage) {
-				return nil, nil, fmt.Errorf("post-effect conversation lifecycle stages must continue on failure")
+			valid := expectedKind == agentsdk.ConversationLifecycleKindPolicy && conversationLifecyclePolicyStage(stage) || expectedKind == agentsdk.ConversationLifecycleKindObserver && conversationLifecycleObserverStage(stage)
+			if !valid || stages[stage] {
+				return conversationLifecycleBinding{}, fmt.Errorf("conversation lifecycle extension %q has a stage outside its role", definition.Key)
 			}
 			stages[stage] = true
 		}
 		sort.Slice(canonical, func(i, j int) bool { return canonical[i] < canonical[j] })
 		keys[definition.Key] = true
-		bindings = append(bindings, conversationLifecycleBinding{extension: extension, stages: stages, snapshot: agentsdk.ConversationLifecycleExtensionSnapshot{
+		return conversationLifecycleBinding{extension: extension, stages: stages, criticality: criticality, determinism: determinism, snapshot: agentsdk.ConversationLifecycleExtensionSnapshot{
 			Key: definition.Key, Version: definition.Version, ConfigurationVersion: definition.ConfigurationVersion,
 			Order: definition.Order, Kind: definition.Kind, FailureMode: definition.FailureMode, Stages: canonical,
-		}})
+		}}, nil
 	}
-	sort.Slice(bindings, func(i, j int) bool {
+	for _, registration := range append([]ConversationLifecyclePolicyRegistration(nil), policies...) {
+		binding, err := compile(registration.Extension, agentsdk.ConversationLifecycleKindPolicy, registration.Criticality, registration.Determinism)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		policyBindings = append(policyBindings, binding)
+	}
+	for _, registration := range append([]ConversationLifecycleObserverRegistration(nil), observers...) {
+		binding, err := compile(registration.Extension, agentsdk.ConversationLifecycleKindObserver, registration.Criticality, registration.Determinism)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		observerBindings = append(observerBindings, binding)
+	}
+	less := func(bindings []conversationLifecycleBinding, i, j int) bool {
 		if bindings[i].snapshot.Order != bindings[j].snapshot.Order {
 			return bindings[i].snapshot.Order < bindings[j].snapshot.Order
 		}
 		return bindings[i].snapshot.Key < bindings[j].snapshot.Key
-	})
-	manifest := &agentsdk.ConversationLifecycleManifest{ContractVersion: agentsdk.ConversationLifecycleContractVersion, Extensions: make([]agentsdk.ConversationLifecycleExtensionSnapshot, len(bindings))}
-	for i := range bindings {
-		manifest.Extensions[i] = bindings[i].snapshot
 	}
-	manifest.Digest = conversationDigest(struct {
+	sort.Slice(policyBindings, func(i, j int) bool { return less(policyBindings, i, j) })
+	sort.Slice(observerBindings, func(i, j int) bool { return less(observerBindings, i, j) })
+	bindings := append(append(make([]conversationLifecycleBinding, 0, len(policyBindings)+len(observerBindings)), policyBindings...), observerBindings...)
+	sort.Slice(bindings, func(i, j int) bool { return less(bindings, i, j) })
+	manifest := &agentsdk.ConversationLifecycleManifest{ContractVersion: agentsdk.ConversationLifecycleContractVersion, Extensions: make([]agentsdk.ConversationLifecycleExtensionSnapshot, len(bindings))}
+	type extensionContract struct {
+		Key         string
+		Criticality harness.ExtensionCriticality
+		Determinism harness.ExtensionDeterminism
+	}
+	contracts := make([]extensionContract, len(bindings))
+	for index := range bindings {
+		manifest.Extensions[index] = bindings[index].snapshot
+		contracts[index] = extensionContract{Key: bindings[index].snapshot.Key, Criticality: bindings[index].criticality, Determinism: bindings[index].determinism}
+	}
+	manifest.Digest = mustConversationDigest(struct {
 		ContractVersion string
 		Extensions      []agentsdk.ConversationLifecycleExtensionSnapshot
-	}{manifest.ContractVersion, manifest.Extensions})
-	return bindings, manifest, nil
+		Contracts       []extensionContract
+	}{manifest.ContractVersion, manifest.Extensions, contracts})
+	return policyBindings, observerBindings, manifest, nil
 }
 
 func cloneConversationLifecycleManifest(in *agentsdk.ConversationLifecycleManifest) *agentsdk.ConversationLifecycleManifest {
 	if in == nil {
 		return nil
 	}
-	raw, _ := json.Marshal(in)
-	var out agentsdk.ConversationLifecycleManifest
-	_ = json.Unmarshal(raw, &out)
+	out := *in
+	out.Extensions = append([]agentsdk.ConversationLifecycleExtensionSnapshot(nil), in.Extensions...)
+	for index := range out.Extensions {
+		out.Extensions[index].Stages = append([]agentsdk.ConversationLifecycleStage(nil), in.Extensions[index].Stages...)
+	}
 	return &out
 }
 
 func cloneConversationLifecycleEvent(in agentsdk.ConversationLifecycleEvent) (agentsdk.ConversationLifecycleEvent, error) {
 	raw, err := json.Marshal(in)
 	if err != nil {
-		return agentsdk.ConversationLifecycleEvent{}, fmt.Errorf("conversation lifecycle event is not serializable")
+		return agentsdk.ConversationLifecycleEvent{}, fmt.Errorf("encode conversation lifecycle event: %w", err)
 	}
 	var out agentsdk.ConversationLifecycleEvent
 	if err = json.Unmarshal(raw, &out); err != nil {
-		return agentsdk.ConversationLifecycleEvent{}, fmt.Errorf("conversation lifecycle event is not serializable")
+		return agentsdk.ConversationLifecycleEvent{}, fmt.Errorf("decode conversation lifecycle event clone: %w", err)
 	}
 	return out, nil
 }
@@ -162,20 +282,12 @@ func emptyConversationLifecycleDecision(in agentsdk.ConversationLifecycleDecisio
 }
 
 func validateConversationLifecycleDecision(stage agentsdk.ConversationLifecycleStage, in agentsdk.ConversationLifecycleDecision) error {
-	if len(in.PlanningInstructions) > 0 && stage != agentsdk.ConversationLifecycleContextAssembling || in.ContextLimitBytes != 0 && stage != agentsdk.ConversationLifecycleContextCompacting || in.Retry != nil && stage != agentsdk.ConversationLifecycleModelFailed {
+	// PlanningInstructions expand trusted prompt content and therefore are not a
+	// narrowing decision. Policies may only lower context/retry capabilities.
+	if len(in.PlanningInstructions) > 0 || in.ContextLimitBytes != 0 && stage != agentsdk.ConversationLifecycleContextCompacting || in.Retry != nil && stage != agentsdk.ConversationLifecycleModelFailed {
 		return fmt.Errorf("conversation lifecycle decision is not valid for stage")
 	}
-	if len(in.PlanningInstructions) > 8 {
-		return fmt.Errorf("too many conversation lifecycle planning instructions")
-	}
-	total := 0
-	for _, instruction := range in.PlanningInstructions {
-		if !conversationText(instruction, 2048, true) {
-			return fmt.Errorf("invalid conversation lifecycle planning instruction")
-		}
-		total += len(instruction)
-	}
-	if total > 8192 || in.ContextLimitBytes != 0 && in.ContextLimitBytes < 4096 || in.ContextLimitBytes > 64*1024*1024 {
+	if in.ContextLimitBytes != 0 && in.ContextLimitBytes < 4096 || in.ContextLimitBytes > 64*1024*1024 {
 		return fmt.Errorf("invalid conversation lifecycle context decision")
 	}
 	if retry := in.Retry; retry != nil {
@@ -187,7 +299,6 @@ func validateConversationLifecycleDecision(stage agentsdk.ConversationLifecycleS
 }
 
 func mergeConversationLifecycleDecision(total *agentsdk.ConversationLifecycleDecision, next agentsdk.ConversationLifecycleDecision) {
-	total.PlanningInstructions = append(total.PlanningInstructions, next.PlanningInstructions...)
 	if next.ContextLimitBytes > 0 && (total.ContextLimitBytes == 0 || next.ContextLimitBytes < total.ContextLimitBytes) {
 		total.ContextLimitBytes = next.ContextLimitBytes
 	}
@@ -216,18 +327,26 @@ func invokeConversationLifecycle(extension agentsdk.ConversationLifecycleExtensi
 	return extension.HandleConversationLifecycle(ctx, event)
 }
 
-func (s *ConversationService) dispatchConversationLifecycle(ctx context.Context, event agentsdk.ConversationLifecycleEvent) (agentsdk.ConversationLifecycleDecision, error) {
-	var out agentsdk.ConversationLifecycleDecision
-	if len(s.lifecycleExtensions) == 0 {
-		return out, nil
-	}
+func (s *conversationExecutionUseCases) prepareConversationLifecycleEvent(event agentsdk.ConversationLifecycleEvent) agentsdk.ConversationLifecycleEvent {
 	event.ContractVersion = agentsdk.ConversationLifecycleContractVersion
 	event.Manifest = cloneConversationLifecycleManifest(s.lifecycleManifest)
 	if event.EventID == "" {
-		event.EventID = "lifecycle_" + conversationDigest([]any{event.Stage, event.Authority.RuntimeID, event.Authority.WorkspaceID, event.Authority.UserID, event.ConversationID, event.RunID, event.TaskID, event.RunAttempt, event.Step, event.ModelAttempt, event.ToolCallID, event.Input})[:32]
+		event.EventID = "lifecycle_" + mustConversationDigest([]any{event.Stage, event.Authority.RuntimeID, event.Authority.TenantID, event.Authority.UserID, event.ConversationID, event.RunID, event.TaskID, event.RunAttempt, event.Step, event.ModelAttempt, event.ToolCallID, event.Input})[:32]
 	}
 	event.OccurredAt = time.Now().UTC()
-	for _, binding := range s.lifecycleExtensions {
+	return event
+}
+
+func (s *conversationExecutionUseCases) evaluateConversationLifecyclePolicies(ctx context.Context, event agentsdk.ConversationLifecycleEvent) (agentsdk.ConversationLifecycleDecision, error) {
+	var out agentsdk.ConversationLifecycleDecision
+	if len(s.lifecyclePolicies) == 0 {
+		return out, nil
+	}
+	if !conversationLifecyclePolicyStage(event.Stage) {
+		return out, fmt.Errorf("conversation lifecycle stage %q is not a Policy stage", event.Stage)
+	}
+	event = s.prepareConversationLifecycleEvent(event)
+	for _, binding := range s.lifecyclePolicies {
 		if !binding.stages[event.Stage] {
 			continue
 		}
@@ -236,31 +355,54 @@ func (s *ConversationService) dispatchConversationLifecycle(ctx context.Context,
 		if err == nil {
 			decision, err = invokeConversationLifecycle(binding.extension, ctx, owned)
 		}
-		if err == nil && binding.snapshot.Kind == agentsdk.ConversationLifecycleKindObserver && !emptyConversationLifecycleDecision(decision) {
-			err = fmt.Errorf("conversation lifecycle observer returned a decision")
-		}
 		if err == nil {
 			err = validateConversationLifecycleDecision(event.Stage, decision)
 		}
 		if err != nil {
-			if binding.snapshot.FailureMode == agentsdk.ConversationLifecycleFailureFailClosed && !conversationLifecyclePostEffectStage(event.Stage) {
-				return out, conversationFailure("unavailable", "lifecycle_extension_failed")
-			}
-			fields := []zap.Field{zap.String("extension", binding.snapshot.Key)}
-			fields = append(fields, logging.ErrorFields(err, logging.Failure{Stage: string(event.Stage), Dependency: "conversation_lifecycle_extension", Retryable: true})...)
-			logging.FromContext(ctx).Warn("dependency_call_failed", fields...)
-			continue
+			return out, conversationFailure("unavailable", "lifecycle_extension_failed")
 		}
 		mergeConversationLifecycleDecision(&out, decision)
 	}
 	return out, nil
 }
 
-func (s *ConversationService) selectConversationLifecycle(frozen *agentsdk.ConversationLifecycleManifest) error {
+func (s *conversationExecutionUseCases) observeConversationLifecycle(ctx context.Context, event agentsdk.ConversationLifecycleEvent) {
+	if len(s.lifecycleObservers) == 0 {
+		return
+	}
+	if !conversationLifecycleObserverStage(event.Stage) {
+		recordConversationLifecycleObserverFailure(ctx, fmt.Errorf("conversation lifecycle stage %q is not an Observer stage", event.Stage))
+		return
+	}
+	event = s.prepareConversationLifecycleEvent(event)
+	for _, binding := range s.lifecycleObservers {
+		if !binding.stages[event.Stage] {
+			continue
+		}
+		owned, err := cloneConversationLifecycleEvent(event)
+		var decision agentsdk.ConversationLifecycleDecision
+		if err == nil {
+			decision, err = invokeConversationLifecycle(binding.extension, ctx, owned)
+		}
+		if err == nil && !emptyConversationLifecycleDecision(decision) {
+			err = fmt.Errorf("conversation lifecycle Observer returned a decision")
+		}
+		if err == nil {
+			continue
+		}
+		diagnostic := conversationLifecycleDiagnostic{ExtensionKey: binding.snapshot.Key, Stage: event.Stage, Code: "observer_failed", OccurredAt: time.Now().UTC()}
+		if recordErr := s.lifecycleDiagnostics.record(diagnostic); recordErr != nil {
+			recordConversationLifecycleObserverFailure(ctx, fmt.Errorf("record Observer diagnostic: %w", recordErr))
+		}
+		logging.FromContext(ctx).Warn("conversation_lifecycle_observer_failed", zap.String("extension", binding.snapshot.Key), zap.String("stage", string(event.Stage)), zap.String("error_code", diagnostic.Code))
+	}
+}
+
+func (s *conversationExecutionUseCases) selectConversationLifecycle(frozen *agentsdk.ConversationLifecycleManifest) error {
 	if frozen == nil && s.lifecycleManifest == nil {
 		return nil
 	}
-	if frozen == nil || s.lifecycleManifest == nil || frozen.ContractVersion != agentsdk.ConversationLifecycleContractVersion || frozen.Digest == "" || frozen.Digest != s.lifecycleManifest.Digest || conversationDigest(frozen.Extensions) != conversationDigest(s.lifecycleManifest.Extensions) {
+	if frozen == nil || s.lifecycleManifest == nil || frozen.ContractVersion != agentsdk.ConversationLifecycleContractVersion || frozen.Digest == "" || frozen.Digest != s.lifecycleManifest.Digest || mustConversationDigest(frozen.Extensions) != mustConversationDigest(s.lifecycleManifest.Extensions) {
 		return conversationFailure("conflict", "lifecycle_changed")
 	}
 	return nil
@@ -293,7 +435,7 @@ func conversationLifecycleModelPurpose(step int) string {
 	return "execution"
 }
 
-func (s *ConversationService) conversationLifecycleModelKey(ctx context.Context) string {
+func (s *conversationExecutionUseCases) conversationLifecycleModelKey(ctx context.Context) string {
 	descriptor, err := s.currentConversationModelDescriptor(ctx)
 	if err != nil {
 		return ""
@@ -301,7 +443,7 @@ func (s *ConversationService) conversationLifecycleModelKey(ctx context.Context)
 	return descriptor.Key
 }
 
-func (s *ConversationService) dispatchConversationModelRequestLifecycle(ctx context.Context, claim persistence.ConversationClaim, attempt agentsdk.ConversationModelAttempt, request *agentsdk.ConversationModelRequest, stepRequest *agentsdk.ConversationStepRequest) error {
+func (s *conversationExecutionUseCases) dispatchConversationModelRequestLifecycle(ctx context.Context, claim persistence.ConversationClaim, attempt agentsdk.ConversationModelAttempt, request *agentsdk.ConversationModelRequest, stepRequest *agentsdk.ConversationStepRequest) error {
 	event := conversationLifecycleEventForClaim(claim, agentsdk.ConversationLifecycleModelRequest)
 	event.Step = attempt.Step
 	event.ModelAttempt = attempt.Number
@@ -309,28 +451,28 @@ func (s *ConversationService) dispatchConversationModelRequestLifecycle(ctx cont
 	event.ModelRequest = request
 	event.StepRequest = stepRequest
 	event.ModelKey = s.conversationLifecycleModelKey(ctx)
-	_, err := s.dispatchConversationLifecycle(ctx, event)
+	_, err := s.evaluateConversationLifecyclePolicies(ctx, event)
 	return err
 }
 
-func (s *ConversationService) dispatchConversationModelCompletedLifecycle(ctx context.Context, claim persistence.ConversationClaim, attempt agentsdk.ConversationModelAttempt, model string, usage map[string]any) {
+func (s *conversationExecutionUseCases) dispatchConversationModelCompletedLifecycle(ctx context.Context, claim persistence.ConversationClaim, attempt agentsdk.ConversationModelAttempt, model string, usage map[string]any) {
 	event := conversationLifecycleEventForClaim(claim, agentsdk.ConversationLifecycleModelCompleted)
 	event.Step = attempt.Step
 	event.ModelAttempt = attempt.Number
 	event.Purpose = conversationLifecycleModelPurpose(attempt.Step)
 	event.ModelKey = s.conversationLifecycleModelKey(ctx)
 	event.Outcome = &agentsdk.ConversationLifecycleOutcome{Status: "completed", Model: model, Usage: usage}
-	_, _ = s.dispatchConversationLifecycle(ctx, event)
+	s.observeConversationLifecycle(ctx, event)
 }
 
-func (s *ConversationService) dispatchConversationInputReceivedLifecycle(ctx context.Context, run agentsdk.ConversationRun, authority agentsdk.ConversationAuthority, input agentsdk.ConversationLifecycleInput) {
+func (s *conversationExecutionUseCases) dispatchConversationInputReceivedLifecycle(ctx context.Context, run agentsdk.ConversationRun, authority agentsdk.ConversationAuthority, input agentsdk.ConversationLifecycleInput) {
 	claim := persistence.ConversationClaim{Authority: authority, Run: run}
 	event := conversationLifecycleEventForClaim(claim, agentsdk.ConversationLifecycleInputReceived)
 	event.Input = &input
-	_, _ = s.dispatchConversationLifecycle(ctx, event)
+	s.observeConversationLifecycle(ctx, event)
 }
 
-func (s *ConversationService) dispatchConversationToolBeforeLifecycle(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, call agentsdk.ConversationToolCall, definition agentsdk.ConversationToolDefinition) error {
+func (s *conversationExecutionUseCases) dispatchConversationToolBeforeLifecycle(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, call agentsdk.ConversationToolCall, definition agentsdk.ConversationToolDefinition) error {
 	event := conversationLifecycleEventForClaim(claim, agentsdk.ConversationLifecycleToolBefore)
 	event.Step = step.Number
 	event.ToolCallID = call.ID
@@ -338,11 +480,11 @@ func (s *ConversationService) dispatchConversationToolBeforeLifecycle(ctx contex
 	event.ToolCall = &call
 	event.ToolDefinition = &definition
 	event.StepRequest = &step.Input
-	_, err := s.dispatchConversationLifecycle(ctx, event)
+	_, err := s.evaluateConversationLifecyclePolicies(ctx, event)
 	return err
 }
 
-func (s *ConversationService) dispatchConversationToolResultLifecycle(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, call agentsdk.ConversationToolCall, definition agentsdk.ConversationToolDefinition, result agentsdk.ConversationToolResult) {
+func (s *conversationExecutionUseCases) dispatchConversationToolResultLifecycle(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, call agentsdk.ConversationToolCall, definition agentsdk.ConversationToolDefinition, result agentsdk.ConversationToolResult) {
 	stage := agentsdk.ConversationLifecycleToolCompleted
 	if result.Status != "completed" {
 		stage = agentsdk.ConversationLifecycleToolFailed
@@ -355,31 +497,33 @@ func (s *ConversationService) dispatchConversationToolResultLifecycle(ctx contex
 	event.ToolDefinition = &definition
 	event.ToolResult = &result
 	event.Outcome = &agentsdk.ConversationLifecycleOutcome{Status: result.Status, ErrorCode: result.ErrorCode}
-	_, _ = s.dispatchConversationLifecycle(ctx, event)
+	s.observeConversationLifecycle(ctx, event)
 }
 
-func (s *ConversationService) dispatchConversationTerminalLifecycle(ctx context.Context, run agentsdk.ConversationRun, authority agentsdk.ConversationAuthority) {
+func (s *conversationExecutionUseCases) dispatchConversationTerminalLifecycle(ctx context.Context, run agentsdk.ConversationRun, authority agentsdk.ConversationAuthority) {
 	if s.selectConversationLifecycle(run.Lifecycle) != nil {
 		return
 	}
 	claim := persistence.ConversationClaim{Authority: authority, Run: run}
 	event := conversationLifecycleEventForClaim(claim, agentsdk.ConversationLifecycleRunFinished)
 	event.Outcome = &agentsdk.ConversationLifecycleOutcome{Status: run.Status, ErrorCode: run.ErrorCode, Model: run.Model, Usage: run.Usage}
-	_, _ = s.dispatchConversationLifecycle(ctx, event)
+	s.observeConversationLifecycle(ctx, event)
 	if event.TaskID == "" {
 		return
 	}
 	event.Stage = agentsdk.ConversationLifecycleTaskFinished
 	event.EventID = ""
-	if tasks, ok := s.repo.(persistence.ConversationTaskReadRepository); ok {
+	if tasks := s.repositoryCapabilities().tasks.reads; tasks != nil {
 		if task, err := tasks.ConversationTask(ctx, event.TaskID, authority); err == nil {
 			event.Outcome = &agentsdk.ConversationLifecycleOutcome{Status: task.Status, ErrorCode: task.ErrorCode, Model: run.Model, Usage: run.Usage}
+		} else {
+			logging.RecordFailure(ctx, "conversation_lifecycle_task_read_failed", err, logging.Failure{Stage: "lifecycle_task_finished", Dependency: "conversation_repository"})
 		}
 	}
-	_, _ = s.dispatchConversationLifecycle(ctx, event)
+	s.observeConversationLifecycle(ctx, event)
 }
 
-func (s *ConversationService) dispatchConversationQueuedTaskFinishedLifecycle(ctx context.Context, task agentsdk.ConversationTask, authority agentsdk.ConversationAuthority) {
+func (s *conversationExecutionUseCases) dispatchConversationQueuedTaskFinishedLifecycle(ctx context.Context, task agentsdk.ConversationTask, authority agentsdk.ConversationAuthority) {
 	if s.selectConversationLifecycle(task.Lifecycle) != nil {
 		return
 	}
@@ -387,50 +531,29 @@ func (s *ConversationService) dispatchConversationQueuedTaskFinishedLifecycle(ct
 		Stage: agentsdk.ConversationLifecycleTaskFinished, Authority: authority, ConversationID: conversationTaskExecutionConversation(task),
 		TaskID: task.ID, Step: -1, Outcome: &agentsdk.ConversationLifecycleOutcome{Status: task.Status, ErrorCode: task.ErrorCode},
 	}
-	_, _ = s.dispatchConversationLifecycle(ctx, event)
+	s.observeConversationLifecycle(ctx, event)
 }
 
-func (s *ConversationService) applyConversationContextLifecycle(ctx context.Context, claim persistence.ConversationClaim, input agentsdk.ConversationModelRequest) (agentsdk.ConversationModelRequest, error) {
+func recordConversationLifecycleObserverFailure(ctx context.Context, err error) {
+	logging.RecordFailure(ctx, "conversation_lifecycle_observer_failed", err, logging.Failure{Stage: "lifecycle_observer", Dependency: "lifecycle_extension"})
+}
+
+func (s *conversationExecutionUseCases) applyConversationContextLifecycle(ctx context.Context, claim persistence.ConversationClaim, input agentsdk.ConversationModelRequest) (agentsdk.ConversationModelRequest, error) {
 	event := conversationLifecycleEventForClaim(claim, agentsdk.ConversationLifecycleContextAssembling)
 	event.Purpose = input.Purpose
 	event.ModelKey = s.conversationLifecycleModelKey(ctx)
 	event.ModelRequest = &input
-	decision, err := s.dispatchConversationLifecycle(ctx, event)
+	_, err := s.evaluateConversationLifecyclePolicies(ctx, event)
 	if err != nil {
-		return input, err
-	}
-	if len(decision.PlanningInstructions) > 0 {
-		guidance := make([]string, 0, len(decision.PlanningInstructions))
-		for _, item := range decision.PlanningInstructions {
-			guidance = append(guidance, strings.TrimSpace(item))
-		}
-		input.Messages = append([]agentsdk.ConversationModelMessage(nil), input.Messages...)
-		if len(input.Messages) == 0 || input.Messages[0].Role != "system" {
-			return input, conversationFailure("unavailable", "lifecycle_extension_failed")
-		}
-		// Keep every context-source MessageIndex stable. Planning can extend the
-		// trusted root instruction but cannot insert or reorder source messages.
-		input.Messages[0].Content += "\n\nTrusted lifecycle planning guidance (does not grant tool access or authorize effects):\n" + conversationJSONText(guidance)
-		input.IdempotencyKey += ":lifecycle:" + conversationDigest(guidance)[:16]
-		finalizeConversationModelContext(&input, s.conversationContextLimit(ctx))
-		if conversationContextSize(input.Messages) > s.conversationContextLimit(ctx) {
-			return input, conversationFailure("rate_limited", "execution_context_exceeded")
-		}
-	}
-	event = conversationLifecycleEventForClaim(claim, agentsdk.ConversationLifecycleContextAssembled)
-	event.Purpose = input.Purpose
-	event.ModelKey = s.conversationLifecycleModelKey(ctx)
-	event.ModelRequest = &input
-	if _, err = s.dispatchConversationLifecycle(ctx, event); err != nil {
 		return input, err
 	}
 	return input, nil
 }
 
-func (s *ConversationService) applyConversationContextLimitLifecycle(ctx context.Context, claim persistence.ConversationClaim) (context.Context, error) {
+func (s *conversationExecutionUseCases) applyConversationContextLimitLifecycle(ctx context.Context, claim persistence.ConversationClaim) (context.Context, error) {
 	event := conversationLifecycleEventForClaim(claim, agentsdk.ConversationLifecycleContextCompacting)
 	event.ModelKey = s.conversationLifecycleModelKey(ctx)
-	decision, err := s.dispatchConversationLifecycle(ctx, event)
+	decision, err := s.evaluateConversationLifecyclePolicies(ctx, event)
 	if err != nil {
 		return ctx, err
 	}

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
 // conversationTaskCompletionSubmitDefinition binds the generic internal tool
@@ -25,12 +24,12 @@ func conversationTaskCompletionSubmitDefinition(schema json.RawMessage) (agentsd
 	return definition, nil
 }
 
-func (s *ConversationService) prepareConversationTaskCompletion(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationTaskCompletionRecord, error) {
+func (s *conversationTaskUseCases) prepareConversationTaskCompletion(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationTaskCompletionRecord, error) {
 	var submit agentsdk.ConversationTaskCompletionSubmit
 	if in.Call.Name != "completion_submit" || json.Unmarshal([]byte(in.Call.Arguments), &submit) != nil || !conversationKey(submit.ClientID) || submit.ExpectedRevision < 0 || submit.AgreementRevision < 1 || !conversationText(submit.Summary, 8192, true) || len(submit.Data) > 65536 || len(submit.Data) > 0 && !json.Valid(submit.Data) || len(submit.Artifacts) > 32 {
 		return agentsdk.ConversationTaskCompletionRecord{}, conversationFailure("bad_request", "task_completion_invalid")
 	}
-	if _, ok := s.repo.(persistence.ConversationTaskCompletionRepository); !ok {
+	if s.repositoryCapabilities().tasks.completions == nil {
 		return agentsdk.ConversationTaskCompletionRecord{}, conversationFailure("unavailable", "task_completion_unavailable")
 	}
 	run, err := s.repo.Run(ctx, in.ConversationID, in.RunID, in.Authority)
@@ -99,11 +98,11 @@ func (s *ConversationService) prepareConversationTaskCompletion(ctx context.Cont
 	}, nil
 }
 
-func (s *ConversationService) ReviewConversationTaskCompletion(ctx context.Context, id string, in agentsdk.ConversationTaskCompletionReviewRequest, a agentsdk.ConversationAuthority) (agentsdk.ConversationTaskDetail, error) {
+func (s *conversationTaskUseCases) ReviewConversationTaskCompletion(ctx context.Context, id string, in agentsdk.ConversationTaskCompletionReviewRequest, a agentsdk.ConversationAuthority) (agentsdk.ConversationTaskDetail, error) {
 	return s.reviewConversationTaskCompletion(ctx, id, in, a, true)
 }
 
-func (s *ConversationService) checkConversationTaskCompletionSources(ctx context.Context, completion agentsdk.ConversationTaskCompletionRecord, a agentsdk.ConversationAuthority) error {
+func (s *conversationTaskUseCases) checkConversationTaskCompletionSources(ctx context.Context, completion agentsdk.ConversationTaskCompletionRecord, a agentsdk.ConversationAuthority) error {
 	if completion.Submission.Source != nil {
 		if err := s.checkRunSources(ctx, *completion.Submission.Source, a); err != nil {
 			return err
@@ -132,7 +131,7 @@ func (s *ConversationService) checkConversationTaskCompletionSources(ctx context
 	return nil
 }
 
-func (s *ConversationService) reviewConversationTaskCompletion(ctx context.Context, id string, in agentsdk.ConversationTaskCompletionReviewRequest, a agentsdk.ConversationAuthority, authorize bool) (agentsdk.ConversationTaskDetail, error) {
+func (s *conversationTaskUseCases) reviewConversationTaskCompletion(ctx context.Context, id string, in agentsdk.ConversationTaskCompletionReviewRequest, a agentsdk.ConversationAuthority, authorize bool) (agentsdk.ConversationTaskDetail, error) {
 	if authorize {
 		if err := s.authorizeConversationTaskControl(ctx, id, "task_review", a); err != nil {
 			return agentsdk.ConversationTaskDetail{}, err
@@ -159,8 +158,8 @@ func (s *ConversationService) reviewConversationTaskCompletion(ctx context.Conte
 	if err = s.checkCompletionAssessments(ctx, *task.Brief, in.Review.Conditions, a, ""); err != nil {
 		return agentsdk.ConversationTaskDetail{}, err
 	}
-	repo, ok := s.repo.(persistence.ConversationTaskCompletionRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().tasks.completions
+	if repo == nil {
 		return agentsdk.ConversationTaskDetail{}, conversationFailure("unavailable", "task_completion_unavailable")
 	}
 	task, _, err = repo.ReviewConversationTaskCompletion(ctx, id, in, a)
@@ -170,15 +169,15 @@ func (s *ConversationService) reviewConversationTaskCompletion(ctx context.Conte
 	return s.projectConversationTask(ctx, task, a, true)
 }
 
-func (s *ConversationService) ConversationTaskCompletionHistory(ctx context.Context, id string, before int64, a agentsdk.ConversationAuthority) (agentsdk.ConversationTaskCompletionHistory, error) {
+func (s *conversationTaskUseCases) ConversationTaskCompletionHistory(ctx context.Context, id string, before int64, a agentsdk.ConversationAuthority) (agentsdk.ConversationTaskCompletionHistory, error) {
 	if before < 0 {
 		return agentsdk.ConversationTaskCompletionHistory{}, conversationFailure("bad_request", "task_completion_query_invalid")
 	}
 	if _, err := s.ConversationTask(ctx, id, a); err != nil {
 		return agentsdk.ConversationTaskCompletionHistory{}, err
 	}
-	repo, ok := s.repo.(persistence.ConversationTaskCompletionRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().tasks.completions
+	if repo == nil {
 		return agentsdk.ConversationTaskCompletionHistory{}, conversationFailure("unavailable", "task_completion_unavailable")
 	}
 	history, err := repo.ConversationTaskCompletionHistory(ctx, id, before, a)

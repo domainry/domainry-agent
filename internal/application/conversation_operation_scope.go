@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"fmt"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
@@ -10,7 +11,7 @@ import (
 // A scope starts from an already frozen execution plan. Neither model text nor
 // a client-supplied target list becomes approval. The authenticated response
 // selects this exact, displayed list, and all policies are checked again then.
-func (s *ConversationService) confirmationOperations(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, currentCall string) []string {
+func (s *conversationExecutionUseCases) confirmationOperations(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, currentCall string) []string {
 	_, catalog, err := s.executionCatalogForRun(ctx, claim)
 	if err != nil || step.Result == nil {
 		return nil
@@ -36,7 +37,7 @@ func (s *ConversationService) confirmationOperations(ctx context.Context, claim 
 				break
 			}
 		}
-		if conversationDigest(frozen) != conversationDigest(tool.definition) || validateToolJSON(tool.input, []byte(call.Arguments)) != nil {
+		if !sameConversationToolDefinition(frozen, tool.definition) || tool.validateInput([]byte(call.Arguments), s.options.MaxArgumentBytes) != nil {
 			return nil
 		}
 		request := agentsdk.ConversationToolRequest{Authority: claim.Authority, ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID, Step: step.Number, Call: call, Definition: frozen, LeaseOwner: claim.Owner, Fence: claim.Fence}
@@ -58,7 +59,7 @@ func (s *ConversationService) confirmationOperations(ctx context.Context, claim 
 	return ids
 }
 
-func (s *ConversationService) authorizeListedOperations(ctx context.Context, i agentsdk.ConversationInteraction, a agentsdk.ConversationAuthority) error {
+func (s *conversationExecutionUseCases) authorizeListedOperations(ctx context.Context, i agentsdk.ConversationInteraction, a agentsdk.ConversationAuthority) error {
 	if i.Kind != "confirmation" || len(i.Operations) < 2 || len(i.Operations) > 20 || i.Operations[0].CallID != i.CallID {
 		return conversationFailure("bad_request", "interaction_scope_invalid")
 	}
@@ -71,7 +72,11 @@ func (s *ConversationService) authorizeListedOperations(ctx context.Context, i a
 		if !exists {
 			return conversationFailure("forbidden", "tool_access_denied")
 		}
-		if tool.definition.Effect != "write" || conversationDigest(tool.definition) != operation.DefinitionHash || conversationDigest(operation.Arguments) != operation.ArgumentsHash || validateToolJSON(tool.input, []byte(operation.Arguments)) != nil {
+		argumentsHash, hashErr := conversationJSONStringDigest(operation.Arguments)
+		if hashErr != nil {
+			return fmt.Errorf("hash listed Conversation operation arguments: %w", hashErr)
+		}
+		if tool.definition.Effect != "write" || conversationToolDefinitionDigest(tool.definition) != operation.DefinitionHash || argumentsHash != operation.ArgumentsHash || tool.validateInput([]byte(operation.Arguments), s.options.MaxArgumentBytes) != nil {
 			return conversationFailure("conflict", "tool_changed")
 		}
 		request := agentsdk.ConversationToolRequest{Authority: a, ConversationID: i.ConversationID, RunID: i.RunID, Step: i.Step, Call: agentsdk.ConversationToolCall{ID: operation.CallID, Name: operation.Tool, Arguments: operation.Arguments}, Definition: tool.definition}

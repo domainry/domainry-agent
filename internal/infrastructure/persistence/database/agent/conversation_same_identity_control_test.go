@@ -36,7 +36,7 @@ func TestSameIdentityDelegationControlsPreserveOriginalExecutionRoleAndHistorica
 	}
 	control("pause-original", "pause", nil)
 	control("resume-original", "resume", nil)
-	old, found, err := repo.LaunchConversationTask(t.Context(), original.RuntimeID)
+	old, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), original.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || old.Authority != original || old.Run.BackgroundTask.AgreementRevision != 1 {
 		t.Fatal("first resumed launch changed accepted role", old, found, err)
 	}
@@ -46,7 +46,7 @@ func TestSameIdentityDelegationControlsPreserveOriginalExecutionRoleAndHistorica
 	brief.Goal += " with revised requirements"
 	control("update-original", "update_brief", &brief)
 	control("resume-revised-original", "resume", nil)
-	current, found, err := NewConversationStore(repo.store).LaunchConversationTask(t.Context(), original.RuntimeID)
+	current, found, err := NewConversationStore(repo.store).LaunchConversationTaskWithHarness(t.Context(), original.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || current.Authority != original || current.Run.BackgroundTask.AgreementRevision != 2 || current.Run.BackgroundTask.BriefVersion != 2 {
 		t.Fatal("revised launch changed accepted role or used old requirements", current, found, err)
 	}
@@ -57,7 +57,7 @@ func TestSameIdentityDelegationControlsPreserveOriginalExecutionRoleAndHistorica
 }
 
 func TestDelegationRequirementInboxLaunchPreservesAcceptedExecutionIdentity(t *testing.T) {
-	for _, mode := range []string{"same-identity", "legacy-manager-header", "cross-user"} {
+	for _, mode := range []string{"same-identity", "stale-notice-role", "cross-user"} {
 		t.Run(mode, func(t *testing.T) {
 			repo, issuer, executor, admission := delegationSubjectFixture(t, mode != "cross-user")
 			if mode != "cross-user" {
@@ -93,10 +93,10 @@ func TestDelegationRequirementInboxLaunchPreservesAcceptedExecutionIdentity(t *t
 					t.Fatal(update.Action, err)
 				}
 			}
-			if mode == "legacy-manager-header" {
-				// A queued notice from the old implementation recorded the manager's
-				// role. Restart must resolve the admitted task, not execute as manager.
-				q, args, err := query.NewUpdateBuilder(repo.store.Renderer(), conversationAgentMessageTable).Set("authority_json", conversationJSON(manager)).Where(query.And(query.Equal("owner_key", conversationOwner(executor)), query.Equal("conversation_id", d.ConversationID))).Build()
+			if mode == "stale-notice-role" {
+				// A queued routing notice cannot replace the authority frozen on the
+				// admitted Task, even if its non-owning role projection becomes stale.
+				q, args, err := query.NewUpdateBuilder(repo.store.Renderer(), conversationAgentMessageTable).Set("role_key", manager.RoleKey).Where(query.And(query.Equal("owner_key", conversationOwner(executor)), query.Equal("conversation_id", d.ConversationID))).Build()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -106,7 +106,7 @@ func TestDelegationRequirementInboxLaunchPreservesAcceptedExecutionIdentity(t *t
 			}
 			foundReceiver := false
 			for attempt := 0; attempt < 2; attempt++ {
-				run, found, err := NewConversationStore(repo.store).LaunchConversationPeerMessage(t.Context(), issuer.RuntimeID)
+				run, found, err := NewConversationStore(repo.store).LaunchConversationPeerMessageWithHarness(t.Context(), issuer.RuntimeID, nil, backgroundHarnessCompiler{t: t})
 				if err != nil || !found {
 					t.Fatal("requirement notice did not launch", found, err)
 				}
@@ -130,7 +130,7 @@ func TestDelegationRequirementInboxLaunchPreservesAcceptedExecutionIdentity(t *t
 			if !foundReceiver {
 				t.Fatal("receiver's requirement notice was not launched")
 			}
-			if _, found, err := repo.LaunchConversationTask(t.Context(), issuer.RuntimeID); err != nil || found {
+			if _, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), issuer.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || found {
 				t.Fatal("ordinary launcher duplicated the inbox execution", found, err)
 			}
 		})

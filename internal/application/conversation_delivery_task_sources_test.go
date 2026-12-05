@@ -71,7 +71,7 @@ func TestTaskDeliveryReceiptsSeparateControlsFromCurrentExecutionAndSources(t *t
 	for _, key := range []string{"task_start", "task_get", "task_list", "task_cancel", "task_resume", "task_update"} {
 		t.Run(key, func(t *testing.T) {
 			now := time.Date(2026, 9, 13, 0, 0, 0, 0, time.UTC)
-			a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader"}
+			a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
 			definition, _ := taskResultReadDefinition(key)
 			budget := sdk.ConversationTaskBudget{MaxSteps: 2, MaxToolCalls: 2, MaxOutputBytes: 4096, TimeoutSeconds: 60}
 			brief := sdk.DefaultConversationTaskBrief("Read sources")
@@ -99,7 +99,7 @@ func TestTaskDeliveryReceiptsSeparateControlsFromCurrentExecutionAndSources(t *t
 			repo := &taskReceiptRepository{personalReceiptRepository: &personalReceiptRepository{a: a, record: record}, task: task, snapshots: map[string]persistence.ConversationSourceSnapshot{}, message: sdk.ConversationMessage{ID: "answer", ConversationID: "producer", RunID: "execution-run", Role: "assistant", BackgroundTaskID: task.ID, Content: "Original answer"}}
 			policy := &deliveryArtifactPolicy{denied: map[string]bool{key: true}, disabled: map[string]bool{}}
 			executor := &deliveryReadTestHost{}
-			s := &ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolHost: &profileToolHost{base: executor, allowed: map[string]bool{}}, ToolAvailability: policy, PersonalAuthorizer: policy, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}}
+			s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolHost: &profileToolHost{base: executor, allowed: map[string]bool{}}, ToolAvailability: policy, PersonalAuthorizer: policy, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}})
 			owner := sdk.ConversationRunReference{ConversationID: "producer", RunID: "run"}
 			base := context.WithValue(t.Context(), conversationAgentContextKey{}, &sdk.ConversationAgentSnapshot{})
 			ctx := deliverySourceContext(base, "released")

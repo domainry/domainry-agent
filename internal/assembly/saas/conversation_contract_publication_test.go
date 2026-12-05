@@ -38,7 +38,7 @@ func (s *remoteContractPublicationService) ConversationContractPublicationHistor
 
 func TestSaaSContractPublicationPreservesOriginalSnapshotAndActualAuthority(t *testing.T) {
 	source := &remoteContractPublicationService{}
-	svc, err := server.New(server.Config{APIKey: "contract-runtime-secret", Conversations: source, ConversationRuntimeID: "runtime", ConversationWorkspaceID: "workspace"})
+	svc, err := server.New(server.Config{APIKey: "contract-runtime-secret", Conversations: source, ConversationRuntimeID: "runtime", ConversationTenantID: "tenant"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestSaaSContractPublicationPreservesOriginalSnapshotAndActualAuthority(t *t
 	if !ok {
 		t.Fatal("SaaS binding omitted contract publication preparation")
 	}
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "issuer", RoleKey: "actual-publisher"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "issuer", RoleKey: "actual-publisher"}
 	in := sdk.ConversationContractPublicationRequest{AgreementRevision: 7}
 	preview, err := reader.PreviewConversationContractPublication(t.Context(), "delegation", in, a)
 	if err != nil || preview.Agreement.Revision != 7 || preview.Agreement.Requirements != nil || len(preview.Requirements.Sources) != 1 || preview.Requirements.Sources[0].BeforeStep != 3 || preview.Publisher != a || preview.RecipientUserID != "executor" || source.publication != in || source.actor != a || source.id != "delegation" {

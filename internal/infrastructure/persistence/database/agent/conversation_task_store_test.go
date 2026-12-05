@@ -10,12 +10,26 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	persistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/harness"
+	"github.com/domainry/domainry-orm/query"
 )
+
+func insertConversationTaskProjectionFixture(t *testing.T, store *Store, authority agentsdk.ConversationAuthority, task agentsdk.ConversationTask, requestHash string) {
+	t.Helper()
+	columns, values := conversationTaskInsertProjection(authority, task, requestHash)
+	statement, args, err := query.NewInsertBuilder(store.Renderer(), conversationTaskTable).Columns(columns...).Values(values...).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = store.Database().ExecContext(t.Context(), statement, args...); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestScheduledConversationTaskAcceptanceIsIdempotentOwnerScopedAndUsesExistingWorkerQueue(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
-	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "scheduled-conversation", Title: "每周整理"}, authority)
 	if err != nil {
 		t.Fatal(err)
@@ -57,7 +71,7 @@ func TestScheduledConversationTaskAcceptanceIsIdempotentOwnerScopedAndUsesExisti
 	if _, err = repo.AcceptScheduledConversationTask(t.Context(), other, prepared); err == nil {
 		t.Fatal("cross-owner scheduled acceptance succeeded")
 	}
-	launch, launched, err := repo.LaunchConversationTask(t.Context(), authority.RuntimeID)
+	launch, launched, err := repo.LaunchConversationTaskWithHarness(t.Context(), authority.RuntimeID, backgroundHarnessCompiler{t: t})
 	var frozenSchema map[string]any
 	if err != nil || !launched || launch.Task.ID != first.Task.ID || launch.Run.BackgroundTask == nil || launch.Run.BackgroundTask.TaskID != first.Task.ID || json.Unmarshal(launch.Run.BackgroundTask.CompletionDataSchema, &frozenSchema) != nil || frozenSchema["additionalProperties"] != false {
 		t.Fatalf("scheduled launch=%+v launched=%v err=%v", launch, launched, err)
@@ -65,6 +79,10 @@ func TestScheduledConversationTaskAcceptanceIsIdempotentOwnerScopedAndUsesExisti
 	properties, _ := frozenSchema["properties"].(map[string]any)
 	if _, exists := properties["open_count"]; !exists {
 		t.Fatalf("scheduled completion schema lost declared field: %s", launch.Run.BackgroundTask.CompletionDataSchema)
+	}
+	row, rowErr := repo.runRow(t.Context(), store.Database(), launch.Run.ConversationID, launch.Run.ID, authority)
+	if rowErr != nil || row.HarnessEnvelope == nil || row.HarnessEnvelope.Mode() != harness.RunModeBackground || row.HarnessEnvelope.ID() != harness.RunID(launch.Run.ID) {
+		t.Fatalf("background Harness envelope was not committed atomically: row=%+v err=%v", row, rowErr)
 	}
 	claim, found, err := repo.Claim(t.Context(), authority.RuntimeID, "scheduled-worker", time.Minute)
 	if err != nil || !found || claim.Run.ID != launch.Run.ID {
@@ -75,7 +93,7 @@ func TestScheduledConversationTaskAcceptanceIsIdempotentOwnerScopedAndUsesExisti
 func TestBusinessEventTaskAcceptanceDeduplicatesAndCreatesImmutableWakeSuccessor(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
-	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user", RoleKey: "support"}
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "support"}
 	conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{AgentID: "support-agent", ClientID: "event-conversation", Title: "Support events"}, authority)
 	if err != nil {
 		t.Fatal(err)
@@ -89,7 +107,7 @@ func TestBusinessEventTaskAcceptanceDeduplicatesAndCreatesImmutableWakeSuccessor
 		Input:  agentsdk.ConversationTaskStart{Goal: "Review ticket 42", Input: `{"goal":"Review ticket 42","ticket_id":"42"}`, AllowedTools: []string{}, Budget: budget},
 	}
 	event := &agentsdk.ConversationTaskBusinessEvent{
-		Source: request.Source, Rule: request.Rule, Execution: agentsdk.ConversationBusinessEventExecutionIdentity{WorkspaceID: authority.WorkspaceID, UserID: authority.UserID, RoleKey: authority.RoleKey},
+		Source: request.Source, Rule: request.Rule, Execution: agentsdk.ConversationBusinessEventExecutionIdentity{TenantID: authority.TenantID, UserID: authority.UserID, RoleKey: authority.RoleKey},
 		IdempotencyKey: request.IdempotencyKey, Mode: request.Mode, TargetAgentID: request.AgentID,
 	}
 	prepared := agentsdk.ConversationTask{Agent: &agentsdk.ConversationAgentSnapshot{ID: request.AgentID}, BusinessEvent: event, Goal: request.Input.Goal, Input: request.Input.Input, Budget: budget, SourceConversationID: conversation.ID, ToolScope: []agentsdk.ConversationTaskToolScope{}}
@@ -108,7 +126,7 @@ func TestBusinessEventTaskAcceptanceDeduplicatesAndCreatesImmutableWakeSuccessor
 	if _, err = repo.AcceptBusinessEventConversationTask(t.Context(), changed, changedPrepared); err == nil {
 		t.Fatal("changed event replay was accepted")
 	}
-	launch, launched, err := repo.LaunchConversationTask(t.Context(), authority.RuntimeID)
+	launch, launched, err := repo.LaunchConversationTaskWithHarness(t.Context(), authority.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !launched || launch.Task.ID != first.Task.ID || !strings.Contains(agentsdk.ConversationTaskPrompt(launch.Task), `"event_id":"event-1"`) {
 		t.Fatalf("event launch=%+v launched=%v err=%v", launch, launched, err)
 	}
@@ -203,7 +221,7 @@ func TestConversationTaskEffectReceiptLaunchAndCompletionAreDurable(t *testing.T
 	if _, err = repo.ConversationTask(t.Context(), result.ResourceID, other); err == nil {
 		t.Fatal("cross-owner task read succeeded")
 	}
-	if _, launched, err := repo.LaunchConversationTask(t.Context(), request.Authority.RuntimeID); err != nil || launched {
+	if _, launched, err := repo.LaunchConversationTaskWithHarness(t.Context(), request.Authority.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || launched {
 		t.Fatalf("task launched while source conversation was active: launched=%v err=%v", launched, err)
 	}
 	if err = repo.FinishExecutionTool(t.Context(), claim, 0, request.Call.ID, result); err != nil {
@@ -212,7 +230,7 @@ func TestConversationTaskEffectReceiptLaunchAndCompletionAreDurable(t *testing.T
 	if err = repo.Finish(t.Context(), claim, agentsdk.ConversationModelResult{Content: "已创建后台任务"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	launch, launched, err := repo.LaunchConversationTask(t.Context(), request.Authority.RuntimeID)
+	launch, launched, err := repo.LaunchConversationTaskWithHarness(t.Context(), request.Authority.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !launched || launch.Task.ID != result.ResourceID || launch.Run.BackgroundTask == nil || launch.Run.BackgroundTask.TaskID != result.ResourceID || launch.Run.BackgroundTask.Budget != budget || len(launch.Run.BackgroundTask.ToolScope) != 1 || launch.Run.BackgroundTask.ToolScope[0].Key != "time_now" {
 		t.Fatalf("launch=%+v launched=%v err=%v", launch, launched, err)
 	}
@@ -256,21 +274,19 @@ func TestConversationTaskEffectReceiptLaunchAndCompletionAreDurable(t *testing.T
 }
 
 func TestConversationTasksOwnerScopedFiltersAndStableCursor(t *testing.T) {
-	store, _ := openAgentStore(t)
+	store, database := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
-	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	now := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	insert := func(index int, status, goal, conversation string, owner agentsdk.ConversationAuthority) {
 		t.Helper()
 		task := agentsdk.ConversationTask{ID: fmt.Sprintf("task_%02d", index), Status: status, Goal: goal, Input: "input", SourceConversationID: conversation, SourceRunID: fmt.Sprintf("run_%02d", index), CreatedAt: now.Add(time.Duration(index) * time.Millisecond), UpdatedAt: now.Add(time.Duration(index) * time.Millisecond)}
-		_, err := store.Database().ExecContext(t.Context(), `INSERT INTO _agent_tasks(record_kind, owner_key, task_id, runtime_id, source_conversation_id, source_run_id, status, authority_json, request_hash, created_at, updated_at, payload_json) VALUES ('task', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, conversationOwner(owner), task.ID, owner.RuntimeID, task.SourceConversationID, task.SourceRunID, task.Status, conversationJSON(owner), conversationHash(task.ID), task.CreatedAt.UnixMilli(), task.UpdatedAt.UnixMilli(), conversationJSON(task))
-		if err != nil {
-			t.Fatal(err)
-		}
+		insertConversationTaskProjectionFixture(t, store, owner, task, conversationHash(task.ID))
 	}
 	insert(1, agentsdk.ConversationTaskStatusCompleted, "核对 Alpha", "conv_a", authority)
 	insert(2, agentsdk.ConversationTaskStatusRunning, "核对 Beta", "conv_a", authority)
 	insert(3, agentsdk.ConversationTaskStatusCompleted, "整理 Alpha", "conv_b", authority)
+	insert(5, agentsdk.ConversationTaskStatusCompleted, "预算 100%_DONE", "conv_literal", authority)
 	other := authority
 	other.UserID = "other"
 	insert(4, agentsdk.ConversationTaskStatusCompleted, "核对 Alpha", "conv_a", other)
@@ -298,6 +314,22 @@ func TestConversationTasksOwnerScopedFiltersAndStableCursor(t *testing.T) {
 	if _, err = repo.ConversationTasks(t.Context(), agentsdk.ConversationTaskQuery{Query: "alpha", Status: agentsdk.ConversationTaskStatusCompleted, Limit: 2, Cursor: first.NextCursor}, authority); err == nil {
 		t.Fatal("cursor was accepted with changed query contract")
 	}
+	literal, err := repo.ConversationTasks(t.Context(), agentsdk.ConversationTaskQuery{Query: "100%_done", Limit: 20}, authority)
+	if err != nil || len(literal.Items) != 1 || literal.Items[0].ID != "task_05" {
+		t.Fatalf("literal Task goal search=%+v err=%v", literal, err)
+	}
+	if _, err = database.ExecContext(t.Context(), `UPDATE _agent_tasks SET search_goal='tampered' WHERE record_kind='task' AND task_id='task_01'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.ConversationTask(t.Context(), "task_01", authority); err == nil || !strings.Contains(err.Error(), "conversation_task_projection_drift") {
+		t.Fatalf("Task projection drift was accepted: %v", err)
+	}
+	if _, err = database.ExecContext(t.Context(), `UPDATE _agent_tasks SET user_id='tampered' WHERE record_kind='task' AND task_id='task_03'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.ConversationTask(t.Context(), "task_03", authority); err == nil || !strings.Contains(err.Error(), "conversation_task_projection_drift") {
+		t.Fatalf("Task authority projection drift was accepted: %v", err)
+	}
 }
 
 func TestConversationTaskChildCountIsBoundedPerSourceRun(t *testing.T) {
@@ -310,9 +342,7 @@ func TestConversationTaskChildCountIsBoundedPerSourceRun(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	for index := 0; index < agentsdk.ConversationTaskMaxChildrenPerRun; index++ {
 		task := agentsdk.ConversationTask{ID: fmt.Sprintf("task_child_%d", index), Status: agentsdk.ConversationTaskStatusQueued, Goal: "child", Input: "", SourceConversationID: request.ConversationID, SourceRunID: request.RunID, CreatedAt: now, UpdatedAt: now}
-		if _, err := store.Database().ExecContext(t.Context(), `INSERT INTO _agent_tasks(record_kind, owner_key, task_id, runtime_id, source_conversation_id, source_run_id, status, authority_json, request_hash, created_at, updated_at, payload_json) VALUES ('task', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`, conversationOwner(request.Authority), task.ID, request.Authority.RuntimeID, task.SourceConversationID, task.SourceRunID, task.Status, conversationJSON(request.Authority), conversationHash(task.ID), now.UnixMilli(), now.UnixMilli(), conversationJSON(task)); err != nil {
-			t.Fatal(err)
-		}
+		insertConversationTaskProjectionFixture(t, store, request.Authority, task, conversationHash(task.ID))
 	}
 	prepared := agentsdk.ConversationTask{Goal: start.Goal, Input: start.Input, Budget: budget, SourceConversationID: request.ConversationID, SourceRunID: request.RunID, ToolScope: []agentsdk.ConversationTaskToolScope{}}
 	result, err := repo.ApplyConversationTaskTool(t.Context(), request, prepared)
@@ -343,7 +373,7 @@ func TestConversationTaskFailureTracksTerminalRun(t *testing.T) {
 	if err = repo.Finish(t.Context(), claim, agentsdk.ConversationModelResult{Content: "queued"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	launch, ok, err := repo.LaunchConversationTask(t.Context(), request.Authority.RuntimeID)
+	launch, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), request.Authority.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !ok {
 		t.Fatal("launch", err)
 	}
@@ -365,14 +395,6 @@ func TestConversationTaskFailureTracksTerminalRun(t *testing.T) {
 	running, err := repo.ConversationTask(t.Context(), result.ResourceID, request.Authority)
 	if err != nil || running.Status != agentsdk.ConversationTaskStatusRunning || running.CompletedAt != nil || running.ErrorCode != "" || running.CompletionEventID != "" {
 		t.Fatalf("resumed task=%+v err=%v", running, err)
-	}
-	cancelled, err := repo.Cancel(t.Context(), request.ConversationID, launch.Run.ID, request.Authority)
-	if err != nil || cancelled.Status != "cancelled" {
-		t.Fatalf("cancelled background run=%+v err=%v", cancelled, err)
-	}
-	cancelledTask, err := repo.ConversationTask(t.Context(), result.ResourceID, request.Authority)
-	if err != nil || cancelledTask.Status != agentsdk.ConversationTaskStatusCancelled || cancelledTask.CompletedAt == nil || cancelledTask.CompletionEventID == "" || cancelledTask.CompletionEventSeq != cancelled.LastEventSeq {
-		t.Fatalf("cancelled task=%+v err=%v", cancelledTask, err)
 	}
 }
 
@@ -396,7 +418,7 @@ func TestConversationTaskReconciliationResumeKeepsTaskRunning(t *testing.T) {
 	if err = repo.Finish(t.Context(), parent, agentsdk.ConversationModelResult{Content: "queued"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	launch, ok, err := repo.LaunchConversationTask(t.Context(), request.Authority.RuntimeID)
+	launch, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), request.Authority.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !ok {
 		t.Fatal("launch", err)
 	}

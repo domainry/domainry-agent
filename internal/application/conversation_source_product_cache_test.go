@@ -12,6 +12,7 @@ import (
 type productSourceReadProbe struct {
 	sdk.ConversationToolHost
 	authorizations, results int
+	batchCalls              int
 	err                     error
 }
 
@@ -23,12 +24,26 @@ func (h *productSourceReadProbe) AuthorizeConversationToolResult(context.Context
 	h.results++
 	return h.err
 }
+func (h *productSourceReadProbe) AuthorizeConversationSourceRecords(_ context.Context, ids []string, requests []sdk.ConversationToolRequest, results []sdk.ConversationToolResult) ([]string, []bool, []sdk.ConversationToolAuthorization, []error, error) {
+	h.batchCalls++
+	h.authorizations += len(ids)
+	h.results += len(ids)
+	available := make([]bool, len(ids))
+	authorizations := make([]sdk.ConversationToolAuthorization, len(ids))
+	itemErrors := make([]error, len(ids))
+	for index := range ids {
+		available[index] = true
+		authorizations[index].Granted = true
+		itemErrors[index] = h.err
+	}
+	return append([]string(nil), ids...), available, authorizations, itemErrors, nil
+}
 
 func TestProductSourceReadMemoReusesOverlappingPrefixesOnlyWithinOneAudit(t *testing.T) {
 	definition := sdk.ConversationToolDefinition{Key: "crm_fixture_read", Version: "1", Effect: "read"}
 	host := &productSourceReadProbe{}
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user", RoleKey: "reader"}
-	s := &ConversationService{runtimeID: a.RuntimeID, options: ConversationOptions{ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}}}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "reader"}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, options: ConversationOptions{ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}}})
 	record := persistence.ConversationToolExecution{Step: 0, State: "completed", Definition: definition, Call: sdk.ConversationToolCall{ID: "call", Name: definition.Key, Arguments: `{}`}, Result: &sdk.ConversationToolResult{Status: "completed", Content: []byte(`{"value":1}`)}}
 	owner := sdk.ConversationRunReference{ConversationID: "conversation", RunID: "run"}
 	audit := s.sourceAudit(a, owner.ConversationID)
@@ -83,7 +98,7 @@ func TestProductSourceReadMemoReusesOverlappingPrefixesOnlyWithinOneAudit(t *tes
 }
 
 func TestProductSourceReadMemoExcludesWritesAndCoreTools(t *testing.T) {
-	s := &ConversationService{}
+	s := bindConversationServiceForTest(&ConversationService{})
 	audit := s.sourceAudit(sdk.ConversationAuthority{})
 	for _, definition := range append(agentPersonalConversationTools(), sdk.ConversationToolDefinition{Key: "crm_write", Effect: "write"}) {
 		s.options.ToolDefinitions = []sdk.ConversationToolDefinition{definition}

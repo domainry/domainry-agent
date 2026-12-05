@@ -10,6 +10,7 @@ import (
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
 
 type fixtureBaseModel struct {
@@ -30,6 +31,22 @@ func (*fixtureBaseModel) ConversationModelMaxOutputTokens() int           { retu
 func (*fixtureBaseModel) ConversationStepInputBytes(request agentsdk.ConversationStepRequest) (int, error) {
 	raw, err := json.Marshal(request)
 	return len(raw), err
+}
+
+func (*fixtureBaseModel) EstimateConversationInputTokens(request agentsdk.ConversationModelRequest) (harnessports.TokenEstimate, error) {
+	return fixtureModelTokenEstimate(request)
+}
+
+func (*fixtureBaseModel) EstimateConversationStepInputTokens(request agentsdk.ConversationStepRequest) (harnessports.TokenEstimate, error) {
+	return fixtureModelTokenEstimate(request)
+}
+
+func fixtureModelTokenEstimate(request any) (harnessports.TokenEstimate, error) {
+	raw, err := json.Marshal(request)
+	if err != nil {
+		return harnessports.TokenEstimate{}, err
+	}
+	return harnessports.NewTokenEstimate(len(raw), len(raw), false)
 }
 
 func (*fixtureBaseModel) GenerateConversation(_ context.Context, request agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
@@ -118,7 +135,7 @@ func TestModelFixtureRecordsAndReplaysConcurrentCallsWithoutArrivalOrder(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fixture.Version != 2 || len(fixture.Calls) != 3 || fixture.Calls[0].ConcurrencyGroup != 1 || fixture.Calls[1].ConcurrencyGroup != 1 || fixture.Calls[2].ConcurrencyGroup != 2 {
+	if fixture.Version != ModelFixtureVersion || len(fixture.Calls) != 3 || fixture.Calls[0].ConcurrencyGroup != 1 || fixture.Calls[1].ConcurrencyGroup != 1 || fixture.Calls[2].ConcurrencyGroup != 2 {
 		t.Fatalf("fixture concurrency groups=%+v", fixture.Calls)
 	}
 	replay, err := NewReplayModel(fixture)
@@ -216,7 +233,7 @@ func TestReplayModelRejectsRequestDriftAndUnknownSizing(t *testing.T) {
 	if _, err = replay.GenerateConversation(t.Context(), request); err == nil || !strings.Contains(err.Error(), "does not match") {
 		t.Fatalf("err=%v", err)
 	}
-	if _, err = replay.ConversationStepInputBytes(agentsdk.ConversationStepRequest{Messages: []agentsdk.ConversationStepMessage{{Role: "user", Content: "unknown"}}}); err == nil || !strings.Contains(err.Error(), "no recorded input size") {
+	if _, err = replay.ConversationStepInputBytes(agentsdk.ConversationStepRequest{Messages: []agentsdk.ConversationStepMessage{{Role: "user", Content: "unknown"}}}); err == nil || !strings.Contains(err.Error(), "no recorded token estimate") {
 		t.Fatalf("err=%v", err)
 	}
 }

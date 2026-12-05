@@ -20,10 +20,10 @@ func mustJSON(value any) []byte {
 
 type executionPauseGate struct{ pause atomic.Bool }
 
-func (gate *executionPauseGate) AuthorizeConversationExecution(ctx context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
+func (gate *executionPauseGate) AuthorizeConversationExecution(ctx context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
 	if in.Stage == "execute" && gate.pause.Load() {
 		<-ctx.Done()
-		return false, ctx.Err()
+		return agentsdk.ConversationExecutionAuthorization{}, ctx.Err()
 	}
-	return in.Authority == conversationAuthority(), nil
+	return agentsdk.ConversationExecutionAuthorization{Granted: in.Authority == conversationAuthority(), Revision: "integration-pause-gate-v1"}, nil
 }

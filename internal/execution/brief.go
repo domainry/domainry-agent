@@ -3,6 +3,7 @@ package execution
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"sort"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
@@ -59,9 +60,26 @@ func currentBriefFields(brief sdk.ConversationTaskBrief) []string {
 func ChangedBriefFields(before, after sdk.ConversationTaskBrief) []string {
 	out := []string{}
 	for _, key := range briefFields {
-		a, _ := BriefProjection(before, []string{key})
-		b, _ := BriefProjection(after, []string{key})
-		if string(a) != string(b) {
+		var changed bool
+		switch key {
+		case "goal":
+			changed = before.Goal != after.Goal
+		case "deliverable":
+			changed = before.Deliverable != after.Deliverable
+		case "audience":
+			changed = before.Audience != after.Audience
+		case "constraints":
+			changed = !reflect.DeepEqual(before.Constraints, after.Constraints)
+		case "completion_conditions":
+			changed = !reflect.DeepEqual(before.CompletionConditions, after.CompletionConditions)
+		case "verification_rules":
+			changed = !reflect.DeepEqual(before.VerificationRules, after.VerificationRules)
+		case "assumptions":
+			changed = !reflect.DeepEqual(before.Assumptions, after.Assumptions)
+		case "due_at":
+			changed = !reflect.DeepEqual(before.DueAt, after.DueAt)
+		}
+		if changed {
 			out = append(out, key)
 		}
 	}

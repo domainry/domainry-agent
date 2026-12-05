@@ -8,6 +8,7 @@ import (
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
 
 const (
@@ -32,7 +33,9 @@ var failureStages = map[string]bool{
 // counted only among calls matching Stage and Target, making a targeted tool
 // failure deterministic even when independent reads execute concurrently.
 // Model-generate targets match Purpose, model-step targets match the exact
-// idempotency key, and tool targets match the model-issued call ID.
+// idempotency key, and tool targets match either the model-issued call ID or
+// the stable Tool key. Call IDs remain useful for deterministic fixtures;
+// Tool keys keep live-provider injections stable when the Provider owns IDs.
 type FailureSpec struct {
 	ID                     string `json:"id"`
 	Stage                  string `json:"stage"`
@@ -107,12 +110,16 @@ func ValidateFailureSpecs(planned []FailureInjection, specs []FailureSpec) error
 }
 
 func (injector *FailureInjector) before(stage, target string) *FailureSpec {
+	return injector.beforeAny(stage, target)
+}
+
+func (injector *FailureInjector) beforeAny(stage string, targets ...string) *FailureSpec {
 	injector.mu.Lock()
 	defer injector.mu.Unlock()
 	var fired *FailureSpec
 	for index := range injector.states {
 		state := &injector.states[index]
-		if state.fired || state.spec.Stage != stage || state.spec.Target != "" && state.spec.Target != target {
+		if state.fired || state.spec.Stage != stage || !failureTargetMatches(state.spec.Target, targets) {
 			continue
 		}
 		state.matched++
@@ -123,6 +130,18 @@ func (injector *FailureInjector) before(stage, target string) *FailureSpec {
 		}
 	}
 	return fired
+}
+
+func failureTargetMatches(want string, candidates []string) bool {
+	if want == "" {
+		return true
+	}
+	for _, candidate := range candidates {
+		if want == candidate {
+			return true
+		}
+	}
+	return false
 }
 
 func (injector *FailureInjector) AssertInjected() error {
@@ -147,7 +166,10 @@ func (injector *FailureInjector) InjectionResults(recovered bool) []FailureInjec
 	defer injector.mu.Unlock()
 	results := make([]FailureInjectionResult, 0, len(injector.states))
 	for _, state := range injector.states {
-		results = append(results, FailureInjectionResult{ID: state.spec.ID, Injected: state.fired, Recovered: state.fired && recovered})
+		results = append(results, FailureInjectionResult{
+			ID: state.spec.ID, Injected: state.fired, MatchedCalls: state.matched,
+			RequiredOccurrence: state.spec.Occurrence, Recovered: state.fired && recovered,
+		})
 	}
 	return results
 }
@@ -158,6 +180,7 @@ type FailureInjectingModel struct {
 	capabilities agentsdk.ConversationModelCapabilitiesProvider
 	sizer        agentsdk.ConversationStepInputSizer
 	limiter      agentsdk.ConversationModelOutputLimiter
+	estimator    modelTokenEstimator
 	injector     *FailureInjector
 }
 
@@ -169,10 +192,11 @@ func NewFailureInjectingModel(base agentsdk.ConversationModel, injector *Failure
 	capabilities, capabilitiesOK := base.(agentsdk.ConversationModelCapabilitiesProvider)
 	sizer, sizerOK := base.(agentsdk.ConversationStepInputSizer)
 	limiter, limiterOK := base.(agentsdk.ConversationModelOutputLimiter)
-	if !agentOK || !capabilitiesOK || !sizerOK || !limiterOK {
+	estimator, estimatorOK := base.(modelTokenEstimator)
+	if !agentOK || !capabilitiesOK || !sizerOK || !limiterOK || !estimatorOK {
 		return nil, fmt.Errorf("failure-injecting model requires the complete evaluation model boundary")
 	}
-	return &FailureInjectingModel{base: base, agent: agent, capabilities: capabilities, sizer: sizer, limiter: limiter, injector: injector}, nil
+	return &FailureInjectingModel{base: base, agent: agent, capabilities: capabilities, sizer: sizer, limiter: limiter, estimator: estimator, injector: injector}, nil
 }
 
 func (model *FailureInjectingModel) ConversationModelIdentity() agentsdk.ConversationModelIdentity {
@@ -193,6 +217,14 @@ func (model *FailureInjectingModel) ConversationModelMaxOutputTokens() int {
 
 func (model *FailureInjectingModel) ConversationStepInputBytes(request agentsdk.ConversationStepRequest) (int, error) {
 	return model.sizer.ConversationStepInputBytes(request)
+}
+
+func (model *FailureInjectingModel) EstimateConversationInputTokens(request agentsdk.ConversationModelRequest) (harnessports.TokenEstimate, error) {
+	return model.estimator.EstimateConversationInputTokens(request)
+}
+
+func (model *FailureInjectingModel) EstimateConversationStepInputTokens(request agentsdk.ConversationStepRequest) (harnessports.TokenEstimate, error) {
+	return model.estimator.EstimateConversationStepInputTokens(request)
 }
 
 func (model *FailureInjectingModel) GenerateConversation(ctx context.Context, request agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
@@ -233,11 +265,98 @@ type FailureInjectingToolHost struct {
 	injector *FailureInjector
 }
 
-func NewFailureInjectingToolHost(base agentsdk.ConversationToolHost, injector *FailureInjector) (*FailureInjectingToolHost, error) {
+type failureInjectingToolBatchInvoker interface {
+	InvokeConversationTools(context.Context, []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error)
+}
+
+type failureInjectingToolBatchAuthorizer interface {
+	AuthorizeConversationTools(context.Context, []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error)
+}
+
+type failureInjectingToolBatchReconciler interface {
+	ReconcileConversationTools(context.Context, []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error)
+}
+
+type failureInjectingBatchAuthorizingToolHost struct {
+	*FailureInjectingToolHost
+	authorizer failureInjectingToolBatchAuthorizer
+}
+
+type failureInjectingBatchToolHost struct {
+	*FailureInjectingToolHost
+	invoker failureInjectingToolBatchInvoker
+}
+
+type failureInjectingReconcilingToolHost struct {
+	*FailureInjectingToolHost
+	reconciler failureInjectingToolBatchReconciler
+}
+
+type failureInjectingFullBatchToolHost struct {
+	*failureInjectingBatchToolHost
+	reconciler failureInjectingToolBatchReconciler
+}
+
+type failureInjectingAuthorizedBatchToolHost struct {
+	*failureInjectingBatchAuthorizingToolHost
+	invoker failureInjectingToolBatchInvoker
+}
+
+type failureInjectingAuthorizedReconcilingToolHost struct {
+	*failureInjectingBatchAuthorizingToolHost
+	reconciler failureInjectingToolBatchReconciler
+}
+
+type failureInjectingAuthorizedFullBatchToolHost struct {
+	*failureInjectingAuthorizedBatchToolHost
+	reconciler failureInjectingToolBatchReconciler
+}
+
+// NewFailureInjectingToolHost preserves the base host's true collection
+// capabilities. The decorator never advertises a batch port that the base
+// host cannot satisfy and never implements a batch by looping over the single
+// invocation method.
+func NewFailureInjectingToolHost(base agentsdk.ConversationToolHost, injector *FailureInjector) (agentsdk.ConversationToolHost, error) {
 	if base == nil || injector == nil {
 		return nil, fmt.Errorf("failure-injecting tool host requires a base host and injector")
 	}
-	return &FailureInjectingToolHost{base: base, injector: injector}, nil
+	host := &FailureInjectingToolHost{base: base, injector: injector}
+	authorizer, authorizesBatch := base.(failureInjectingToolBatchAuthorizer)
+	invoker, invokesBatch := base.(failureInjectingToolBatchInvoker)
+	reconciler, reconcilesBatch := base.(failureInjectingToolBatchReconciler)
+	switch {
+	case authorizesBatch && invokesBatch && reconcilesBatch:
+		return &failureInjectingAuthorizedFullBatchToolHost{
+			failureInjectingAuthorizedBatchToolHost: &failureInjectingAuthorizedBatchToolHost{
+				failureInjectingBatchAuthorizingToolHost: &failureInjectingBatchAuthorizingToolHost{FailureInjectingToolHost: host, authorizer: authorizer},
+				invoker:                                  invoker,
+			},
+			reconciler: reconciler,
+		}, nil
+	case authorizesBatch && invokesBatch:
+		return &failureInjectingAuthorizedBatchToolHost{
+			failureInjectingBatchAuthorizingToolHost: &failureInjectingBatchAuthorizingToolHost{FailureInjectingToolHost: host, authorizer: authorizer},
+			invoker:                                  invoker,
+		}, nil
+	case authorizesBatch && reconcilesBatch:
+		return &failureInjectingAuthorizedReconcilingToolHost{
+			failureInjectingBatchAuthorizingToolHost: &failureInjectingBatchAuthorizingToolHost{FailureInjectingToolHost: host, authorizer: authorizer},
+			reconciler:                               reconciler,
+		}, nil
+	case authorizesBatch:
+		return &failureInjectingBatchAuthorizingToolHost{FailureInjectingToolHost: host, authorizer: authorizer}, nil
+	case invokesBatch && reconcilesBatch:
+		return &failureInjectingFullBatchToolHost{
+			failureInjectingBatchToolHost: &failureInjectingBatchToolHost{FailureInjectingToolHost: host, invoker: invoker},
+			reconciler:                    reconciler,
+		}, nil
+	case invokesBatch:
+		return &failureInjectingBatchToolHost{FailureInjectingToolHost: host, invoker: invoker}, nil
+	case reconcilesBatch:
+		return &failureInjectingReconcilingToolHost{FailureInjectingToolHost: host, reconciler: reconciler}, nil
+	default:
+		return host, nil
+	}
 }
 
 func (host *FailureInjectingToolHost) ConversationTools(ctx context.Context, authority agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
@@ -248,24 +367,123 @@ func (host *FailureInjectingToolHost) ConversationTools(ctx context.Context, aut
 }
 
 func (host *FailureInjectingToolHost) AuthorizeConversationTool(ctx context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
-	if spec := host.injector.before(FailureStageToolAuthorize, request.Call.ID); spec != nil {
+	if spec := host.injector.beforeAny(FailureStageToolAuthorize, request.Call.ID, request.Call.Name); spec != nil {
 		return agentsdk.ConversationToolAuthorization{}, newInjectedToolFailure(*spec)
 	}
 	return host.base.AuthorizeConversationTool(ctx, request)
 }
 
 func (host *FailureInjectingToolHost) InvokeConversationTool(ctx context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
-	if spec := host.injector.before(FailureStageToolInvoke, request.Call.ID); spec != nil {
+	if spec := host.injector.beforeAny(FailureStageToolInvoke, request.Call.ID, request.Call.Name); spec != nil {
 		return agentsdk.ConversationToolResult{}, newInjectedToolFailure(*spec)
 	}
 	return host.base.InvokeConversationTool(ctx, request)
 }
 
 func (host *FailureInjectingToolHost) ReconcileConversationTool(ctx context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
-	if spec := host.injector.before(FailureStageToolReconcile, request.Call.ID); spec != nil {
+	if spec := host.injector.beforeAny(FailureStageToolReconcile, request.Call.ID, request.Call.Name); spec != nil {
 		return agentsdk.ConversationToolResult{}, newInjectedToolFailure(*spec)
 	}
 	return host.base.ReconcileConversationTool(ctx, request)
+}
+
+func (host *failureInjectingBatchAuthorizingToolHost) AuthorizeConversationTools(ctx context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
+	if host == nil || host.injector == nil || host.authorizer == nil || len(requests) == 0 {
+		return nil, nil, fmt.Errorf("failure-injecting tool authorization batch is invalid")
+	}
+	authorizations := make([]agentsdk.ConversationToolAuthorization, len(requests))
+	itemErrors := make([]error, len(requests))
+	forwarded := make([]agentsdk.ConversationToolRequest, 0, len(requests))
+	forwardedIndexes := make([]int, 0, len(requests))
+	for index, request := range requests {
+		if spec := host.injector.beforeAny(FailureStageToolAuthorize, request.Call.ID, request.Call.Name); spec != nil {
+			itemErrors[index] = newInjectedToolFailure(*spec)
+			continue
+		}
+		forwarded = append(forwarded, request)
+		forwardedIndexes = append(forwardedIndexes, index)
+	}
+	if len(forwarded) == 0 {
+		return authorizations, itemErrors, nil
+	}
+	forwardedAuthorizations, forwardedErrors, err := host.authorizer.AuthorizeConversationTools(ctx, forwarded)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(forwardedAuthorizations) != len(forwarded) || len(forwardedErrors) != 0 && len(forwardedErrors) != len(forwarded) {
+		return nil, nil, fmt.Errorf("failure-injecting tool authorization batch returned invalid cardinality")
+	}
+	for localIndex, globalIndex := range forwardedIndexes {
+		authorizations[globalIndex] = forwardedAuthorizations[localIndex]
+		if len(forwardedErrors) != 0 {
+			itemErrors[globalIndex] = forwardedErrors[localIndex]
+		}
+	}
+	return authorizations, itemErrors, nil
+}
+
+func (host *failureInjectingAuthorizedBatchToolHost) InvokeConversationTools(ctx context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error) {
+	return host.invokeFailureInjectingToolBatch(ctx, FailureStageToolInvoke, requests, host.invoker.InvokeConversationTools)
+}
+
+func (host *failureInjectingAuthorizedReconcilingToolHost) ReconcileConversationTools(ctx context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error) {
+	return host.invokeFailureInjectingToolBatch(ctx, FailureStageToolReconcile, requests, host.reconciler.ReconcileConversationTools)
+}
+
+func (host *failureInjectingAuthorizedFullBatchToolHost) ReconcileConversationTools(ctx context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error) {
+	return host.invokeFailureInjectingToolBatch(ctx, FailureStageToolReconcile, requests, host.reconciler.ReconcileConversationTools)
+}
+
+func (host *failureInjectingBatchToolHost) InvokeConversationTools(ctx context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error) {
+	return host.invokeFailureInjectingToolBatch(ctx, FailureStageToolInvoke, requests, host.invoker.InvokeConversationTools)
+}
+
+func (host *failureInjectingReconcilingToolHost) ReconcileConversationTools(ctx context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error) {
+	return host.invokeFailureInjectingToolBatch(ctx, FailureStageToolReconcile, requests, host.reconciler.ReconcileConversationTools)
+}
+
+func (host *failureInjectingFullBatchToolHost) ReconcileConversationTools(ctx context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error) {
+	return host.invokeFailureInjectingToolBatch(ctx, FailureStageToolReconcile, requests, host.reconciler.ReconcileConversationTools)
+}
+
+func (host *FailureInjectingToolHost) invokeFailureInjectingToolBatch(
+	ctx context.Context,
+	stage string,
+	requests []agentsdk.ConversationToolRequest,
+	invoke func(context.Context, []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error),
+) ([]agentsdk.ConversationToolResult, []error, error) {
+	if host == nil || host.injector == nil || len(requests) == 0 || invoke == nil {
+		return nil, nil, fmt.Errorf("failure-injecting tool batch is invalid")
+	}
+	results := make([]agentsdk.ConversationToolResult, len(requests))
+	itemErrors := make([]error, len(requests))
+	forwarded := make([]agentsdk.ConversationToolRequest, 0, len(requests))
+	forwardedIndexes := make([]int, 0, len(requests))
+	for index, request := range requests {
+		if spec := host.injector.beforeAny(stage, request.Call.ID, request.Call.Name); spec != nil {
+			itemErrors[index] = newInjectedToolFailure(*spec)
+			continue
+		}
+		forwarded = append(forwarded, request)
+		forwardedIndexes = append(forwardedIndexes, index)
+	}
+	if len(forwarded) == 0 {
+		return results, itemErrors, nil
+	}
+	forwardedResults, forwardedErrors, err := invoke(ctx, forwarded)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(forwardedResults) != len(forwarded) || len(forwardedErrors) != 0 && len(forwardedErrors) != len(forwarded) {
+		return nil, nil, fmt.Errorf("failure-injecting tool batch returned invalid cardinality")
+	}
+	for localIndex, globalIndex := range forwardedIndexes {
+		results[globalIndex] = forwardedResults[localIndex]
+		if len(forwardedErrors) != 0 {
+			itemErrors[globalIndex] = forwardedErrors[localIndex]
+		}
+	}
+	return results, itemErrors, nil
 }
 
 func newInjectedToolFailure(spec FailureSpec) error {

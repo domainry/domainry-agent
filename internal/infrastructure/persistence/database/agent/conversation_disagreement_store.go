@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strconv"
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
@@ -12,11 +14,15 @@ import (
 	"github.com/domainry/domainry-orm/query"
 )
 
-func disagreementDeliveryDigest(d sdk.ConversationDelegation) string {
+func disagreementDeliveryDigest(d sdk.ConversationDelegation) (string, error) {
 	if d.Delivery == nil {
-		return ""
+		return "", nil
 	}
-	return conversationHash(d.Delivery)
+	digest, err := conversationValueHash(d.Delivery)
+	if err != nil {
+		return "", fmt.Errorf("hash Conversation Delegation delivery: %w", err)
+	}
+	return digest, nil
 }
 
 func (s *ConversationStore) disagreementActor(ctx context.Context, db conversationDB, in *sdk.ConversationToolRequest, a sdk.ConversationAuthority) (sdk.ConversationDisagreementActor, error) {
@@ -82,7 +88,10 @@ func (s *ConversationStore) readDisagreement(ctx context.Context, db conversatio
 }
 
 func (s *ConversationStore) saveDisagreement(ctx context.Context, tx *sql.Tx, d sdk.ConversationDelegation, value sdk.ConversationDisagreement, a sdk.ConversationAuthority) error {
-	raw := conversationJSON(value)
+	raw, err := marshalDurableJSON(value)
+	if err != nil {
+		return fmt.Errorf("encode Conversation disagreement: %w", err)
+	}
 	if len(raw) > 24576 || len(value.Sources) > 32 {
 		return conversationError("rate_limited", "disagreement_capacity")
 	}
@@ -93,7 +102,15 @@ func (s *ConversationStore) saveDisagreement(ctx context.Context, tx *sql.Tx, d 
 	if err != nil {
 		return err
 	}
-	if conversationHash(saved) != conversationHash(value) {
+	savedHash, err := conversationValueHash(saved)
+	if err != nil {
+		return fmt.Errorf("hash stored Conversation disagreement: %w", err)
+	}
+	valueHash, err := conversationValueHash(value)
+	if err != nil {
+		return fmt.Errorf("hash Conversation disagreement: %w", err)
+	}
+	if savedHash != valueHash {
 		return conversationError("conflict", "disagreement_history_conflict")
 	}
 	return nil
@@ -115,6 +132,10 @@ func (s *ConversationStore) applyDisagreement(ctx context.Context, tx *sql.Tx, d
 	if err != nil {
 		return err
 	}
+	deliveryDigest, err := disagreementDeliveryDigest(*d)
+	if err != nil {
+		return err
+	}
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	index := -1
 	var value sdk.ConversationDisagreement
@@ -122,7 +143,7 @@ func (s *ConversationStore) applyDisagreement(ctx context.Context, tx *sql.Tx, d
 		if len(d.Disagreements) >= 16 {
 			return conversationError("rate_limited", "disagreement_capacity")
 		}
-		value.ConversationDisagreementSummary = sdk.ConversationDisagreementSummary{ID: "dispute_" + conversationHash([]string{d.ID, update.ClientID})[:32], Title: in.Title, Condition: in.Condition, BriefVersion: d.Brief.Version, AgreementRevision: d.AgreementRevision, DeliveryDigest: disagreementDeliveryDigest(*d)}
+		value.ConversationDisagreementSummary = sdk.ConversationDisagreementSummary{ID: "dispute_" + conversationStringsHash(d.ID, update.ClientID)[:32], Title: in.Title, Condition: in.Condition, BriefVersion: d.Brief.Version, AgreementRevision: d.AgreementRevision, DeliveryDigest: deliveryDigest}
 		if in.Condition != nil {
 			value.Requirement = d.Brief.CompletionConditions[*in.Condition]
 		}
@@ -160,11 +181,23 @@ func (s *ConversationStore) applyDisagreement(ctx context.Context, tx *sql.Tx, d
 				if err != nil {
 					return err
 				}
-				if !found || record.State != "completed" || record.Result == nil || conversationHash(record.Result) != ref.SHA256 {
+				if !found || record.State != "completed" || record.Result == nil {
+					return conversationError("conflict", "completion_evidence_changed")
+				}
+				resultHash, err := conversationValueHash(record.Result)
+				if err != nil {
+					return fmt.Errorf("hash Conversation disagreement evidence result: %w", err)
+				}
+				if resultHash != ref.SHA256 {
 					return conversationError("conflict", "completion_evidence_changed")
 				}
 			}
-			value.Claims = append(value.Claims, sdk.ConversationDisagreementClaim{ID: "claim_" + conversationHash([]any{value.ID, value.Revision, len(value.Claims), input})[:32], ConversationDisagreementClaimInput: input, Actor: actor, CreatedAt: now})
+			inputHash, err := conversationValueHash(input)
+			if err != nil {
+				return fmt.Errorf("hash Conversation disagreement claim: %w", err)
+			}
+			claimID := "claim_" + conversationStringsHash(value.ID, strconv.FormatInt(value.Revision, 10), strconv.Itoa(len(value.Claims)), inputHash)[:32]
+			value.Claims = append(value.Claims, sdk.ConversationDisagreementClaim{ID: claimID, ConversationDisagreementClaimInput: input, Actor: actor, CreatedAt: now})
 		}
 		value.Status = "open"
 		value.Decision = nil
@@ -174,7 +207,7 @@ func (s *ConversationStore) applyDisagreement(ctx context.Context, tx *sql.Tx, d
 		value.NextAction = "对照结论的证据、范围、时间和计算过程，决定后续处理"
 	} else {
 		decision := *in.Decision
-		if decision.BriefVersion != d.Brief.Version || decision.AgreementRevision != d.AgreementRevision || decision.DeliveryDigest != disagreementDeliveryDigest(*d) {
+		if decision.BriefVersion != d.Brief.Version || decision.AgreementRevision != d.AgreementRevision || decision.DeliveryDigest != deliveryDigest {
 			return conversationError("conflict", "disagreement_context_changed")
 		}
 		if decision.Outcome == "adopt" {
@@ -208,7 +241,7 @@ func (s *ConversationStore) applyDisagreement(ctx context.Context, tx *sql.Tx, d
 	} else {
 		d.Disagreements[index] = value.ConversationDisagreementSummary
 	}
-	if d.Status == "accepted_delivery" && execution.DisagreementBlocks(value.ConversationDisagreementSummary, *d, disagreementDeliveryDigest(*d)) {
+	if d.Status == "accepted_delivery" && execution.DisagreementBlocks(value.ConversationDisagreementSummary, *d, deliveryDigest) {
 		d.Status = "delivered"
 	}
 	return s.disagreementNotice(ctx, tx, *d, value, update.ToolRequest, a)
@@ -217,41 +250,14 @@ func (s *ConversationStore) applyDisagreement(ctx context.Context, tx *sql.Tx, d
 func (s *ConversationStore) disagreementNotice(ctx context.Context, tx *sql.Tx, d sdk.ConversationDelegation, value sdk.ConversationDisagreement, actor *sdk.ConversationToolRequest, a sdk.ConversationAuthority) error {
 	// Supersede only earlier notices for this exact issue; other questions and
 	// operation confirmations keep their own delivery and authorization state.
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns("payload_json").Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("delegation_id", d.ID), query.Equal("consumed_run_id", ""))).Build()
-	if err != nil {
+	q, args, err := query.NewUpdateBuilder(s.store.Renderer(), conversationAgentMessageTable).
+		Set("superseded", true).Set("delivery_status", peerMessageDeliverySuperseded).Set("terminal_code", "disagreement_revised").
+		Where(query.And(
+			query.Equal("owner_key", conversationOwner(a)), query.Equal("delegation_id", d.ID),
+			query.Equal("disagreement_id", value.ID), query.Equal("delivery_status", peerMessageDeliveryPending),
+		)).Build()
+	if err = conversationExec(ctx, tx, q, args, err); err != nil {
 		return err
-	}
-	rows, err := tx.QueryContext(ctx, q, args...)
-	if err != nil {
-		return err
-	}
-	old := []sdk.ConversationAgentMessage{}
-	for rows.Next() {
-		var raw []byte
-		var m sdk.ConversationAgentMessage
-		if err = rows.Scan(&raw); err != nil {
-			break
-		}
-		if err = unmarshalDurableJSON(raw, &m); err != nil {
-			break
-		}
-		if m.DisagreementID == value.ID {
-			m.Superseded = true
-			old = append(old, m)
-		}
-	}
-	if e := rows.Err(); err == nil {
-		err = e
-	}
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	for _, m := range old {
-		q, args, err = query.NewUpdateBuilder(s.store.Renderer(), conversationAgentMessageTable).Set("payload_json", conversationJSON(m)).Set("consumed_run_id", "superseded").Where(query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("message_id", m.ID))).Build()
-		if err = conversationExec(ctx, tx, q, args, err); err != nil {
-			return err
-		}
 	}
 	to, conversation, agent := d.FromAgentID, d.SourceConversationID, d.SourceAgent
 	if value.OwnerAgentID == d.ToAgentID {
@@ -270,7 +276,7 @@ func (s *ConversationStore) disagreementNotice(ctx context.Context, tx *sql.Tx, 
 	if value.Status == "waiting_user" || value.Status == "resolved" {
 		return nil
 	}
-	m := sdk.ConversationAgentMessage{ID: "amsg_" + conversationHash([]any{d.ID, value.ID, value.Revision})[:32], DelegationID: d.ID, ToAgentID: to, ConversationID: conversation, Kind: "disagreement_changed", DisagreementID: value.ID, DisagreementRevision: value.Revision, BriefVersion: d.Brief.Version, AgreementRevision: d.AgreementRevision, Content: "Disagreement " + value.ID + " changed. Read delegation_get and delegation_disagreement for current evidence and the assigned next action before continuing. This notice grants no new business authority.", CreatedAt: value.UpdatedAt}
+	m := sdk.ConversationAgentMessage{ID: "amsg_" + conversationStringsHash(d.ID, value.ID, strconv.FormatInt(value.Revision, 10))[:32], DelegationID: d.ID, ToAgentID: to, ConversationID: conversation, Kind: "disagreement_changed", DisagreementID: value.ID, DisagreementRevision: value.Revision, BriefVersion: d.Brief.Version, AgreementRevision: d.AgreementRevision, Content: "Disagreement " + value.ID + " changed. Read delegation_get and delegation_disagreement for current evidence and the assigned next action before continuing. This notice grants no new business authority.", CreatedAt: value.UpdatedAt}
 	if actor != nil {
 		m.FromAgentID = value.Actor.AgentID
 		m.Source = value.Actor.Source
@@ -306,15 +312,14 @@ func (s *ConversationStore) ConversationDisagreementHistory(ctx context.Context,
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var raw []byte
 		var item sdk.ConversationDisagreement
 		if err = rows.Scan(&raw); err != nil {
-			return out, err
+			return out, errorsJoinClose(err, rows)
 		}
 		if err = unmarshalDurableJSON(raw, &item); err != nil {
-			return out, err
+			return out, errorsJoinClose(err, rows)
 		}
 		out.Items = append(out.Items, item)
 	}
@@ -323,7 +328,7 @@ func (s *ConversationStore) ConversationDisagreementHistory(ctx context.Context,
 		out.Complete = false
 		out.NextBefore = out.Items[1].Revision
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }
 
 func (s *ConversationStore) transferDisagreementResponsibilities(ctx context.Context, tx *sql.Tx, before sdk.ConversationDelegation, after *sdk.ConversationDelegation, in sdk.ConversationDelegationUpdate, a sdk.ConversationAuthority) error {

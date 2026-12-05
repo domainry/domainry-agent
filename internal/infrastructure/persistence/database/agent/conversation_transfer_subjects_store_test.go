@@ -22,7 +22,7 @@ func subjectTransferAdmission(t *testing.T, repo *ConversationStore, issuer, exe
 	if err != nil {
 		t.Fatal(err)
 	}
-	return persistence.ConversationDelegationTransferAdmission{ExecutionAuthority: &executor, Request: request, Agent: sdk.ConversationAgentSnapshot{ID: agent.ID, Revision: agent.Revision, OwnerUserID: executor.UserID, DelegationRoleKey: executor.RoleKey, ExecutionSubject: &sdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, WorkspaceID: executor.WorkspaceID, UserID: executor.UserID}}, Task: sdk.ConversationTask{SourceConversationID: d.SourceConversationID, SourceRunID: d.SourceRunID, Budget: d.Budget}, Handoff: handoff}
+	return persistence.ConversationDelegationTransferAdmission{ExecutionAuthority: &executor, Request: request, Agent: sdk.ConversationAgentSnapshot{ID: agent.ID, Revision: agent.Revision, OwnerUserID: executor.UserID, DelegationRoleKey: executor.RoleKey, ExecutionSubject: &sdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, TenantID: executor.TenantID, UserID: executor.UserID}}, Task: sdk.ConversationTask{SourceConversationID: d.SourceConversationID, SourceRunID: d.SourceRunID, Budget: d.Budget}, Handoff: handoff}
 }
 
 func TestCrossSubjectTransferRequiresExactPublicationAndKeepsOriginalEffects(t *testing.T) {
@@ -52,6 +52,10 @@ func TestCrossSubjectTransferRequiresExactPublicationAndKeepsOriginalEffects(t *
 	if err != nil || next.ID != d.ID || next.ExecutionSubject == nil || next.ExecutionSubject.UserID != replacement.UserID || next.ConversationID == d.ConversationID || next.AssignmentNumber != 2 {
 		t.Fatal("cross-subject admission failed", next, err)
 	}
+	var subjectRevision int64
+	if err = repo.store.Database().QueryRowContext(t.Context(), `SELECT revision FROM _agent_delegation_subjects WHERE owner_key = ? AND delegation_id = ?`, conversationOwner(issuer), d.ID).Scan(&subjectRevision); err != nil || subjectRevision != 2 {
+		t.Fatalf("delegation subject transfer revision=%d err=%v", subjectRevision, err)
+	}
 	repo = NewConversationStore(repo.store)
 	authorities, err := repo.ConversationDelegationAuthorities(t.Context(), d.ID, issuer)
 	if err != nil || authorities.Issuer != issuer || authorities.Executor != replacement {
@@ -69,7 +73,7 @@ func TestCrossSubjectTransferRequiresExactPublicationAndKeepsOriginalEffects(t *
 	if again, err := repo.TransferConversationDelegation(t.Context(), d.ID, in, issuer); err != nil || again.TaskID != next.TaskID {
 		t.Fatal("transfer replay created another task", again, err)
 	}
-	launch, ok, err := repo.LaunchConversationTask(t.Context(), issuer.RuntimeID)
+	launch, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), issuer.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !ok || launch.Authority != replacement || launch.Task.Budget.MaxSteps != d.Budget.MaxSteps-2 || launch.Task.Budget.MaxToolCalls != d.Budget.MaxToolCalls-1 {
 		t.Fatal("original cumulative budget or receiving role lost", launch, err)
 	}
@@ -106,7 +110,7 @@ func TestCrossSubjectTransferRejectsChangedOrCallerChosenExecutionIdentity(t *te
 	replacement := issuer
 	replacement.UserID, replacement.RoleKey = "replacement", "replacement-role"
 	in := subjectTransferAdmission(t, repo, issuer, replacement, d)
-	for _, field := range []string{"user", "role", "workspace", "unbound"} {
+	for _, field := range []string{"user", "role", "tenant", "unbound"} {
 		t.Run(field, func(t *testing.T) {
 			bad := in
 			a := replacement
@@ -115,8 +119,8 @@ func TestCrossSubjectTransferRejectsChangedOrCallerChosenExecutionIdentity(t *te
 				a.UserID = "arbitrary-user"
 			case "role":
 				a.RoleKey = "arbitrary-role"
-			case "workspace":
-				a.WorkspaceID = "other-workspace"
+			case "tenant":
+				a.TenantID = "other-tenant"
 			case "unbound":
 				bad.ExecutionAuthority = nil
 			}
@@ -236,7 +240,7 @@ func exerciseParticipantTransferStore(t *testing.T, independent bool, dependency
 	if _, _, err := repo.ConversationDelegationTransferReceipt(t.Context(), d.ID, in.Request, manager); err == nil {
 		t.Fatal("withdrawn managed grant still reads transfer receipt")
 	}
-	launch, found, err := repo.LaunchConversationTask(t.Context(), issuer.RuntimeID)
+	launch, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), issuer.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || launch.Authority != replacement {
 		t.Fatal("extra grant withdrawal removed independent execution responsibility", launch, found, err)
 	}

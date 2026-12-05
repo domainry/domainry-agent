@@ -32,7 +32,7 @@ func (toolCapableConversationModelStub) GenerateConversation(context.Context, ag
 }
 
 func (toolCapableConversationModelStub) ConversationModelIdentity() agentsdk.ConversationModelIdentity {
-	return agentsdk.ConversationModelIdentity{Provider: "test", Model: "test"}
+	return agentsdk.ConversationModelIdentity{Provider: "test", Protocol: "fixture", Model: "test", Fingerprint: "v1"}
 }
 
 func (toolCapableConversationModelStub) StreamConversationStep(context.Context, agentsdk.ConversationStepRequest, func(agentsdk.ConversationModelEvent) error) (agentsdk.ConversationStepResult, error) {

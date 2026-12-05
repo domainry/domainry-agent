@@ -9,15 +9,46 @@ import (
 
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
-	"github.com/domainry/domainry-foundation/entityid"
+	enterpriseinteractive "github.com/domainry/domainry-agent/internal/enterprise/interactive"
+	"github.com/domainry/domainry-agent/internal/execution"
+	"github.com/domainry/domainry-agent/internal/harness"
+	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
 
 type InteractiveStateService struct {
 	repository agentpersistence.AgentInteractiveRunRepository
+	ports      interactiveStatePorts
+	runRuntime *execution.RunRuntime
+	runtimeErr error
 	now        func() time.Time
-	newID      func() (string, error)
 	metricsMu  sync.Mutex
 	metrics    interactiveStateMetrics
+}
+
+type interactiveStatePorts struct {
+	commits           harnessports.CommitDecisionStore
+	preparedEffects   harnessports.PreparedEffectStore
+	admission         enterpriseinteractive.AdmissionRepository
+	execution         enterpriseinteractive.ExecutionRepository
+	runtimeValidation activeHarnessRuntimeValidator
+	descriptor        executionCapabilityDescriptor
+}
+
+func compileInteractiveStatePorts(repository agentpersistence.AgentInteractiveRunRepository) interactiveStatePorts {
+	ports := interactiveStatePorts{}
+	ports.commits, _ = repository.(harnessports.CommitDecisionStore)
+	ports.preparedEffects, _ = repository.(harnessports.PreparedEffectStore)
+	ports.admission, _ = repository.(enterpriseinteractive.AdmissionRepository)
+	ports.execution, _ = repository.(enterpriseinteractive.ExecutionRepository)
+	ports.runtimeValidation, _ = repository.(activeHarnessRuntimeValidator)
+	ports.descriptor = newExecutionCapabilityDescriptor([]executionCapabilityValue{
+		{"interactive-state-admission:v1", ports.admission},
+		{"interactive-state-commit:v1", ports.commits},
+		{"interactive-state-execution:v1", ports.execution},
+		{"interactive-state-prepared-effect:v1", ports.preparedEffects},
+		{"interactive-state-runtime-validation:v1", ports.runtimeValidation},
+	})
+	return ports
 }
 
 type interactiveStateMetrics struct {
@@ -26,38 +57,100 @@ type interactiveStateMetrics struct {
 }
 
 func NewInteractiveStateService(repository agentpersistence.AgentInteractiveRunRepository) *InteractiveStateService {
-	return &InteractiveStateService{repository: repository, now: time.Now, newID: newInteractiveRunID}
+	service := &InteractiveStateService{repository: repository, ports: compileInteractiveStatePorts(repository), now: time.Now}
+	if service.ports.commits != nil && service.ports.preparedEffects != nil {
+		var stores harnessports.RunStores
+		stores, service.runtimeErr = harnessports.NewRunStores(service.ports.commits, service.ports.preparedEffects)
+		if service.runtimeErr == nil {
+			service.runRuntime, service.runtimeErr = execution.NewRunRuntime(harness.NewStateMachineKernel(), stores, interactiveStateClock{now: func() time.Time { return service.now().UTC() }})
+		}
+	} else {
+		service.runtimeErr = fmt.Errorf("Interactive Run repository does not implement required Harness Run Stores")
+	}
+	return service
 }
 
-func NewInteractiveStateServiceWithRuntime(repository agentpersistence.AgentInteractiveRunRepository, now func() time.Time, newID func() (string, error)) *InteractiveStateService {
+func NewInteractiveStateServiceWithClock(repository agentpersistence.AgentInteractiveRunRepository, now func() time.Time) *InteractiveStateService {
 	service := NewInteractiveStateService(repository)
 	if now != nil {
 		service.now = now
 	}
-	if newID != nil {
-		service.newID = newID
-	}
 	return service
+}
+
+func (s *InteractiveStateService) ValidateHarnessCapabilities() error {
+	if s == nil || s.repository == nil {
+		return fmt.Errorf("Interactive Run repository is unavailable")
+	}
+	if s.runtimeErr != nil {
+		return fmt.Errorf("initialize Interactive Run Runtime: %w", s.runtimeErr)
+	}
+	if s.runRuntime == nil || s.runRuntime.CapabilityDigest() == "" {
+		return fmt.Errorf("Interactive Run Runtime has no compiled Harness capability digest")
+	}
+	return nil
+}
+
+func (s *InteractiveStateService) HarnessCapabilityDigest() harness.Digest {
+	if s == nil || s.runRuntime == nil {
+		return ""
+	}
+	return s.runRuntime.CapabilityDigest()
+}
+
+func (s *InteractiveStateService) StateCapabilityDigest() harness.Digest {
+	if s == nil {
+		return ""
+	}
+	return s.ports.descriptor.Digest()
+}
+
+func (s *InteractiveStateService) ValidateActiveHarnessRuntime(ctx context.Context, runKind string, kernelDigest, handlerDigest harness.Digest) error {
+	if s.ports.runtimeValidation == nil {
+		return nil
+	}
+	return s.ports.runtimeValidation.ValidateActiveHarnessRuntime(ctx, runKind, kernelDigest, handlerDigest)
 }
 
 func (s *InteractiveStateService) Create(ctx context.Context, run agentmodel.AgentInteractiveRun, authority agentpersistence.AgentInteractiveAuthority) (agentmodel.AgentInteractiveRun, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return agentmodel.AgentInteractiveRun{}, false, err
 	}
+	return agentmodel.AgentInteractiveRun{}, false, unavailable("agent.interactive.run_envelope_required")
+}
+
+func (s *InteractiveStateService) CreateInteractiveRun(ctx context.Context, run agentmodel.AgentInteractiveRun, authority agentpersistence.AgentInteractiveAuthority, envelope harness.RunEnvelope) (agentmodel.AgentInteractiveRun, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return agentmodel.AgentInteractiveRun{}, false, err
+	}
 	if s == nil || s.repository == nil {
 		return agentmodel.AgentInteractiveRun{}, false, unavailable("agent.interactive.repository_unavailable")
 	}
-	workspaceID := strings.TrimSpace(authority.WorkspaceID)
-	if !authority.Known || !validWorkspace(workspaceID) || run.Context.Principal.WorkspaceID != workspaceID || run.Context.Principal.UserID != strings.TrimSpace(authority.UserID) || run.Context.Principal.RoleKey != strings.TrimSpace(authority.RoleKey) {
-		return agentmodel.AgentInteractiveRun{}, false, forbidden("agent.interactive.context_denied")
+	if s.ports.admission == nil {
+		return agentmodel.AgentInteractiveRun{}, false, unavailable("agent.interactive.run_admission_unavailable")
+	}
+	prepared, err := s.prepareCreate(run, authority)
+	if err != nil {
+		return agentmodel.AgentInteractiveRun{}, false, err
+	}
+	if envelope.Validate() != nil || envelope.ID() != harness.RunID(prepared.ID) || envelope.Mode() != harness.RunModeInteractive {
+		return agentmodel.AgentInteractiveRun{}, false, badRequest("agent.interactive.run_envelope_invalid")
+	}
+	created, replayed, err := s.ports.admission.CreateInteractiveHarnessRun(ctx, prepared, envelope)
+	if err == nil {
+		s.addMetric(func(metrics *interactiveStateMetrics) { metrics.Created++ })
+	}
+	return created, replayed, err
+}
+
+func (s *InteractiveStateService) prepareCreate(run agentmodel.AgentInteractiveRun, authority agentpersistence.AgentInteractiveAuthority) (agentmodel.AgentInteractiveRun, error) {
+	tenantID := strings.TrimSpace(authority.TenantID)
+	if !authority.Known || !validTenant(tenantID) || run.Context.Principal.TenantID != tenantID || run.Context.Principal.UserID != strings.TrimSpace(authority.UserID) || run.Context.Principal.RoleKey != strings.TrimSpace(authority.RoleKey) {
+		return agentmodel.AgentInteractiveRun{}, forbidden("agent.interactive.context_denied")
 	}
 	now := s.now().UTC()
-	var err error
-	run.ID, err = s.newID()
-	if err != nil {
-		return agentmodel.AgentInteractiveRun{}, false, fmt.Errorf("generate Agent interactive run ID: %w", err)
-	}
-	run.SessionID, run.WorkspaceID = strings.TrimSpace(run.SessionID), workspaceID
+	run.ID = strings.TrimSpace(run.ID)
+	run.SessionID, run.TenantID = strings.TrimSpace(run.SessionID), tenantID
 	run.UserID, run.RoleKey = strings.TrimSpace(authority.UserID), strings.TrimSpace(authority.RoleKey)
 	run.RouteKey, run.AgentKey = strings.TrimSpace(run.Context.RouteKey), strings.TrimSpace(run.Context.AgentKey)
 	run.EntrypointKey, run.ContextRevision = strings.TrimSpace(run.Context.EntrypointKey), strings.TrimSpace(run.Context.ContextRevision)
@@ -65,25 +158,21 @@ func (s *InteractiveStateService) Create(ctx context.Context, run agentmodel.Age
 	run.Status, run.IdempotencyKey = agentmodel.AgentInteractiveRunRunning, strings.TrimSpace(run.IdempotencyKey)
 	run.CreatedAt, run.UpdatedAt, run.Revision = now, now, 1
 	if !run.ValidForCreate() {
-		return agentmodel.AgentInteractiveRun{}, false, badRequest("agent.interactive.contract_invalid")
+		return agentmodel.AgentInteractiveRun{}, badRequest("agent.interactive.contract_invalid")
 	}
-	created, replayed, err := s.repository.CreateInteractiveRun(ctx, run)
-	if err == nil {
-		s.addMetric(func(metrics *interactiveStateMetrics) { metrics.Created++ })
-	}
-	return created, replayed, err
+	return run, nil
 }
 
 func (s *InteractiveStateService) Get(ctx context.Context, runID string, authority agentpersistence.AgentInteractiveAuthority) (agentmodel.AgentInteractiveRun, bool, error) {
 	if s == nil || s.repository == nil {
 		return agentmodel.AgentInteractiveRun{}, false, unavailable("agent.interactive.repository_unavailable")
 	}
-	workspaceID := strings.TrimSpace(authority.WorkspaceID)
-	if !authority.Known || !validWorkspace(workspaceID) {
+	tenantID := strings.TrimSpace(authority.TenantID)
+	if !authority.Known || !validTenant(tenantID) {
 		s.ObservePermissionDenied(ctx)
 		return agentmodel.AgentInteractiveRun{}, false, forbidden("agent.interactive.principal_denied")
 	}
-	run, found, err := s.repository.GetInteractiveRun(ctx, workspaceID, strings.TrimSpace(runID))
+	run, found, err := s.repository.GetInteractiveRun(ctx, tenantID, strings.TrimSpace(runID))
 	if err != nil || !found {
 		return run, found, err
 	}
@@ -95,10 +184,10 @@ func (s *InteractiveStateService) Get(ctx context.Context, runID string, authori
 }
 
 func (s *InteractiveStateService) List(ctx context.Context, authority agentpersistence.AgentInteractiveAuthority, filter agentpersistence.AgentInteractiveRunFilter) ([]agentmodel.AgentInteractiveRun, error) {
-	if s == nil || s.repository == nil || !authority.Known || !validWorkspace(authority.WorkspaceID) {
+	if s == nil || s.repository == nil || !authority.Known || !validTenant(authority.TenantID) {
 		return nil, forbidden("agent.interactive.principal_denied")
 	}
-	runs, err := s.repository.ListInteractiveRuns(ctx, strings.TrimSpace(authority.WorkspaceID), strings.TrimSpace(authority.UserID), strings.TrimSpace(authority.RoleKey), filter)
+	runs, err := s.repository.ListInteractiveRuns(ctx, strings.TrimSpace(authority.TenantID), strings.TrimSpace(authority.UserID), strings.TrimSpace(authority.RoleKey), filter)
 	if err != nil {
 		return nil, err
 	}
@@ -112,18 +201,45 @@ func (s *InteractiveStateService) List(ctx context.Context, authority agentpersi
 }
 
 func (s *InteractiveStateService) Complete(ctx context.Context, run agentmodel.AgentInteractiveRun, status agentmodel.AgentInteractiveRunStatus, result map[string]any, errorCode string) (agentmodel.AgentInteractiveRun, error) {
+	if status == agentmodel.AgentInteractiveRunFailed {
+		return agentmodel.AgentInteractiveRun{}, badRequest("agent.interactive.failure_class_required")
+	}
+	var failure *harness.EffectFailure
+	if status == agentmodel.AgentInteractiveRunCancelled {
+		value, err := harness.NewEffectFailure(harness.FailureClassCanceled, interactiveFailureCode(errorCode, "agent.interactive.cancelled"))
+		if err != nil {
+			return agentmodel.AgentInteractiveRun{}, fmt.Errorf("compile Interactive cancellation: %w", err)
+		}
+		failure = &value
+	}
+	return s.completeTerminal(ctx, run, status, result, failure)
+}
+
+func (s *InteractiveStateService) CompleteFailure(ctx context.Context, run agentmodel.AgentInteractiveRun, result map[string]any, failure harness.EffectFailure) (agentmodel.AgentInteractiveRun, error) {
+	if !failure.Valid() || failure.Class() == harness.FailureClassCanceled || failure.Class() == harness.FailureClassUncertain {
+		return agentmodel.AgentInteractiveRun{}, badRequest("agent.interactive.failure_class_invalid")
+	}
+	return s.completeTerminal(ctx, run, agentmodel.AgentInteractiveRunFailed, result, &failure)
+}
+
+func (s *InteractiveStateService) completeTerminal(ctx context.Context, run agentmodel.AgentInteractiveRun, status agentmodel.AgentInteractiveRunStatus, result map[string]any, failure *harness.EffectFailure) (agentmodel.AgentInteractiveRun, error) {
 	if s == nil || s.repository == nil || run.Status != agentmodel.AgentInteractiveRunRunning || !status.Terminal() || status == agentmodel.AgentInteractiveRunHandedOff {
 		return agentmodel.AgentInteractiveRun{}, conflict("agent.interactive.transition_invalid")
 	}
 	expected, now := run.Revision, s.now().UTC()
-	run.Status, run.StructuredResult, run.ErrorCode = status, cloneTaskMap(result), strings.TrimSpace(errorCode)
-	run.UpdatedAt, run.CompletedAt, run.Revision = now, &now, run.Revision+1
-	updated, err := s.repository.SaveInteractiveRun(ctx, run, expected)
-	if err != nil {
-		return agentmodel.AgentInteractiveRun{}, err
+	run.Status, run.StructuredResult, run.ErrorCode = status, cloneTaskMap(result), ""
+	if failure != nil {
+		run.ErrorCode = failure.Code()
 	}
-	if !updated {
-		return agentmodel.AgentInteractiveRun{}, conflict("agent.interactive.revision_conflict")
+	run.UpdatedAt, run.CompletedAt, run.Revision = now, &now, run.Revision+1
+	if s.runtimeErr != nil {
+		return agentmodel.AgentInteractiveRun{}, fmt.Errorf("initialize Interactive Run Runtime: %w", s.runtimeErr)
+	}
+	if s.runRuntime == nil {
+		return agentmodel.AgentInteractiveRun{}, unavailable("agent.interactive.run_runtime_unavailable")
+	}
+	if err := s.commitInteractiveTerminal(ctx, run, expected, failure); err != nil {
+		return agentmodel.AgentInteractiveRun{}, err
 	}
 	s.addMetric(func(metrics *interactiveStateMetrics) {
 		metrics.Completed++
@@ -138,13 +254,32 @@ func (s *InteractiveStateService) HandoffTask(ctx context.Context, run agentmode
 	if s == nil || s.repository == nil || run.Status != agentmodel.AgentInteractiveRunRunning || route.RouteType != "agent_task" || strings.TrimSpace(route.TargetKey) != task.TaskKey || strings.TrimSpace(route.TargetVersion) != task.TaskVersion || strings.TrimSpace(route.IdempotencyKey) == "" {
 		return agentmodel.AgentInteractiveRun{}, false, conflict("agent.interactive.handoff_invalid")
 	}
-	task.InteractiveRunID = run.ID
-	run.RouteType, run.RoutedTargetKey, run.RoutedTargetVersion = route.RouteType, route.TargetKey, route.TargetVersion
-	handedOff, replayed, err := s.repository.CommitInteractiveTaskHandoff(ctx, run, run.Revision, task)
-	if err == nil {
-		s.addMetric(func(metrics *interactiveStateMetrics) { metrics.HandedOff++ })
+	return agentmodel.AgentInteractiveRun{}, false, unavailable("agent.interactive.task_run_envelope_required")
+}
+
+func (s *InteractiveStateService) HandoffTaskRun(ctx context.Context, run agentmodel.AgentInteractiveRun, route agentpersistence.AgentInteractiveRoute, task agentmodel.AgentTaskRun, envelope harness.RunEnvelope) (agentmodel.AgentInteractiveRun, bool, error) {
+	if s == nil || s.repository == nil || run.Status != agentmodel.AgentInteractiveRunRunning || route.RouteType != "agent_task" || strings.TrimSpace(route.TargetKey) != task.TaskKey || strings.TrimSpace(route.TargetVersion) != task.TaskVersion || strings.TrimSpace(route.IdempotencyKey) == "" {
+		return agentmodel.AgentInteractiveRun{}, false, conflict("agent.interactive.handoff_invalid")
 	}
-	return handedOff, replayed, err
+	task.InteractiveRunID = run.ID
+	if envelope.Validate() != nil || envelope.ID() != harness.RunID(task.ID) || envelope.Mode() != harness.RunModeTask {
+		return agentmodel.AgentInteractiveRun{}, false, badRequest("agent.interactive.task_run_envelope_invalid")
+	}
+	run.RouteType, run.RoutedTargetKey, run.RoutedTargetVersion = route.RouteType, route.TargetKey, route.TargetVersion
+	if s.runtimeErr != nil {
+		return agentmodel.AgentInteractiveRun{}, false, fmt.Errorf("initialize Interactive Run Runtime: %w", s.runtimeErr)
+	}
+	if s.runRuntime == nil {
+		return agentmodel.AgentInteractiveRun{}, false, unavailable("agent.interactive.run_runtime_unavailable")
+	}
+	expected, now := run.Revision, s.now().UTC()
+	run.Status, run.ProcessID, run.TaskRunID = agentmodel.AgentInteractiveRunHandedOff, task.ProcessID, task.ID
+	run.UpdatedAt, run.CompletedAt, run.Revision = now, &now, run.Revision+1
+	if err := s.commitInteractiveTaskHandoff(ctx, run, expected, task, envelope); err != nil {
+		return agentmodel.AgentInteractiveRun{}, false, err
+	}
+	s.addMetric(func(metrics *interactiveStateMetrics) { metrics.HandedOff++ })
+	return run, false, nil
 }
 
 func (s *InteractiveStateService) HandoffWorkflow(ctx context.Context, run agentmodel.AgentInteractiveRun, route agentpersistence.AgentInteractiveRoute, processID string) (agentmodel.AgentInteractiveRun, bool, error) {
@@ -154,23 +289,17 @@ func (s *InteractiveStateService) HandoffWorkflow(ctx context.Context, run agent
 	expected, now := run.Revision, s.now().UTC()
 	run.Status, run.RouteType, run.RoutedTargetKey, run.RoutedTargetVersion = agentmodel.AgentInteractiveRunHandedOff, route.RouteType, route.TargetKey, route.TargetVersion
 	run.ProcessID, run.UpdatedAt, run.CompletedAt, run.Revision = strings.TrimSpace(processID), now, &now, run.Revision+1
-	updated, err := s.repository.SaveInteractiveRun(ctx, run, expected)
-	if err != nil {
+	if s.runtimeErr != nil {
+		return agentmodel.AgentInteractiveRun{}, false, fmt.Errorf("initialize Interactive Run Runtime: %w", s.runtimeErr)
+	}
+	if s.runRuntime == nil {
+		return agentmodel.AgentInteractiveRun{}, false, unavailable("agent.interactive.run_runtime_unavailable")
+	}
+	if err := s.commitInteractiveTerminal(ctx, run, expected, nil); err != nil {
 		return agentmodel.AgentInteractiveRun{}, false, err
 	}
-	if updated {
-		s.addMetric(func(metrics *interactiveStateMetrics) { metrics.HandedOff++ })
-		return run, false, nil
-	}
-	current, found, err := s.repository.GetInteractiveRun(ctx, run.WorkspaceID, run.ID)
-	if err != nil {
-		return agentmodel.AgentInteractiveRun{}, false, err
-	}
-	if found && current.Status == agentmodel.AgentInteractiveRunHandedOff && current.RouteType == route.RouteType && current.RoutedTargetKey == route.TargetKey && current.ProcessID == processID {
-		s.addMetric(func(metrics *interactiveStateMetrics) { metrics.HandedOff++ })
-		return current, true, nil
-	}
-	return agentmodel.AgentInteractiveRun{}, false, conflict("agent.interactive.handoff_conflict")
+	s.addMetric(func(metrics *interactiveStateMetrics) { metrics.HandedOff++ })
+	return run, false, nil
 }
 
 func (s *InteractiveStateService) RecordToolInvocation(ctx context.Context, run agentmodel.AgentInteractiveRun, evidence agentmodel.AgentTaskToolInvocationEvidence) (agentmodel.AgentInteractiveRun, error) {
@@ -181,7 +310,14 @@ func (s *InteractiveStateService) RecordToolInvocation(ctx context.Context, run 
 	run.ToolCallCount++
 	run.ToolInvocations = append(run.ToolInvocations, evidence)
 	run.UpdatedAt, run.Revision = s.now().UTC(), run.Revision+1
-	updated, err := s.repository.SaveInteractiveRun(ctx, run, expected)
+	claim, err := interactiveRunClaimFromContext(ctx, run)
+	if err != nil {
+		return agentmodel.AgentInteractiveRun{}, err
+	}
+	if s.ports.execution == nil {
+		return agentmodel.AgentInteractiveRun{}, unavailable("agent.interactive.execution_repository_unavailable")
+	}
+	updated, err := s.ports.execution.SaveClaimedInteractiveRun(ctx, run, expected, claim.Owner, claim.Fence)
 	if err != nil {
 		return agentmodel.AgentInteractiveRun{}, err
 	}
@@ -190,6 +326,37 @@ func (s *InteractiveStateService) RecordToolInvocation(ctx context.Context, run 
 	}
 	s.addMetric(func(metrics *interactiveStateMetrics) { metrics.ToolCalls++ })
 	return run, nil
+}
+
+func (s *InteractiveStateService) ClaimInteractiveRun(ctx context.Context, tenantID, runID, owner string, leaseTTL time.Duration) (enterpriseinteractive.RunClaim, bool, error) {
+	repository, ok := s.executionRepository()
+	if !ok {
+		return enterpriseinteractive.RunClaim{}, false, unavailable("agent.interactive.execution_repository_unavailable")
+	}
+	return repository.ClaimInteractiveRun(ctx, tenantID, runID, owner, s.now().UTC(), leaseTTL)
+}
+
+func (s *InteractiveStateService) ClaimNextInteractiveRun(ctx context.Context, owner string, leaseTTL time.Duration) (enterpriseinteractive.RunClaim, bool, error) {
+	repository, ok := s.executionRepository()
+	if !ok {
+		return enterpriseinteractive.RunClaim{}, false, unavailable("agent.interactive.execution_repository_unavailable")
+	}
+	return repository.ClaimNextInteractiveRun(ctx, owner, s.now().UTC(), leaseTTL)
+}
+
+func (s *InteractiveStateService) HeartbeatInteractiveRun(ctx context.Context, claim enterpriseinteractive.RunClaim, leaseTTL time.Duration) (bool, error) {
+	repository, ok := s.executionRepository()
+	if !ok {
+		return false, unavailable("agent.interactive.execution_repository_unavailable")
+	}
+	return repository.HeartbeatInteractiveRun(ctx, claim.Lease(), s.now().UTC(), leaseTTL)
+}
+
+func (s *InteractiveStateService) executionRepository() (enterpriseinteractive.ExecutionRepository, bool) {
+	if s == nil || s.ports.execution == nil {
+		return nil, false
+	}
+	return s.ports.execution, true
 }
 
 func (s *InteractiveStateService) ObservePermissionDenied(context.Context) {
@@ -221,10 +388,6 @@ func (s *InteractiveStateService) metricsSnapshot() interactiveStateMetrics {
 func interactiveAuthorizationStale(run agentmodel.AgentInteractiveRun, authority agentpersistence.AgentInteractiveAuthority) bool {
 	stored, current := strings.TrimSpace(run.Authorization.AuthorizationRevision), strings.TrimSpace(authority.AuthorizationRevision)
 	return stored != "" && current != "" && stored != current
-}
-
-func newInteractiveRunID() (string, error) {
-	return entityid.New("irun")
 }
 
 var _ agentpersistence.AgentInteractiveStateService = (*InteractiveStateService)(nil)

@@ -10,7 +10,7 @@ import (
 func peerUnknownWrite(t *testing.T) (*ConversationStore, sdk.ConversationAuthority, sdk.ConversationDelegation, persistence.ConversationClaim) {
 	t.Helper()
 	repo, a, d := peerFixture(t)
-	if _, ok, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID); err != nil || !ok {
+	if _, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !ok {
 		t.Fatal(err)
 	}
 	claim, ok, err := repo.Claim(t.Context(), a.RuntimeID, "writer", time.Minute)
@@ -104,7 +104,7 @@ func TestPeerOutcomeInspectionSettlesStaleRunWithoutExecutingIt(t *testing.T) {
 	if _, err = repo.UpdateConversationDelegation(t.Context(), d.ID, resume, a); err != nil {
 		t.Fatal("known effect did not unblock explicit new-version resume", err)
 	}
-	launch, found, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID)
+	launch, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || launch.Run.ID == old.Run.ID || launch.Run.BackgroundTask.AgreementRevision != 2 {
 		t.Fatalf("wrong resumed work %+v %v", launch, err)
 	}

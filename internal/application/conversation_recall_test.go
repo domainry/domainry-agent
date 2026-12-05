@@ -6,7 +6,16 @@ import (
 	"testing"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
+
+func conversationRecallTestClaim() persistence.ConversationClaim {
+	return persistence.ConversationClaim{
+		Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"},
+		Run:       agentsdk.ConversationRun{ID: "run", ConversationID: "conversation"},
+	}
+}
 
 func TestConversationRecallQueriesPreferSpecificTerms(t *testing.T) {
 	history := []agentsdk.ConversationMessage{
@@ -44,8 +53,11 @@ func TestConversationRecallMessageIsBoundedAndChronological(t *testing.T) {
 			Role: "user", Excerpt: fmt.Sprintf("fact-%02d %s", index, strings.Repeat("内容", 600)),
 		}, 0.9-float64(index)/100, true, false)
 	}
-	message := conversationRecallMessage(agentsdk.ConversationSummary{ID: "summary", ConversationID: "conversation", ThroughSeq: 20}, "current question", candidates, conversationRecallMaxBytes)
-	if message.Role != "system" || !strings.Contains(message.Content, "Automatically retrieved original messages") {
+	message, err := conversationRecallMessage(conversationRecallTestClaim(), agentsdk.ConversationSummary{ID: "summary", ConversationID: "conversation", ThroughSeq: 20}, "current question", candidates, conversationRecallMaxBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message.Role != agentharness.ContextDataRole || !strings.Contains(message.Content, `"context_type":"conversation_recall"`) {
 		t.Fatalf("missing recall framing: %+v", message)
 	}
 	if len(message.Content) > conversationRecallMaxBytes {
@@ -58,7 +70,10 @@ func TestConversationRecallMessageIsBoundedAndChronological(t *testing.T) {
 	if first < 0 || second < 0 || first > second {
 		t.Fatalf("selected evidence is not chronological: %s", message.Content)
 	}
-	compact := conversationRecallMessage(agentsdk.ConversationSummary{ID: "summary", ConversationID: "conversation", ThroughSeq: 20}, "current question", candidates, 768)
+	compact, err := conversationRecallMessage(conversationRecallTestClaim(), agentsdk.ConversationSummary{ID: "summary", ConversationID: "conversation", ThroughSeq: 20}, "current question", candidates, 768)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if compact.Content != "" && len(compact.Content) > 768 {
 		t.Fatalf("recall did not honor the available context budget: %d", len(compact.Content))
 	}
@@ -67,7 +82,10 @@ func TestConversationRecallMessageIsBoundedAndChronological(t *testing.T) {
 func TestConversationRecallRejectsUnsummarizedAndIrrelevantCandidates(t *testing.T) {
 	candidates := map[string]*conversationRecallCandidate{}
 	addConversationRecallCandidate(candidates, agentsdk.ConversationHistoryHit{ConversationID: "conversation", MessageID: "irrelevant", Seq: 2, Role: "user", Excerpt: "unrelated"}, 0.49, false, true)
-	message := conversationRecallMessage(agentsdk.ConversationSummary{ID: "summary", ConversationID: "conversation", ThroughSeq: 4}, "question", candidates, conversationRecallMaxBytes)
+	message, err := conversationRecallMessage(conversationRecallTestClaim(), agentsdk.ConversationSummary{ID: "summary", ConversationID: "conversation", ThroughSeq: 4}, "question", candidates, conversationRecallMaxBytes)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if message.Content != "" {
 		t.Fatalf("irrelevant evidence was injected: %s", message.Content)
 	}

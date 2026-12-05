@@ -127,7 +127,7 @@ func TestDelegationCancellationImmediatelyCancelsActiveDescendantsOnly(t *testin
 	options.MaxInputBytes = 16 * 1024
 	options.Workers = 3
 	options.MaxRunningPerUser = 3
-	options.MaxRunningPerWorkspace = 3
+	options.MaxRunningPerTenant = 3
 	// A 30 second lease means the first heartbeat is about 10 seconds away.
 	// The sub-second assertions below therefore prove local context cancellation,
 	// rather than eventually observing the durable cancellation through a lease.
@@ -136,7 +136,8 @@ func TestDelegationCancellationImmediatelyCancelsActiveDescendantsOnly(t *testin
 	options.RunTimeout = 15 * time.Second
 	options.CollaborationAuthorizer = allowAllConversationCollaboration{}
 	options.ToolHost = &executionHost{allowed: true}
-	service, err := conversationassembly.NewService(conversationRepository(t), model, conversationAuthority().RuntimeID, options)
+	options.ToolDefinitions = registeredConversationToolDefinitions(t, options.ToolHost)
+	service, err := conversationassembly.NewService(t.Context(), conversationRepository(t), model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,13 +212,14 @@ func TestDelegationCancellationWatcherInterruptsRemoteServiceDescendants(t *test
 	workerOptions.MaxInputBytes = 16 * 1024
 	workerOptions.Workers = 2
 	workerOptions.MaxRunningPerUser = 2
-	workerOptions.MaxRunningPerWorkspace = 2
+	workerOptions.MaxRunningPerTenant = 2
 	workerOptions.Lease = 30 * time.Second
 	workerOptions.CancellationPoll = 50 * time.Millisecond
 	workerOptions.RunTimeout = 15 * time.Second
 	workerOptions.CollaborationAuthorizer = allowAllConversationCollaboration{}
 	workerOptions.ToolHost = &executionHost{allowed: true}
-	worker, err := conversationassembly.NewService(repository, model, conversationAuthority().RuntimeID, workerOptions)
+	workerOptions.ToolDefinitions = registeredConversationToolDefinitions(t, workerOptions.ToolHost)
+	worker, err := conversationassembly.NewService(t.Context(), repository, model, conversationAuthority().RuntimeID, workerOptions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,7 +241,8 @@ func TestDelegationCancellationWatcherInterruptsRemoteServiceDescendants(t *test
 	// durable cancellation must be observed by the separate worker service.
 	managerOptions := workerOptions
 	managerOptions.ToolHost = nil
-	manager, err := conversationassembly.NewService(repository, nil, authority.RuntimeID, managerOptions)
+	managerOptions.ToolDefinitions = nil
+	manager, err := conversationassembly.NewService(t.Context(), repository, nil, authority.RuntimeID, managerOptions)
 	if err != nil {
 		t.Fatal(err)
 	}

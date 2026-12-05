@@ -47,11 +47,11 @@ func TestLifecycleExecutorOwnsPreviewArchiveAndPurge(t *testing.T) {
 		t.Fatalf("owner=%q", owner)
 	}
 	policy := lifecyclemodel.PolicyVersion{Policy: lifecyclemodel.RetentionPolicy{Key: "agent.dialog.v1", DefaultRetention: time.Hour}}
-	preview, err := executor.Preview(t.Context(), "workspace-1", policy, now)
+	preview, err := executor.Preview(t.Context(), "tenant-1", policy, now)
 	if err != nil || preview.Rows != 1 || !preview.OldestEligible.Equal(now.Add(-2*time.Hour)) {
 		t.Fatalf("preview=%#v err=%v", preview, err)
 	}
-	job := lifecyclemodel.CleanupJob{WorkspaceID: "workspace-1", Operation: lifecyclemodel.OperationPurge, UpdatedAt: now}
+	job := lifecyclemodel.CleanupJob{TenantID: "tenant-1", Operation: lifecyclemodel.OperationPurge, UpdatedAt: now}
 	result, err := executor.ProcessBatch(t.Context(), job, policy, nil, 100)
 	if err != nil {
 		t.Fatal(err)

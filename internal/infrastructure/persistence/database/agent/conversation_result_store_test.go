@@ -18,13 +18,13 @@ func TestStoredToolResultReferenceOwnershipDigestAndDeletion(t *testing.T) {
 	if err != nil || stored.Result == nil || conversationHash(stored.Result) != conversationHash(result) {
 		t.Fatal("full result not readable", err)
 	}
-	for _, scope := range []string{"user", "workspace", "runtime"} {
+	for _, scope := range []string{"user", "tenant", "runtime"} {
 		other := request.Authority
 		switch scope {
 		case "user":
 			other.UserID = "other"
-		case "workspace":
-			other.WorkspaceID = "other"
+		case "tenant":
+			other.TenantID = "other"
 		case "runtime":
 			other.RuntimeID = "other"
 		}

@@ -14,10 +14,10 @@ import (
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	provider "github.com/domainry/domainry-agent/internal/adapters/model"
 	agentapplication "github.com/domainry/domainry-agent/internal/application"
 	agentinfra "github.com/domainry/domainry-agent/internal/infrastructure/persistence"
 	agentstore "github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/agent"
-	"github.com/domainry/domainry-agent/internal/infrastructure/provider"
 )
 
 type liveConversationRecorder struct {
@@ -94,8 +94,8 @@ func TestGatewayLiveLongConversation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		repo = agentstore.NewConversationStore(store)
-		service, err = conversationassembly.NewService(repo, recorder, conversationAuthority().RuntimeID, agentapplication.ConversationOptions{})
+		repo = assembleConversationRepository(t, store)
+		service, err = conversationassembly.NewService(t.Context(), repo, recorder, conversationAuthority().RuntimeID, agentapplication.ConversationOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}

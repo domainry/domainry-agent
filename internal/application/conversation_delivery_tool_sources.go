@@ -34,7 +34,7 @@ func (audit *conversationSourceAudit) deliveryToolResult(ctx context.Context, ow
 	registered := false
 	for _, definition := range audit.s.options.ToolDefinitions {
 		if definition.Key == record.Call.Name {
-			if conversationDigest(definition) != conversationDigest(record.Definition) {
+			if !sameConversationToolDefinition(definition, record.Definition) {
 				return true, conversationFailure("conflict", "tool_changed")
 			}
 			registered = true

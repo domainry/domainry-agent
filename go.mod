@@ -3,28 +3,28 @@ module github.com/domainry/domainry-agent
 go 1.26.0
 
 require (
-	github.com/domainry/domainry-agent-sdk v0.1.85
-	github.com/domainry/domainry-foundation v0.2.38
-	github.com/domainry/domainry-identity-sdk v0.1.49
-	github.com/domainry/domainry-lifecycle-sdk v0.1.34
-	github.com/domainry/domainry-monitoring-sdk v0.2.8
-	github.com/domainry/domainry-orm v0.1.34
-	github.com/domainry/domainry-tools-sdk v0.1.30
+	github.com/domainry/domainry-agent-sdk v0.1.87
+	github.com/domainry/domainry-foundation v0.2.39
+	github.com/domainry/domainry-identity-sdk v0.1.50
+	github.com/domainry/domainry-lifecycle-sdk v0.1.35
+	github.com/domainry/domainry-monitoring-sdk v0.2.9
+	github.com/domainry/domainry-orm v0.1.36
+	github.com/domainry/domainry-tools-sdk v0.1.32
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	golang.org/x/sys v0.47.0
 	modernc.org/sqlite v1.57.0
 )
 
-require github.com/domainry/domainry-connector-sdk v0.1.25 // indirect
+require github.com/domainry/domainry-connector-sdk v0.1.27 // indirect
 
 require (
 	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/cenkalti/backoff/v5 v5.0.3 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
-	github.com/domainry/domainry-integration-sdk v0.1.31 // indirect
-	github.com/domainry/domainry-knowledge-sdk v0.1.47 // indirect
-	github.com/domainry/domainry-report-sdk v0.1.31 // indirect
+	github.com/domainry/domainry-integration-sdk v0.1.32 // indirect
+	github.com/domainry/domainry-knowledge-sdk v0.1.49 // indirect
+	github.com/domainry/domainry-report-sdk v0.1.33 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
 	github.com/go-logr/logr v1.4.4 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect

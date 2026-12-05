@@ -87,7 +87,7 @@ Current stage: done
   - Evidence: authenticated repository integration test uses a separate Agent DB and a host-only durable publication outbox
 - [x] Ownership boundary tests prove Runtime no longer declares Agent-owned definitions, aggregates, repositories, stores, or DDL
   - Evidence: `agent_sdk_ownership_boundary_test.go`, module definition ownership tests, and zero production matches for obsolete Runtime Agent repository/store/table paths
-- [x] Module and SaaS lifecycle, idempotency, concurrency, restart, and workspace isolation tests pass
+- [x] Module and SaaS lifecycle, idempotency, concurrency, restart, and tenant isolation tests pass
   - Evidence: Agent full suite; Runtime workflow/lifecycle suites; SaaS rollback/retry/delivery integration; `TestTwoRuntimeInstancesShareAgentSessionAndReportHTTPState`
 - [x] Temporary resources are cleaned and no verification finding remains open
   - Evidence: test-owned temporary databases; `git diff --check` in all three repositories

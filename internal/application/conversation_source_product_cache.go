@@ -29,7 +29,7 @@ func (audit *conversationSourceAudit) record(ctx context.Context, owner sdk.Conv
 	if err != nil {
 		return nil, err
 	}
-	key := conversationDigest([]any{frame, conversationRecordHash(record)})
+	key := mustConversationDigest([]any{frame, conversationRecordHash(record)})
 	if roots, ok := audit.productReads[key]; ok {
 		return append([]sdk.ConversationRunReference(nil), roots...), nil
 	}
@@ -63,7 +63,7 @@ func (audit *conversationSourceAudit) memoizedProductRead(record persistence.Con
 		}
 	}
 	for _, definition := range audit.s.options.ToolDefinitions {
-		if definition.Key == record.Call.Name && conversationDigest(definition) == conversationDigest(record.Definition) {
+		if definition.Key == record.Call.Name && sameConversationToolDefinition(definition, record.Definition) {
 			return true
 		}
 	}

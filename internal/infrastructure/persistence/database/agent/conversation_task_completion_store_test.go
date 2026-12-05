@@ -1,17 +1,19 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 func runningAssessedTask(t *testing.T, repo *ConversationStore, suffix string, brief sdk.ConversationTaskBrief) (sdk.ConversationAuthority, persistence.ConversationClaim, sdk.ConversationTask) {
 	t.Helper()
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "completion-user"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "completion-user"}
 	conversation, err := repo.Create(t.Context(), sdk.ConversationCreate{ClientID: "completion-conversation-" + suffix, Title: "Completion"}, a)
 	if err != nil {
 		t.Fatal(err)
@@ -28,7 +30,7 @@ func runningAssessedTask(t *testing.T, repo *ConversationStore, suffix string, b
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch, launched, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID)
+	launch, launched, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !launched || launch.Task.ID != receipt.Task.ID || launch.Run.BackgroundTask == nil || !launch.Run.WriteScope.Allows("completion_submit") {
 		t.Fatalf("launch=%+v launched=%v err=%v", launch, launched, err)
 	}
@@ -98,7 +100,7 @@ func TestAssessedTaskRequiresSubmissionAndCanResumeWithImmutableCompletionHistor
 	if err != nil || queued.Status != sdk.ConversationTaskStatusQueued || queued.Completion == nil || queued.Completion.Revision != 1 || len(queued.PreviousExecutionRuns) != 1 || queued.PreviousExecutionRuns[0].RunID != firstClaim.Run.ID {
 		t.Fatalf("queued retry=%+v err=%v", queued, err)
 	}
-	launch, launched, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID)
+	launch, launched, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !launched || launch.Task.ID != task.ID {
 		t.Fatalf("retry launch=%+v launched=%v err=%v", launch, launched, err)
 	}
@@ -153,5 +155,33 @@ func TestProgramCompletionCannotBeOverriddenByAgentOrUserReview(t *testing.T) {
 	other.UserID = "other"
 	if _, _, err = repo.ReviewConversationTaskCompletion(t.Context(), task.ID, review, other); err == nil {
 		t.Fatal("cross-owner review succeeded")
+	}
+}
+
+func TestFailedAssessedTaskSubmissionPersistsCanonicalSanitizedReceipt(t *testing.T) {
+	store, _ := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	brief := sdk.DefaultConversationTaskBrief("verify canonical failure")
+	brief.CompletionConditions = []string{"The current agreement is used."}
+	_, claim, _ := runningAssessedTask(t, repo, "canonical-failure", brief)
+
+	// Revision two deliberately disagrees with the frozen task agreement. The
+	// local transaction owns both the business check and the first durable Tool
+	// receipt, so its failure bytes must already match the public projection.
+	result := applyTaskCompletion(t, repo, claim, 0, sdk.ConversationTaskCompletionSubmit{
+		ClientID: "completion-canonical-failure", ExpectedRevision: 0, AgreementRevision: 2,
+		Summary: "stale agreement", Conditions: []sdk.ConversationConditionAssessment{{
+			Condition: 0, Verdict: "met", Basis: "stale agreement", Receipts: []sdk.ConversationResultReference{},
+		}}, Artifacts: []sdk.ConversationArtifactReference{},
+	})
+	if result.Status != "failed" || result.ErrorCode != "task_completion_changed" {
+		t.Fatalf("unexpected failed completion receipt: %+v", result)
+	}
+	var failure agentharness.SanitizedError
+	if err := json.Unmarshal(result.Content, &failure); err != nil || failure.Code() != result.ErrorCode || failure.Disposition() != agentharness.ErrorDispositionFailed {
+		t.Fatalf("completion failure is not canonical: result=%+v failure=%+v err=%v", result, failure, err)
+	}
+	if err := repo.FinishExecutionTool(t.Context(), claim, 0, "completion-call-0", result); err != nil {
+		t.Fatalf("canonical completion failure was not idempotent: %v", err)
 	}
 }

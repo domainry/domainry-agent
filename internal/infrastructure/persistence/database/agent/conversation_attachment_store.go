@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"regexp"
@@ -77,11 +78,11 @@ func attachmentMetadata(record persistence.ConversationAttachmentRecord) ([]byte
 }
 
 func attachmentArtifactOwnedBy(value sharedartifact.Artifact, a agentsdk.ConversationAuthority) bool {
-	return value.WorkspaceID == a.WorkspaceID && value.Owner == sharedartifact.OwnerAgent && value.Kind == attachmentArtifactKind && value.CreatedBy == a.UserID && value.AuthorizationScopeSHA256 == conversationOwner(a)
+	return value.TenantID == a.TenantID && value.Owner == sharedartifact.OwnerAgent && value.Kind == attachmentArtifactKind && value.CreatedBy == a.UserID && value.AuthorizationScopeSHA256 == conversationOwner(a)
 }
 
 func (s *ConversationStore) attachmentConversationBinding(ctx context.Context, db conversationDB, value sharedartifact.Artifact, a agentsdk.ConversationAuthority) (string, error) {
-	bindings, err := s.artifactStore.Bindings(sharedartifact.WithExecutor(ctx, db), value.WorkspaceID, value.ArtifactID)
+	bindings, err := s.artifactStore.Bindings(sharedartifact.WithExecutor(ctx, db), value.TenantID, value.ArtifactID)
 	if err != nil {
 		return "", err
 	}
@@ -114,7 +115,7 @@ func (s *ConversationStore) attachmentArtifact(ctx context.Context, db conversat
 		return sharedartifact.Artifact{}, persistence.ConversationAttachmentRecord{}, err
 	}
 	artifactContext := sharedartifact.WithExecutor(ctx, db)
-	value, found, err := s.artifactStore.ByID(artifactContext, a.WorkspaceID, id)
+	value, found, err := s.artifactStore.ByID(artifactContext, a.TenantID, id)
 	if err != nil {
 		return value, persistence.ConversationAttachmentRecord{}, err
 	}
@@ -154,7 +155,7 @@ func validAttachmentReserve(in persistence.ConversationAttachmentReserve) bool {
 }
 
 func (s *ConversationStore) attachmentArtifactsForConversation(ctx context.Context, db conversationDB, conversationID string, a agentsdk.ConversationAuthority) ([]sharedartifact.Artifact, error) {
-	items, err := s.artifactStore.List(sharedartifact.WithExecutor(ctx, db), a.WorkspaceID, sharedartifact.Query{
+	items, err := s.artifactStore.List(sharedartifact.WithExecutor(ctx, db), a.TenantID, sharedartifact.Query{
 		Owner: sharedartifact.OwnerAgent, Kind: attachmentArtifactKind,
 		Binding: &sharedartifact.BindingQuery{Owner: sharedartifact.OwnerAgent, Kind: sharedartifact.BindingConversation, ResourceType: "agent_conversation", ResourceID: conversationID},
 		Limit:   1000,
@@ -173,7 +174,7 @@ func (s *ConversationStore) attachmentArtifactsForConversation(ctx context.Conte
 
 func (s *ConversationStore) enforceAttachmentQuota(ctx context.Context, tx *sql.Tx, conversationID string, incoming int64, a agentsdk.ConversationAuthority) error {
 	artifactContext := sharedartifact.WithExecutor(ctx, tx)
-	items, err := s.artifactStore.List(artifactContext, a.WorkspaceID, sharedartifact.Query{Owner: sharedartifact.OwnerAgent, Kind: attachmentArtifactKind, CreatedBy: []string{a.UserID}, Limit: 1000})
+	items, err := s.artifactStore.List(artifactContext, a.TenantID, sharedartifact.Query{Owner: sharedartifact.OwnerAgent, Kind: attachmentArtifactKind, CreatedBy: []string{a.UserID}, Limit: 1000})
 	if err != nil {
 		return err
 	}
@@ -218,7 +219,10 @@ func (s *ConversationStore) ReserveAttachment(ctx context.Context, in persistenc
 	if err != nil {
 		return out, err
 	}
-	digest := conversationHash(in)
+	digest, err := conversationValueHash(in)
+	if err != nil {
+		return out, fmt.Errorf("hash Conversation Attachment reservation: %w", err)
+	}
 	if current, readErr := s.attachmentRecord(ctx, s.store.Database(), id, a); readErr == nil {
 		if current.RequestSHA256 != digest || current.Attachment.ConversationID != in.ConversationID {
 			return out, conversationError("conflict", "idempotency_conflict")
@@ -227,7 +231,7 @@ func (s *ConversationStore) ReserveAttachment(ctx context.Context, in persistenc
 	} else if !attachmentNotFound(readErr) {
 		return out, readErr
 	}
-	info, err := s.artifactWriter.PutImmutable(ctx, a.WorkspaceID, "agent-attachment:"+id, in.Content)
+	info, err := s.artifactWriter.PutImmutable(ctx, a.TenantID, "agent-attachment:"+id, in.Content)
 	if err != nil {
 		return out, err
 	}
@@ -235,9 +239,13 @@ func (s *ConversationStore) ReserveAttachment(ctx context.Context, in persistenc
 		if err == nil {
 			return
 		}
-		current, found, readErr := s.artifactStore.ByID(context.WithoutCancel(ctx), a.WorkspaceID, id)
+		current, found, readErr := s.artifactStore.ByID(context.WithoutCancel(ctx), a.TenantID, id)
 		if readErr == nil && (!found || current.StorageReference != info.Reference) {
-			_ = s.artifactContent.Delete(context.WithoutCancel(ctx), a.WorkspaceID, info.Reference)
+			if cleanupErr := s.artifactContent.Delete(context.WithoutCancel(ctx), a.TenantID, info.Reference); cleanupErr != nil {
+				err = errors.Join(err, fmt.Errorf("delete uncommitted Conversation Attachment content: %w", cleanupErr))
+			}
+		} else if readErr != nil {
+			err = errors.Join(err, fmt.Errorf("inspect Conversation Attachment cleanup ownership: %w", readErr))
 		}
 	}()
 	if strings.TrimSpace(info.Reference) == "" || !strings.EqualFold(info.SHA256, in.SHA256) || info.Size != in.Bytes {
@@ -266,15 +274,15 @@ func (s *ConversationStore) ReserveAttachment(ctx context.Context, in persistenc
 		}
 		artifactContext := sharedartifact.WithExecutor(ctx, tx)
 		value := sharedartifact.Artifact{
-			ArtifactID: id, WorkspaceID: a.WorkspaceID, Owner: sharedartifact.OwnerAgent, Kind: attachmentArtifactKind,
-			IdempotencyKey: conversationHash([]string{"agent-attachment", conversationOwner(a), in.ConversationID, in.ClientID}), CreatedBy: a.UserID,
+			ArtifactID: id, TenantID: a.TenantID, Owner: sharedartifact.OwnerAgent, Kind: attachmentArtifactKind,
+			IdempotencyKey: conversationStringsHash("agent-attachment", conversationOwner(a), in.ConversationID, in.ClientID), CreatedBy: a.UserID,
 			Filename: in.Filename, MediaType: in.ContentType, ContentSHA256: in.SHA256, SizeBytes: in.Bytes, StorageReference: info.Reference,
 			Status: sharedartifact.StatusAvailable, ScanStatus: sharedartifact.ScanNotRequired,
 			AuthorizationScopeSHA256: conversationOwner(a), Metadata: metadata, CreatedAt: now, UpdatedAt: now,
 		}
 		registered, _, registerErr := s.artifactStore.Register(artifactContext, value)
 		if registerErr != nil {
-			registered, _, registerErr = s.artifactStore.ByID(artifactContext, a.WorkspaceID, id)
+			registered, _, registerErr = s.artifactStore.ByID(artifactContext, a.TenantID, id)
 		}
 		if registerErr != nil || !attachmentArtifactOwnedBy(registered, a) || registered.Filename != in.Filename || registered.MediaType != in.ContentType || registered.ContentSHA256 != in.SHA256 || registered.SizeBytes != in.Bytes || registered.StorageReference != info.Reference {
 			if registerErr != nil {
@@ -283,8 +291,8 @@ func (s *ConversationStore) ReserveAttachment(ctx context.Context, in persistenc
 			return conversationError("conflict", "idempotency_conflict")
 		}
 		for _, binding := range []sharedartifact.Binding{
-			{WorkspaceID: a.WorkspaceID, ArtifactID: id, Owner: sharedartifact.OwnerAgent, Kind: sharedartifact.BindingSubject, ResourceType: "agent_user", ResourceID: a.UserID, CreatedAt: now},
-			{WorkspaceID: a.WorkspaceID, ArtifactID: id, Owner: sharedartifact.OwnerAgent, Kind: sharedartifact.BindingConversation, ResourceType: "agent_conversation", ResourceID: in.ConversationID, CreatedAt: now},
+			{TenantID: a.TenantID, ArtifactID: id, Owner: sharedartifact.OwnerAgent, Kind: sharedartifact.BindingSubject, ResourceType: "agent_user", ResourceID: a.UserID, CreatedAt: now},
+			{TenantID: a.TenantID, ArtifactID: id, Owner: sharedartifact.OwnerAgent, Kind: sharedartifact.BindingConversation, ResourceType: "agent_conversation", ResourceID: in.ConversationID, CreatedAt: now},
 		} {
 			if _, _, bindErr := s.artifactStore.Bind(artifactContext, binding); bindErr != nil {
 				return bindErr
@@ -369,7 +377,7 @@ func (s *ConversationStore) saveAttachmentRecord(ctx context.Context, tx *sql.Tx
 		updatedAt = value.UpdatedAt.Add(time.Nanosecond)
 	}
 	changed, err := s.artifactStore.Update(sharedartifact.WithExecutor(ctx, tx), sharedartifact.Mutation{
-		WorkspaceID: value.WorkspaceID, ArtifactID: value.ArtifactID, Owner: value.Owner, Kind: value.Kind,
+		TenantID: value.TenantID, ArtifactID: value.ArtifactID, Owner: value.Owner, Kind: value.Kind,
 		ExpectedStatus: value.Status, ExpectedScanStatus: value.ScanStatus, ExpectedUpdatedAt: value.UpdatedAt,
 		Status: status, ScanStatus: sharedartifact.ScanNotRequired, ExpiresAt: value.ExpiresAt,
 		Metadata: metadata, UpdatedAt: updatedAt,
@@ -417,7 +425,7 @@ func (s *ConversationStore) TransitionAttachment(ctx context.Context, id string,
 	return out, err
 }
 
-func (s *ConversationStore) AttachmentContent(ctx context.Context, id string, a agentsdk.ConversationAuthority) ([]byte, error) {
+func (s *ConversationStore) AttachmentContent(ctx context.Context, id string, a agentsdk.ConversationAuthority) (_ []byte, returnErr error) {
 	if err := conversationAuthority(a); err != nil {
 		return nil, err
 	}
@@ -428,11 +436,11 @@ func (s *ConversationStore) AttachmentContent(ctx context.Context, id string, a 
 	if record.Attachment.State == "deleting" || record.Attachment.State == "deleted" || value.Status != sharedartifact.StatusAvailable {
 		return nil, conversationError("not_found", "attachment_content_not_found")
 	}
-	reader, err := s.artifactContent.Open(ctx, value.WorkspaceID, value.StorageReference)
+	reader, err := s.artifactContent.Open(ctx, value.TenantID, value.StorageReference)
 	if err != nil {
 		return nil, err
 	}
-	defer reader.Close()
+	defer func() { returnErr = errors.Join(returnErr, reader.Close()) }()
 	raw, err := io.ReadAll(io.LimitReader(reader, value.SizeBytes+1))
 	if err != nil {
 		return nil, err
@@ -440,7 +448,7 @@ func (s *ConversationStore) AttachmentContent(ctx context.Context, id string, a 
 	if int64(len(raw)) != value.SizeBytes || agentartifact.Hash(raw) != value.ContentSHA256 {
 		return nil, conversationError("unavailable", "attachment_content_mismatch")
 	}
-	current, found, err := s.artifactStore.ByID(ctx, value.WorkspaceID, value.ArtifactID)
+	current, found, err := s.artifactStore.ByID(ctx, value.TenantID, value.ArtifactID)
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +469,7 @@ func (s *ConversationStore) DeleteAttachmentContent(ctx context.Context, id stri
 	if record.Attachment.State != "deleting" && record.Attachment.State != "deleted" {
 		return conversationError("conflict", "attachment_cleanup_invalid")
 	}
-	err = s.artifactContent.Delete(ctx, value.WorkspaceID, value.StorageReference)
+	err = s.artifactContent.Delete(ctx, value.TenantID, value.StorageReference)
 	if errors.Is(err, sharedartifact.ErrContentNotFound) {
 		return nil
 	}
@@ -488,7 +496,7 @@ func (s *ConversationStore) deleteConversationAttachments(ctx context.Context, t
 		if attachmentDeleted(record.Attachment.State) {
 			continue
 		}
-		if err = s.artifactContent.Delete(ctx, item.WorkspaceID, item.StorageReference); err != nil && !errors.Is(err, sharedartifact.ErrContentNotFound) {
+		if err = s.artifactContent.Delete(ctx, item.TenantID, item.StorageReference); err != nil && !errors.Is(err, sharedartifact.ErrContentNotFound) {
 			return deleted, err
 		}
 		expected := record.Attachment.Revision

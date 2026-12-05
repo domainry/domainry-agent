@@ -34,9 +34,9 @@ func TestExecutionPublicationOwnerMetadataIsPrivateAndSurvivesRoleChangeAndResta
 		}
 	}
 	foreign := owner
-	foreign.WorkspaceID = "other-workspace"
+	foreign.TenantID = "other-tenant"
 	if values, err := restarted.ConversationDelegationExecutionPublications(t.Context(), d.ID, foreign); err == nil || len(values) != 0 {
-		t.Fatal("foreign workspace got publication controls", values, err)
+		t.Fatal("foreign tenant got publication controls", values, err)
 	}
 }
 
@@ -137,7 +137,7 @@ func TestExecutionSharingLivePublicationKeepsExactOriginalRunAsLedgerAdvances(t 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, found, err := repo.LaunchConversationTask(t.Context(), issuer.RuntimeID); err != nil || !found {
+	if _, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), issuer.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !found {
 		t.Fatal(err)
 	}
 	claim, found, err := repo.Claim(t.Context(), issuer.RuntimeID, "live-shared-worker", time.Minute)

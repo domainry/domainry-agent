@@ -23,21 +23,21 @@ func NewAgentStateStore(store *Store) AgentStateStore {
 	return AgentStateStore{store: store, db: store.Database()}
 }
 
-func (r AgentStateStore) Put(ctx context.Context, workspaceID string, value agentmodel.AgentStateRecord) error {
-	return r.PutBatch(ctx, workspaceID, []agentmodel.AgentStateRecord{value})
+func (r AgentStateStore) Put(ctx context.Context, tenantID string, value agentmodel.AgentStateRecord) error {
+	return r.PutBatch(ctx, tenantID, []agentmodel.AgentStateRecord{value})
 }
 
-func (r AgentStateStore) PutBatch(ctx context.Context, workspaceID string, values []agentmodel.AgentStateRecord) error {
-	workspace, err := normalizeWorkspaceID(workspaceID)
+func (r AgentStateStore) PutBatch(ctx context.Context, tenantID string, values []agentmodel.AgentStateRecord) (returnErr error) {
+	tenant, err := normalizeTenantID(tenantID)
 	if err != nil {
 		return err
 	}
-	workspaceID = workspace
+	tenantID = tenant
 	byKey := make(map[string]agentmodel.AgentStateRecord, len(values))
 	order := make([]string, 0, len(values))
 	for _, value := range values {
-		if strings.TrimSpace(value.WorkspaceID) != workspaceID {
-			return fmt.Errorf("agent state workspace %q does not match repository workspace %q", value.WorkspaceID, workspaceID)
+		if strings.TrimSpace(value.TenantID) != tenantID {
+			return fmt.Errorf("agent state tenant %q does not match repository tenant %q", value.TenantID, tenantID)
 		}
 		key := strings.TrimSpace(value.Kind) + "\x00" + strings.TrimSpace(value.Key)
 		if _, exists := byKey[key]; !exists {
@@ -52,16 +52,16 @@ func (r AgentStateStore) PutBatch(ctx context.Context, workspaceID string, value
 	if err != nil {
 		return err
 	}
-	defer func() { _ = tx.Rollback() }()
+	defer rollbackSQLTransaction(tx, "Agent state batch write", &returnErr)
 	columns := []string{"kind", "state_key", "user_id", "role_key", "payload_json", "updated_at"}
 	for start := 0; start < len(order); start += 50 {
 		end := min(start+50, len(order))
-		insert := query.NewWorkspaceInsertBuilder(r.store.Renderer(), "_agent_runtime_states", workspaceID).Columns(columns...)
+		insert := query.NewTenantInsertBuilder(r.store.Renderer(), "_agent_runtime_states", tenantID).Columns(columns...)
 		for _, key := range order[start:end] {
 			value := byKey[key]
 			insert.Values(strings.TrimSpace(value.Kind), strings.TrimSpace(value.Key), strings.TrimSpace(value.UserID), strings.TrimSpace(value.RoleKey), []byte(value.Payload), value.UpdatedAt)
 		}
-		insert, buildErr := r.store.Profile().ApplyUpsert(insert, []string{"workspace_id", "kind", "state_key"},
+		insert, buildErr := r.store.Profile().ApplyUpsert(insert, []string{"tenant_id", "kind", "state_key"},
 			query.AssignExpression("user_id", query.InsertedValue("user_id")),
 			query.AssignExpression("role_key", query.InsertedValue("role_key")),
 			query.AssignExpression("payload_json", query.InsertedValue("payload_json")),
@@ -81,16 +81,16 @@ func (r AgentStateStore) PutBatch(ctx context.Context, workspaceID string, value
 	return tx.Commit()
 }
 
-func (r AgentStateStore) CompareAndSwap(ctx context.Context, workspaceID string, value agentmodel.AgentStateRecord, expectedUpdatedAt int64) (bool, error) {
-	workspace, err := normalizeWorkspaceID(workspaceID)
+func (r AgentStateStore) CompareAndSwap(ctx context.Context, tenantID string, value agentmodel.AgentStateRecord, expectedUpdatedAt int64) (bool, error) {
+	tenant, err := normalizeTenantID(tenantID)
 	if err != nil {
 		return false, err
 	}
-	workspaceID = workspace
-	if strings.TrimSpace(value.WorkspaceID) != workspaceID {
-		return false, fmt.Errorf("agent state workspace %q does not match repository workspace %q", value.WorkspaceID, workspaceID)
+	tenantID = tenant
+	if strings.TrimSpace(value.TenantID) != tenantID {
+		return false, fmt.Errorf("agent state tenant %q does not match repository tenant %q", value.TenantID, tenantID)
 	}
-	statement, args, buildErr := query.NewWorkspaceUpdateBuilder(r.store.Renderer(), "_agent_runtime_states", workspaceID).
+	statement, args, buildErr := query.NewTenantUpdateBuilder(r.store.Renderer(), "_agent_runtime_states", tenantID).
 		Set("payload_json", []byte(value.Payload)).Set("updated_at", value.UpdatedAt).Where(query.And(
 		query.Equal("kind", strings.TrimSpace(value.Kind)),
 		query.Equal("state_key", strings.TrimSpace(value.Key)),
@@ -110,14 +110,14 @@ func (r AgentStateStore) CompareAndSwap(ctx context.Context, workspaceID string,
 	return rows == 1, nil
 }
 
-func (r AgentStateStore) Get(ctx context.Context, workspaceID, kind, key string) (agentmodel.AgentStateRecord, bool, error) {
-	workspace, err := normalizeWorkspaceID(workspaceID)
+func (r AgentStateStore) Get(ctx context.Context, tenantID, kind, key string) (agentmodel.AgentStateRecord, bool, error) {
+	tenant, err := normalizeTenantID(tenantID)
 	if err != nil {
 		return agentmodel.AgentStateRecord{}, false, err
 	}
-	workspaceID = workspace
-	statement, args, buildErr := query.NewWorkspaceSelectBuilder(r.store.Renderer(), "_agent_runtime_states", workspaceID).
-		Columns("workspace_id", "user_id", "role_key", "payload_json", "updated_at").Where(query.And(
+	tenantID = tenant
+	statement, args, buildErr := query.NewTenantSelectBuilder(r.store.Renderer(), "_agent_runtime_states", tenantID).
+		Columns("tenant_id", "user_id", "role_key", "payload_json", "updated_at").Where(query.And(
 		query.Equal("kind", strings.TrimSpace(kind)), query.Equal("state_key", strings.TrimSpace(key)),
 	)).Limit(1).Build()
 	if buildErr != nil {
@@ -125,7 +125,7 @@ func (r AgentStateStore) Get(ctx context.Context, workspaceID, kind, key string)
 	}
 	value := agentmodel.AgentStateRecord{Kind: kind, Key: key}
 	var payload []byte
-	err = r.db.QueryRowContext(ctx, statement, args...).Scan(&value.WorkspaceID, &value.UserID, &value.RoleKey, &payload, &value.UpdatedAt)
+	err = r.db.QueryRowContext(ctx, statement, args...).Scan(&value.TenantID, &value.UserID, &value.RoleKey, &payload, &value.UpdatedAt)
 	if err == sql.ErrNoRows {
 		return agentmodel.AgentStateRecord{}, false, nil
 	}
@@ -136,12 +136,12 @@ func (r AgentStateStore) Get(ctx context.Context, workspaceID, kind, key string)
 	return value, true, nil
 }
 
-func (r AgentStateStore) List(ctx context.Context, workspaceID, kind, userID, roleKey string) ([]agentmodel.AgentStateRecord, error) {
-	workspace, err := normalizeWorkspaceID(workspaceID)
+func (r AgentStateStore) List(ctx context.Context, tenantID, kind, userID, roleKey string) ([]agentmodel.AgentStateRecord, error) {
+	tenant, err := normalizeTenantID(tenantID)
 	if err != nil {
 		return nil, err
 	}
-	workspaceID = workspace
+	tenantID = tenant
 	predicates := []query.Predicate{query.Equal("kind", strings.TrimSpace(kind))}
 	for _, filter := range []struct{ column, value string }{{"user_id", userID}, {"role_key", roleKey}} {
 		if strings.TrimSpace(filter.value) == "" {
@@ -149,8 +149,8 @@ func (r AgentStateStore) List(ctx context.Context, workspaceID, kind, userID, ro
 		}
 		predicates = append(predicates, query.Equal(filter.column, strings.TrimSpace(filter.value)))
 	}
-	statement, args, buildErr := query.NewWorkspaceSelectBuilder(r.store.Renderer(), "_agent_runtime_states", workspaceID).
-		Columns("state_key", "workspace_id", "user_id", "role_key", "payload_json", "updated_at").
+	statement, args, buildErr := query.NewTenantSelectBuilder(r.store.Renderer(), "_agent_runtime_states", tenantID).
+		Columns("state_key", "tenant_id", "user_id", "role_key", "payload_json", "updated_at").
 		Where(query.And(predicates...)).OrderBy(query.Descending("updated_at")).Build()
 	if buildErr != nil {
 		return nil, buildErr
@@ -159,24 +159,23 @@ func (r AgentStateStore) List(ctx context.Context, workspaceID, kind, userID, ro
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	values := []agentmodel.AgentStateRecord{}
 	for rows.Next() {
 		value := agentmodel.AgentStateRecord{Kind: kind}
 		var payload []byte
-		if err := rows.Scan(&value.Key, &value.WorkspaceID, &value.UserID, &value.RoleKey, &payload, &value.UpdatedAt); err != nil {
-			return nil, err
+		if err := rows.Scan(&value.Key, &value.TenantID, &value.UserID, &value.RoleKey, &payload, &value.UpdatedAt); err != nil {
+			return nil, errorsJoinClose(err, rows)
 		}
 		value.Payload = append(value.Payload[:0], payload...)
 		values = append(values, value)
 	}
-	return values, rows.Err()
+	return values, errorsJoinClose(rows.Err(), rows)
 }
 
-func normalizeWorkspaceID(value string) (string, error) {
+func normalizeTenantID(value string) (string, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return "", fmt.Errorf("Agent workspace is required")
+		return "", fmt.Errorf("Agent tenant is required")
 	}
 	return value, nil
 }

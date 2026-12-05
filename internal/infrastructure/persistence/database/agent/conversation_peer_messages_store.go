@@ -3,10 +3,12 @@ package agent
 import (
 	"context"
 	"database/sql"
-	agentsdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-orm/query"
+	"fmt"
 	"slices"
 	"time"
+
+	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-orm/query"
 )
 
 func (s *ConversationStore) ConversationAgentMessages(ctx context.Context, id string, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationAgentMessage, error) {
@@ -15,7 +17,7 @@ func (s *ConversationStore) ConversationAgentMessages(ctx context.Context, id st
 	if err != nil {
 		return nil, err
 	}
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns("payload_json").Where(delegationMessageScope(d, recordOwner)).OrderBy(query.Descending("created_at"), query.Descending("message_id")).Limit(129).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns(conversationPeerMessageColumns...).Where(delegationMessageScope(d, recordOwner)).OrderBy(query.Descending("created_at"), query.Descending("message_id")).Limit(129).Build()
 	if err != nil {
 		return nil, err
 	}
@@ -23,20 +25,15 @@ func (s *ConversationStore) ConversationAgentMessages(ctx context.Context, id st
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	for rows.Next() {
-		var raw []byte
-		var message agentsdk.ConversationAgentMessage
-		if err = rows.Scan(&raw); err != nil {
-			return nil, err
-		}
-		if err = unmarshalDurableJSON(raw, &message); err != nil {
-			return nil, err
+		message, scanErr := scanConversationPeerMessage(rows)
+		if scanErr != nil {
+			return nil, errorsJoinClose(scanErr, rows)
 		}
 		out = append(out, message)
 	}
 	slices.Reverse(out)
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }
 
 func (s *ConversationStore) SendConversationAgentMessage(ctx context.Context, id string, in agentsdk.ConversationAgentMessageSend, senderConversationID string, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgentMessage, error) {
@@ -60,11 +57,11 @@ func (s *ConversationStore) SendConversationAgentMessage(ctx context.Context, id
 		if err := s.validatePeerMutation(ctx, tx, in.ToolRequest, a); err != nil {
 			return err
 		}
-		key := conversationHash([]string{"peer-message", id, senderConversationID, in.ClientID})
+		key := conversationStringsHash("peer-message", id, senderConversationID, in.ClientID)
 		if replay, err := s.collaborationReplay(ctx, tx, a, key, in, &out); err != nil || replay {
 			return err
 		}
-		if err := s.lockConversationWorkspaceCapacity(ctx, tx, a); err != nil {
+		if err := s.lockConversationTenantCapacity(ctx, tx, a); err != nil {
 			return err
 		}
 		executionAgent := in.ExecutionAgent
@@ -91,38 +88,20 @@ func (s *ConversationStore) SendConversationAgentMessage(ctx context.Context, id
 			return conversationError("rate_limited", "agent_message_limit")
 		}
 		now := time.Now().UTC().Truncate(time.Millisecond)
-		q, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns("payload_json").Where(query.And(messageScope, query.GreaterThan("created_at", now.Add(-time.Minute).UnixMilli()))).Build()
+		q, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).Projections(query.Project(query.CountAll())).Where(query.And(
+			messageScope, query.Equal("sender_user_id", a.UserID), query.GreaterThan("created_at", now.Add(-time.Minute).UnixMilli()),
+		)).Build()
 		if err != nil {
 			return err
 		}
-		rows, err := tx.QueryContext(ctx, q, args...)
-		if err != nil {
-			return err
+		var recent int
+		if err = tx.QueryRowContext(ctx, q, args...).Scan(&recent); err != nil {
+			return fmt.Errorf("count recent peer messages: %w", err)
 		}
-		recent := 0
-		for rows.Next() {
-			var raw []byte
-			var message agentsdk.ConversationAgentMessage
-			if err = rows.Scan(&raw); err == nil {
-				err = unmarshalDurableJSON(raw, &message)
-			}
-			if err != nil {
-				rows.Close()
-				return err
-			}
-			if message.SenderUserID == a.UserID {
-				recent++
-			}
-		}
-		if err = rows.Err(); err != nil {
-			rows.Close()
-			return err
-		}
-		rows.Close()
 		if recent >= 16 {
 			return conversationError("rate_limited", "agent_message_rate")
 		}
-		out = agentsdk.ConversationAgentMessage{ID: "amsg_" + conversationHash([]string{conversationOwner(a), key})[:32], DelegationID: id, ToAgentID: in.ToAgentID, Kind: "message", Content: in.Content, BriefVersion: in.BriefVersion, AgreementRevision: d.AgreementRevision, CreatedAt: now}
+		out = agentsdk.ConversationAgentMessage{ID: "amsg_" + conversationStringsHash(conversationOwner(a), key)[:32], DelegationID: id, ToAgentID: in.ToAgentID, Kind: "message", Content: in.Content, BriefVersion: in.BriefVersion, AgreementRevision: d.AgreementRevision, CreatedAt: now}
 		out.Kind, out.DeliveryMode, out.ReplyToID = in.Kind, in.DeliveryMode, in.ReplyToID
 		out.SenderUserID, out.SenderRoleKey = a.UserID, a.RoleKey
 		out.Documents = append([]agentsdk.ConversationDocumentReference(nil), in.Documents...)
@@ -216,7 +195,12 @@ func (s *ConversationStore) SendConversationAgentMessage(ctx context.Context, id
 		if err = s.preparePeerMessageDelivery(ctx, tx, d, &out, recordOwner); err != nil {
 			return err
 		}
-		q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns("owner_key", "message_id", "delegation_id", "conversation_id", "created_at", "consumed_run_id", "payload_json", "runtime_id", "authority_json", "agent_json").Values(conversationOwner(recordOwner), out.ID, id, out.ConversationID, out.CreatedAt.UnixMilli(), "", conversationJSON(out), a.RuntimeID, conversationJSON(recordOwner), conversationJSON(executionAgent)).Build()
+		messageValues, err := conversationPeerMessageValues(out, "")
+		if err != nil {
+			return err
+		}
+		values := append(conversationPeerMessageHeaderValues(recordOwner, executionAgent), messageValues...)
+		q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns(conversationPeerMessageInsertColumns...).Values(values...).Build()
 		if err = conversationExec(ctx, tx, q, args, err); err != nil {
 			return err
 		}
@@ -251,6 +235,11 @@ func (s *ConversationStore) insertConversationPeerNotice(ctx context.Context, tx
 	if err != nil {
 		return err
 	}
-	q, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns("owner_key", "message_id", "delegation_id", "conversation_id", "created_at", "consumed_run_id", "payload_json", "runtime_id", "authority_json", "agent_json").Values(conversationOwner(a), message.ID, message.DelegationID, message.ConversationID, message.CreatedAt.UnixMilli(), "", conversationJSON(message), a.RuntimeID, conversationJSON(a), conversationJSON(agent)).OnConflictDoNothing("owner_key", "message_id").Build()
+	messageValues, err := conversationPeerMessageValues(message, "")
+	if err != nil {
+		return err
+	}
+	values := append(conversationPeerMessageHeaderValues(a, agent), messageValues...)
+	q, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns(conversationPeerMessageInsertColumns...).Values(values...).OnConflictDoNothing("owner_key", "message_id").Build()
 	return conversationExec(ctx, tx, q, args, err)
 }

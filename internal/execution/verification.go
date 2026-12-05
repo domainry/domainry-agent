@@ -266,10 +266,23 @@ func closedCompletionObjectSchema(schemas []json.RawMessage) (json.RawMessage, b
 				}
 			}
 		}
+		// Field schemas and required names are already merged into the closed
+		// root above. Keeping another partial object shape in allOf would make
+		// the restricted profile close each branch independently, causing one
+		// rule to reject fields declared by another rule. Preserve only the
+		// remaining cross-field/object constraints in the branch.
+		delete(schema, "type")
+		delete(schema, "properties")
+		delete(schema, "required")
 		delete(schema, "additionalProperties")
-		clauses = append(clauses, schema)
+		if len(schema) > 0 {
+			clauses = append(clauses, schema)
+		}
 	}
-	result := map[string]any{"type": "object", "properties": properties, "additionalProperties": false, "allOf": clauses}
+	result := map[string]any{"type": "object", "properties": properties, "additionalProperties": false}
+	if len(clauses) > 0 {
+		result["allOf"] = clauses
+	}
 	if len(required) > 0 {
 		result["required"] = required
 	}

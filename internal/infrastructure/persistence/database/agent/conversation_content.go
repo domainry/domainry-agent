@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 var storedConversationImageID = regexp.MustCompile(`^art_[a-f0-9]{32}$`)
@@ -38,11 +39,27 @@ func storedConversationImageType(value string) bool {
 	}
 }
 
+func validStoredConversationDataContext(content string) bool {
+	_, err := agentharness.DecodeContextDataFragment([]byte(content))
+	return err == nil
+}
+
+func validStoredConversationControlContext(content string) bool {
+	_, err := agentharness.DecodeContextPolicyFragment([]byte(content))
+	return err == nil
+}
+
 // Content bytes are deliberately absent from every durable record. A source
 // reference identifies provenance only; the application must still authorize
 // and load the attachment before each provider request.
 func validStoredConversationContent(role, content string, blocks []agentsdk.ConversationContentBlock, directConversation string, allowSource bool) bool {
 	if !executionText(content, 4*1024*1024, false) || len(blocks) > 16 {
+		return false
+	}
+	if role == agentharness.ContextDataRole && !validStoredConversationDataContext(content) {
+		return false
+	}
+	if role == agentharness.ContextControlRole && !validStoredConversationControlContext(content) {
 		return false
 	}
 	if len(blocks) == 0 {
@@ -60,7 +77,7 @@ func validStoredConversationContent(role, content string, blocks []agentsdk.Conv
 		case "image":
 			images++
 			image := block.Image
-			if role != "user" || images > 4 || block.Text != "" || image == nil || len(image.Data) != 0 || !storedConversationImageID.MatchString(image.AttachmentID) ||
+			if role != "user" && role != agentharness.ContextDataRole || images > 4 || block.Text != "" || image == nil || len(image.Data) != 0 || !storedConversationImageID.MatchString(image.AttachmentID) ||
 				!personalMemoryKey(image.ConversationID) || !executionText(image.Filename, 255, true) || !storedConversationImageType(image.ContentType) ||
 				image.Bytes < 1 || image.Bytes > agentsdk.ConversationAttachmentMaxBytes || image.Revision < 1 || len(image.SHA256) != 64 ||
 				(image.Detail != "auto" && image.Detail != "low" && image.Detail != "high") {
@@ -88,7 +105,7 @@ func validStoredConversationContent(role, content string, blocks []agentsdk.Conv
 
 func validStoredConversationModelMessages(messages []agentsdk.ConversationModelMessage, directConversation string) bool {
 	for _, message := range messages {
-		if message.Role != "system" && message.Role != "user" && message.Role != "assistant" ||
+		if message.Role != "system" && message.Role != "user" && message.Role != "assistant" && message.Role != agentharness.ContextDataRole && message.Role != agentharness.ContextControlRole ||
 			!validStoredConversationContent(message.Role, message.Content, message.ContentBlocks, directConversation, true) {
 			return false
 		}
@@ -98,7 +115,7 @@ func validStoredConversationModelMessages(messages []agentsdk.ConversationModelM
 
 func validStoredConversationStepMessages(messages []agentsdk.ConversationStepMessage, directConversation string) bool {
 	for _, message := range messages {
-		if !validStoredConversationContent(message.Role, message.Content, message.ContentBlocks, directConversation, true) {
+		if message.Role != "system" && message.Role != "user" && message.Role != "assistant" && message.Role != "tool" && message.Role != agentharness.ContextDataRole && message.Role != agentharness.ContextControlRole || !validStoredConversationContent(message.Role, message.Content, message.ContentBlocks, directConversation, true) {
 			return false
 		}
 	}
@@ -149,7 +166,7 @@ func validStoredConversationBusinessEvent(task agentsdk.ConversationTask) bool {
 	}
 	event := task.BusinessEvent
 	if event.TargetAgentID == "" || task.Agent == nil || event.TargetAgentID != task.Agent.ID || event.Source.ReceivedAt.IsZero() ||
-		event.Execution.WorkspaceID == "" || event.Execution.UserID == "" ||
+		event.Execution.TenantID == "" || event.Execution.UserID == "" ||
 		!scheduledConversationStoreKey(event.Source.EventID) || !scheduledConversationStoreKey(event.Source.Provider) ||
 		!scheduledConversationStoreKey(event.Source.EventType) || !executionText(event.Source.ExternalID, 1024, true) ||
 		!scheduledConversationStoreKey(event.Rule.Key) || !scheduledConversationStoreKey(event.IdempotencyKey) || len(event.Rule.Revision) != 64 || strings.ToLower(event.Rule.Revision) != event.Rule.Revision {

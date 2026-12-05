@@ -4,14 +4,14 @@ import (
 	"context"
 	"strings"
 
-	agentsdk "github.com/domainry/domainry-agent-sdk"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 // TaskBudget is an Owner snapshot. Durable reservations remain authoritative;
 // the native runner uses this snapshot plus its completed calls for planning.
 type TaskBudget struct {
-	Limit Budget
-	Used  Usage
+	Policy agentharness.BudgetPolicy
+	Used   agentharness.BudgetUsage
 }
 
 type taskBudgetContextKey struct{}
@@ -33,16 +33,5 @@ func TaskCostBudgetUnits(budget string) int {
 		return 50
 	default:
 		return 20
-	}
-}
-
-func TaskToolCostUnits(tool string) int {
-	switch strings.TrimSpace(tool) {
-	case agentsdk.AgentToolInvokeAction:
-		return 5
-	case agentsdk.AgentToolQueryRecords:
-		return 2
-	default:
-		return 1
 	}
 }

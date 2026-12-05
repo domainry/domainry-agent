@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -15,7 +16,7 @@ import (
 	workerplatform "github.com/domainry/domainry-foundation/worker"
 )
 
-func (s *ConversationService) prepareConversationTask(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationTask, error) {
+func (s *conversationTaskUseCases) prepareConversationTask(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationTask, error) {
 	var start agentsdk.ConversationTaskStart
 	if in.Call.Name != "task_start" || json.Unmarshal([]byte(in.Call.Arguments), &start) != nil {
 		return agentsdk.ConversationTask{}, conversationFailure("bad_request", "task_start_invalid")
@@ -34,7 +35,7 @@ func (s *ConversationService) prepareConversationTask(ctx context.Context, in ag
 	return task, nil
 }
 
-func (s *ConversationService) prepareConversationTaskStart(ctx context.Context, start agentsdk.ConversationTaskStart, authority agentsdk.ConversationAuthority, conversationID, sourceRunID string, allowedActions map[string]struct{}) (agentsdk.ConversationTask, error) {
+func (s *conversationTaskUseCases) prepareConversationTaskStart(ctx context.Context, start agentsdk.ConversationTaskStart, authority agentsdk.ConversationAuthority, conversationID, sourceRunID string, allowedActions map[string]struct{}) (agentsdk.ConversationTask, error) {
 	if !conversationText(start.Goal, 2048, true) || !conversationText(start.Input, 8192, false) ||
 		len(start.AllowedTools) > 128 || start.Budget.MaxSteps < 1 || start.Budget.MaxSteps > min(32, s.options.MaxSteps) ||
 		start.Budget.MaxToolCalls < 1 || start.Budget.MaxToolCalls > min(32, s.options.MaxToolCalls) ||
@@ -69,23 +70,6 @@ func (s *ConversationService) prepareConversationTaskStart(ctx context.Context, 
 		CompletionMode:       completionMode,
 		SourceConversationID: conversationID, SourceRunID: sourceRunID,
 		ToolScope: make([]agentsdk.ConversationTaskToolScope, 0, len(start.AllowedTools)),
-	}
-	fallbackKey, fallbackEffort := "default", ""
-	if agent := selectedConversationAgent(ctx); agent != nil {
-		fallbackKey, fallbackEffort = agent.ModelKey, agent.ReasoningEffort
-	}
-	if start.Model != nil || s.conversationModelByKey(fallbackKey) != nil {
-		selection, err := s.resolveConversationModelSelection(start.Model, fallbackKey, fallbackEffort)
-		if err != nil || selection.Identity.Fingerprint == "" {
-			if err != nil {
-				return agentsdk.ConversationTask{}, err
-			}
-			return agentsdk.ConversationTask{}, conversationFailure("bad_request", "agent_model_unavailable")
-		}
-		task.Model = selection
-	}
-	if !conversationText(agentsdk.ConversationTaskPrompt(task), s.options.MaxInputBytes, true) {
-		return agentsdk.ConversationTask{}, conversationFailure("bad_request", "task_input_exceeded")
 	}
 	var definitions []agentsdk.ConversationToolDefinition
 	var catalog map[string]conversationCompiledTool
@@ -150,13 +134,30 @@ func (s *ConversationService) prepareConversationTaskStart(ctx context.Context, 
 		}
 		task.ToolScope = append(task.ToolScope, agentsdk.ConversationTaskToolScope{
 			Key: key, Version: tool.definition.Version, ActionKey: tool.definition.ActionKey,
-			DefinitionHash: conversationDigest(tool.definition), AuthorizationRevision: strings.TrimSpace(auth.Revision),
+			DefinitionHash: mustConversationDigest(tool.definition), AuthorizationRevision: strings.TrimSpace(auth.Revision),
 		})
+	}
+	fallbackKey, fallbackEffort := "default", ""
+	if agent := selectedConversationAgent(ctx); agent != nil {
+		fallbackKey, fallbackEffort = agent.ModelKey, agent.ReasoningEffort
+	}
+	if start.Model != nil || s.conversationModelByKey(fallbackKey) != nil {
+		selection, selectionErr := s.resolveConversationModelSelectionWithRequirements(start.Model, fallbackKey, fallbackEffort, conversationModelRoutingRequirements{RequireToolUse: len(task.ToolScope) > 0})
+		if selectionErr != nil || selection.Identity.Fingerprint == "" {
+			if selectionErr != nil {
+				return agentsdk.ConversationTask{}, selectionErr
+			}
+			return agentsdk.ConversationTask{}, conversationFailure("bad_request", "agent_model_unavailable")
+		}
+		task.Model = selection
+	}
+	if !conversationText(agentsdk.ConversationTaskPrompt(task), s.options.MaxInputBytes, true) {
+		return agentsdk.ConversationTask{}, conversationFailure("bad_request", "task_input_exceeded")
 	}
 	return task, nil
 }
 
-func (s *ConversationService) StartScheduledConversationTask(ctx context.Context, in agentsdk.ScheduledConversationTaskRequest) (agentsdk.ScheduledConversationTaskReceipt, error) {
+func (s *conversationTaskUseCases) StartScheduledConversationTask(ctx context.Context, in agentsdk.ScheduledConversationTaskRequest) (agentsdk.ScheduledConversationTaskReceipt, error) {
 	if !agentsdk.HasAuthorizedServiceAction(ctx, agentsdk.ActionAgentScheduledConversationTaskStart, agentsdk.AgentRuntimeServiceAudience) {
 		return agentsdk.ScheduledConversationTaskReceipt{}, conversationFailure("forbidden", "scheduled_task_service_action_required")
 	}
@@ -219,8 +220,8 @@ func (s *ConversationService) StartScheduledConversationTask(ctx context.Context
 		requestModel = &agentsdk.ConversationModelRequestSelection{Key: task.Model.Key, ReasoningEffort: task.Model.ReasoningEffort}
 	}
 	in.Input = agentsdk.ConversationTaskStart{Goal: task.Goal, Input: task.Input, AllowedTools: conversationTaskAllowedTools(task), Budget: task.Budget, Model: requestModel, Brief: task.Brief, FollowUp: task.FollowUp}
-	repo, ok := s.repo.(persistence.ScheduledConversationTaskMutationRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().tasks.scheduled
+	if repo == nil {
 		return agentsdk.ScheduledConversationTaskReceipt{}, conversationFailure("unavailable", "scheduled_tasks_unavailable")
 	}
 	receipt, err := repo.AcceptScheduledConversationTask(ctx, in, task)
@@ -230,7 +231,7 @@ func (s *ConversationService) StartScheduledConversationTask(ctx context.Context
 	return receipt, err
 }
 
-func (s *ConversationService) AcceptBusinessEventConversationTask(ctx context.Context, in agentsdk.BusinessEventConversationTaskRequest) (agentsdk.BusinessEventConversationTaskReceipt, error) {
+func (s *conversationTaskUseCases) AcceptBusinessEventConversationTask(ctx context.Context, in agentsdk.BusinessEventConversationTaskRequest) (agentsdk.BusinessEventConversationTaskReceipt, error) {
 	if !agentsdk.HasAuthorizedServiceAction(ctx, agentsdk.ActionAgentBusinessEventConversationTaskAccept, agentsdk.AgentRuntimeServiceAudience) {
 		return agentsdk.BusinessEventConversationTaskReceipt{}, conversationFailure("forbidden", "business_event_task_service_action_required")
 	}
@@ -302,7 +303,7 @@ func (s *ConversationService) AcceptBusinessEventConversationTask(ctx context.Co
 	task.Agent = executionAgent
 	in.Source.ReceivedAt = in.Source.ReceivedAt.UTC().Truncate(time.Millisecond)
 	task.BusinessEvent = &agentsdk.ConversationTaskBusinessEvent{
-		Source: in.Source, Rule: in.Rule, Execution: agentsdk.ConversationBusinessEventExecutionIdentity{WorkspaceID: in.Authority.WorkspaceID, UserID: in.Authority.UserID, RoleKey: in.Authority.RoleKey}, IdempotencyKey: in.IdempotencyKey, Mode: in.Mode,
+		Source: in.Source, Rule: in.Rule, Execution: agentsdk.ConversationBusinessEventExecutionIdentity{TenantID: in.Authority.TenantID, UserID: in.Authority.UserID, RoleKey: in.Authority.RoleKey}, IdempotencyKey: in.IdempotencyKey, Mode: in.Mode,
 		TargetAgentID: in.AgentID, RelatedTaskID: in.RelatedTaskID,
 	}
 	if !conversationText(agentsdk.ConversationTaskPrompt(task), s.options.MaxInputBytes, true) {
@@ -313,8 +314,8 @@ func (s *ConversationService) AcceptBusinessEventConversationTask(ctx context.Co
 		requestModel = &agentsdk.ConversationModelRequestSelection{Key: task.Model.Key, ReasoningEffort: task.Model.ReasoningEffort}
 	}
 	in.Input = agentsdk.ConversationTaskStart{Goal: task.Goal, Input: task.Input, AllowedTools: conversationTaskAllowedTools(task), Budget: task.Budget, Model: requestModel, Brief: task.Brief}
-	repo, ok := s.repo.(persistence.BusinessEventConversationTaskMutationRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().tasks.businessEvents
+	if repo == nil {
 		return agentsdk.BusinessEventConversationTaskReceipt{}, conversationFailure("unavailable", "business_event_tasks_unavailable")
 	}
 	receipt, err := repo.AcceptBusinessEventConversationTask(ctx, in, task)
@@ -606,7 +607,7 @@ func conversationTaskControlState(task agentsdk.ConversationTask, run *agentsdk.
 	return control
 }
 
-func (s *ConversationService) conversationTaskArtifacts(ctx context.Context, task agentsdk.ConversationTask, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationArtifact, bool, bool, error) {
+func (s *conversationTaskUseCases) conversationTaskArtifacts(ctx context.Context, task agentsdk.ConversationTask, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationArtifact, bool, bool, error) {
 	items := []agentsdk.ConversationArtifact{}
 	if task.ExecutionRunID == "" {
 		return items, true, false, nil
@@ -640,7 +641,7 @@ func (s *ConversationService) conversationTaskArtifacts(ctx context.Context, tas
 	return items, false, false, nil
 }
 
-func (s *ConversationService) projectConversationTask(ctx context.Context, task agentsdk.ConversationTask, a agentsdk.ConversationAuthority, detail bool) (agentsdk.ConversationTaskDetail, error) {
+func (s *conversationTaskUseCases) projectConversationTask(ctx context.Context, task agentsdk.ConversationTask, a agentsdk.ConversationAuthority, detail bool) (agentsdk.ConversationTaskDetail, error) {
 	brief := task.Brief
 	if brief == nil {
 		value := agentsdk.DefaultConversationTaskBrief(task.Goal)
@@ -698,7 +699,7 @@ func (s *ConversationService) projectConversationTask(ctx context.Context, task 
 		}
 		delegationStatus = d.Status
 		superseded = d.TaskID != task.ID || d.ConversationID != conversationTaskExecutionConversation(task) || max(1, task.AgreementRevision) != d.AgreementRevision || len(d.PendingChanges) > 0
-		if work, ok := s.repo.(persistence.ConversationWorkAccountingRepository); ok {
+		if work := s.repositoryCapabilities().tasks.workAccounting; work != nil {
 			budget, total, workErr := work.ConversationWorkBudget(ctx, d.ID, a)
 			if workErr != nil {
 				return out, workErr
@@ -757,8 +758,8 @@ func (s *ConversationService) projectConversationTask(ctx context.Context, task 
 		}
 	}
 	if task.ResultMessageID != "" {
-		history, ok := s.repo.(persistence.ConversationHistoryRepository)
-		if !ok {
+		history := s.repositoryCapabilities().core.history
+		if history == nil {
 			return out, conversationFailure("unavailable", "task_result_unavailable")
 		}
 		message, messageErr := history.HistoryMessage(ctx, conversationTaskExecutionConversation(task), task.ResultMessageID, a)
@@ -775,15 +776,15 @@ func (s *ConversationService) projectConversationTask(ctx context.Context, task 
 	return out, err
 }
 
-func (s *ConversationService) ConversationTask(ctx context.Context, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTaskDetail, error) {
+func (s *conversationTaskUseCases) ConversationTask(ctx context.Context, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTaskDetail, error) {
 	if err := s.authorize(a); err != nil {
 		return agentsdk.ConversationTaskDetail{}, err
 	}
 	if !conversationKey(id) {
 		return agentsdk.ConversationTaskDetail{}, conversationFailure("bad_request", "task_id_invalid")
 	}
-	repo, ok := s.repo.(persistence.ConversationTaskReadRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().tasks.reads
+	if repo == nil {
 		return agentsdk.ConversationTaskDetail{}, conversationFailure("unavailable", "tasks_unavailable")
 	}
 	task, err := repo.ConversationTask(ctx, id, a)
@@ -796,13 +797,13 @@ func (s *ConversationService) ConversationTask(ctx context.Context, id string, a
 	return s.projectConversationTask(ctx, task, a, true)
 }
 
-func (s *ConversationService) ConversationTasks(ctx context.Context, in agentsdk.ConversationTaskQuery, a agentsdk.ConversationAuthority) (agentsdk.ConversationTaskPage, error) {
+func (s *conversationTaskUseCases) ConversationTasks(ctx context.Context, in agentsdk.ConversationTaskQuery, a agentsdk.ConversationAuthority) (agentsdk.ConversationTaskPage, error) {
 	out := agentsdk.ConversationTaskPage{Items: []agentsdk.ConversationTaskSummary{}, Complete: true}
 	if err := s.authorize(a); err != nil {
 		return out, err
 	}
-	repo, ok := s.repo.(persistence.ConversationTaskReadRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().tasks.reads
+	if repo == nil {
 		return out, conversationFailure("unavailable", "tasks_unavailable")
 	}
 	page, err := repo.ConversationTasks(ctx, in, a)
@@ -826,21 +827,21 @@ func (s *ConversationService) ConversationTasks(ctx context.Context, in agentsdk
 	return out, nil
 }
 
-func (s *ConversationService) conversationTaskRecord(ctx context.Context, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTask, error) {
+func (s *conversationTaskUseCases) conversationTaskRecord(ctx context.Context, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTask, error) {
 	if err := s.authorize(a); err != nil {
 		return agentsdk.ConversationTask{}, err
 	}
 	if !conversationKey(id) {
 		return agentsdk.ConversationTask{}, conversationFailure("bad_request", "task_id_invalid")
 	}
-	repo, ok := s.repo.(persistence.ConversationTaskReadRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().tasks.reads
+	if repo == nil {
 		return agentsdk.ConversationTask{}, conversationFailure("unavailable", "tasks_unavailable")
 	}
 	return repo.ConversationTask(ctx, id, a)
 }
 
-func (s *ConversationService) authorizeConversationTaskControl(ctx context.Context, id, key string, a agentsdk.ConversationAuthority) error {
+func (s *conversationTaskUseCases) authorizeConversationTaskControl(ctx context.Context, id, key string, a agentsdk.ConversationAuthority) error {
 	if s.options.PersonalAuthorizer == nil {
 		return conversationFailure("unavailable", "task_control_unavailable")
 	}
@@ -850,7 +851,10 @@ func (s *ConversationService) authorizeConversationTaskControl(ctx context.Conte
 			definition = tool
 		}
 	}
-	raw, _ := json.Marshal(map[string]string{"id": id})
+	raw, err := json.Marshal(map[string]string{"id": id})
+	if err != nil {
+		return fmt.Errorf("encode Conversation Task control arguments: %w", err)
+	}
 	auth, err := s.authorizeConversationTool(ctx, s.options.PersonalAuthorizer, agentsdk.ConversationToolRequest{Authority: a, Definition: definition, Call: agentsdk.ConversationToolCall{Name: key, Arguments: string(raw)}})
 	if err != nil {
 		return err
@@ -861,11 +865,11 @@ func (s *ConversationService) authorizeConversationTaskControl(ctx context.Conte
 	return nil
 }
 
-func (s *ConversationService) CancelConversationTask(ctx context.Context, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTaskDetail, error) {
+func (s *conversationTaskUseCases) CancelConversationTask(ctx context.Context, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTaskDetail, error) {
 	return s.cancelConversationTask(ctx, id, a, true)
 }
 
-func (s *ConversationService) cancelConversationTask(ctx context.Context, id string, a agentsdk.ConversationAuthority, authorize bool) (agentsdk.ConversationTaskDetail, error) {
+func (s *conversationTaskUseCases) cancelConversationTask(ctx context.Context, id string, a agentsdk.ConversationAuthority, authorize bool) (agentsdk.ConversationTaskDetail, error) {
 	if authorize {
 		if err := s.authorizeConversationTaskControl(ctx, id, "task_cancel", a); err != nil {
 			return agentsdk.ConversationTaskDetail{}, err
@@ -888,8 +892,8 @@ func (s *ConversationService) cancelConversationTask(ctx context.Context, id str
 		if err = s.authorizeConversationExecution(ctx, conversationTaskExecutionConversation(task), task.ExecutionRunID, "resume", a); err != nil {
 			return agentsdk.ConversationTaskDetail{}, err
 		}
-		controls, ok := s.repo.(persistence.ConversationTaskControlRepository)
-		if !ok {
+		controls := s.repositoryCapabilities().tasks.controls
+		if controls == nil {
 			return agentsdk.ConversationTaskDetail{}, conversationFailure("unavailable", "task_control_unavailable")
 		}
 		task, err = controls.ResumeQueuedConversationTask(ctx, id, a)
@@ -897,8 +901,8 @@ func (s *ConversationService) cancelConversationTask(ctx context.Context, id str
 			s.signalConversationTasks()
 		}
 	} else if task.ExecutionRunID == "" {
-		controls, ok := s.repo.(persistence.ConversationTaskControlRepository)
-		if !ok {
+		controls := s.repositoryCapabilities().tasks.controls
+		if controls == nil {
 			return agentsdk.ConversationTaskDetail{}, conversationFailure("unavailable", "task_control_unavailable")
 		}
 		task, err = controls.CancelQueuedConversationTask(ctx, id, a)
@@ -917,11 +921,11 @@ func (s *ConversationService) cancelConversationTask(ctx context.Context, id str
 	return s.projectConversationTask(ctx, task, a, true)
 }
 
-func (s *ConversationService) ResumeConversationTask(ctx context.Context, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTaskDetail, error) {
+func (s *conversationTaskUseCases) ResumeConversationTask(ctx context.Context, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTaskDetail, error) {
 	return s.resumeConversationTask(ctx, id, a, true)
 }
 
-func (s *ConversationService) resumeConversationTask(ctx context.Context, id string, a agentsdk.ConversationAuthority, authorize bool) (agentsdk.ConversationTaskDetail, error) {
+func (s *conversationTaskUseCases) resumeConversationTask(ctx context.Context, id string, a agentsdk.ConversationAuthority, authorize bool) (agentsdk.ConversationTaskDetail, error) {
 	if authorize {
 		if err := s.authorizeConversationTaskControl(ctx, id, "task_resume", a); err != nil {
 			return agentsdk.ConversationTaskDetail{}, err
@@ -944,8 +948,8 @@ func (s *ConversationService) resumeConversationTask(ctx context.Context, id str
 		if err = s.authorizeConversationExecution(ctx, conversationTaskExecutionConversation(task), task.ExecutionRunID, "resume", a); err != nil {
 			return agentsdk.ConversationTaskDetail{}, err
 		}
-		controls, ok := s.repo.(persistence.ConversationTaskControlRepository)
-		if !ok {
+		controls := s.repositoryCapabilities().tasks.controls
+		if controls == nil {
 			return agentsdk.ConversationTaskDetail{}, conversationFailure("unavailable", "task_control_unavailable")
 		}
 		task, err = controls.ResumeQueuedConversationTask(ctx, id, a)
@@ -956,8 +960,8 @@ func (s *ConversationService) resumeConversationTask(ctx context.Context, id str
 		if err = s.authorizeConversationExecution(ctx, task.SourceConversationID, "", "resume", a); err != nil {
 			return agentsdk.ConversationTaskDetail{}, err
 		}
-		controls, ok := s.repo.(persistence.ConversationTaskControlRepository)
-		if !ok {
+		controls := s.repositoryCapabilities().tasks.controls
+		if controls == nil {
 			return agentsdk.ConversationTaskDetail{}, conversationFailure("unavailable", "task_control_unavailable")
 		}
 		task, err = controls.ResumeQueuedConversationTask(ctx, id, a)
@@ -988,7 +992,7 @@ func (s *ConversationService) resumeConversationTask(ctx context.Context, id str
 
 var _ agentsdk.ConversationTaskControlService = (*ConversationService)(nil)
 
-func (s *ConversationService) executionCatalogForRun(ctx context.Context, claim persistence.ConversationClaim) ([]agentsdk.ConversationToolDefinition, map[string]conversationCompiledTool, error) {
+func (s *conversationTaskUseCases) executionCatalogForRun(ctx context.Context, claim persistence.ConversationClaim) ([]agentsdk.ConversationToolDefinition, map[string]conversationCompiledTool, error) {
 	if claim.Run.BackgroundTask == nil {
 		definitions, catalog, err := s.executionCatalog(ctx, claim.Authority)
 		if err != nil {
@@ -1030,27 +1034,27 @@ func (s *ConversationService) executionCatalogForRun(ctx context.Context, claim 
 		if !exists {
 			return nil, nil, conversationFailure("forbidden", "tool_access_denied")
 		}
-		if tool.definition.Version != scope.Version || tool.definition.ActionKey != scope.ActionKey || conversationDigest(tool.definition) != scope.DefinitionHash {
-			return nil, nil, conversationFailure("conflict", "tool_changed")
+		if tool.definition.Version != scope.Version || tool.definition.ActionKey != scope.ActionKey || mustConversationDigest(tool.definition) != scope.DefinitionHash {
+			return nil, nil, errors.Join(conversationFailure("conflict", "tool_changed"), fmt.Errorf("task Tool scope %q no longer matches its registered definition", scope.Key))
 		}
 		allowed[scope.Key] = scope
 	}
 	if tool, exists := catalog["plan_update"]; exists {
-		allowed["plan_update"] = agentsdk.ConversationTaskToolScope{Key: tool.definition.Key, Version: tool.definition.Version, ActionKey: tool.definition.ActionKey, DefinitionHash: conversationDigest(tool.definition)}
+		allowed["plan_update"] = agentsdk.ConversationTaskToolScope{Key: tool.definition.Key, Version: tool.definition.Version, ActionKey: tool.definition.ActionKey, DefinitionHash: mustConversationDigest(tool.definition)}
 	}
 	if tool, exists := catalog["skill_load"]; exists {
-		allowed["skill_load"] = agentsdk.ConversationTaskToolScope{Key: tool.definition.Key, Version: tool.definition.Version, ActionKey: tool.definition.ActionKey, DefinitionHash: conversationDigest(tool.definition)}
+		allowed["skill_load"] = agentsdk.ConversationTaskToolScope{Key: tool.definition.Key, Version: tool.definition.Version, ActionKey: tool.definition.ActionKey, DefinitionHash: mustConversationDigest(tool.definition)}
 	}
 	if claim.Run.BackgroundTask.CompletionMode == agentsdk.ConversationTaskCompletionModeAssessed && claim.Run.BackgroundTask.DelegationID == "" && claim.Run.BackgroundTask.FollowUp == nil {
 		if tool, exists := catalog["completion_submit"]; exists {
-			if conversationDigest(tool.definition) != conversationDigest(agentsdk.ConversationTaskCompletionSubmitTool()) {
-				return nil, nil, conversationFailure("conflict", "tool_changed")
+			if mustConversationDigest(tool.definition) != mustConversationDigest(agentsdk.ConversationTaskCompletionSubmitTool()) {
+				return nil, nil, errors.Join(conversationFailure("conflict", "tool_changed"), fmt.Errorf("registered completion_submit definition changed before task specialization"))
 			}
 			definition, definitionErr := conversationTaskCompletionSubmitDefinition(claim.Run.BackgroundTask.CompletionDataSchema)
 			if definitionErr != nil {
 				return nil, nil, conversationFailure("conflict", "task_completion_schema_invalid")
 			}
-			compiled, compileErr := compileConversationTools([]agentsdk.ConversationToolDefinition{definition})
+			compiled, compileErr := compileConversationTools(s.toolProtocols, []agentsdk.ConversationToolDefinition{definition})
 			if compileErr != nil {
 				return nil, nil, conversationFailure("conflict", "task_completion_schema_invalid")
 			}
@@ -1060,7 +1064,7 @@ func (s *ConversationService) executionCatalogForRun(ctx context.Context, claim 
 					definitions[index] = definition
 				}
 			}
-			allowed[definition.Key] = agentsdk.ConversationTaskToolScope{Key: definition.Key, Version: definition.Version, ActionKey: definition.ActionKey, DefinitionHash: conversationDigest(definition)}
+			allowed[definition.Key] = agentsdk.ConversationTaskToolScope{Key: definition.Key, Version: definition.Version, ActionKey: definition.ActionKey, DefinitionHash: mustConversationDigest(definition)}
 		}
 	}
 	filteredDefinitions := make([]agentsdk.ConversationToolDefinition, 0, len(allowed))
@@ -1096,7 +1100,7 @@ func (s *ConversationService) executionCatalogForRun(ctx context.Context, claim 
 	return visible, available, nil
 }
 
-func (s *ConversationService) conversationRunLimits(claim persistence.ConversationClaim) (steps, calls, output int, timeout time.Duration) {
+func (s *conversationTaskUseCases) conversationRunLimits(claim persistence.ConversationClaim) (steps, calls, output int, timeout time.Duration) {
 	steps, calls, output, timeout = s.options.MaxSteps, s.options.MaxToolCalls, s.options.MaxOutputBytes, s.options.RunTimeout
 	if agent := claim.Run.Agent; agent != nil {
 		limits := agent.Profile.ExecutionLimits
@@ -1122,24 +1126,19 @@ func (s *ConversationService) conversationRunLimits(claim persistence.Conversati
 	return
 }
 
-func (s *ConversationService) signalConversationTasks() {
-	select {
-	case s.taskWake <- struct{}{}:
-	default:
-	}
+func (s *conversationTaskUseCases) signalConversationTasks() {
+	s.maintenance.SignalTasks()
 }
 
-func (s *ConversationService) signalConversationFollowUps() {
-	select {
-	case s.followUpWake <- struct{}{}:
-	default:
-	}
+func (s *conversationTaskUseCases) signalConversationFollowUps() {
+	s.maintenance.SignalFollowUps()
 }
 
-func (s *ConversationService) conversationFollowUpWorker(ctx context.Context, repo persistence.ConversationFollowUpEventRepository) {
-	defer s.wg.Done()
+func (runtime *conversationMaintenanceRuntime) conversationFollowUpWorker(ctx context.Context, repo persistence.ConversationFollowUpEventRepository) {
+	defer runtime.wg.Done()
+	s := runtime.service
 	retry := max(s.options.Poll, time.Second)
-	done := workerplatform.StartWakeableAdaptiveLoop(ctx, workerplatform.Identity{Owner: "agent", Name: "conversation_follow_up"}, retry, max(30*time.Second, retry*30), s.followUpWake, func(tickCtx context.Context) (workerplatform.TickResult, error) {
+	done := workerplatform.StartWakeableAdaptiveLoop(ctx, workerplatform.Identity{Owner: "agent", Name: "conversation_follow_up"}, retry, max(30*time.Second, retry*30), runtime.followUpWake, func(tickCtx context.Context) (workerplatform.TickResult, error) {
 		claim, found, err := repo.ClaimConversationFollowUpEvent(tickCtx, s.runtimeID, s.owner, s.options.Lease)
 		if err == nil && found {
 			publishCtx, cancel := s.externalCallContext(tickCtx, min(30*time.Second, s.options.RunTimeout))
@@ -1156,23 +1155,20 @@ func (s *ConversationService) conversationFollowUpWorker(ctx context.Context, re
 	<-done
 }
 
-func (s *ConversationService) conversationTaskWorker(ctx context.Context, repo persistence.ConversationTaskWorkerRepository) {
-	defer s.wg.Done()
+func (runtime *conversationMaintenanceRuntime) conversationTaskWorker(ctx context.Context, repo conversationTaskHarnessRepository) {
+	defer runtime.wg.Done()
+	s := runtime.service
 	// Startup performs an immediate recovery attempt. After that, task_start and
 	// foreground completion are the durable state transitions that can make a
 	// queued task launchable, and both signal this worker. An empty queue waits
 	// without touching storage so it cannot compete with foreground SQLite
 	// writes. Only a storage failure needs a timed retry.
 	retry := max(s.options.Poll, time.Second)
-	done := workerplatform.StartWakeableAdaptiveLoop(ctx, workerplatform.Identity{Owner: "agent", Name: "conversation_task_launch"}, retry, max(30*time.Second, retry*30), s.taskWake, func(tickCtx context.Context) (workerplatform.TickResult, error) {
-		_, launched, err := repo.LaunchConversationTask(tickCtx, s.runtimeID)
+	done := workerplatform.StartWakeableAdaptiveLoop(ctx, workerplatform.Identity{Owner: "agent", Name: "conversation_task_launch"}, retry, max(30*time.Second, retry*30), runtime.taskWake, func(tickCtx context.Context) (workerplatform.TickResult, error) {
+		_, launched, err := repo.LaunchConversationTaskWithHarness(tickCtx, s.runtimeID, s)
 		if err == nil && !launched {
-			if peers, ok := s.repo.(persistence.ConversationCollaborationRepository); ok {
-				if lifecycle, ok := s.repo.(persistence.ConversationPeerLifecycleRepository); ok {
-					_, launched, err = lifecycle.LaunchConversationPeerMessageWithLifecycle(tickCtx, s.runtimeID, cloneConversationLifecycleManifest(s.lifecycleManifest))
-				} else {
-					_, launched, err = peers.LaunchConversationPeerMessage(tickCtx, s.runtimeID)
-				}
+			if peers := s.repositoryCapabilities().collaboration.peerHarness; peers != nil {
+				_, launched, err = peers.LaunchConversationPeerMessageWithHarness(tickCtx, s.runtimeID, cloneConversationLifecycleManifest(s.lifecycleManifest), s)
 			}
 		}
 		if err == nil && launched {

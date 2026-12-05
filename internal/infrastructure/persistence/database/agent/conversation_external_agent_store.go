@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 	"database/sql"
-	"errors"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,45 +19,47 @@ func (s *ConversationStore) ConversationExternalAgentTasks(ctx context.Context, 
 	if limit < 1 || limit > 32 {
 		return nil, false, conversationError("bad_request", "external_agent_query_invalid")
 	}
-	out := []agentsdk.ConversationTask{}
-	for offset := 0; ; offset += 64 {
-		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationTaskTable).Columns(conversationTaskColumns...).Where(query.And(conversationTaskKindPredicate(conversationTaskKindTask), query.Equal("owner_key", conversationOwner(a)), query.Or(query.Equal("status", agentsdk.ConversationTaskStatusQueued), query.Equal("status", agentsdk.ConversationTaskStatusRunning), query.Equal("status", agentsdk.ConversationTaskStatusCancelled)))).OrderBy(query.Ascending("created_at"), query.Ascending("task_id")).Limit(64).Offset(offset).Build()
-		if err != nil {
-			return nil, false, err
-		}
-		rows, err := s.store.Database().QueryContext(ctx, q, args...)
-		if err != nil {
-			return nil, false, err
-		}
-		read := 0
-		for rows.Next() {
-			read++
-			row, scanErr := scanConversationTask(rows)
-			if scanErr != nil {
-				_ = rows.Close()
-				return nil, false, scanErr
-			}
-			if row.authority != a || row.task.Agent == nil || row.task.Agent.ID != agentID || row.task.Agent.External == nil || row.task.ExternalExecution == nil {
-				continue
-			}
-			if row.task.Status == agentsdk.ConversationTaskStatusCancelled && row.task.ExternalExecution.Status != "stop_requested" {
-				continue
-			}
-			out = append(out, row.task)
-			if len(out) > limit {
-				_ = rows.Close()
-				return out[:limit], false, nil
-			}
-		}
-		rowErr := rows.Err()
-		_ = rows.Close()
-		if rowErr != nil {
-			return nil, false, rowErr
-		}
-		if read < 64 {
-			return out, true, nil
-		}
+	status := query.Or(
+		query.Equal("status", agentsdk.ConversationTaskStatusQueued),
+		query.Equal("status", agentsdk.ConversationTaskStatusRunning),
+		query.And(query.Equal("status", agentsdk.ConversationTaskStatusCancelled), query.Equal("external_execution_status", "stop_requested")),
+	)
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationTaskTable).Columns(conversationTaskColumns...).Where(query.And(
+		conversationTaskKindPredicate(conversationTaskKindTask),
+		query.Equal("owner_key", conversationOwner(a)),
+		query.Equal("agent_id", agentID),
+		query.Equal("agent_external", 1),
+		query.Equal("external_execution_present", 1),
+		status,
+	)).OrderBy(query.Ascending("created_at"), query.Ascending("task_id")).Limit(limit + 1).Build()
+	if err != nil {
+		return nil, false, err
 	}
+	rows, err := s.store.Database().QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, false, err
+	}
+	out := make([]agentsdk.ConversationTask, 0, limit+1)
+	for rows.Next() {
+		row, scanErr := scanConversationTask(rows)
+		if scanErr != nil {
+			return nil, false, errorsJoinClose(scanErr, rows)
+		}
+		if row.authority != a {
+			return nil, false, errorsJoinClose(conversationError("forbidden", "external_agent_identity_mismatch"), rows)
+		}
+		out = append(out, row.task)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, false, errorsJoinClose(err, rows)
+	}
+	if err = rows.Close(); err != nil {
+		return nil, false, err
+	}
+	if len(out) > limit {
+		return out[:limit], false, nil
+	}
+	return out, true, nil
 }
 
 func (s *ConversationStore) externalAgentTaskRow(ctx context.Context, tx *sql.Tx, taskID string, a agentsdk.ConversationAuthority) (conversationTaskRow, error) {
@@ -76,7 +78,7 @@ func (s *ConversationStore) externalAgentTaskRow(ctx context.Context, tx *sql.Tx
 }
 
 func validExternalAgentTask(task agentsdk.ConversationTask, agentID string) bool {
-	return task.DelegationID != "" && task.Agent != nil && task.Agent.ID == agentID && task.Agent.External != nil && task.ExternalExecution != nil && task.Agent.External.Protocol == task.ExternalExecution.Protocol && task.Agent.External.Version == task.ExternalExecution.Version && conversationHash(task.Agent.External.Capabilities) == conversationHash(task.ExternalExecution.Capabilities)
+	return task.DelegationID != "" && task.Agent != nil && task.Agent.ID == agentID && task.Agent.External != nil && task.ExternalExecution != nil && task.Agent.External.Protocol == task.ExternalExecution.Protocol && task.Agent.External.Version == task.ExternalExecution.Version && task.Agent.External.Capabilities == task.ExternalExecution.Capabilities
 }
 
 func (s *ConversationStore) ClaimConversationExternalAgentTask(ctx context.Context, taskID string, in agentsdk.ConversationExternalAgentClaim, a agentsdk.ConversationAuthority) (persistence.ConversationExternalAgentTaskRecord, error) {
@@ -85,7 +87,7 @@ func (s *ConversationStore) ClaimConversationExternalAgentTask(ctx context.Conte
 		if err := conversationAuthority(a); err != nil {
 			return err
 		}
-		key := conversationHash([]string{"external-agent-claim", taskID, in.ClientID})
+		key := conversationStringsHash("external-agent-claim", taskID, in.ClientID)
 		if replay, err := s.collaborationReplay(ctx, tx, a, key, in, &out); err != nil || replay {
 			out.Replay = replay
 			return err
@@ -101,7 +103,7 @@ func (s *ConversationStore) ClaimConversationExternalAgentTask(ctx context.Conte
 		if task.Status != agentsdk.ConversationTaskStatusQueued || task.ExternalExecution.Status != "waiting_claim" {
 			return conversationError("conflict", "external_agent_task_claimed")
 		}
-		if conversationHash(in.Capabilities) != conversationHash(task.ExternalExecution.Capabilities) {
+		if in.Capabilities != task.ExternalExecution.Capabilities {
 			return conversationError("conflict", "external_agent_capability_mismatch")
 		}
 		d, err := s.conversationDelegation(ctx, tx, task.DelegationID, a)
@@ -114,11 +116,11 @@ func (s *ConversationStore) ClaimConversationExternalAgentTask(ctx context.Conte
 		now := time.Now().UTC().Truncate(time.Millisecond)
 		exec := task.ExternalExecution
 		exec.Status, exec.ClaimClientID = "running", in.ClientID
-		exec.SessionID = "exts_" + conversationHash([]any{conversationOwner(a), taskID, in.ClientID, exec.Attempt})[:32]
+		exec.SessionID = "exts_" + conversationStringsHash(conversationOwner(a), taskID, in.ClientID, strconv.Itoa(exec.Attempt))[:32]
 		exec.ClaimedAt, exec.UpdatedAt = &now, now
 		task.Status, task.UpdatedAt = agentsdk.ConversationTaskStatusRunning, now
 		setConversationTaskGoalPhase(&task, now)
-		q, args, err := query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable).Set("status", task.Status).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationJSON(task)).Where(query.And(conversationTaskPredicate(conversationOwner(a), task.ID), query.Equal("status", agentsdk.ConversationTaskStatusQueued))).Build()
+		q, args, err := setConversationTaskPhysical(query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable), task).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationTaskPayloadParam(task)).Where(query.And(conversationTaskPredicate(conversationOwner(a), task.ID), query.Equal("status", agentsdk.ConversationTaskStatusQueued))).Build()
 		if err = conversationCAS(ctx, tx, q, args, err); err != nil {
 			return err
 		}
@@ -150,42 +152,109 @@ func (s *ConversationStore) acknowledgeExternalMessages(ctx context.Context, tx 
 	if len(in.AcknowledgedMessages) > 8 {
 		return conversationError("bad_request", "external_agent_messages_invalid")
 	}
-	seen := map[string]bool{}
-	for _, id := range in.AcknowledgedMessages {
-		if seen[id] {
+	if len(in.AcknowledgedMessages) == 0 {
+		return nil
+	}
+	values := make([]any, len(in.AcknowledgedMessages))
+	positions := make(map[string]int, len(in.AcknowledgedMessages))
+	for index, id := range in.AcknowledgedMessages {
+		if !personalMemoryKey(id) {
 			return conversationError("bad_request", "external_agent_messages_invalid")
 		}
-		seen[id] = true
-		p := query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("message_id", id), query.Equal("delegation_id", d.ID), query.Equal("conversation_id", task.ExecutionConversationID), query.Equal("consumed_run_id", ""))
-		q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).Columns("payload_json").Where(p).Build()
-		if err != nil {
-			return err
+		if _, duplicate := positions[id]; duplicate {
+			return conversationError("bad_request", "external_agent_messages_invalid")
 		}
-		var raw []byte
-		if err = tx.QueryRowContext(ctx, q, args...).Scan(&raw); errors.Is(err, sql.ErrNoRows) {
+		positions[id], values[index] = index, id
+	}
+	scope := query.And(
+		query.Equal("owner_key", conversationOwner(a)), query.Equal("delegation_id", d.ID),
+		query.Equal("conversation_id", task.ExecutionConversationID), query.Equal("delivery_status", peerMessageDeliveryPending),
+	)
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationAgentMessageTable).
+		Columns(conversationPeerMessageColumns...).Where(query.And(scope, query.In("message_id", values...))).Build()
+	if err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, q, args...)
+	if err != nil {
+		return err
+	}
+	messages := make([]agentsdk.ConversationAgentMessage, len(in.AcknowledgedMessages))
+	found := make([]bool, len(in.AcknowledgedMessages))
+	for rows.Next() {
+		message, scanErr := scanConversationPeerMessage(rows)
+		if scanErr != nil {
+			return errorsJoinClose(scanErr, rows)
+		}
+		id := message.ID
+		index, expected := positions[id]
+		if !expected || found[index] {
+			return errorsJoinClose(conversationError("unavailable", "agent_message_projection_invalid"), rows)
+		}
+		messages[index] = message
+		found[index] = true
+	}
+	if err = rows.Err(); err != nil {
+		return errorsJoinClose(err, rows)
+	}
+	if err = rows.Close(); err != nil {
+		return err
+	}
+	for _, exists := range found {
+		if !exists {
 			return conversationError("conflict", "agent_message_consumed")
-		} else if err != nil {
-			return err
-		}
-		var message agentsdk.ConversationAgentMessage
-		if err = unmarshalDurableJSON(raw, &message); err != nil {
-			return err
-		}
-		ready, err := s.peerMessageReady(ctx, tx, message, a)
-		if err != nil {
-			return err
-		}
-		if !ready || message.ToAgentID != task.Agent.ID {
-			return conversationError("conflict", "agent_message_not_ready")
-		}
-		now := time.Now().UTC().Truncate(time.Millisecond)
-		message.ConsumedAtStep, message.ConsumedByRunID, message.ConsumedAt = int(task.ExternalExecution.LastEventSeq), in.SessionID, &now
-		q, args, err = query.NewUpdateBuilder(s.store.Renderer(), conversationAgentMessageTable).Set("consumed_run_id", in.SessionID).Set("payload_json", conversationJSON(message)).Where(p).Build()
-		if err = conversationCAS(ctx, tx, q, args, err); err != nil {
-			return err
 		}
 	}
-	return nil
+	if task.Agent == nil || task.ExternalExecution == nil {
+		return conversationError("conflict", "agent_message_not_ready")
+	}
+	afterRunIDs := make([]any, 0, len(messages))
+	afterRunSeen := make(map[string]bool, len(messages))
+	for _, message := range messages {
+		if !peerMessageMatchesDelegation(message, d) || message.ToAgentID != task.Agent.ID {
+			return conversationError("conflict", "agent_message_not_ready")
+		}
+		if message.AfterRunID != "" && !afterRunSeen[message.AfterRunID] {
+			afterRunSeen[message.AfterRunID] = true
+			afterRunIDs = append(afterRunIDs, message.AfterRunID)
+		}
+	}
+	if len(afterRunIDs) > 0 {
+		q, args, err = query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Columns(conversationRunColumns...).Where(query.And(
+			conversationRunScope(a, task.ExecutionConversationID), query.In("run_id", afterRunIDs...),
+		)).Build()
+		if err != nil {
+			return err
+		}
+		rows, err = tx.QueryContext(ctx, q, args...)
+		if err != nil {
+			return err
+		}
+		terminal := make(map[string]bool, len(afterRunIDs))
+		for rows.Next() {
+			row, scanErr := scanConversationRun(rows)
+			if scanErr != nil {
+				return errorsJoinClose(scanErr, rows)
+			}
+			terminal[row.Run.ID] = row.Run.Terminal()
+		}
+		if err = rows.Err(); err != nil {
+			return errorsJoinClose(err, rows)
+		}
+		if err = rows.Close(); err != nil {
+			return err
+		}
+		for runID := range afterRunSeen {
+			if !terminal[runID] {
+				return conversationError("conflict", "agent_message_not_ready")
+			}
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	for index := range messages {
+		messages[index].ConsumedAtStep, messages[index].ConsumedByRunID, messages[index].ConsumedAt = int(task.ExternalExecution.LastEventSeq), in.SessionID, &now
+	}
+	return s.updatePeerMessageRecords(ctx, tx, scope, messages, "")
 }
 
 func (s *ConversationStore) ReportConversationExternalAgentTask(ctx context.Context, taskID string, in agentsdk.ConversationExternalAgentReport, a agentsdk.ConversationAuthority) (persistence.ConversationExternalAgentTaskRecord, error) {
@@ -194,7 +263,7 @@ func (s *ConversationStore) ReportConversationExternalAgentTask(ctx context.Cont
 		if err := conversationAuthority(a); err != nil {
 			return err
 		}
-		key := conversationHash([]string{"external-agent-report", taskID, in.ClientID})
+		key := conversationStringsHash("external-agent-report", taskID, in.ClientID)
 		if replay, err := s.collaborationReplay(ctx, tx, a, key, in, &out); err != nil || replay {
 			out.Replay = replay
 			return err
@@ -245,7 +314,7 @@ func (s *ConversationStore) ReportConversationExternalAgentTask(ctx context.Cont
 			}
 			exec.Status, task.Status, task.CompletedAt = "completed", agentsdk.ConversationTaskStatusCompleted, &now
 			task.CompletionEventSeq = exec.LastEventSeq
-			task.CompletionEventID = "task_event_" + conversationHash([]any{task.ID, exec.SessionID, exec.LastEventSeq, terminal})[:32]
+			task.CompletionEventID = "task_event_" + conversationStringsHash(task.ID, exec.SessionID, strconv.FormatInt(exec.LastEventSeq, 10), terminal)[:32]
 		} else if terminal == "failed" {
 			exec.Status, task.Status, task.ErrorCode, task.CompletedAt = "failed", agentsdk.ConversationTaskStatusFailed, "external_agent_failed", &now
 			if d.Status == "running" || d.Status == "accepted" {
@@ -265,7 +334,7 @@ func (s *ConversationStore) ReportConversationExternalAgentTask(ctx context.Cont
 		}
 		task.UpdatedAt = now
 		setConversationTaskGoalPhase(&task, now)
-		q, args, err := query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable).Set("status", task.Status).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationJSON(task)).Where(query.And(conversationTaskPredicate(conversationOwner(a), task.ID), query.Equal("updated_at", row.task.UpdatedAt.UnixMilli()))).Build()
+		q, args, err := setConversationTaskPhysical(query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable), task).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationTaskPayloadParam(task)).Where(query.And(conversationTaskPredicate(conversationOwner(a), task.ID), query.Equal("updated_at", row.task.UpdatedAt.UnixMilli()))).Build()
 		if err = conversationCAS(ctx, tx, q, args, err); err != nil {
 			return err
 		}

@@ -5,7 +5,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -116,9 +118,9 @@ func validStoredConversationPlan(plan sdk.ConversationPlan) bool {
 	return err == nil && len(raw) <= 256*1024
 }
 
-func planMatchesUpdate(plan sdk.ConversationPlan, update sdk.ConversationPlanUpdate, run sdk.ConversationRun) bool {
+func planMatchesUpdate(plan sdk.ConversationPlan, update sdk.ConversationPlanUpdate, run sdk.ConversationRun) (bool, error) {
 	if plan.Source == nil || plan.Version != update.ExpectedVersion+1 || plan.AgreementRevision != update.AgreementRevision || plan.Reason != strings.TrimSpace(update.Reason) || len(plan.Steps) != len(update.Steps) || plan.Source.ConversationID != run.ConversationID || plan.Source.RunID != run.ID {
-		return false
+		return false, nil
 	}
 	for index, input := range update.Steps {
 		step := plan.Steps[index]
@@ -127,19 +129,28 @@ func planMatchesUpdate(plan sdk.ConversationPlan, update sdk.ConversationPlanUpd
 			fields = append([]string(nil), storedPlanAgreementFields...)
 		}
 		sort.Strings(fields)
-		if step.ID != input.ID || step.Title != strings.TrimSpace(input.Title) || step.Status != input.Status || step.Input != strings.TrimSpace(input.Input) || step.ExpectedOutput != strings.TrimSpace(input.ExpectedOutput) || step.Outcome != strings.TrimSpace(input.Outcome) || step.Blocker != strings.TrimSpace(input.Blocker) || step.Executor.RunID == "" || step.Executor.RunID != run.ID && step.Status != sdk.ConversationPlanStepCompleted || conversationHash(step.DependsOn) != conversationHash(input.DependsOn) || conversationHash(step.RequirementFields) != conversationHash(fields) || conversationHash(step.Evidence) != conversationHash(input.Evidence) || conversationHash(step.Artifacts) != conversationHash(input.Artifacts) {
-			return false
+		if step.ID != input.ID || step.Title != strings.TrimSpace(input.Title) || step.Status != input.Status || step.Input != strings.TrimSpace(input.Input) || step.ExpectedOutput != strings.TrimSpace(input.ExpectedOutput) || step.Outcome != strings.TrimSpace(input.Outcome) || step.Blocker != strings.TrimSpace(input.Blocker) || step.Executor.RunID == "" || step.Executor.RunID != run.ID && step.Status != sdk.ConversationPlanStepCompleted {
+			return false, nil
+		}
+		for _, values := range [][2]any{{step.DependsOn, input.DependsOn}, {step.RequirementFields, fields}, {step.Evidence, input.Evidence}, {step.Artifacts, input.Artifacts}} {
+			equal, err := conversationValuesEqual(values[0], values[1])
+			if err != nil {
+				return false, fmt.Errorf("compare Conversation Plan Step %q: %w", step.ID, err)
+			}
+			if !equal {
+				return false, nil
+			}
 		}
 	}
-	return true
+	return true, nil
 }
 
 func conversationTaskPlanReference(taskID, clientID string) string {
-	return conversationHash([]string{taskID, clientID})
+	return conversationStringsHash(taskID, clientID)
 }
 
 func conversationTaskPlanItemKey(taskID string, version int64) string {
-	return conversationHash([]any{taskID, version})
+	return conversationStringsHash(taskID, strconv.FormatInt(version, 10))
 }
 
 func conversationTaskPlanScope(task *sdk.ConversationTask, source *sdk.ConversationRunReference) (string, string) {
@@ -166,7 +177,7 @@ func (s *ConversationStore) insertConversationTaskPlan(ctx context.Context, tx *
 	}
 	statement, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationItemTable).
 		Columns("owner_key", "conversation_id", "item_kind", "item_key", "reference_id", "subject_id", "run_id", "seq", "payload_json").
-		Values(owner, conversationID, conversationItemTaskPlan, conversationTaskPlanItemKey(plan.TaskID, plan.Version), conversationTaskPlanReference(plan.TaskID, clientID), plan.TaskID, runID, plan.Version, conversationJSON(plan)).Build()
+		Values(owner, conversationID, conversationItemTaskPlan, conversationTaskPlanItemKey(plan.TaskID, plan.Version), conversationTaskPlanReference(plan.TaskID, clientID), plan.TaskID, runID, plan.Version, conversationJSONParam(plan)).Build()
 	return conversationExec(ctx, tx, statement, args, err)
 }
 
@@ -179,16 +190,15 @@ func (s *ConversationStore) conversationTaskIDsForSource(ctx context.Context, db
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var ids []string
 	for rows.Next() {
 		var id string
 		if err = rows.Scan(&id); err != nil {
-			return nil, err
+			return nil, errorsJoinClose(err, rows)
 		}
 		ids = append(ids, id)
 	}
-	return ids, rows.Err()
+	return ids, errorsJoinClose(rows.Err(), rows)
 }
 
 func (s *ConversationStore) conversationTaskPlanPayloadsForSource(ctx context.Context, db conversationDB, owner, conversationID string) ([]json.RawMessage, error) {
@@ -208,13 +218,12 @@ func (s *ConversationStore) conversationTaskPlanPayloadsForSource(ctx context.Co
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []json.RawMessage
 	for rows.Next() {
 		var itemConversationID string
 		var raw []byte
 		if err = rows.Scan(&itemConversationID, &raw); err != nil {
-			return nil, err
+			return nil, errorsJoinClose(err, rows)
 		}
 		// Items already selected by the conversation graph are not emitted a
 		// second time. This branch only closes over task history written in a
@@ -224,7 +233,7 @@ func (s *ConversationStore) conversationTaskPlanPayloadsForSource(ctx context.Co
 		}
 		out = append(out, append(json.RawMessage(nil), raw...))
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }
 
 func (s *ConversationStore) deleteConversationTaskPlansForSource(ctx context.Context, tx *sql.Tx, owner, conversationID string) error {
@@ -281,7 +290,11 @@ func (s *ConversationStore) ApplyConversationTaskPlanTool(ctx context.Context, i
 		if row.task.Status != sdk.ConversationTaskStatusRunning || row.task.ExecutionRunID != run.Run.ID || executionConversationID != run.Run.ConversationID || currentVersion != update.ExpectedVersion || max(1, row.task.AgreementRevision) != update.AgreementRevision || prepared.TaskID != taskID {
 			return sdk.ConversationToolResult{}, conversationError("conflict", "plan_changed")
 		}
-		if !planMatchesUpdate(prepared, update, run.Run) {
+		matches, compareErr := planMatchesUpdate(prepared, update, run.Run)
+		if compareErr != nil {
+			return sdk.ConversationToolResult{}, compareErr
+		}
+		if !matches {
 			return sdk.ConversationToolResult{}, conversationError("conflict", "plan_payload_changed")
 		}
 		if !validStoredConversationPlan(prepared) {
@@ -296,7 +309,11 @@ func (s *ConversationStore) ApplyConversationTaskPlanTool(ctx context.Context, i
 				for _, next := range prepared.Steps {
 					if next.ID == old.ID {
 						found = true
-						if conversationHash(next) != conversationHash(old) {
+						equal, compareErr := conversationValuesEqual(next, old)
+						if compareErr != nil {
+							return sdk.ConversationToolResult{}, fmt.Errorf("compare completed Conversation Plan Step %q: %w", old.ID, compareErr)
+						}
+						if !equal {
 							return sdk.ConversationToolResult{}, conversationError("conflict", "plan_completed_step_changed")
 						}
 					}
@@ -313,11 +330,15 @@ func (s *ConversationStore) ApplyConversationTaskPlanTool(ctx context.Context, i
 		}
 		previousUpdated := row.task.UpdatedAt
 		row.task.Plan, row.task.UpdatedAt = &prepared, now
-		statement, args, err = query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationJSON(row.task)).Where(query.And(conversationTaskPredicate(owner, taskID), query.Equal("status", sdk.ConversationTaskStatusRunning), query.Equal("updated_at", previousUpdated.UnixMilli()))).Build()
+		statement, args, err = setConversationTaskPhysical(query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable), row.task).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationTaskPayloadParam(row.task)).Where(query.And(conversationTaskPredicate(owner, taskID), query.Equal("status", sdk.ConversationTaskStatusRunning), query.Equal("updated_at", previousUpdated.UnixMilli()))).Build()
 		if err = conversationCAS(ctx, tx, statement, args, err); err != nil {
 			return sdk.ConversationToolResult{}, err
 		}
-		return sdk.ConversationToolResult{Status: "completed", ResourceID: taskID, Content: conversationAPIJSON(map[string]any{"plan": prepared})}, nil
+		content, err := conversationAPIJSON(map[string]any{"plan": prepared})
+		if err != nil {
+			return sdk.ConversationToolResult{}, err
+		}
+		return sdk.ConversationToolResult{Status: "completed", ResourceID: taskID, Content: content}, nil
 	})
 }
 
@@ -344,7 +365,6 @@ func (s *ConversationStore) ConversationTaskPlans(ctx context.Context, taskID st
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var raw []byte
 		var plan sdk.ConversationPlan
@@ -352,7 +372,7 @@ func (s *ConversationStore) ConversationTaskPlans(ctx context.Context, taskID st
 			err = unmarshalDurableJSON(raw, &plan)
 		}
 		if err != nil {
-			return out, err
+			return out, errorsJoinClose(err, rows)
 		}
 		out.Items = append(out.Items, plan)
 	}
@@ -361,7 +381,7 @@ func (s *ConversationStore) ConversationTaskPlans(ctx context.Context, taskID st
 		out.Items = out.Items[:20]
 		out.NextBefore = out.Items[len(out.Items)-1].Version
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }
 
 func (s *ConversationStore) ConversationTaskPlan(ctx context.Context, taskID string, version int64, a sdk.ConversationAuthority) (sdk.ConversationPlan, error) {
@@ -403,10 +423,13 @@ func (s *ConversationStore) supersedeConversationTaskPlan(ctx context.Context, t
 	if task.Plan == nil {
 		return nil
 	}
-	raw, _ := marshalDurableJSON(task.Plan)
+	raw, err := marshalDurableJSON(task.Plan)
+	if err != nil {
+		return fmt.Errorf("encode superseded Conversation plan: %w", err)
+	}
 	var plan sdk.ConversationPlan
-	if unmarshalDurableJSON(raw, &plan) != nil {
-		return conversationError("conflict", "plan_invalid")
+	if err = unmarshalDurableJSON(raw, &plan); err != nil {
+		return fmt.Errorf("clone superseded Conversation plan: %w", err)
 	}
 	conversationID, runID := conversationTaskPlanScope(task, plan.Source)
 	plan.Version++
@@ -440,7 +463,7 @@ func (s *ConversationStore) supersedeConversationTaskPlan(ctx context.Context, t
 			step.Status, step.Blocker = sdk.ConversationPlanStepNeedsReview, reason
 		}
 	}
-	clientID := "system_" + conversationHash([]any{task.ID, plan.Version, revision, fields, reason})[:32]
+	clientID := "system_" + conversationStringsHash(task.ID, strconv.FormatInt(plan.Version, 10), strconv.FormatInt(revision, 10), conversationStringsHash(fields...), reason)[:32]
 	if err := s.insertConversationTaskPlan(ctx, tx, owner, conversationID, runID, clientID, plan); err != nil {
 		return err
 	}
@@ -459,10 +482,13 @@ func (s *ConversationStore) closeConversationTaskPlan(ctx context.Context, tx *s
 	if task.Plan == nil {
 		return nil
 	}
-	raw, _ := marshalDurableJSON(task.Plan)
+	raw, err := marshalDurableJSON(task.Plan)
+	if err != nil {
+		return fmt.Errorf("encode closing Conversation plan: %w", err)
+	}
 	var plan sdk.ConversationPlan
-	if unmarshalDurableJSON(raw, &plan) != nil {
-		return conversationError("conflict", "plan_invalid")
+	if err = unmarshalDurableJSON(raw, &plan); err != nil {
+		return fmt.Errorf("clone closing Conversation plan: %w", err)
 	}
 	conversationID, runID := conversationTaskPlanScope(task, plan.Source)
 	changed := false
@@ -494,7 +520,7 @@ func (s *ConversationStore) closeConversationTaskPlan(ctx context.Context, tx *s
 	plan.Reason = reason
 	plan.Source = nil
 	plan.CreatedAt = time.Now().UTC().Truncate(time.Millisecond)
-	clientID := "system_" + conversationHash([]any{task.ID, plan.Version, run.ID, run.Status, reason})[:32]
+	clientID := "system_" + conversationStringsHash(task.ID, strconv.FormatInt(plan.Version, 10), run.ID, run.Status, reason)[:32]
 	if run.ConversationID != "" && run.ID != "" {
 		conversationID, runID = run.ConversationID, run.ID
 	}

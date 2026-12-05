@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	persistence "github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/capability"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-orm/query"
 )
 
@@ -49,7 +51,15 @@ func (s *ConversationStore) applyRunBoundLocalTool(ctx context.Context, in agent
 		if err != nil {
 			return err
 		}
-		if !found || in.IdempotencyKey == "" || in.IdempotencyKey != call.IdempotencyKey || conversationHash(in.Call) != conversationHash(call.Call) || conversationHash(in.Definition) != conversationHash(call.Definition) {
+		callEqual, compareErr := conversationValuesEqual(in.Call, call.Call)
+		if compareErr != nil {
+			return fmt.Errorf("compare Personal Tool call: %w", compareErr)
+		}
+		definitionEqual, compareErr := conversationValuesEqual(in.Definition, call.Definition)
+		if compareErr != nil {
+			return fmt.Errorf("compare Personal Tool definition: %w", compareErr)
+		}
+		if !found || in.IdempotencyKey == "" || in.IdempotencyKey != call.IdempotencyKey || !callEqual || !definitionEqual {
 			return conversationError("conflict", "tool_input_conflict")
 		}
 		knownDefinitions, err := definitions(row.Run)
@@ -58,7 +68,11 @@ func (s *ConversationStore) applyRunBoundLocalTool(ctx context.Context, in agent
 		}
 		known := false
 		for _, definition := range knownDefinitions {
-			if definition.Effect == "write" && conversationHash(definition) == conversationHash(call.Definition) {
+			equal, compareErr := conversationValuesEqual(definition, call.Definition)
+			if compareErr != nil {
+				return fmt.Errorf("compare registered Personal Tool definition: %w", compareErr)
+			}
+			if definition.Effect == "write" && equal {
 				known = true
 			}
 		}
@@ -71,7 +85,11 @@ func (s *ConversationStore) applyRunBoundLocalTool(ctx context.Context, in agent
 				return err
 			}
 			i := record.Interaction
-			if !found || i.Status != "approved" || i.RespondedBy != in.Authority.UserID || i.RespondedAt == nil || i.DefinitionHash != conversationHash(call.Definition) || i.ArgumentsHash != conversationHash(call.Call.Arguments) {
+			argumentsHash, hashErr := conversationJSONStringHash(call.Call.Arguments)
+			if hashErr != nil {
+				return fmt.Errorf("hash Personal Tool confirmation arguments: %w", hashErr)
+			}
+			if !found || i.Status != "approved" || i.RespondedBy != in.Authority.UserID || i.RespondedAt == nil || i.DefinitionHash != conversationToolDefinitionHash(call.Definition) || i.ArgumentsHash != argumentsHash {
 				return conversationError("forbidden", "tool_confirmation_required")
 			}
 		}
@@ -86,7 +104,17 @@ func (s *ConversationStore) applyRunBoundLocalTool(ctx context.Context, in agent
 				return err
 			}
 			code := strings.TrimPrefix(coded.Code, "agent.conversation.")
-			result = agentsdk.ConversationToolResult{Status: "failed", ErrorCode: code, Content: conversationJSON(map[string]string{"error": code})}
+			failure, failureErr := agentharness.NewSanitizedError(agentharness.SanitizedErrorSpec{
+				Code: code, Disposition: agentharness.ErrorDispositionFailed,
+			})
+			if failureErr != nil {
+				return fmt.Errorf("sanitize Personal Tool error %q: %w", code, failureErr)
+			}
+			content, encodeErr := marshalDurableJSON(failure)
+			if encodeErr != nil {
+				return fmt.Errorf("encode Personal Tool error result: %w", encodeErr)
+			}
+			result = agentsdk.ConversationToolResult{Status: "failed", ErrorCode: code, Content: content}
 		}
 		return s.finishExecutionTool(ctx, tx, claim, in.Step, in.Call.ID, result)
 	})
@@ -125,13 +153,17 @@ func (s *ConversationStore) applyPersonalMemory(ctx context.Context, tx *sql.Tx,
 		if err := s.deleteMemory(ctx, tx, args.ID, args.ExpectedRevision, claim.Authority); err != nil {
 			return result, err
 		}
-		return agentsdk.ConversationToolResult{Status: "completed", ResourceID: args.ID, Content: conversationJSON(map[string]any{"id": args.ID, "deleted": true})}, nil
+		content, err := marshalDurableJSON(map[string]any{"id": args.ID, "deleted": true})
+		if err != nil {
+			return result, fmt.Errorf("encode Personal Memory delete result: %w", err)
+		}
+		return agentsdk.ConversationToolResult{Status: "completed", ResourceID: args.ID, Content: content}, nil
 	}
 	if args.Kind == "" {
 		args.Kind = agentsdk.ConversationMemoryKindUserPreference
 	}
 	if args.Scope == "" {
-		args.Scope = agentsdk.ConversationMemoryScopeWorkspace
+		args.Scope = agentsdk.ConversationMemoryScopeTenant
 	}
 	if args.Status == "" {
 		args.Status = agentsdk.AgentMemoryStatusActive
@@ -147,7 +179,7 @@ func (s *ConversationStore) applyPersonalMemory(ctx context.Context, tx *sql.Tx,
 	if args.Status != agentsdk.AgentMemoryStatusActive && args.Status != agentsdk.AgentMemoryStatusRetracted {
 		return result, conversationError("bad_request", "memory_invalid")
 	}
-	if args.Kind != agentsdk.ConversationMemoryKindUserPreference && args.Kind != agentsdk.ConversationMemoryKindProjectFact && args.Kind != agentsdk.ConversationMemoryKindTaskContext || args.Scope != agentsdk.ConversationMemoryScopeWorkspace && args.Scope != agentsdk.ConversationMemoryScopeProject && args.Scope != agentsdk.ConversationMemoryScopeConversation && args.Scope != agentsdk.ConversationMemoryScopeTask || args.Kind == agentsdk.ConversationMemoryKindTaskContext && (args.Scope == agentsdk.ConversationMemoryScopeWorkspace || args.Scope == agentsdk.ConversationMemoryScopeProject) {
+	if args.Kind != agentsdk.ConversationMemoryKindUserPreference && args.Kind != agentsdk.ConversationMemoryKindProjectFact && args.Kind != agentsdk.ConversationMemoryKindTaskContext || args.Scope != agentsdk.ConversationMemoryScopeTenant && args.Scope != agentsdk.ConversationMemoryScopeProject && args.Scope != agentsdk.ConversationMemoryScopeConversation && args.Scope != agentsdk.ConversationMemoryScopeTask || args.Kind == agentsdk.ConversationMemoryKindTaskContext && (args.Scope == agentsdk.ConversationMemoryScopeTenant || args.Scope == agentsdk.ConversationMemoryScopeProject) {
 		return result, conversationError("bad_request", "memory_scope_invalid")
 	}
 	for _, topic := range args.AppliesTo {
@@ -156,7 +188,7 @@ func (s *ConversationStore) applyPersonalMemory(ctx context.Context, tx *sql.Tx,
 		}
 	}
 	if args.ID == "" {
-		args.ID = "mem_" + conversationHash(call.IdempotencyKey)[:32]
+		args.ID = "mem_" + conversationStringHash(call.IdempotencyKey)[:32]
 	}
 	scope := agentsdk.ConversationMemoryScope{Kind: args.Scope}
 	switch args.Scope {
@@ -187,7 +219,11 @@ func (s *ConversationStore) applyPersonalMemory(ctx context.Context, tx *sql.Tx,
 	if err := s.writeMemory(ctx, tx, in, claim.Authority, &memory, true); err != nil {
 		return result, err
 	}
-	return agentsdk.ConversationToolResult{Status: "completed", ResourceID: memory.ID, Content: conversationAPIJSON(map[string]any{"memory": memory})}, nil
+	content, err := conversationAPIJSON(map[string]any{"memory": memory})
+	if err != nil {
+		return result, err
+	}
+	return agentsdk.ConversationToolResult{Status: "completed", ResourceID: memory.ID, Content: content}, nil
 }
 
 func (s *ConversationStore) personalMemoryToolSource(ctx context.Context, tx *sql.Tx, claim persistence.ConversationClaim) (agentsdk.ConversationMemorySource, error) {
@@ -198,18 +234,15 @@ func (s *ConversationStore) personalMemoryToolSource(ctx context.Context, tx *sq
 	if claim.Run.UserSeq < 1 {
 		return source, nil
 	}
-	q, queryArgs, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns("payload_json").Where(query.And(conversationItemScope(claim.Authority, claim.Run.ConversationID, conversationItemMessage), query.Equal("seq", claim.Run.UserSeq))).Build()
+	q, queryArgs, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns(conversationMessageRecordColumns...).Where(query.And(conversationItemScope(claim.Authority, claim.Run.ConversationID, conversationItemMessage), query.Equal("seq", claim.Run.UserSeq))).Build()
 	if err != nil {
 		return source, err
 	}
-	var raw []byte
-	if err = tx.QueryRowContext(ctx, q, queryArgs...).Scan(&raw); err != nil {
+	record, err := scanConversationMessageRecord(tx.QueryRowContext(ctx, q, queryArgs...))
+	if err != nil {
 		return source, err
 	}
-	var message agentsdk.ConversationMessage
-	if err = unmarshalDurableJSON(raw, &message); err != nil {
-		return source, err
-	}
+	message := record.message
 	if message.Role != "user" || message.RunID != claim.Run.ID {
 		return source, conversationError("conflict", "memory_source_invalid")
 	}

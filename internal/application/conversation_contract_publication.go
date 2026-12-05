@@ -8,7 +8,7 @@ import (
 	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
-func (s *ConversationService) authorizeContractPublication(ctx context.Context, id string, a sdk.ConversationAuthority) (sdk.ConversationDelegation, persistence.ConversationDelegationAuthorities, error) {
+func (s *conversationCollaborationUseCases) authorizeContractPublication(ctx context.Context, id string, a sdk.ConversationAuthority) (sdk.ConversationDelegation, persistence.ConversationDelegationAuthorities, error) {
 	var d sdk.ConversationDelegation
 	var subjects persistence.ConversationDelegationAuthorities
 	base, err := s.collaborationRepository()
@@ -27,21 +27,21 @@ func (s *ConversationService) authorizeContractPublication(ctx context.Context, 
 	if err = s.authorizeCollaboration(ctx, "share", nil, a); err != nil {
 		return d, subjects, err
 	}
-	actors, ok := s.repo.(persistence.ConversationDelegationExecutionRepository)
-	if !ok {
+	actors := s.repositoryCapabilities().collaboration.delegationExecution
+	if actors == nil {
 		return d, subjects, conversationFailure("unavailable", "collaboration_unavailable")
 	}
 	subjects, err = actors.ConversationDelegationAuthorities(ctx, id, a)
 	if err != nil {
 		return d, subjects, err
 	}
-	if subjects.Issuer.UserID != a.UserID || subjects.Issuer.RuntimeID != a.RuntimeID || subjects.Issuer.WorkspaceID != a.WorkspaceID {
+	if subjects.Issuer.UserID != a.UserID || subjects.Issuer.RuntimeID != a.RuntimeID || subjects.Issuer.TenantID != a.TenantID {
 		return d, subjects, conversationFailure("forbidden", "delegation_actor_invalid")
 	}
 	return d, subjects, nil
 }
 
-func (s *ConversationService) ConversationContractPublicationCandidates(ctx context.Context, id string, before int64, a sdk.ConversationAuthority) (sdk.ConversationContractPublicationCandidates, error) {
+func (s *conversationCollaborationUseCases) ConversationContractPublicationCandidates(ctx context.Context, id string, before int64, a sdk.ConversationAuthority) (sdk.ConversationContractPublicationCandidates, error) {
 	var out sdk.ConversationContractPublicationCandidates
 	if before < 0 || before == math.MaxInt64 {
 		return out, conversationFailure("bad_request", "cursor_invalid")
@@ -65,7 +65,7 @@ func (s *ConversationService) ConversationContractPublicationCandidates(ctx cont
 	return out, nil
 }
 
-func (s *ConversationService) prepareContractPublication(ctx context.Context, id string, revision int64, a sdk.ConversationAuthority) (sdk.ConversationContractPublicationPreview, error) {
+func (s *conversationCollaborationUseCases) prepareContractPublication(ctx context.Context, id string, revision int64, a sdk.ConversationAuthority) (sdk.ConversationContractPublicationPreview, error) {
 	var out sdk.ConversationContractPublicationPreview
 	if revision < 0 || revision == math.MaxInt64 {
 		return out, conversationFailure("bad_request", "agreement_revision_invalid")
@@ -74,8 +74,8 @@ func (s *ConversationService) prepareContractPublication(ctx context.Context, id
 	if err != nil {
 		return out, err
 	}
-	repo, ok := s.repo.(persistence.ConversationContractPublicationRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().sources.contracts
+	if repo == nil {
 		return out, conversationFailure("unavailable", "contract_publication_unavailable")
 	}
 	record, err := repo.ConversationContractPublicationRecord(ctx, id, revision, a)
@@ -91,10 +91,10 @@ func (s *ConversationService) prepareContractPublication(ctx context.Context, id
 	}
 	refs := mergeConversationSources(directContractSourceReferences(record))
 	if len(refs) > 0 {
-		if _, ok := s.repo.(persistence.ConversationSourceRepository); !ok {
+		if s.repositoryCapabilities().sources.sources == nil {
 			return out, conversationFailure("unavailable", "contract_publication_source_unavailable")
 		}
-		if _, ok := s.repo.(persistence.ConversationSourceAuthorityRepository); !ok {
+		if s.repositoryCapabilities().sources.authorities == nil {
 			return out, conversationFailure("unavailable", "contract_publication_source_unavailable")
 		}
 	}
@@ -118,16 +118,16 @@ func (s *ConversationService) prepareContractPublication(ctx context.Context, id
 	if err = ctx.Err(); err != nil {
 		return out, err
 	}
-	return sdk.ConversationContractPublicationPreview{Agreement: record.Agreement, Requirements: record.Requirements, Sources: refs, RecordDigest: conversationDigest(record), ExpectedRevision: d.Revision, Publisher: a, RecipientUserID: subjects.Executor.UserID}, nil
+	return sdk.ConversationContractPublicationPreview{Agreement: record.Agreement, Requirements: record.Requirements, Sources: refs, RecordDigest: mustConversationDigest(record), ExpectedRevision: d.Revision, Publisher: a, RecipientUserID: subjects.Executor.UserID}, nil
 }
 
-func (s *ConversationService) PreviewConversationContractPublication(ctx context.Context, id string, in sdk.ConversationContractPublicationRequest, a sdk.ConversationAuthority) (sdk.ConversationContractPublicationPreview, error) {
+func (s *conversationCollaborationUseCases) PreviewConversationContractPublication(ctx context.Context, id string, in sdk.ConversationContractPublicationRequest, a sdk.ConversationAuthority) (sdk.ConversationContractPublicationPreview, error) {
 	ctx, cancel := s.sourceAccessContext(ctx)
 	defer cancel()
 	return s.prepareContractPublication(ctx, id, in.AgreementRevision, a)
 }
 
-func (s *ConversationService) ConversationContractPublicationHistory(ctx context.Context, id string, before int64, a sdk.ConversationAuthority) (sdk.ConversationContractPublicationHistory, error) {
+func (s *conversationCollaborationUseCases) ConversationContractPublicationHistory(ctx context.Context, id string, before int64, a sdk.ConversationAuthority) (sdk.ConversationContractPublicationHistory, error) {
 	if err := s.authorizeCollaborationID(ctx, id, "view", a); err != nil {
 		return sdk.ConversationContractPublicationHistory{}, err
 	}
@@ -142,14 +142,14 @@ func (s *ConversationService) ConversationContractPublicationHistory(ctx context
 	if d.OwnerUserID != "" && d.OwnerUserID != a.UserID && !delegationExecutor(d, a) {
 		return sdk.ConversationContractPublicationHistory{}, conversationFailure("forbidden", "collaboration_access_denied")
 	}
-	repo, ok := s.repo.(persistence.ConversationContractPublicationRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().sources.contracts
+	if repo == nil {
 		return sdk.ConversationContractPublicationHistory{}, conversationFailure("unavailable", "contract_publication_unavailable")
 	}
 	return repo.ConversationContractPublicationHistory(ctx, id, before, a)
 }
 
-func (s *ConversationService) republishConversationContract(ctx context.Context, id string, in sdk.ConversationDelegationUpdate, a sdk.ConversationAuthority) (sdk.ConversationDelegationDetail, error) {
+func (s *conversationCollaborationUseCases) republishConversationContract(ctx context.Context, id string, in sdk.ConversationDelegationUpdate, a sdk.ConversationAuthority) (sdk.ConversationDelegationDetail, error) {
 	var out sdk.ConversationDelegationDetail
 	peer, _ := ctx.Value(conversationPeerRequestKey{}).(conversationPeerRequest)
 	if in.ContractPublication == nil || len(in.ContractPublication.RecordDigest) != 64 || in.ToolRequest != nil || peer.ConversationID != "" || in.Publication != nil || in.Delivery != nil || in.Brief != nil || in.Review != nil || in.Disagreement != nil || in.Transfer != nil || in.Inspection != nil || in.StructuredInput != nil || in.Dependencies != nil || in.Participants != nil {
@@ -172,7 +172,7 @@ func (s *ConversationService) republishConversationContract(ctx context.Context,
 	if err != nil {
 		return out, err
 	}
-	history, err := s.repo.(persistence.ConversationContractPublicationRepository).ConversationContractPublicationHistory(ctx, id, d.Revision+1, a)
+	history, err := s.repositoryCapabilities().sources.contracts.ConversationContractPublicationHistory(ctx, id, d.Revision+1, a)
 	if err != nil {
 		return out, err
 	}

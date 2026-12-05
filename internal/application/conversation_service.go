@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -14,25 +13,39 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	"github.com/domainry/domainry-agent/internal/definition"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
+	enterprisememory "github.com/domainry/domainry-agent/internal/enterprise/memory"
 	"github.com/domainry/domainry-agent/internal/execution"
-	"github.com/domainry/domainry-agent/internal/observability"
-	"github.com/domainry/domainry-foundation/logging"
-	workerplatform "github.com/domainry/domainry-foundation/worker"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
+	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 	toolsdk "github.com/domainry/domainry-tools-sdk"
 )
 
 type ConversationOptions struct {
+	// ReleaseDigest freezes the immutable Release Manifest identity into every
+	// newly admitted Run. Empty selects the explicit local-development release.
+	ReleaseDigest agentharness.Digest
 	// AgentModels is a trusted host registry. API callers select keys, never
 	// provider URLs or credentials. "default" refers to the primary model.
-	AgentModels         map[string]agentsdk.ConversationModel
-	AgentModelPrices    map[string]agentsdk.ConversationModelPrice
-	AgentDefinitions    []agentsdk.AgentSchema
-	LifecycleExtensions []agentsdk.ConversationLifecycleExtension
-	Agent               *agentsdk.AgentSchema
-	Skills              []agentsdk.SkillSchema
+	AgentModels             map[string]agentsdk.ConversationModel
+	AgentModelPrices        map[string]agentsdk.ConversationModelPrice
+	AgentModelBillingPrices map[string]ConversationModelBillingPrice
+	AgentModelResources     map[string]ConversationModelResourcePolicy
+	AgentModelPolicy        ConversationModelPolicy
+	AgentDefinitions        []agentsdk.AgentSchema
+	LifecyclePolicies       []ConversationLifecyclePolicyRegistration
+	LifecycleObservers      []ConversationLifecycleObserverRegistration
+	Agent                   *agentsdk.AgentSchema
+	Skills                  []agentsdk.SkillSchema
 	// ToolDefinitions declares optional product-owned registrations for profile validation.
 	ToolDefinitions []agentsdk.ConversationToolDefinition
+	// ToolArgumentValidator performs business-semantic validation (for example,
+	// resolving an opaque business ID) after JSONContract validation and before
+	// product Tool authorization/Effect preparation. It is mandatory for any
+	// input contract containing an explicit x-domainry-opaque field.
+	ToolArgumentValidator ConversationToolArgumentValidator
 	// AssembleTools attaches product tool implementations before workers start.
 	// Its base also offers ConversationConfirmationVerifier. Capture that port
 	// before adding wrappers when an extension requires durable exact approval.
@@ -46,6 +59,10 @@ type ConversationOptions struct {
 	// owner revision; a failure prevents data/model input from being released.
 	// The engine never spans a model call or business execution with this scope.
 	BeginSourceAuthorizationScope func(context.Context) (context.Context, func() error)
+	// SourceAuthorizationBatcher is the Enterprise-owned current-policy port
+	// used by provenance frontiers. One call evaluates a whole layer of stored
+	// product Tool results; it must not loop over single-item authorization.
+	SourceAuthorizationBatcher ConversationSourceAuthorizationBatcher
 	// BindToolPolicy receives the final Agent/Skill selection before availability
 	// filtering and before workers start. Deployment owns the resulting policy;
 	// the engine does not depend on a settings implementation or its database.
@@ -64,68 +81,200 @@ type ConversationOptions struct {
 	// RunPlanningTimeout bounds the whole planning attempt/retry sequence.
 	RunPlanningTimeout time.Duration
 
-	CollaborationAuthorizer                                    agentsdk.ConversationCollaborationAuthorizer
-	ExecutionAuthorizer                                        agentsdk.ConversationExecutionAuthorizer
-	AttachmentAuthorizer                                       agentsdk.ConversationAttachmentAuthorizer
-	ArtifactStorage                                            agentsdk.ConversationArtifactStorage
-	ArtifactExportTTL                                          time.Duration
-	PersonalAuthorizer                                         agentsdk.ConversationToolAuthorizer
-	ToolHost                                                   agentsdk.ConversationToolHost
-	CodeRuntime                                                agentsdk.ConversationCodeRuntime
-	CodingRuntime                                              agentsdk.ConversationCodingRuntime
-	ToolAvailability                                           agentsdk.ConversationToolAvailability
-	FollowUpPublisher                                          agentsdk.ConversationFollowUpPublisher
-	MemoryProvider                                             agentsdk.MemoryContextProvider
-	MemoryProviders                                            []agentsdk.MemoryContextProvider
-	MemoryRanker                                               agentsdk.MemoryContextRanker
-	MaxSteps, MaxToolCalls, MaxArgumentBytes, MaxParallelTools int
-	ContextSources                                             []agentsdk.ConversationContextSource
-	ContextBytes, MaxInputBytes, MaxOutputBytes, SummaryBytes  int
-	Workers                                                    int
-	MaxQueuedPerUser, MaxQueuedPerWorkspace                    int
-	MaxRunningPerUser, MaxRunningPerWorkspace                  int
-	Lease, Poll, RunTimeout, ExternalCallTimeout               time.Duration
-	CancellationPoll                                           time.Duration
-	MaxModelAttempts                                           int
-	ModelRetryBaseDelay, ModelRetryMaxDelay                    time.Duration
-	InteractionTTL                                             time.Duration
+	CollaborationAuthorizer                                       agentsdk.ConversationCollaborationAuthorizer
+	ExecutionAuthorizer                                           agentsdk.ConversationExecutionAuthorizer
+	AttachmentAuthorizer                                          agentsdk.ConversationAttachmentAuthorizer
+	ArtifactStorage                                               agentsdk.ConversationArtifactStorage
+	ArtifactExportTTL                                             time.Duration
+	PersonalAuthorizer                                            agentsdk.ConversationToolAuthorizer
+	ToolHost                                                      agentsdk.ConversationToolHost
+	CodeRuntime                                                   agentsdk.ConversationCodeRuntime
+	CodingRuntime                                                 agentsdk.ConversationCodingRuntime
+	ToolAvailability                                              agentsdk.ConversationToolAvailability
+	FollowUpPublisher                                             agentsdk.ConversationFollowUpPublisher
+	MemoryProvider                                                agentsdk.MemoryContextProvider
+	MemoryProviders                                               []agentsdk.MemoryContextProvider
+	MemoryRanker                                                  agentsdk.MemoryContextRanker
+	MaxSteps, MaxToolCalls, MaxArgumentBytes, MaxParallelTools    int
+	ContextSources                                                []agentsdk.ConversationContextSource
+	ContextSourceBatcher                                          ConversationContextSourceBatcher
+	ContextBytes, MaxInputBytes, MaxOutputBytes, SummaryBytes     int
+	Workers                                                       int
+	MaxQueuedPerUser, MaxQueuedPerTenant                          int
+	MaxRunningPerUser, MaxRunningPerTenant                        int
+	Lease, Poll, RunTimeout, ExternalCallTimeout                  time.Duration
+	CancellationPoll                                              time.Duration
+	MaxModelAttempts                                              int
+	ModelRetryBaseDelay, ModelRetryMaxDelay, ModelRetryMaxElapsed time.Duration
+	ModelRetryJitterBasisPoints                                   uint32
+	InteractionTTL                                                time.Duration
 }
 
-type conversationActive struct {
-	cancel      context.CancelCauseFunc
-	delegations map[string]struct{}
-	owner       string
-	fence       int64
-	attempt     int
+type ConversationModelResourcePolicy struct {
+	MaxConcurrent           int
+	RequestsPerMinute       int
+	CircuitFailureThreshold int
+	CircuitOpenDuration     time.Duration
 }
 
-type conversationRunWaiters struct {
-	next    uint64
-	byRunID map[string]map[uint64]chan struct{}
+type ConversationModelPolicy = enterpriseconversation.ModelSelectionPolicy
+
+type ConversationToolArgumentValidator interface {
+	ValidateConversationToolArguments(context.Context, agentsdk.ConversationToolRequest) error
+}
+
+type ConversationContextSourceBatchContent struct {
+	Key     string
+	Content agentsdk.ConversationContextSourceContent
+}
+
+// ConversationContextSourceBatcher is the collection boundary for registered
+// product context. Multi-source reads and current authorization each cross the
+// host boundary once and preserve per-item identity/error information.
+type ConversationContextSourceBatcher interface {
+	ReadConversationContexts(context.Context, agentsdk.ConversationContextSourceRequest, []string) ([]ConversationContextSourceBatchContent, []error, error)
+	AuthorizeConversationContexts(context.Context, agentsdk.ConversationContextSourceRequest, []agentsdk.ConversationContextSourceReference) ([]string, []error, error)
+}
+
+func compileConversationModelRetryPolicy(options ConversationOptions) (agentharness.RetryPolicy, error) {
+	maxAttempts := options.MaxModelAttempts
+	if maxAttempts == 0 {
+		maxAttempts = 3
+	}
+	if maxAttempts == 1 {
+		return agentharness.NoRetryPolicy(), nil
+	}
+	baseDelay := options.ModelRetryBaseDelay
+	if baseDelay == 0 {
+		baseDelay = 250 * time.Millisecond
+	}
+	maxDelay := options.ModelRetryMaxDelay
+	if maxDelay == 0 {
+		maxDelay = 30 * time.Second
+	}
+	maxElapsed := options.ModelRetryMaxElapsed
+	if maxElapsed == 0 {
+		maxElapsed = options.RunTimeout
+		if maxElapsed == 0 {
+			maxElapsed = 5 * time.Minute
+		}
+	}
+	jitter := options.ModelRetryJitterBasisPoints
+	if jitter == 0 {
+		jitter = 2_000
+	}
+	policy, err := agentharness.NewRetryPolicy(agentharness.RetryPolicySpec{
+		MaxAttempts: uint32(maxAttempts), BaseDelayMillis: baseDelay.Milliseconds(), MaxDelayMillis: maxDelay.Milliseconds(),
+		JitterBasisPoints: jitter, MaxElapsedMillis: maxElapsed.Milliseconds(),
+	})
+	if err != nil || maxAttempts > 8 || baseDelay > time.Minute || maxDelay > 5*time.Minute {
+		return agentharness.RetryPolicy{}, fmt.Errorf("invalid conversation model retry policy: %w", errors.Join(agentharness.ErrRetryPolicyInvalid, err))
+	}
+	return policy, nil
+}
+
+// ConversationToolArgumentBatchValidator must implement one real collection
+// operation. A multi-call Effect batch never loops over the single validator.
+type ConversationToolArgumentBatchValidator interface {
+	ValidateConversationToolArgumentsBatch(context.Context, []agentsdk.ConversationToolRequest) ([]error, error)
+}
+
+// ConversationSourceAuthorizationBatcher revalidates stored product results
+// before they can enter a new model input. Result IDs must echo itemIDs in the
+// same order. Item errors are isolated; callErr is only for a failed batch.
+// All parameters use public SDK or standard types so an Enterprise host can
+// implement this structural interface without importing Agent internals.
+type ConversationSourceAuthorizationBatcher interface {
+	AuthorizeConversationSourceRecords(
+		context.Context,
+		[]string,
+		[]agentsdk.ConversationToolRequest,
+		[]agentsdk.ConversationToolResult,
+	) ([]string, []bool, []agentsdk.ConversationToolAuthorization, []error, error)
 }
 
 type ConversationService struct {
-	profile             *definition.Profile
-	repo                agentpersistence.ConversationRepository
-	model               agentsdk.ConversationModel
-	runtimeID, owner    string
-	options             ConversationOptions
-	wake                chan struct{}
-	taskWake            chan struct{}
-	followUpWake        chan struct{}
-	documentWake        chan struct{}
-	cancel              context.CancelFunc
-	lifetime            context.Context
-	wg                  sync.WaitGroup
-	mu                  sync.Mutex
-	active              map[string]conversationActive
-	runWaitersMu        sync.Mutex
-	runWaiters          conversationRunWaiters
-	lifecycleExtensions []conversationLifecycleBinding
-	lifecycleManifest   *agentsdk.ConversationLifecycleManifest
-	collaborationTools  []agentsdk.ConversationToolDefinition
-	catalogCacheMu      sync.Mutex
-	catalogCache        map[string]conversationCatalogCacheEntry
+	*conversationAgentUseCases
+	*conversationArtifactUseCases
+	*conversationCollaborationUseCases
+	*conversationContentUseCases
+	*conversationContextUseCases
+	*conversationExecutionUseCases
+	*conversationModelUseCases
+	*conversationTaskUseCases
+	*conversationToolUseCases
+
+	profile               *definition.Profile
+	repo                  agentpersistence.ConversationRepository
+	repositoryPorts       *conversationRepositoryPorts
+	repositoryPortsFrozen bool
+	runRepository         enterpriseconversation.RunRepository
+	runCompiler           *enterpriseconversation.RunCompiler
+	runOrchestrator       *conversationRunOrchestrator
+	runRuntime            *execution.RunRuntime
+	effectRegistry        *harnessports.EffectRegistry
+	effectDispatcher      *execution.EffectDispatcher
+	effectRuntime         *execution.EffectRuntime
+	handlerDigest         agentharness.Digest
+	harnessSpec           agentharness.HarnessSpec
+	registeredTools       *conversationToolRegistrationCatalog
+	toolProtocols         *conversationToolProtocolRegistry
+	toolEffectAdapters    *enterpriseconversation.ToolEffectAdapterRegistry
+	toolExecutionAdapters *conversationToolExecutionAdapterRegistry
+	interactionRegistry   *enterpriseconversation.InteractionRegistry
+	memoryManagement      *enterprisememory.ManagementService
+	backgroundAdmission   *enterpriseconversation.BackgroundRunAdmissionPolicy
+	peerAdmission         *enterpriseconversation.PeerRunAdmissionPolicy
+	sourceSnapshots       dataaccess.ConversationSourceSnapshotBatchReader
+	sourceAuthorities     dataaccess.ConversationSourceAuthorityBatchReader
+	contractSources       dataaccess.ConversationContractPublicationBatchReader
+	model                 agentsdk.ConversationModel
+	models                *conversationModelRegistry
+	modelAdmissions       *conversationModelAdmissionController
+	modelRouter           *conversationModelRouter
+	runtimeID, owner      string
+	options               ConversationOptions
+	modelRetryPolicy      agentharness.RetryPolicy
+	documentWake          chan struct{}
+	maintenance           *conversationMaintenanceRuntime
+	runControl            *conversationRunControl
+	executionWakeMu       sync.RWMutex
+	executionWake         func(RunExecutionLocator)
+	executionRuntime      *RunExecutionRuntime
+	lifecyclePolicies     []conversationLifecycleBinding
+	lifecycleObservers    []conversationLifecycleBinding
+	lifecycleManifest     *agentsdk.ConversationLifecycleManifest
+	lifecycleDiagnostics  *conversationLifecycleDiagnosticQueue
+	collaborationTools    []agentsdk.ConversationToolDefinition
+	catalogCacheMu        sync.Mutex
+	catalogCache          map[string]conversationCatalogCacheEntry
+}
+
+func (s *ConversationService) bindRunExecutionWake(wake func(RunExecutionLocator)) error {
+	if s == nil || wake == nil {
+		return fmt.Errorf("Conversation Run execution wake binding is incomplete")
+	}
+	s.executionWakeMu.Lock()
+	defer s.executionWakeMu.Unlock()
+	if s.executionWake != nil {
+		return fmt.Errorf("Conversation Run execution wake is already bound")
+	}
+	s.executionWake = wake
+	return nil
+}
+
+// BindExecutionRuntime attaches a composition-owned Runtime only so the
+// standalone facade can expose Drain/Close. Worker construction and startup
+// remain composition responsibilities and require the caller's context.
+func (s *ConversationService) BindExecutionRuntime(runtime *RunExecutionRuntime) error {
+	if s == nil || runtime == nil {
+		return fmt.Errorf("Conversation execution Runtime binding is incomplete")
+	}
+	if s.executionRuntime != nil {
+		return fmt.Errorf("Conversation execution Runtime is already bound")
+	}
+	s.executionRuntime = runtime
+	return nil
 }
 
 func applyConversationContextDefault(options *ConversationOptions) {
@@ -144,10 +293,38 @@ func applyConversationContextDefault(options *ConversationOptions) {
 	}
 }
 
-func NewConversationService(repo agentpersistence.ConversationRepository, model agentsdk.ConversationModel, runtimeID string, options ConversationOptions) (*ConversationService, error) {
-	if repo == nil || strings.TrimSpace(runtimeID) == "" || len(runtimeID) > 255 {
+func NewConversationService(ctx context.Context, repo agentpersistence.ConversationRepository, model agentsdk.ConversationModel, runtimeID string, options ConversationOptions) (*ConversationService, error) {
+	if ctx == nil || repo == nil || strings.TrimSpace(runtimeID) == "" || len(runtimeID) > 255 {
 		return nil, fmt.Errorf("conversation repository and runtime identity are required")
 	}
+	repositoryPorts, err := compileConversationRepositoryPorts(repo, true)
+	if err != nil {
+		return nil, fmt.Errorf("compile Conversation repository capabilities: %w", err)
+	}
+	runRepository := repositoryPorts.core.runs
+	commitStore := repositoryPorts.core.commits
+	preparedEffectStore := repositoryPorts.core.preparedEffects
+	runStores, err := harnessports.NewRunStores(commitStore, preparedEffectStore)
+	if err != nil {
+		return nil, fmt.Errorf("compile conversation Harness Stores: %w", err)
+	}
+	runRuntime, err := execution.NewRunRuntime(agentharness.NewStateMachineKernel(), runStores, execution.WallClock{})
+	if err != nil {
+		return nil, fmt.Errorf("assemble conversation Run Runtime: %w", err)
+	}
+	interactionRegistry, err := assembleConversationInteractionRegistry()
+	if err != nil {
+		return nil, err
+	}
+	memoryRepository := repositoryPorts.core.memoryManagement
+	memoryManagement, err := enterprisememory.NewManagementService(memoryRepository, execution.WallClock{})
+	if err != nil {
+		return nil, fmt.Errorf("assemble Enterprise Memory management: %w", err)
+	}
+	sourceSnapshots := repositoryPorts.sources.snapshotBatch
+	sourceAuthorities := repositoryPorts.sources.authorityBatch
+	contractSources := repositoryPorts.sources.contractBatch
+	sourceRepositoryEnabled := repositoryPorts.sources.sources != nil
 	if options.ExecutionAuthorizer == nil {
 		options.ExecutionAuthorizer, _ = options.PersonalAuthorizer.(agentsdk.ConversationExecutionAuthorizer)
 	}
@@ -163,81 +340,29 @@ func NewConversationService(repo agentpersistence.ConversationRepository, model 
 	if options.CollaborationAuthorizer == nil {
 		options.CollaborationAuthorizer, _ = options.ToolHost.(agentsdk.ConversationCollaborationAuthorizer)
 	}
-	applyConversationContextDefault(&options)
-	if options.MaxInputBytes == 0 {
-		options.MaxInputBytes = 16384
+	if options.SourceAuthorizationBatcher == nil {
+		options.SourceAuthorizationBatcher, _ = options.ToolHost.(ConversationSourceAuthorizationBatcher)
 	}
-	if options.MaxOutputBytes == 0 {
-		options.MaxOutputBytes = 8192
+	if options.SourceAuthorizationBatcher == nil {
+		options.SourceAuthorizationBatcher, _ = options.PersonalAuthorizer.(ConversationSourceAuthorizationBatcher)
 	}
-	if options.SummaryBytes == 0 {
-		options.SummaryBytes = 4096
+	if sourceRepositoryEnabled && len(options.ToolDefinitions) > 0 && options.SourceAuthorizationBatcher == nil {
+		return nil, fmt.Errorf("registered Conversation Tool sources require batch current authorization")
 	}
-	if options.Workers == 0 {
-		options.Workers = 2
+	rawConfig, err := newConversationHarnessConfigLoader().Load(options)
+	if err != nil {
+		return nil, fmt.Errorf("load Conversation Harness configuration: %w", err)
 	}
-	if options.Lease == 0 {
-		options.Lease = 30 * time.Second
+	compiledConfig, err := newConversationHarnessConfigCompiler().Compile(rawConfig, repositoryPorts.core.capacity != nil)
+	if err != nil {
+		return nil, fmt.Errorf("compile Conversation Harness configuration: %w", err)
 	}
-	if options.Poll == 0 {
-		options.Poll = time.Second
-	}
-	if options.CancellationPoll == 0 {
-		options.CancellationPoll = min(250*time.Millisecond, options.Lease/3)
-	}
-	if options.RunTimeout == 0 {
-		options.RunTimeout = 5 * time.Minute
-	}
-	if options.ExternalCallTimeout == 0 {
-		options.ExternalCallTimeout = min(2*time.Minute, options.RunTimeout)
-	}
-	if options.RunPlanningTimeout == 0 {
-		options.RunPlanningTimeout = 10 * time.Second
-	}
-	if options.RunPlanningTimeout < time.Millisecond || options.RunPlanningTimeout > 5*time.Minute {
-		return nil, fmt.Errorf("invalid conversation planning timeout")
-	}
-	if options.MaxModelAttempts == 0 {
-		options.MaxModelAttempts = 3
-	}
-	if options.ModelRetryBaseDelay == 0 {
-		options.ModelRetryBaseDelay = 250 * time.Millisecond
-	}
-	if options.ModelRetryMaxDelay == 0 {
-		options.ModelRetryMaxDelay = 30 * time.Second
-	}
-	if options.MaxModelAttempts < 1 || options.MaxModelAttempts > 8 || options.ModelRetryBaseDelay < time.Millisecond || options.ModelRetryBaseDelay > time.Minute || options.ModelRetryMaxDelay < options.ModelRetryBaseDelay || options.ModelRetryMaxDelay > 5*time.Minute {
-		return nil, fmt.Errorf("invalid conversation model retry policy")
-	}
-	if options.InteractionTTL == 0 {
-		options.InteractionTTL = 24 * time.Hour
-	}
-	if options.InteractionTTL < time.Millisecond || options.InteractionTTL > 7*24*time.Hour {
-		return nil, fmt.Errorf("invalid conversation interaction lifetime")
-	}
-	if options.MaxSteps == 0 {
-		options.MaxSteps = 12
-	}
-	if options.MaxToolCalls == 0 {
-		options.MaxToolCalls = execution.DefaultMaxToolCalls
-	}
-	if options.MaxParallelTools == 0 {
-		options.MaxParallelTools = 4
-	}
-	if options.MaxArgumentBytes == 0 {
-		options.MaxArgumentBytes = 16 * 1024
-	}
-	if options.MaxSteps < 1 || options.MaxSteps > 256 || options.MaxToolCalls < 1 || options.MaxToolCalls > 64 || options.MaxArgumentBytes < 1 || options.MaxArgumentBytes > 1024*1024 || options.MaxParallelTools < 1 || options.MaxParallelTools > 16 {
-		return nil, fmt.Errorf("invalid conversation execution limits")
-	}
-	if err := prepareConversationContextSources(&options); err != nil {
-		return nil, err
-	}
+	options, modelRetryPolicy := compiledConfig.options, compiledConfig.modelRetryPolicy
 	if options.ToolHost != nil {
 		if _, ok := model.(agentsdk.ConversationAgentModel); !ok {
 			return nil, fmt.Errorf("conversation tool host requires a tool-capable model")
 		}
-		if _, ok := repo.(agentpersistence.ConversationExecutionRepository); !ok {
+		if repositoryPorts.execution.execution == nil {
 			return nil, fmt.Errorf("conversation tool host requires execution persistence")
 		}
 		if options.ToolAvailability == nil {
@@ -250,7 +375,7 @@ func NewConversationService(repo agentpersistence.ConversationRepository, model 
 		if options.ToolHost == nil || options.PersonalAuthorizer == nil {
 			return nil, fmt.Errorf("conversation code Runtime requires a tool host and current action authorization")
 		}
-		if _, ok := repo.(agentpersistence.ConversationCodeExecutionRepository); !ok {
+		if repositoryPorts.execution.code == nil {
 			return nil, fmt.Errorf("conversation code Runtime requires nested execution persistence")
 		}
 	}
@@ -263,39 +388,21 @@ func NewConversationService(repo agentpersistence.ConversationRepository, model 
 		personalHost = &copy
 		options.ToolHost = &copy
 	}
-	minimumSummaryContext := int64(options.MaxInputBytes) + int64(options.SummaryBytes) + int64(len(conversationSummarySystem)) + 1024
-	if options.ContextBytes < 4096 || options.MaxInputBytes < 1 || options.MaxOutputBytes < 1 || options.SummaryBytes < 256 || minimumSummaryContext >= int64(options.ContextBytes) || options.Workers < 1 || options.Workers > 32 || options.Lease < 300*time.Millisecond || options.Poll <= 0 || options.CancellationPoll < 25*time.Millisecond || options.CancellationPoll > options.Lease/2 || options.RunTimeout <= 0 || options.ExternalCallTimeout <= 0 || options.ExternalCallTimeout > 5*time.Minute {
-		return nil, fmt.Errorf("invalid conversation limits")
-	}
-	capacity, capacityEnabled := repo.(agentpersistence.ConversationCapacityRepository)
+	capacity := repositoryPorts.core.capacity
+	capacityEnabled := capacity != nil
 	if capacityEnabled {
-		if options.MaxQueuedPerUser == 0 {
-			options.MaxQueuedPerUser = 8
-		}
-		if options.MaxQueuedPerWorkspace == 0 {
-			options.MaxQueuedPerWorkspace = max(128, options.Workers*16)
-		}
-		if options.MaxRunningPerUser == 0 {
-			options.MaxRunningPerUser = min(2, options.Workers)
-		}
-		if options.MaxRunningPerWorkspace == 0 {
-			options.MaxRunningPerWorkspace = options.Workers
-		}
 		limits := agentsdk.ConversationExecutionLimits{
-			MaxQueuedPerUser: options.MaxQueuedPerUser, MaxQueuedPerWorkspace: options.MaxQueuedPerWorkspace,
-			MaxRunningPerUser: options.MaxRunningPerUser, MaxRunningPerWorkspace: options.MaxRunningPerWorkspace,
+			MaxQueuedPerUser: options.MaxQueuedPerUser, MaxQueuedPerTenant: options.MaxQueuedPerTenant,
+			MaxRunningPerUser: options.MaxRunningPerUser, MaxRunningPerTenant: options.MaxRunningPerTenant,
 		}
 		if err := capacity.ConfigureConversationExecutionLimits(limits); err != nil {
 			return nil, err
 		}
-	} else if options.MaxQueuedPerUser != 0 || options.MaxQueuedPerWorkspace != 0 || options.MaxRunningPerUser != 0 || options.MaxRunningPerWorkspace != 0 {
-		return nil, fmt.Errorf("conversation capacity limits require capacity persistence")
 	}
 	var followUps agentpersistence.ConversationFollowUpEventRepository
 	if options.FollowUpPublisher != nil {
-		var ok bool
-		followUps, ok = repo.(agentpersistence.ConversationFollowUpEventRepository)
-		if !ok {
+		followUps = repositoryPorts.core.followUps
+		if followUps == nil {
 			return nil, fmt.Errorf("conversation follow-up publisher requires durable event persistence")
 		}
 	}
@@ -303,92 +410,41 @@ func NewConversationService(repo agentpersistence.ConversationRepository, model 
 	if _, err := rand.Read(b[:]); err != nil {
 		return nil, err
 	}
-	models := make(map[string]agentsdk.ConversationModel, len(options.AgentModels))
-	for key, model := range options.AgentModels {
-		models[key] = model
+	modelRegistry, err := compileConversationModelRegistryWithResources(model, options.RunPlanningModel, options.AgentModels, options.AgentModelPrices, options.AgentModelBillingPrices, options.AgentModelResources, options.Workers)
+	if err != nil {
+		return nil, fmt.Errorf("compile Conversation Model registry: %w", err)
 	}
-	options.AgentModels = models
-	prices := make(map[string]agentsdk.ConversationModelPrice, len(options.AgentModelPrices))
-	for key, price := range options.AgentModelPrices {
-		if err := validateAgentModelPrice(key, price, options.AgentModels); err != nil {
-			return nil, err
+	modelAdmissions, err := newConversationModelAdmissionController(modelRegistry, conversationModelWallClock{})
+	if err != nil {
+		return nil, fmt.Errorf("compile Conversation Model admission controller: %w", err)
+	}
+	var modelRouter *conversationModelRouter
+	if len(modelRegistry.keys) > 0 {
+		modelRouter, err = newConversationModelRouter(modelRegistry, options.AgentModelPolicy, modelAdmissions)
+		if err != nil {
+			return nil, fmt.Errorf("compile Conversation Model policy/router: %w", err)
 		}
-		prices[key] = price
 	}
-	options.AgentModelPrices = prices
-	lifecycleExtensions, lifecycleManifest, err := prepareConversationLifecycle(options.LifecycleExtensions)
+	if options.RunPlanningEnabled && options.RunPlanningModel != nil && (modelRouter == nil || !modelRouter.policy.Allows("planning")) {
+		return nil, fmt.Errorf("Conversation Model policy denies the planning model")
+	}
+	lifecyclePolicies, lifecycleObservers, lifecycleManifest, err := prepareConversationLifecycle(options.LifecyclePolicies, options.LifecycleObservers)
 	if err != nil {
 		return nil, err
 	}
-	options.LifecycleExtensions = append([]agentsdk.ConversationLifecycleExtension(nil), options.LifecycleExtensions...)
-	if options.AgentDefinitions != nil {
-		raw, err := json.Marshal(options.AgentDefinitions)
-		if err != nil {
-			return nil, err
-		}
-		var definitions []agentsdk.AgentSchema
-		if err = json.Unmarshal(raw, &definitions); err != nil {
-			return nil, err
-		}
-		seen := map[string]bool{}
-		if len(definitions) > 64 {
-			return nil, fmt.Errorf("too many Agent definitions")
-		}
-		for _, d := range definitions {
-			if seen[d.Key] {
-				return nil, fmt.Errorf("duplicate Agent definition %s", d.Key)
-			}
-			seen[d.Key] = true
-			if _, err = definition.CompileProfile(d, options.Skills, d.Tools); err != nil {
-				return nil, err
-			}
-		}
-		options.AgentDefinitions = definitions
-	}
-	if options.Agent != nil {
-		raw, _ := json.Marshal(options.Agent)
-		var copy agentsdk.AgentSchema
-		if err := json.Unmarshal(raw, &copy); err != nil {
-			return nil, err
-		}
-		options.Agent = &copy
-	}
-	if options.Skills != nil {
-		raw, _ := json.Marshal(options.Skills)
-		options.Skills = nil
-		if err := json.Unmarshal(raw, &options.Skills); err != nil {
-			return nil, err
-		}
-	}
-	s := &ConversationService{repo: repo, model: model, runtimeID: runtimeID, owner: hex.EncodeToString(b[:]), options: options, wake: make(chan struct{}, options.Workers), taskWake: make(chan struct{}, 1), followUpWake: make(chan struct{}, 1), active: map[string]conversationActive{}, runWaiters: conversationRunWaiters{byRunID: map[string]map[uint64]chan struct{}{}}, lifecycleExtensions: lifecycleExtensions, lifecycleManifest: lifecycleManifest}
-	if options.RunPlanningModel != nil {
-		if _, err := describeConversationModel("planning", options.RunPlanningModel); err != nil {
-			return nil, fmt.Errorf("invalid conversation planning model: %w", err)
-		}
-	}
-	if model != nil {
-		if _, err := s.conversationModelDescriptor("default"); err != nil {
-			return nil, fmt.Errorf("invalid default conversation model: %w", err)
-		}
-	}
-	for key, registered := range options.AgentModels {
-		if key == "" || key == "default" || registered == nil || strings.TrimSpace(key) != key || len(key) > 96 {
-			return nil, fmt.Errorf("invalid Agent model registration")
-		}
-		if _, err := s.conversationModelDescriptor(key); err != nil {
-			return nil, fmt.Errorf("invalid Agent model %s: %w", key, err)
-		}
-	}
+	s := (&ConversationService{repo: repo, repositoryPorts: repositoryPorts, repositoryPortsFrozen: true, runRepository: runRepository, runCompiler: enterpriseconversation.NewRunCompiler(), runRuntime: runRuntime, interactionRegistry: interactionRegistry, memoryManagement: memoryManagement, backgroundAdmission: enterpriseconversation.NewBackgroundRunAdmissionPolicy(), peerAdmission: enterpriseconversation.NewPeerRunAdmissionPolicy(), sourceSnapshots: sourceSnapshots, sourceAuthorities: sourceAuthorities, contractSources: contractSources, model: model, models: modelRegistry, modelAdmissions: modelAdmissions, modelRouter: modelRouter, runtimeID: runtimeID, owner: hex.EncodeToString(b[:]), options: options, modelRetryPolicy: modelRetryPolicy, runControl: newConversationRunControl(), toolProtocols: standardConversationToolProtocolRegistry(), lifecyclePolicies: lifecyclePolicies, lifecycleObservers: lifecycleObservers, lifecycleManifest: lifecycleManifest, lifecycleDiagnostics: newConversationLifecycleDiagnosticQueue(256)}).bindConversationUseCases()
 	s.documentWake = make(chan struct{}, 1)
 	if personalHost != nil {
 		personalHost.artifacts = s
-		if _, mutations := repo.(agentpersistence.ConversationTaskMutationRepository); mutations && model != nil && options.MaxInputBytes >= 32 && options.MaxOutputBytes >= 256 && options.RunTimeout >= time.Second {
-			if _, workers := repo.(agentpersistence.ConversationTaskWorkerRepository); workers {
+		personalHost.repositoryPorts = repositoryPorts
+		personalHost.repositoryPortsFrozen = true
+		if repositoryPorts.tasks.mutations != nil && model != nil && options.MaxInputBytes >= 32 && options.MaxOutputBytes >= 256 && options.RunTimeout >= time.Second {
+			if repositoryPorts.tasks.workers != nil {
 				personalHost.tasks = s
 			}
 		}
 	}
-	if _, ok := repo.(agentpersistence.ConversationCollaborationRepository); ok && s.options.ToolHost != nil && s.options.PersonalAuthorizer != nil {
+	if repositoryPorts.collaboration.collaboration != nil && s.options.ToolHost != nil && s.options.PersonalAuthorizer != nil {
 		collaborationTools, err := conversationCollaborationToolsForOptions(s.options)
 		if err != nil {
 			return nil, fmt.Errorf("invalid conversation collaboration task limits: %w", err)
@@ -412,46 +468,86 @@ func NewConversationService(repo agentpersistence.ConversationRepository, model 
 		}
 		s.options.ToolAvailability = policy
 	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.cancel = cancel
-	s.lifetime = ctx
-	if interactions, ok := repo.(agentpersistence.ConversationInteractionRepository); ok {
-		s.wg.Add(1)
-		go s.expireConversationInteractions(ctx, interactions)
-	}
-	if model != nil {
-		for i := 0; i < options.Workers; i++ {
-			s.wg.Add(1)
-			go s.worker(ctx)
-		}
-		if _, ok := repo.(agentpersistence.ConversationTaskWorkerRepository); ok {
-			s.wg.Add(1)
-			go s.conversationTaskWorker(ctx, repo.(agentpersistence.ConversationTaskWorkerRepository))
-		}
-		if interruptions, ok := repo.(conversationRunInterruptionRepository); ok {
-			s.wg.Add(1)
-			go s.watchConversationRunInterruptions(ctx, interruptions)
+	if s.options.ToolHost != nil {
+		if err := s.assembleConversationToolExecutionAdapters(); err != nil {
+			return nil, err
 		}
 	}
-	if options.FollowUpPublisher != nil {
-		s.wg.Add(1)
-		go s.conversationFollowUpWorker(ctx, followUps)
+	if err := s.prepareConversationToolRegistrations(personalHost != nil); err != nil {
+		return nil, err
 	}
+	if err := s.assembleConversationEffectRuntime(); err != nil {
+		return nil, err
+	}
+	admission, err := newConversationRunAdmission(conversationRunAdmissionDependencies{
+		lifecycle: s.conversationExecutionUseCases, agents: s.conversationAgentUseCases,
+		models: s.conversationModelUseCases, sessions: s.conversationExecutionUseCases,
+		authority: s, plans: s.conversationExecutionUseCases,
+		sourceContext:   s.conversationCollaborationUseCases,
+		sourceAuthority: s.conversationContextUseCases, contexts: s.conversationContextUseCases,
+		repository: s.repo, limits: s.conversationTaskUseCases, control: s.runControl,
+		toolExecutionEnabled: s.options.ToolHost != nil,
+		planningEnabled:      s.options.RunPlanningEnabled || s.options.RunPlanner != nil,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("assemble Conversation Run admission: %w", err)
+	}
+	effectSettlement, err := newConversationRunEffectSettlement(s.conversationExecutionUseCases, s, s.conversationContextUseCases, s.options.ToolHost != nil)
+	if err != nil {
+		return nil, fmt.Errorf("assemble Conversation Run Effect settlement: %w", err)
+	}
+	delivery, err := newConversationRunDeliveryCoordinator(s.conversationExecutionUseCases, s.conversationToolUseCases, s.conversationTaskUseCases, s.conversationExecutionUseCases)
+	if err != nil {
+		return nil, fmt.Errorf("assemble Conversation Run delivery: %w", err)
+	}
+	s.runOrchestrator, err = newConversationRunOrchestrator(admission, effectSettlement, delivery, s.runControl)
+	if err != nil {
+		return nil, fmt.Errorf("assemble Conversation Run orchestrator: %w", err)
+	}
+	harnessSpec, err := newConversationHarnessSpecCompiler().Compile(s)
+	if err != nil {
+		return nil, fmt.Errorf("compile Conversation HarnessSpec: %w", err)
+	}
+	s.harnessSpec = harnessSpec
+	s.maintenance = newConversationMaintenanceRuntime(ctx, s)
+	s.maintenance.Start(repositoryPorts, followUps)
 	return s, nil
 }
-func (s *ConversationService) Close() {
-	s.cancel()
-	s.wg.Wait()
-	if closer, ok := s.options.CodingRuntime.(interface{ Close() error }); ok {
-		_ = closer.Close()
+
+func (s *ConversationService) HarnessSpecDigest() agentharness.Digest {
+	if s == nil || !s.harnessSpec.Valid() {
+		return ""
 	}
+	return s.harnessSpec.Digest()
+}
+func (s *ConversationService) Drain(ctx context.Context) error {
+	if s == nil || s.executionRuntime == nil {
+		return nil
+	}
+	_, err := s.executionRuntime.Drain(ctx)
+	return err
+}
+
+func (s *ConversationService) Close() error {
+	if s == nil {
+		return nil
+	}
+	var closeErr error
+	if s.executionRuntime != nil {
+		closeErr = errors.Join(closeErr, s.executionRuntime.Close())
+	}
+	s.maintenance.Close()
+	if closer, ok := s.options.CodingRuntime.(interface{ Close() error }); ok {
+		closeErr = errors.Join(closeErr, closer.Close())
+	}
+	return closeErr
 }
 
 func (s *ConversationService) ConversationReady(ctx context.Context) error {
 	if s.model == nil {
 		return conversationFailure("unavailable", "model_not_configured")
 	}
-	if s.lifetime.Err() != nil {
+	if s.maintenance == nil || !s.maintenance.Running() {
 		return conversationFailure("unavailable", "worker_stopped")
 	}
 	if err := s.repo.Ready(ctx); err != nil {
@@ -471,8 +567,8 @@ func (s *ConversationService) ConversationExecutionCapacity(ctx context.Context,
 	if err := s.authorize(a); err != nil {
 		return agentsdk.ConversationExecutionCapacity{}, err
 	}
-	repo, ok := s.repo.(agentpersistence.ConversationCapacityRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().core.capacity
+	if repo == nil {
 		return agentsdk.ConversationExecutionCapacity{}, conversationFailure("unavailable", "capacity_unavailable")
 	}
 	return repo.ConversationExecutionCapacity(ctx, a)
@@ -481,7 +577,7 @@ func conversationFailure(class agentsdk.ErrorClass, code string) error {
 	return &agentsdk.Error{Class: class, Code: "agent.conversation." + code}
 }
 func (s *ConversationService) authorize(a agentsdk.ConversationAuthority) error {
-	if !a.Known || a.RuntimeID != s.runtimeID || strings.TrimSpace(a.UserID) == "" || strings.TrimSpace(a.WorkspaceID) == "" || len(a.UserID) > 255 || len(a.WorkspaceID) > 255 {
+	if !a.Known || a.RuntimeID != s.runtimeID || strings.TrimSpace(a.UserID) == "" || strings.TrimSpace(a.TenantID) == "" || len(a.UserID) > 255 || len(a.TenantID) > 255 {
 		return conversationFailure("forbidden", "principal_required")
 	}
 	return nil
@@ -501,52 +597,20 @@ func conversationKey(v string) bool {
 	return true
 }
 func (s *ConversationService) signal() {
-	select {
-	case s.wake <- struct{}{}:
-	default:
+	s.executionWakeMu.RLock()
+	wake := s.executionWake
+	s.executionWakeMu.RUnlock()
+	if wake != nil {
+		wake(RunExecutionLocator{Source: conversationRunExecutionSource})
 	}
 }
 
 func (s *ConversationService) subscribeConversationRun(runID string) (<-chan struct{}, func()) {
-	changed := make(chan struct{})
-	s.runWaitersMu.Lock()
-	if s.runWaiters.byRunID == nil {
-		s.runWaiters.byRunID = map[string]map[uint64]chan struct{}{}
-	}
-	s.runWaiters.next++
-	registration := s.runWaiters.next
-	waiters := s.runWaiters.byRunID[runID]
-	if waiters == nil {
-		waiters = map[uint64]chan struct{}{}
-		s.runWaiters.byRunID[runID] = waiters
-	}
-	waiters[registration] = changed
-	s.runWaitersMu.Unlock()
-
-	var once sync.Once
-	return changed, func() {
-		once.Do(func() {
-			s.runWaitersMu.Lock()
-			waiters := s.runWaiters.byRunID[runID]
-			if waiters[registration] == changed {
-				delete(waiters, registration)
-				if len(waiters) == 0 {
-					delete(s.runWaiters.byRunID, runID)
-				}
-			}
-			s.runWaitersMu.Unlock()
-		})
-	}
+	return s.runControl.Subscribe(runID)
 }
 
 func (s *ConversationService) signalConversationRun(runID string) {
-	s.runWaitersMu.Lock()
-	waiters := s.runWaiters.byRunID[runID]
-	delete(s.runWaiters.byRunID, runID)
-	for _, changed := range waiters {
-		close(changed)
-	}
-	s.runWaitersMu.Unlock()
+	s.runControl.Signal(runID)
 }
 
 func (s *ConversationService) externalCallContext(ctx context.Context, requested time.Duration) (context.Context, context.CancelFunc) {
@@ -695,9 +759,9 @@ func (s *ConversationService) Delete(ctx context.Context, id string, revision in
 	if revision < 1 {
 		return conversationFailure("bad_request", "revision_required")
 	}
-	requestID := "conversation-delete:" + conversationDigest([]any{a.RuntimeID, a.WorkspaceID, a.UserID, id, revision})
+	requestID := "conversation-delete:" + mustConversationDigest([]any{a.RuntimeID, a.TenantID, a.UserID, id, revision})
 	var err error
-	if repo, ok := s.repo.(agentpersistence.ConversationDeletionRepository); ok {
+	if repo := s.repositoryCapabilities().core.deletion; repo != nil {
 		_, err = repo.DeleteForRequest(ctx, requestID, id, revision, a)
 	} else {
 		err = s.repo.Delete(ctx, id, revision, a)
@@ -752,13 +816,20 @@ func (s *ConversationService) Send(ctx context.Context, id string, in agentsdk.C
 		return agentsdk.ConversationRun{}, err
 	}
 	in.ExecutionLifecycle = cloneConversationLifecycleManifest(s.lifecycleManifest)
-	if _, err = s.dispatchConversationLifecycle(ctx, agentsdk.ConversationLifecycleEvent{
+	if _, err = s.evaluateConversationLifecyclePolicies(ctx, agentsdk.ConversationLifecycleEvent{
 		Stage: agentsdk.ConversationLifecycleInputAdmitting, Authority: a, ConversationID: id,
 		Input: &agentsdk.ConversationLifecycleInput{ClientMessageID: in.ClientMessageID, Message: in.Message, Content: cloneConversationContentBlocks(in.Content), References: cloneConversationReferences(in.References)},
 	}); err != nil {
 		return agentsdk.ConversationRun{}, err
 	}
-	out, err := s.repo.Enqueue(ctx, id, in, a)
+	envelope, err := s.compileConversationRunEnvelope(ctx, conversation, in, a)
+	if err != nil {
+		return agentsdk.ConversationRun{}, err
+	}
+	if s.runRepository == nil {
+		return agentsdk.ConversationRun{}, conversationFailure("unavailable", "run_persistence_unavailable")
+	}
+	out, err := s.runRepository.EnqueueConversationRun(ctx, id, in, a, envelope)
 	if err == nil {
 		s.dispatchConversationInputReceivedLifecycle(ctx, out, a, agentsdk.ConversationLifecycleInput{ClientMessageID: in.ClientMessageID, Message: in.Message, Content: cloneConversationContentBlocks(in.Content), References: cloneConversationReferences(in.References)})
 		s.signal()
@@ -798,7 +869,7 @@ func (s *ConversationService) Messages(ctx context.Context, id string, in agents
 	if err != nil {
 		return out, err
 	}
-	if _, ok := s.repo.(agentpersistence.ConversationSourceRepository); ok {
+	if s.repositoryCapabilities().sources.sources != nil {
 		// This page is the owner's saved conversation, not a fresh business
 		// resource read. Keep its text/citations as historical observations;
 		// new product-owned reads enforce their current policy.
@@ -843,7 +914,7 @@ func (s *ConversationService) AwaitTerminalRun(ctx context.Context, id, run stri
 		case <-ctx.Done():
 			unsubscribe()
 			return agentsdk.ConversationRun{}, ctx.Err()
-		case <-s.lifetime.Done():
+		case <-s.maintenance.Done():
 			unsubscribe()
 			return agentsdk.ConversationRun{}, conversationFailure("unavailable", "worker_stopped")
 		case <-changed:
@@ -880,22 +951,59 @@ func (s *ConversationService) Cancel(ctx context.Context, id, run string, a agen
 	if err := s.authorize(a); err != nil {
 		return agentsdk.ConversationRun{}, err
 	}
-	out, err := s.repo.Cancel(ctx, id, run, a)
-	if err == nil {
-		var cancel context.CancelCauseFunc
-		s.mu.Lock()
-		if active, ok := s.active[run]; ok && out.Status == "cancelled" && active.attempt == out.Attempt {
-			cancel = active.cancel
+	current, err := s.repo.Run(ctx, id, run, a)
+	if err != nil {
+		return agentsdk.ConversationRun{}, err
+	}
+	if current.Terminal() {
+		return current, nil
+	}
+	cancel, activeSession := s.runControl.Current(run, current.Attempt)
+	cancelCtx, stopWaiting := context.WithTimeout(ctx, 5*time.Second)
+	defer stopWaiting()
+	// Persist through the active RunSession when possible, so the worker that
+	// must settle the in-flight Effect observes the same advanced CAS sequence.
+	// A repository-only path is used when no worker session is active.
+	if activeSession != nil && activeSession.State().Cancellation() == nil {
+		failure, failureErr := agentharness.NewEffectFailure(agentharness.FailureClassCanceled, "run_cancelled")
+		if failureErr != nil {
+			return agentsdk.ConversationRun{}, fmt.Errorf("compile conversation cancellation request: %w", failureErr)
 		}
-		s.mu.Unlock()
-		if cancel != nil {
-			cancel(errConversationRunCancelled)
+		requestedAt := max(time.Now().UTC().UnixMilli(), activeSession.State().UpdatedAtUnixMilli())
+		cancellation, cancellationErr := agentharness.NewCancellationCause(agentharness.CancellationKindUserRequest, requestedAt)
+		if cancellationErr != nil {
+			return agentsdk.ConversationRun{}, fmt.Errorf("compile conversation cancellation origin: %w", cancellationErr)
 		}
+		if _, requestErr := activeSession.RequestCancellation(cancelCtx, failure, cancellation, execution.DecisionParticipants{}); requestErr != nil && !errors.Is(requestErr, agentharness.ErrCancellationRequested) {
+			return agentsdk.ConversationRun{}, fmt.Errorf("persist conversation cancellation request: %w", requestErr)
+		}
+	}
+	if activeSession != nil && cancel != nil {
+		cancel(errConversationRunCancelled)
+	}
+	out, err := s.repo.Cancel(cancelCtx, id, run, a)
+	if activeSession == nil && errors.Is(err, agentharness.ErrEffectUnsettled) && cancel != nil {
+		cancel(errConversationRunCancelled)
+	}
+	for {
+		if err == nil || !errors.Is(err, agentharness.ErrEffectUnsettled) {
+			break
+		}
+		timer := time.NewTimer(5 * time.Millisecond)
+		select {
+		case <-cancelCtx.Done():
+			if !timer.Stop() {
+				<-timer.C
+			}
+			return agentsdk.ConversationRun{}, errors.Join(conversationFailure("unavailable", "cancellation_pending"), cancelCtx.Err(), err)
+		case <-timer.C:
+		}
+		out, err = s.repo.Cancel(cancelCtx, id, run, a)
 	}
 	if err == nil {
 		s.signalConversationRun(run)
 		if out.Status == "cancelled" {
-			s.closeConversationCodingScope(ctx, a, id, run)
+			err = errors.Join(err, s.closeConversationCodingScope(ctx, a, id, run))
 			s.dispatchConversationTerminalLifecycle(ctx, out, a)
 		}
 	}
@@ -917,6 +1025,39 @@ func (s *ConversationService) Resume(ctx context.Context, id, run string, a agen
 	if err := s.authorizeConversationExecution(ctx, id, run, "resume", a); err != nil {
 		return agentsdk.ConversationRun{}, err
 	}
+	current, err := s.repo.Run(ctx, id, run, a)
+	if err != nil {
+		return agentsdk.ConversationRun{}, err
+	}
+	if current.Status == "needs_reconciliation" {
+		session, openErr := s.openCurrentConversationInteractionSession(ctx, a, id, run)
+		if openErr != nil {
+			return agentsdk.ConversationRun{}, openErr
+		}
+		if session.State().Status() != agentharness.RunStateWaiting || session.State().Wait() != agentharness.WaitStateReconciliation {
+			return agentsdk.ConversationRun{}, fmt.Errorf("Kernel state %s/%s cannot resume reconciliation: %w", session.State().Status(), session.State().Wait(), conversationFailure("conflict", "interaction_state_changed"))
+		}
+		projection := enterpriseconversation.InteractionResumeProjection{
+			Scope: enterpriseconversation.InteractionProjectionScope{Authority: a, ConversationID: id, RunID: run}, Actor: a,
+		}
+		mutation, compileErr := conversationInteractionResumeMutation(projection)
+		if compileErr != nil {
+			return agentsdk.ConversationRun{}, compileErr
+		}
+		if _, resumeErr := session.Resume(ctx, agentharness.WaitStateReconciliation, execution.DecisionParticipants{Projections: []agentharness.ProjectionMutation{mutation}}); resumeErr != nil {
+			return agentsdk.ConversationRun{}, fmt.Errorf("commit conversation reconciliation resume: %w", resumeErr)
+		}
+		out, readErr := s.repo.Run(ctx, id, run, a)
+		if readErr == nil {
+			s.signal()
+		}
+		return out, readErr
+	}
+	// A failed Run may begin a new explicit attempt. Cancellation and successful
+	// completion are immutable terminal decisions and can never be resumed.
+	if current.Terminal() && current.Status != "failed" {
+		return agentsdk.ConversationRun{}, conversationFailure("conflict", "terminal_run_immutable")
+	}
 	out, err := s.repo.Resume(ctx, id, run, a)
 	if err == nil {
 		s.signal()
@@ -927,235 +1068,57 @@ func (s *ConversationService) Memories(ctx context.Context, a agentsdk.Conversat
 	if err := s.authorize(a); err != nil {
 		return nil, err
 	}
-	items, err := s.repo.Memories(ctx, a)
-	for index := range items {
-		items[index] = normalizeConversationMemory(items[index])
+	management, err := s.enterpriseMemoryManagement()
+	if err != nil {
+		return nil, err
 	}
-	return items, err
+	return management.Memories(ctx, a)
 }
 func (s *ConversationService) WriteMemory(ctx context.Context, in agentsdk.ConversationMemoryWrite, a agentsdk.ConversationAuthority) (agentsdk.ConversationMemory, error) {
 	if err := s.authorize(a); err != nil {
 		return agentsdk.ConversationMemory{}, err
 	}
-	prepared, err := s.prepareConversationMemoryWrite(ctx, in, a)
+	management, err := s.enterpriseMemoryManagement()
 	if err != nil {
 		return agentsdk.ConversationMemory{}, err
 	}
-	return s.repo.WriteMemory(ctx, prepared, a)
+	memory, err := management.WriteMemory(ctx, in, a)
+	if errors.Is(err, enterprisememory.ErrManagementInvalid) {
+		return agentsdk.ConversationMemory{}, conversationFailure("bad_request", enterprisememory.ValidationCode(err))
+	}
+	return memory, err
 }
 func (s *ConversationService) DeleteMemory(ctx context.Context, id string, revision int64, a agentsdk.ConversationAuthority) error {
 	if err := s.authorize(a); err != nil {
 		return err
 	}
-	if !conversationKey(id) || revision < 1 {
-		return conversationFailure("bad_request", "memory_invalid")
-	}
-	return s.repo.DeleteMemory(ctx, id, revision, a)
-}
-
-func (s *ConversationService) worker(ctx context.Context) {
-	defer s.wg.Done()
-	done := workerplatform.StartWakeableAdaptiveLoop(ctx, workerplatform.Identity{Owner: "agent", Name: "conversation_execution"}, s.options.Poll, max(30*time.Second, s.options.Poll*30), s.wake, func(tickCtx context.Context) (workerplatform.TickResult, error) {
-		result := workerplatform.TickResult{}
-		if recovered, recoveryErr := s.recoverConversationMemoryCandidates(tickCtx); recoveryErr != nil {
-			logging.RecordFailure(tickCtx, "conversation_memory_candidate_recovery_failed", recoveryErr, logging.Failure{Stage: "memory_candidate_recovery", Dependency: "conversation_repository"})
-		} else if recovered > 0 {
-			result.Worked, result.ProcessedCount = true, recovered
-		}
-		claim, ok, err := s.repo.Claim(tickCtx, s.runtimeID, s.owner, s.options.Lease)
-		if err != nil || !ok {
-			return result, err
-		}
-		err = s.execute(tickCtx, claim)
-		result.Worked, result.ProcessedCount, result.Attempt = true, result.ProcessedCount+1, claim.Run.Attempt
-		return result, err
-	})
-	<-done
-}
-func (s *ConversationService) execute(parent context.Context, claim agentpersistence.ConversationClaim) (returnErr error) {
-	defer s.signalConversationRun(claim.Run.ID)
-	parent = observability.WithThread(parent, claim.Run.ConversationID)
-	parent, runSpan := observability.StartAgentConsumer(parent, "agent.conversation.run", claim.Run.ID, claim.Run.Attempt, claim.TraceContext, claim.EligibleAt)
-	traceOutcome, traceCode := "", ""
-	defer func() {
-		if traceCode == "" && returnErr != nil {
-			traceCode = conversationModelFailureCode(returnErr, "execution_failed")
-		}
-		observability.Finish(runSpan, traceOutcome, traceCode, returnErr)
-	}()
-	selectionErr := s.selectConversationLifecycle(claim.Run.Lifecycle)
-	if selectionErr == nil {
-		parent, selectionErr = s.selectConversationAgent(parent, claim.Run.Agent, claim.Authority)
-	}
-	if selectionErr == nil && claim.Run.BackgroundTask != nil {
-		parent, selectionErr = s.selectConversationTaskModel(parent, claim.Run.BackgroundTask.Model)
-	}
-	_, _, maxOutputBytes, runTimeout := s.conversationRunLimits(claim)
-	timeoutCtx, timeoutCancel := context.WithTimeout(parent, runTimeout)
-	defer timeoutCancel()
-	ctx, cancel := context.WithCancelCause(timeoutCtx)
-	defer cancel(nil)
-	// Keys are generated globally, while storage still fences every scoped write.
-	s.mu.Lock()
-	s.active[claim.Run.ID] = conversationActive{cancel: cancel, delegations: conversationActiveDelegations(claim.Run.BackgroundTask), owner: claim.Owner, fence: claim.Fence, attempt: claim.Run.Attempt}
-	s.mu.Unlock()
-	defer func() {
-		s.mu.Lock()
-		if s.active[claim.Run.ID].fence == claim.Fence {
-			delete(s.active, claim.Run.ID)
-		}
-		s.mu.Unlock()
-	}()
-	heartbeatDone := make(chan struct{})
-	go func(heartbeatCtx context.Context) {
-		defer close(heartbeatDone)
-		ticker := time.NewTicker(s.options.Lease / 3)
-		defer ticker.Stop()
-		for {
-			select {
-			case <-heartbeatCtx.Done():
-				return
-			case <-ticker.C:
-				ok, err := s.repo.Heartbeat(heartbeatCtx, claim, s.options.Lease)
-				if err != nil || !ok {
-					cancel(errConversationRunLeaseLost)
-					return
-				}
-			}
-		}
-	}(ctx)
-	defer func() { cancel(nil); <-heartbeatDone }()
-	var input agentsdk.ConversationModelRequest
-	found := false
-	err := s.authorizeConversationClaim(ctx, claim, "execute")
-	if selectionErr != nil {
-		err = selectionErr
-	}
-	if err == nil && claim.Run.Plan != nil && len(claim.Run.Plan.Steps) > 0 && claim.Run.Plan.Steps[0].Binding.Kind == "model" {
-		err = s.appendConversationRunProgress(ctx, claim, "model", "", "", "", agentsdk.ConversationRunProgressStarted, "")
-	}
-	if err == nil {
-		// History sources are flattened before their final input check. Keep
-		// this admitted run's exact contract scope throughout execution so
-		// those result reads retain their proof without granting tool execution.
-		ctx, err = s.delegationRunSourceContext(ctx, claim.Run, claim.Authority)
-	}
-	if err == nil {
-		input, found, err = s.repo.ModelInput(ctx, claim, nil)
-	}
-	if err == nil && !found {
-		ctx, err = s.applyConversationContextLimitLifecycle(ctx, claim)
-		if err == nil {
-			input, err = s.buildConversationContext(ctx, claim)
-		}
-		if err == nil {
-			input, err = s.applyConversationContextLifecycle(ctx, claim, input)
-		}
-		if err == nil {
-			input, _, err = s.repo.ModelInput(ctx, claim, &input)
-		}
-	}
-	if err == nil {
-		descriptor, descriptorErr := s.currentConversationModelDescriptor(ctx)
-		if descriptorErr != nil {
-			err = descriptorErr
-		} else if input.ModelIdentity != descriptor.Identity || conversationDigest(input.ModelCapabilities) != conversationDigest(descriptor.Capabilities) || input.ReasoningEffort != descriptor.DefaultReasoningEffort {
-			err = conversationFailure("conflict", "model_changed")
-		}
-	}
-	if err == nil && s.options.ToolHost == nil && input.Context != nil {
-		messages, messageErr := conversationStepMessages(input)
-		if messageErr != nil {
-			err = messageErr
-		} else {
-			err = s.reauthorizeConversationContextSources(ctx, claim, input.Context, messages, "reply", 0)
-		}
-	}
-	if err == nil && conversationContextSize(input.Messages) > s.conversationContextLimit(ctx) {
-		err = fmt.Errorf("frozen context exceeds current configured budget")
-	}
-	if err == nil && s.options.ToolHost != nil && (s.options.RunPlanningEnabled || s.options.RunPlanner != nil) {
-		claim, err = s.ensureConversationRunPlan(ctx, claim, input)
-	}
-	var result agentsdk.ConversationModelResult
-	code := ""
+	management, err := s.enterpriseMemoryManagement()
 	if err != nil {
-		code = conversationModelFailureCode(err, "context_failed")
-	} else {
-		if s.options.ToolHost != nil {
-			result, err = s.generateConversationExecution(ctx, claim, input)
-		} else {
-			result, err = s.generateConversationReply(ctx, claim, input)
-		}
-		if errors.Is(err, errConversationWaiting) {
-			traceOutcome = "waiting"
-			return nil
-		}
-		if err != nil {
-			code = conversationModelFailureCode(err, "provider_failed")
-		} else if !conversationText(result.Content, maxOutputBytes, true) {
-			code = "response_invalid"
-		}
-		if _, encodeErr := json.Marshal(result); encodeErr != nil {
-			code = "response_invalid"
-		}
+		return err
 	}
-	if parent.Err() != nil {
-		s.closeConversationCodingScope(context.WithoutCancel(parent), claim.Authority, claim.Run.ConversationID, claim.Run.ID)
-		return parent.Err()
-	} // release by lease expiry after graceful shutdown
-	if code == "" {
-		if err := s.authorizeConversationClaim(ctx, claim, "commit"); err != nil {
-			code = conversationModelFailureCode(err, "execution_authorization_unavailable")
-		}
-	}
-	if code == "" {
-		s.updateConversationMemory(ctx, claim, input, &result)
-	}
-	if ctx.Err() != nil {
-		code = conversationCancellationCode(ctx)
-	}
-	finishCtx, finishCancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
-	defer finishCancel()
-	if finalizedCode, finalizeErr := s.finalizeConversationRunPlan(finishCtx, claim, code); finalizeErr != nil {
-		code = conversationModelFailureCode(finalizeErr, "run_plan_finalize_failed")
-	} else {
-		code = finalizedCode
-	}
-	if code != "" {
-		traceOutcome = "failed"
-		traceCode = code
-		result = agentsdk.ConversationModelResult{}
-	}
-	if finishErr := s.repo.Finish(finishCtx, claim, result, code); finishErr != nil {
-		return errors.Join(err, finishErr)
-	} else {
-		var recordedMemoryRun *agentsdk.ConversationRun
-		if result.Memory != nil && len(result.Memory.Candidates) != 0 {
-			receipts := s.submitCompletedConversationMemory(finishCtx, claim, result.Memory.Candidates)
-			if memoryRepo, ok := s.repo.(agentpersistence.ConversationMemoryEvidenceRepository); ok && len(receipts) != 0 {
-				if recorded, recordErr := memoryRepo.RecordConversationMemoryCandidateReceipts(finishCtx, claim.Run.ConversationID, claim.Run.ID, receipts, claim.Authority); recordErr == nil {
-					recordedMemoryRun = &recorded
-				} else {
-					logging.RecordFailure(finishCtx, "conversation_memory_candidate_receipts_failed", recordErr, logging.Failure{Stage: "memory_candidate_receipts", Dependency: "conversation_repository"})
-				}
-			}
-		}
-		s.closeConversationCodingScope(finishCtx, claim.Authority, claim.Run.ConversationID, claim.Run.ID)
-		s.signalConversationTasks()
-		s.signalConversationFollowUps()
-		finished := claim.Run
-		finished.Status, finished.ErrorCode, finished.Model, finished.Usage = "completed", code, result.Model, result.Usage
-		finished.Memory = result.Memory
-		if recordedMemoryRun != nil {
-			finished = *recordedMemoryRun
-		}
-		if code != "" {
-			finished.Status = "failed"
-		}
-		s.dispatchConversationTerminalLifecycle(finishCtx, finished, claim.Authority)
+	err = management.DeleteMemory(ctx, id, revision, a)
+	if errors.Is(err, enterprisememory.ErrManagementInvalid) {
+		return conversationFailure("bad_request", enterprisememory.ValidationCode(err))
 	}
 	return err
+}
+
+func (s *ConversationService) enterpriseMemoryManagement() (*enterprisememory.ManagementService, error) {
+	if s == nil {
+		return nil, conversationFailure("unavailable", "memory_management_unavailable")
+	}
+	if s.memoryManagement != nil {
+		return s.memoryManagement, nil
+	}
+	repository := s.repositoryCapabilities().core.memoryManagement
+	if repository == nil {
+		return nil, conversationFailure("unavailable", "memory_management_unavailable")
+	}
+	management, err := enterprisememory.NewManagementService(repository, execution.WallClock{})
+	if err != nil {
+		return nil, fmt.Errorf("assemble Enterprise Memory management: %w", err)
+	}
+	return management, nil
 }
 
 var _ agentsdk.ConversationService = (*ConversationService)(nil)
@@ -1176,7 +1139,7 @@ func conversationModelFailureCode(err error, fallback string) string {
 			return code
 		case "source_access_unavailable", "source_reference_invalid", "source_read_unavailable", "source_limit_exceeded", "source_snapshot_changed", "delegation_source_not_released", "dependency_source_unavailable":
 			return code
-		case "agent_changed", "agent_disabled", "agent_snapshot_invalid", "agent_model_unavailable", "agent_model_capabilities_invalid", "reasoning_effort_unsupported", "delegation_superseded", "model_changed", "lifecycle_changed", "lifecycle_extension_failed", "execution_limit", "execution_context_exceeded", "interactive_output_schema_invalid", "interactive_output_invalid", "tool_catalog_invalid", "tool_access_denied", "tool_unavailable", "tool_availability_failed", "tool_changed", "tool_confirmation_required", "tool_result_uncertain", "tool_result_invalid", "tool_progress_incomplete", "answer_citation_required", "interaction_unavailable", "interaction_closed", "interaction_expired", "interaction_access_denied", "question_must_be_separate", "run_plan_failed", "run_plan_incomplete", "run_plan_progress_order", "run_plan_step_missing", "run_progress_order":
+		case "agent_changed", "agent_disabled", "agent_snapshot_invalid", "agent_model_unavailable", "agent_model_router_unavailable", "agent_model_capabilities_invalid", "agent_model_policy_denied", "agent_model_capability_unsupported", "agent_model_capacity_unavailable", "reasoning_effort_unsupported", "delegation_superseded", "model_changed", "lifecycle_changed", "lifecycle_extension_failed", "execution_limit", "execution_context_exceeded", "interactive_output_schema_invalid", "interactive_output_invalid", "tool_catalog_invalid", "tool_access_denied", "tool_unavailable", "tool_availability_failed", "tool_changed", "tool_confirmation_required", "tool_result_uncertain", "tool_result_invalid", "tool_progress_incomplete", "answer_citation_required", "interaction_unavailable", "interaction_closed", "interaction_expired", "interaction_access_denied", "question_must_be_separate", "run_plan_failed", "run_plan_incomplete", "run_plan_progress_order", "run_plan_step_missing", "run_progress_order":
 			return code
 		case "execution_reference_invalid", "execution_reference_changed", "execution_read_unavailable", "result_reference_invalid", "result_reference_changed", "result_not_found", "result_read_unavailable", "tool_call_not_found", "run_not_found":
 			return code

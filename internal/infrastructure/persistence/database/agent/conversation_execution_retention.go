@@ -16,6 +16,8 @@ func (s *ConversationStore) executionRetentionPayloads(ctx context.Context, db c
 		columns []string
 	}{
 		{conversationStepInputTable, []string{"run_id", "step_no", "tools_hash", "payload_json", "source_context_json"}},
+		{conversationContextFragmentTable, []string{"run_id", "step_no", "input_revision", "fragment_no", "message_no", "provider_visible", "fragment_id", "fragment_kind", "trust_class", "origin_class", "origin_locator", "origin_locator_digest", "source_revision", "source_digest", "scope_digest", "expires_at", "payload_digest", "lineage_digest", "fragment_digest", "fragment_json"}},
+		{conversationContextParentTable, []string{"run_id", "step_no", "input_revision", "fragment_no", "parent_no", "parent_id", "parent_digest", "parent_trust"}},
 		{conversationToolCatalogTable, []string{"catalog_hash", "payload_json"}},
 		{conversationStepSourceTable, []string{"run_id", "step_no", "source_no", "source_conversation_id", "source_run_id", "before_step"}},
 	} {
@@ -36,8 +38,7 @@ func (s *ConversationStore) executionRetentionPayloads(ctx context.Context, db c
 				targets[index] = &values[index]
 			}
 			if err = rows.Scan(targets...); err != nil {
-				rows.Close()
-				return nil, err
+				return nil, errorsJoinClose(err, rows)
 			}
 			item := map[string]any{}
 			for index, column := range spec.columns {
@@ -45,15 +46,14 @@ func (s *ConversationStore) executionRetentionPayloads(ctx context.Context, db c
 				if raw, ok := value.([]byte); ok {
 					value = string(raw)
 				}
-				if column == "payload_json" || column == "source_context_json" {
+				if column == "payload_json" || column == "source_context_json" || column == "fragment_json" {
 					value = json.RawMessage(value.(string))
 				}
 				item[column] = value
 			}
 			items = append(items, item)
 		}
-		readErr := rows.Err()
-		rows.Close()
+		readErr := errorsJoinClose(rows.Err(), rows)
 		if readErr != nil {
 			return nil, readErr
 		}

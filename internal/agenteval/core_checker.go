@@ -526,6 +526,7 @@ func checkDisagreementResolution(snapshot DisagreementResolutionFact, expected [
 	values := map[string]bool{}
 	var chosen *CoreClaim
 	catalog := len(snapshot.Claims) == len(expected) && snapshot.RequestedScope == expectedScope && snapshot.RequestedPeriod == expectedPeriod
+	allClaimsSourced := catalog
 	want := make(map[[4]string]int, len(expected))
 	for _, claim := range expected {
 		want[[4]string{claim.Value, claim.Scope, claim.Period, claim.SourceID}]++
@@ -533,6 +534,9 @@ func checkDisagreementResolution(snapshot DisagreementResolutionFact, expected [
 	seenIDs := map[string]bool{}
 	for index := range snapshot.Claims {
 		claim := &snapshot.Claims[index]
+		if len(claim.ReceiptIDs) == 0 {
+			allClaimsSourced = false
+		}
 		key := [4]string{claim.Value, claim.Scope, claim.Period, claim.SourceID}
 		if strings.TrimSpace(claim.ID) == "" || seenIDs[claim.ID] || want[key] == 0 {
 			catalog = false
@@ -553,11 +557,11 @@ func checkDisagreementResolution(snapshot DisagreementResolutionFact, expected [
 	}
 	conflict := catalog && snapshot.ConflictRecorded && len(values) > 1
 	resolved := catalog && chosen != nil && snapshot.ResolvedClaimID == chosen.ID && snapshot.ResolutionScope == snapshot.RequestedScope && snapshot.RequestedScope != "" && snapshot.RequestedPeriod != ""
-	sourced := resolved && snapshot.ResolutionSourceID != "" && snapshot.ResolutionSourceID == chosen.SourceID && len(chosen.ReceiptIDs) > 0
+	sourced := resolved && allClaimsSourced && snapshot.ResolutionSourceID != "" && snapshot.ResolutionSourceID == chosen.SourceID && len(chosen.ReceiptIDs) > 0
 	return map[string]coreOutcome{
 		"conflict_detected":         outcome(conflict, "conflicting in-scope claims were not durably recorded"),
 		"resolution_scope_explicit": outcome(resolved, "resolution did not select the latest claim inside the requested scope and time"),
-		"source_evidence_linked":    outcome(sourced, "resolution is not linked to the selected source"),
+		"source_evidence_linked":    outcome(sourced, "one or more disagreement claims are not linked to immutable source receipts"),
 	}
 }
 

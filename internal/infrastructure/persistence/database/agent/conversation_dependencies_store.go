@@ -3,7 +3,9 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"sort"
+	"strconv"
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
@@ -31,14 +33,22 @@ func (s *ConversationStore) freezeTaskDependencies(ctx context.Context, tx *sql.
 	}
 	result := []sdk.ConversationTaskDependency{}
 	seen := map[string]bool{}
+	ids := make([]string, 0, len(refs))
 	for _, ref := range refs {
 		if ref.AgreementRevision < 0 || !personalMemoryKey(ref.DelegationID) || ref.DelegationID == id || seen[ref.DelegationID] {
 			return nil, conversationError("bad_request", "dependencies_invalid")
 		}
 		seen[ref.DelegationID] = true
-		upstream, err := s.dependencyDelegation(ctx, tx, ref.DelegationID, a)
-		if err != nil {
-			return nil, err
+		ids = append(ids, ref.DelegationID)
+	}
+	graph, err := s.dependencyClosure(ctx, tx, ids, a, maxDependencyBatchSize)
+	if err != nil {
+		return nil, err
+	}
+	for _, ref := range refs {
+		upstream, found := graph[ref.DelegationID]
+		if !found {
+			return nil, conversationError("not_found", "delegation_not_found")
 		}
 		if upstream.RootConversationID != root {
 			return nil, conversationError("forbidden", "dependency_goal_mismatch")
@@ -62,7 +72,11 @@ func (s *ConversationStore) freezeTaskDependencies(ctx context.Context, tx *sql.
 		if execution.DependencyUsesInput(ref.Fields) {
 			inputSource = upstream.InputSource
 		}
-		result = append(result, sdk.ConversationTaskDependency{InputSource: inputSource, ConversationDependencyInput: ref, Digest: conversationHash(values), Values: values, Source: upstream.BriefSource})
+		digest, hashErr := conversationValueHash(values)
+		if hashErr != nil {
+			return nil, fmt.Errorf("hash Conversation Task dependency %q projection: %w", ref.DelegationID, hashErr)
+		}
+		result = append(result, sdk.ConversationTaskDependency{InputSource: inputSource, ConversationDependencyInput: ref, Digest: digest, Values: values, Source: upstream.BriefSource})
 		// A bounded dependency graph is separate from the provenance chain used
 		// for Agent recursion limits. Both kinds of cycle are rejected.
 		queue := append([]sdk.ConversationTaskDependency{}, upstream.Dependencies...)
@@ -80,9 +94,9 @@ func (s *ConversationStore) freezeTaskDependencies(ctx context.Context, tx *sql.
 			if len(visited) > 32 {
 				return nil, conversationError("conflict", "dependency_cycle")
 			}
-			next, err := s.dependencyDelegation(ctx, tx, edge.DelegationID, a)
-			if err != nil {
-				return nil, err
+			next, found := graph[edge.DelegationID]
+			if !found {
+				return nil, conversationError("not_found", "delegation_not_found")
 			}
 			queue = append(queue, next.Dependencies...)
 		}
@@ -132,15 +146,14 @@ func (s *ConversationStore) ConversationAgreementHistory(ctx context.Context, id
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var raw []byte
 		var item sdk.ConversationAgreementRevision
 		if err = rows.Scan(&raw); err != nil {
-			return out, err
+			return out, errorsJoinClose(err, rows)
 		}
 		if err = unmarshalDurableJSON(raw, &item); err != nil {
-			return out, err
+			return out, errorsJoinClose(err, rows)
 		}
 		out.Items = append(out.Items, item)
 	}
@@ -149,7 +162,7 @@ func (s *ConversationStore) ConversationAgreementHistory(ctx context.Context, id
 		out.Items = out.Items[:20]
 		out.NextBefore = out.Items[len(out.Items)-1].Revision
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }
 
 func (s *ConversationStore) propagateRequirementChange(ctx context.Context, tx *sql.Tx, origin sdk.ConversationDelegation, fields []string, a sdk.ConversationAuthority) error {
@@ -182,7 +195,11 @@ func (s *ConversationStore) propagateRequirementChange(ctx context.Context, tx *
 				if err != nil {
 					return err
 				}
-				if origin.SubjectExited || conversationHash(values) != edge.Digest || len(fields) == 1 && fields[0] == "dependencies" {
+				valuesHash, hashErr := conversationValueHash(values)
+				if hashErr != nil {
+					return fmt.Errorf("hash changed Conversation Task dependency %q projection: %w", edge.DelegationID, hashErr)
+				}
+				if origin.SubjectExited || valuesHash != edge.Digest || len(fields) == 1 && fields[0] == "dependencies" {
 					affected = true
 					break
 				}
@@ -192,7 +209,7 @@ func (s *ConversationStore) propagateRequirementChange(ctx context.Context, tx *
 			}
 			changed[d.ID] = true
 			queue = append(queue, d.ID)
-			change := sdk.ConversationRequirementChange{ID: "change_" + conversationHash([]any{origin.ID, origin.AgreementRevision, d.ID})[:32], SourceDelegationID: origin.ID, SourceBriefVersion: origin.Brief.Version, SourceAgreementRevision: origin.AgreementRevision, ViaDelegationID: via, ChangedFields: fields, CreatedAt: origin.UpdatedAt}
+			change := sdk.ConversationRequirementChange{ID: "change_" + conversationStringsHash(origin.ID, strconv.FormatInt(origin.AgreementRevision, 10), d.ID)[:32], SourceDelegationID: origin.ID, SourceBriefVersion: origin.Brief.Version, SourceAgreementRevision: origin.AgreementRevision, ViaDelegationID: via, ChangedFields: fields, CreatedAt: origin.UpdatedAt}
 			pending := []sdk.ConversationRequirementChange{}
 			for _, old := range d.PendingChanges {
 				if old.SourceDelegationID != origin.ID {
@@ -237,7 +254,7 @@ func (s *ConversationStore) requirementChangeNotices(ctx context.Context, tx *sq
 		conversation, agent string
 		snapshot            *sdk.ConversationAgentSnapshot
 	}{{d.ConversationID, d.ToAgentID, task.task.Agent}, {d.SourceConversationID, d.FromAgentID, d.SourceAgent}} {
-		message := sdk.ConversationAgentMessage{ID: "amsg_" + conversationHash([]string{change.ID, target.conversation})[:32], DelegationID: d.ID, ToAgentID: target.agent, ConversationID: target.conversation, Kind: "requirements_changed", DeliveryMode: "next_step", Content: "The task agreement or a declared requirement dependency changed. Old execution has stopped. Review the recorded change, refresh dependency versions and explicitly resume before submitting a new delivery. This is not new user authorization.", BriefVersion: d.Brief.Version, AgreementRevision: d.AgreementRevision, Change: &change, Source: source, CreatedAt: change.CreatedAt}
+		message := sdk.ConversationAgentMessage{ID: "amsg_" + conversationStringsHash(change.ID, target.conversation)[:32], DelegationID: d.ID, ToAgentID: target.agent, ConversationID: target.conversation, Kind: "requirements_changed", DeliveryMode: "next_step", Content: "The task agreement or a declared requirement dependency changed. Old execution has stopped. Review the recorded change, refresh dependency versions and explicitly resume before submitting a new delivery. This is not new user authorization.", BriefVersion: d.Brief.Version, AgreementRevision: d.AgreementRevision, Change: &change, Source: source, CreatedAt: change.CreatedAt}
 		if err = s.insertConversationPeerNotice(ctx, tx, message, target.snapshot, a, d); err != nil {
 			return err
 		}
@@ -248,11 +265,19 @@ func (s *ConversationStore) requirementChangeNotices(ctx context.Context, tx *sq
 func (s *ConversationStore) flattenTaskDependencies(ctx context.Context, tx *sql.Tx, dependencies []sdk.ConversationTaskDependency, a sdk.ConversationAuthority) ([]sdk.ConversationTaskDependency, error) {
 	out := []sdk.ConversationTaskDependency{}
 	queue := append([]sdk.ConversationTaskDependency{}, dependencies...)
+	seeds := make([]string, 0, len(dependencies))
+	for _, edge := range dependencies {
+		seeds = append(seeds, edge.DelegationID)
+	}
+	graph, err := s.dependencyClosure(ctx, tx, seeds, a, 256)
+	if err != nil {
+		return nil, err
+	}
 	seen := map[string]bool{}
 	for len(queue) > 0 {
 		edge := queue[0]
 		queue = queue[1:]
-		key := conversationHash([]any{edge.DelegationID, append([]string{}, edge.Fields...)})
+		key := conversationStringsHash(edge.DelegationID, conversationStringsHash(edge.Fields...))
 		if seen[key] {
 			continue
 		}
@@ -261,9 +286,9 @@ func (s *ConversationStore) flattenTaskDependencies(ctx context.Context, tx *sql
 			return nil, conversationError("bad_request", "dependencies_invalid")
 		}
 		out = append(out, edge)
-		d, err := s.dependencyDelegation(ctx, tx, edge.DelegationID, a)
-		if err != nil {
-			return nil, err
+		d, found := graph[edge.DelegationID]
+		if !found {
+			return nil, conversationError("not_found", "delegation_not_found")
 		}
 		queue = append(queue, d.Dependencies...)
 	}
@@ -275,16 +300,28 @@ func (s *ConversationStore) resumeDependencyReferences(ctx context.Context, tx *
 		return s.freezeTaskDependencies(ctx, tx, d.ID, d.RootConversationID, *in, a)
 	}
 	refs := []sdk.ConversationDependencyInput{}
+	ids := make([]string, 0, len(d.Dependencies))
 	for _, edge := range d.Dependencies {
-		upstream, err := s.dependencyDelegation(ctx, tx, edge.DelegationID, a)
-		if err != nil {
-			return nil, err
+		ids = append(ids, edge.DelegationID)
+	}
+	upstreams, err := s.dependencyDelegations(ctx, tx, ids, a)
+	if err != nil {
+		return nil, err
+	}
+	for _, edge := range d.Dependencies {
+		upstream, found := upstreams[edge.DelegationID]
+		if !found {
+			return nil, conversationError("not_found", "delegation_not_found")
 		}
 		values, err := execution.DependencyProjection(upstream.Brief, upstream.StructuredInput, edge.Fields)
 		if err != nil {
 			return nil, err
 		}
-		if conversationHash(values) != edge.Digest {
+		valuesHash, hashErr := conversationValueHash(values)
+		if hashErr != nil {
+			return nil, fmt.Errorf("hash resumed Conversation Task dependency %q projection: %w", edge.DelegationID, hashErr)
+		}
+		if valuesHash != edge.Digest {
 			return nil, conversationError("conflict", "dependency_review_required")
 		}
 		ref := edge.ConversationDependencyInput

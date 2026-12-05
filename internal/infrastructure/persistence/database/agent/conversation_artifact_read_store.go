@@ -3,7 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
+	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -18,8 +19,8 @@ type artifactCursor struct {
 	Created, Cutoff int64
 }
 
-func (s *ConversationStore) Artifacts(ctx context.Context, in agentsdk.ConversationArtifactQuery, a agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactPage, error) {
-	out := agentsdk.ConversationArtifactPage{Items: []agentsdk.ConversationArtifact{}, Complete: true}
+func (s *ConversationStore) Artifacts(ctx context.Context, in agentsdk.ConversationArtifactQuery, a agentsdk.ConversationAuthority) (out agentsdk.ConversationArtifactPage, returnErr error) {
+	out = agentsdk.ConversationArtifactPage{Items: []agentsdk.ConversationArtifact{}, Complete: true}
 	if err := conversationAuthority(a); err != nil {
 		return out, err
 	}
@@ -31,12 +32,22 @@ func (s *ConversationStore) Artifacts(ctx context.Context, in agentsdk.Conversat
 	}
 	key := in
 	key.Cursor = ""
-	owner, hash := conversationOwner(a), conversationHash(key)
+	hash, err := conversationValueHash(key)
+	if err != nil {
+		return out, fmt.Errorf("hash Artifact query: %w", err)
+	}
+	owner := conversationOwner(a)
 	cursor := artifactCursor{Owner: owner, Query: hash, Cutoff: time.Now().UnixMilli()}
 	filters := []query.Predicate{query.Equal("owner_key", owner)}
 	if in.Cursor != "" {
-		raw, err := base64.RawURLEncoding.DecodeString(in.Cursor)
-		if err != nil || json.Unmarshal(raw, &cursor) != nil || cursor.Owner != owner || cursor.Query != hash || cursor.ID < 1 || cursor.Created < 1 || cursor.Cutoff < cursor.Created {
+		raw, decodeErr := base64.RawURLEncoding.DecodeString(in.Cursor)
+		if decodeErr != nil {
+			return out, errors.Join(conversationError("bad_request", "artifact_cursor_invalid"), fmt.Errorf("decode Artifact cursor base64: %w", decodeErr))
+		}
+		if decodeErr = unmarshalDurableJSON(raw, &cursor); decodeErr != nil {
+			return out, errors.Join(conversationError("bad_request", "artifact_cursor_invalid"), fmt.Errorf("decode Artifact cursor: %w", decodeErr))
+		}
+		if cursor.Owner != owner || cursor.Query != hash || cursor.ID < 1 || cursor.Created < 1 || cursor.Cutoff < cursor.Created {
 			return out, conversationError("bad_request", "artifact_cursor_invalid")
 		}
 		filters = append(filters, query.Or(query.LessThan("created_at", cursor.Created), query.And(query.Equal("created_at", cursor.Created), query.LessThan("id", cursor.ID))))
@@ -45,7 +56,10 @@ func (s *ConversationStore) Artifacts(ctx context.Context, in agentsdk.Conversat
 	if in.SourceConversationID != "" {
 		filters = append(filters, query.Equal("source_conversation_id", in.SourceConversationID))
 	}
-	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), "_agent_artifacts").Columns("id", "payload_json").Where(query.And(filters...)).OrderBy(query.Descending("created_at"), query.Descending("id")).Limit(301).Build()
+	if in.Query != "" {
+		filters = append(filters, query.LikeEscaped("search_title", "%"+escapeArtifactTitlePattern(strings.ToLower(in.Query))+"%"))
+	}
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), "_agent_artifacts").Columns(conversationArtifactProjectionColumns...).Where(query.And(filters...)).OrderBy(query.Descending("created_at"), query.Descending("id")).Limit(in.Limit + 1).Build()
 	if err != nil {
 		return out, err
 	}
@@ -53,33 +67,28 @@ func (s *ConversationStore) Artifacts(ctx context.Context, in agentsdk.Conversat
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
-	scanned := 0
+	defer func() { returnErr = errors.Join(returnErr, rows.Close()) }()
 	for rows.Next() {
-		if scanned >= 300 || len(out.Items) >= in.Limit {
+		if len(out.Items) >= in.Limit {
 			out.Complete = false
 			break
 		}
-		var physicalID int64
-		var raw []byte
-		var item agentsdk.ConversationArtifact
-		if err = rows.Scan(&physicalID, &raw); err != nil {
-			return out, err
+		record, scanErr := scanConversationArtifactRecord(rows)
+		if scanErr != nil {
+			return out, scanErr
 		}
-		if err = unmarshalDurableJSON(raw, &item); err != nil {
-			return out, err
-		}
-		scanned++
-		cursor.ID, cursor.Created = physicalID, item.CreatedAt.UnixMilli()
-		if strings.Contains(strings.ToLower(item.Title), strings.ToLower(in.Query)) {
-			out.Items = append(out.Items, item)
-		}
+		cursor.ID, cursor.Created = record.physicalID, record.artifact.CreatedAt.UnixMilli()
+		out.Items = append(out.Items, record.artifact)
 	}
 	if err = rows.Err(); err != nil {
 		return out, err
 	}
 	if !out.Complete {
-		out.NextCursor = base64.RawURLEncoding.EncodeToString(conversationJSON(cursor))
+		payload, encodeErr := marshalDurableJSON(cursor)
+		if encodeErr != nil {
+			return out, fmt.Errorf("encode Artifact cursor: %w", encodeErr)
+		}
+		out.NextCursor = base64.RawURLEncoding.EncodeToString(payload)
 	}
 	return out, nil
 }
@@ -110,7 +119,6 @@ func (s *ConversationStore) ArtifactVersions(ctx context.Context, id string, bef
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		if len(out.Items) == limit {
 			out.Complete = false
@@ -120,12 +128,12 @@ func (s *ConversationStore) ArtifactVersions(ctx context.Context, id string, bef
 		var raw []byte
 		var item persistence.ConversationArtifactRecord
 		if err = rows.Scan(&raw); err != nil {
-			return out, err
+			return out, errorsJoinClose(err, rows)
 		}
 		if err = unmarshalDurableJSON(raw, &item); err != nil {
-			return out, err
+			return out, errorsJoinClose(err, rows)
 		}
 		out.Items = append(out.Items, item.Artifact)
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }

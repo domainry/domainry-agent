@@ -15,6 +15,8 @@ func conversationImprovementMigration(d modulehost.Dialect) (modulehost.SchemaMi
 	feedback, _, err := ormschema.NewTableWithRequiredColumns(d, conversationCapabilityFeedbackTable, physicalID()).IfNotExists().Columns(
 		required("owner_key", ormschema.TextKey(64)), required("feedback_id", ormschema.TextKey(96)),
 		required("client_id", ormschema.TextKey(96)), required("request_hash", ormschema.TextKey(64)),
+		required("task_id", ormschema.TextKey(96)).DefaultValue(""), required("run_id", ormschema.TextKey(96)).DefaultValue(""),
+		required("artifact_id", ormschema.TextKey(96)).DefaultValue(""), required("artifact_version", ormschema.BigInt()).DefaultValue(0),
 		required("payload_json", ormschema.LongText()), required("created_at", ormschema.BigInt()),
 	).PrimaryKey("id").Unique("owner_key", "feedback_id").Unique("owner_key", "client_id").Build()
 	if err != nil {

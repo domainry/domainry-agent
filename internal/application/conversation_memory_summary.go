@@ -63,5 +63,5 @@ func buildAgentMemorySummary(memories []agentsdk.ConversationMemory, projectID, 
 			groups = append(groups, agentsdk.AgentMemorySummaryGroup{Kind: kind, Items: items})
 		}
 	}
-	return agentsdk.AgentMemorySummary{Revision: conversationDigest(groups), Groups: groups, ItemCount: len(eligible), Omitted: omitted, GeneratedAt: now.UTC()}
+	return agentsdk.AgentMemorySummary{Revision: mustConversationDigest(groups), Groups: groups, ItemCount: len(eligible), Omitted: omitted, GeneratedAt: now.UTC()}
 }

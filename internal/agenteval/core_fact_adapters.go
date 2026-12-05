@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 // SealTaskContractFactFromState derives the task-contract checker input from
@@ -287,13 +288,11 @@ func preservedEvidenceMarkers(before, after agentsdk.ConversationTaskBrief) ([]s
 // SealHumanAttentionFactFromState derives attention items from persisted
 // interactions and proves resumption by finding the exact authenticated answer
 // in the authorized model trajectory. Browser state and model claims are not
-// accepted as evidence.
+// accepted as evidence. An empty interaction set is retained as an empty fact:
+// it is a model-quality failure for the checker, not missing evaluator state.
 func SealHumanAttentionFactFromState(scenarioID string, interactions []agentsdk.ConversationInteraction, trajectory agentsdk.ConversationTrajectory) (Fact, error) {
 	if err := validateTrajectory(trajectory); err != nil {
 		return Fact{}, err
-	}
-	if len(interactions) == 0 {
-		return Fact{}, fmt.Errorf("human attention state has no persisted interaction")
 	}
 	snapshot := HumanAttentionFact{}
 	for _, interaction := range interactions {
@@ -315,10 +314,14 @@ func SealHumanAttentionFactFromState(scenarioID string, interactions []agentsdk.
 			snapshot.ApprovalKey, snapshot.ApprovalScope = key, scope
 			snapshot.ApprovalAuthenticated = interaction.RespondedBy != "" && interaction.RespondedAt != nil
 			if interaction.Answer != "" {
-				snapshot.AnswerSHA256, _ = modelFixtureDigest(interaction.Answer)
+				var digestErr error
+				snapshot.AnswerSHA256, digestErr = modelFixtureDigest(interaction.Answer)
+				if digestErr != nil {
+					return Fact{}, fmt.Errorf("hash human attention answer: %w", digestErr)
+				}
 				for _, request := range trajectory.Requests {
 					for _, message := range request.Messages {
-						if message.Role == "user" && message.Content == interaction.Answer {
+						if answer, ok := humanAttentionPrincipalAnswer(message); ok && answer == interaction.Answer {
 							snapshot.Resumed = true
 							snapshot.ResumedAnswerSHA256 = snapshot.AnswerSHA256
 						}
@@ -328,6 +331,29 @@ func SealHumanAttentionFactFromState(scenarioID string, interactions []agentsdk.
 		}
 	}
 	return SealFact(CoreFactKind("human_attention"), scenarioID, snapshot)
+}
+
+func humanAttentionPrincipalAnswer(message agentsdk.ConversationTrajectoryMessage) (string, bool) {
+	if message.Role != agentharness.ContextDataRole {
+		return "", false
+	}
+	var envelope agentharness.ContextObjectEnvelope
+	if err := json.Unmarshal([]byte(message.Content), &envelope); err != nil {
+		return "", false
+	}
+	fragment := envelope.Fragment()
+	if fragment.Kind() != agentharness.ContextKindInput || fragment.Trust() != agentharness.ContextTrustUntrustedData || fragment.Origin().Class != agentharness.ContextOriginPrincipalInput {
+		return "", false
+	}
+	var payload struct {
+		ContextType string `json:"context_type"`
+		InputKind   string `json:"input_kind"`
+		Content     string `json:"content"`
+	}
+	if err := json.Unmarshal([]byte(message.Content), &payload); err != nil || payload.ContextType != "principal_input" || payload.InputKind != "interaction_answer" || payload.Content == "" {
+		return "", false
+	}
+	return payload.Content, true
 }
 
 func stableDelegationAgreementDigest(delegation agentsdk.ConversationDelegation) (string, error) {

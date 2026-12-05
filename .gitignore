@@ -8,3 +8,5 @@ __pycache__/
 /go.work.sum
 /.domainry/
 /.build/
+/*.db
+/*.test

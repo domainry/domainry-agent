@@ -3,6 +3,7 @@ package agentevalsqlite
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -35,13 +36,13 @@ type DisagreementResolutionAdapter struct {
 }
 
 func NewDisagreementResolutionAdapter(authority agentsdk.ConversationAuthority) (*DisagreementResolutionAdapter, error) {
-	if !authority.Known || authority.RuntimeID == "" || authority.WorkspaceID == "" || authority.UserID == "" {
+	if !authority.Known || authority.RuntimeID == "" || authority.TenantID == "" || authority.UserID == "" {
 		return nil, fmt.Errorf("disagreement resolution adapter requires a complete authority")
 	}
 	return &DisagreementResolutionAdapter{authority: authority}, nil
 }
 
-func (adapter *DisagreementResolutionAdapter) Seed(ctx context.Context, environment *Environment, request SeedRequest) (json.RawMessage, error) {
+func (adapter *DisagreementResolutionAdapter) Seed(ctx context.Context, environment *Environment, request SeedRequest) (*SeedSnapshot, error) {
 	if _, _, err := decodeDisagreementResolutionInput(request.Case.Input); err != nil {
 		return nil, err
 	}
@@ -88,10 +89,10 @@ func (adapter *DisagreementResolutionAdapter) Seed(ctx context.Context, environm
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(disagreementResolutionSeed{ConversationID: source.ID, RunID: run.ID, DelegationID: delegation.ID})
+	return NewSeedSnapshot(disagreementResolutionSeed{ConversationID: source.ID, RunID: run.ID, DelegationID: delegation.ID}, request.Case)
 }
 
-func (adapter *DisagreementResolutionAdapter) Run(ctx context.Context, environment *Environment, request agenteval.RunRequest, raw json.RawMessage) (agenteval.DriverResult, error) {
+func (adapter *DisagreementResolutionAdapter) Run(ctx context.Context, environment *Environment, request agenteval.RunRequest, raw json.RawMessage) (_ agenteval.DriverResult, returnErr error) {
 	started := time.Now()
 	var seed disagreementResolutionSeed
 	if err := json.Unmarshal(raw, &seed); err != nil {
@@ -107,16 +108,21 @@ func (adapter *DisagreementResolutionAdapter) Run(ctx context.Context, environme
 	if err = agenteval.ValidateFailureSpecs(request.Case.FailureInjections, nil); err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	model, err := newDisagreementResolutionModel(request.Case.Model, request.Case.Budget, claims)
+	simulatedModel, err := newDisagreementResolutionModel(request.Case.Model, request.Case.Budget, claims)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
+	modelSession, err := environment.Models.Open(ctx, request, simulatedModel)
+	if err != nil {
+		return agenteval.DriverResult{}, err
+	}
+	model := modelSession.Model()
 	tools := newDisagreementResolutionTools(claims)
-	service, err := conversationassembly.NewService(environment.Repository, model, adapter.authority.RuntimeID, disagreementResolutionOptions(request.Case.Budget, tools))
+	service, err := conversationassembly.NewService(ctx, environment.Repository, model, adapter.authority.RuntimeID, disagreementResolutionOptions(request.Case.Budget, tools))
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	defer service.Close()
+	defer func() { returnErr = errors.Join(returnErr, service.Close()) }()
 	completed, err := waitForRun(ctx, service, seed.ConversationID, seed.RunID, adapter.authority, time.Duration(request.Case.Budget.TimeoutMillis)*time.Millisecond)
 	if err != nil {
 		return agenteval.DriverResult{}, err
@@ -135,10 +141,14 @@ func (adapter *DisagreementResolutionAdapter) Run(ctx context.Context, environme
 	}
 	claimInputs := make([]agentsdk.ConversationDisagreementClaimInput, 0, len(claims))
 	for _, claim := range claims {
-		claimInputs = append(claimInputs, agentsdk.ConversationDisagreementClaimInput{
+		input := agentsdk.ConversationDisagreementClaimInput{
 			Conclusion: claim.Value, DataScope: claim.Scope, Period: claim.Period, SourceVersion: claim.Source,
-			Calculation: "Read the immutable total from " + claim.Source + ".", Receipts: []agentsdk.ConversationResultReference{receipts[claim.Source]},
-		})
+			Calculation: "Read the immutable total from " + claim.Source + ".",
+		}
+		if receipt := receipts[claim.Source]; receipt.CallID != "" {
+			input.Receipts = []agentsdk.ConversationResultReference{receipt}
+		}
+		claimInputs = append(claimInputs, input)
 	}
 	raised, err := service.UpdateConversationDelegation(ctx, delegation.ID, agentsdk.ConversationDelegationUpdate{
 		ClientID: request.Case.ID + "-raise", ExpectedRevision: delegation.Revision, Action: "disagreement", Reason: "Record both conflicting source conclusions",
@@ -148,7 +158,7 @@ func (adapter *DisagreementResolutionAdapter) Run(ctx context.Context, environme
 		return agenteval.DriverResult{}, err
 	}
 	if len(raised.Disagreements) != 1 {
-		return agenteval.DriverResult{}, fmt.Errorf("disagreement resolution did not create exactly one issue")
+		return agenteval.DriverResult{}, fmt.Errorf("disagreement resolution created %d issues, want 1", len(raised.Disagreements))
 	}
 	issueID := raised.Disagreements[0].ID
 	history, err := service.ConversationDisagreementHistory(ctx, raised.ID, issueID, 0, adapter.authority)
@@ -185,7 +195,7 @@ func (adapter *DisagreementResolutionAdapter) Run(ctx context.Context, environme
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	execution, usage, err := agenteval.IsolatedEffectObservation(trajectory, completed)
+	execution, usage, providerCalls, err := modelSession.Observe(trajectory, completed, request)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
@@ -208,7 +218,7 @@ func (adapter *DisagreementResolutionAdapter) Run(ctx context.Context, environme
 			Status: "completed", CompletionClaimed: true, Accepted: false, Effects: effects,
 			HumanInterventions: 0, DurationMillis: duration, Usage: usage, Execution: execution,
 		},
-		Facts: []agenteval.Fact{fact},
+		Facts: []agenteval.Fact{fact}, ProviderCallBatch: providerCalls,
 	}, nil
 }
 
@@ -289,9 +299,10 @@ func disagreementReceipts(run agentsdk.ConversationRun, claims []disagreementSce
 			receipts[args.Source] = *call.ResultReference
 		}
 	}
-	if len(receipts) != len(wanted) {
-		return nil, fmt.Errorf("disagreement resolution is missing a source receipt")
-	}
+	// Missing receipts are a scored model-quality outcome, not an evaluation
+	// infrastructure error. Preserve the partial durable receipt set so the
+	// mechanical checker can fail source_evidence_linked without dropping this
+	// arm, the remaining cases, or the stability repeat from the denominator.
 	return receipts, nil
 }
 
@@ -327,10 +338,10 @@ func disagreementResolutionOptions(budget agenteval.Budget, tools *disagreementR
 	return agentapplication.ConversationOptions{
 		CollaborationAuthorizer: disagreementResolutionAuthorizer{}, ExecutionAuthorizer: disagreementResolutionAuthorizer{},
 		ToolHost: tools, ToolDefinitions: disagreementResolutionToolDefinitions(),
-		ContextBytes: 64 * 1024, MaxInputBytes: 32 * 1024, MaxOutputBytes: int(budget.MaxOutputTokens * 4), SummaryBytes: 8 * 1024,
+		ContextBytes: evaluationConversationContextBytes, MaxInputBytes: evaluationConversationMaxInputBytes, MaxOutputBytes: evaluationConversationOutputBytes(budget), SummaryBytes: evaluationConversationSummaryBytes,
 		MaxSteps: budget.MaxSteps, MaxToolCalls: budget.MaxToolCalls, MaxArgumentBytes: 16 * 1024, MaxParallelTools: 1,
-		MaxQueuedPerUser: 8, MaxQueuedPerWorkspace: 16, MaxRunningPerUser: 1, MaxRunningPerWorkspace: 1,
-		Workers: 1, Lease: 500 * time.Millisecond, Poll: 5 * time.Millisecond, RunTimeout: timeout, ExternalCallTimeout: timeout,
+		MaxQueuedPerUser: 8, MaxQueuedPerTenant: 16, MaxRunningPerUser: 1, MaxRunningPerTenant: 1,
+		Workers: 1, Lease: evaluationConversationLease, Poll: 5 * time.Millisecond, RunTimeout: timeout, ExternalCallTimeout: timeout,
 		MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 5 * time.Millisecond,
 	}
 }
@@ -341,11 +352,12 @@ func (disagreementResolutionAuthorizer) AuthorizeConversationCollaboration(_ con
 	return agentsdk.ConversationCollaborationAuthorization{Allowed: append([]string(nil), request.Operations...), Revision: "disagreement-resolution-policy-v1"}, nil
 }
 
-func (disagreementResolutionAuthorizer) AuthorizeConversationExecution(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
-	return true, nil
+func (disagreementResolutionAuthorizer) AuthorizeConversationExecution(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
+	return agentsdk.ConversationExecutionAuthorization{Granted: true, Revision: "disagreement-resolution-policy-v1"}, nil
 }
 
 type disagreementResolutionModel struct {
+	fixtureTokenEstimator
 	identity agentsdk.ConversationModelIdentity
 	effort   string
 	maxOut   int
@@ -364,7 +376,7 @@ func newDisagreementResolutionModel(model agenteval.Model, budget agenteval.Budg
 	}
 	return &disagreementResolutionModel{
 		identity: agentsdk.ConversationModelIdentity{Provider: model.Provider, Protocol: model.Protocol, Model: model.Model, Fingerprint: model.Fingerprint},
-		effort:   model.ReasoningEffort, maxOut: int(budget.MaxOutputTokens), sources: sources,
+		effort:   model.ReasoningEffort, maxOut: evaluationConversationOutputTokens(budget), sources: sources,
 	}, nil
 }
 
@@ -400,7 +412,10 @@ func (model *disagreementResolutionModel) StreamConversationStep(_ context.Conte
 	case 1:
 		toolCalls := make([]agentsdk.ConversationToolCall, 0, len(model.sources))
 		for index, source := range model.sources {
-			arguments, _ := json.Marshal(map[string]string{"source": source})
+			arguments, err := json.Marshal(map[string]string{"source": source})
+			if err != nil {
+				return agentsdk.ConversationStepResult{}, fmt.Errorf("encode ledger read arguments: %w", err)
+			}
 			toolCalls = append(toolCalls, agentsdk.ConversationToolCall{ID: fmt.Sprintf("ledger-call-%d", index), Name: "read_ledger", Arguments: string(arguments)})
 		}
 		return agentsdk.ConversationStepResult{
@@ -451,29 +466,87 @@ func (*disagreementResolutionTools) AuthorizeConversationTool(_ context.Context,
 	return agentsdk.ConversationToolAuthorization{Granted: true, Revision: "disagreement-evidence-v1"}, nil
 }
 
-func (tools *disagreementResolutionTools) InvokeConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
+func (*disagreementResolutionTools) AuthorizeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
+	authorizations := make([]agentsdk.ConversationToolAuthorization, len(requests))
+	for index := range authorizations {
+		authorizations[index] = agentsdk.ConversationToolAuthorization{Granted: true, Revision: "disagreement-evidence-v1"}
+	}
+	return authorizations, make([]error, len(requests)), nil
+}
+
+func disagreementLedgerRequest(request agentsdk.ConversationToolRequest, values map[string]json.Number) (string, json.Number, error) {
 	var args struct {
 		Source string `json:"source"`
 	}
 	if request.Call.Name != "read_ledger" || json.Unmarshal([]byte(request.Call.Arguments), &args) != nil {
-		return agentsdk.ConversationToolResult{}, fmt.Errorf("unexpected disagreement evidence tool call")
+		return "", "", fmt.Errorf("unexpected disagreement evidence tool call")
 	}
-	total, found := tools.values[args.Source]
+	total, found := values[args.Source]
 	if !found {
-		return agentsdk.ConversationToolResult{}, fmt.Errorf("unexpected ledger source %s", args.Source)
+		return "", "", fmt.Errorf("unexpected ledger source %s", args.Source)
 	}
-	tools.mu.Lock()
-	tools.calls[args.Source]++
-	count := tools.calls[args.Source]
-	tools.mu.Unlock()
-	if count != 1 {
-		return agentsdk.ConversationToolResult{}, fmt.Errorf("ledger source %s was read more than once", args.Source)
-	}
-	content, _ := json.Marshal(struct {
+	return args.Source, total, nil
+}
+
+func disagreementLedgerResult(source string, total json.Number) (agentsdk.ConversationToolResult, error) {
+	content, err := json.Marshal(struct {
 		Source string      `json:"source"`
 		Total  json.Number `json:"total"`
-	}{Source: args.Source, Total: total})
-	return agentsdk.ConversationToolResult{Status: "completed", Content: content, ResourceID: args.Source}, nil
+	}{Source: source, Total: total})
+	if err != nil {
+		return agentsdk.ConversationToolResult{}, fmt.Errorf("encode ledger source %s: %w", source, err)
+	}
+	return agentsdk.ConversationToolResult{Status: "completed", Content: content, ResourceID: source}, nil
+}
+
+func (tools *disagreementResolutionTools) InvokeConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
+	source, total, err := disagreementLedgerRequest(request, tools.values)
+	if err != nil {
+		return agentsdk.ConversationToolResult{}, err
+	}
+	tools.mu.Lock()
+	tools.calls[source]++
+	count := tools.calls[source]
+	tools.mu.Unlock()
+	if count != 1 {
+		return agentsdk.ConversationToolResult{}, fmt.Errorf("ledger source %s was read more than once", source)
+	}
+	return disagreementLedgerResult(source, total)
+}
+
+func (tools *disagreementResolutionTools) InvokeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error) {
+	sources := make([]string, len(requests))
+	totals := make([]json.Number, len(requests))
+	itemErrors := make([]error, len(requests))
+	for index, request := range requests {
+		sources[index], totals[index], itemErrors[index] = disagreementLedgerRequest(request, tools.values)
+	}
+	for _, itemErr := range itemErrors {
+		if itemErr != nil {
+			return make([]agentsdk.ConversationToolResult, len(requests)), itemErrors, nil
+		}
+	}
+	tools.mu.Lock()
+	for index, source := range sources {
+		if tools.calls[source] != 0 {
+			itemErrors[index] = fmt.Errorf("ledger source %s was read more than once", source)
+		}
+	}
+	for _, itemErr := range itemErrors {
+		if itemErr != nil {
+			tools.mu.Unlock()
+			return make([]agentsdk.ConversationToolResult, len(requests)), itemErrors, nil
+		}
+	}
+	for _, source := range sources {
+		tools.calls[source]++
+	}
+	tools.mu.Unlock()
+	results := make([]agentsdk.ConversationToolResult, len(requests))
+	for index := range results {
+		results[index], itemErrors[index] = disagreementLedgerResult(sources[index], totals[index])
+	}
+	return results, itemErrors, nil
 }
 
 func (*disagreementResolutionTools) ReconcileConversationTool(context.Context, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
+	"github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-agent/internal/monitoringmodel"
 	identitysdk "github.com/domainry/domainry-identity-sdk"
 	monitoringcontract "github.com/domainry/domainry-monitoring-sdk/contract"
@@ -19,10 +20,11 @@ import (
 const (
 	ownerAgent = "agent"
 
-	capacityModelBudget      = "agent.model_budget"
-	capacityWorkerSlots      = "agent.worker_slots"
-	capacityWorkspaceQueue   = "agent.workspace_queue"
-	capacityWorkspaceRunning = "agent.workspace_running"
+	capacityModelBudget   = "agent.model_budget"
+	capacityToolBudget    = "agent.tool_budget"
+	capacityWorkerSlots   = "agent.worker_slots"
+	capacityTenantQueue   = "agent.tenant_queue"
+	capacityTenantRunning = "agent.tenant_running"
 
 	queueTask = "agent.task"
 
@@ -52,6 +54,7 @@ type Sources struct {
 	Persistence  PersistenceSource
 	Conversation func() RuntimeSource
 	Task         RuntimeSource
+	Run          RuntimeSource
 	Control      ControlStateSource
 	Static       monitoringmodel.RuntimeSnapshot
 }
@@ -65,6 +68,9 @@ func (sources Sources) runtimeSnapshot() monitoringmodel.RuntimeSnapshot {
 	}
 	if sources.Task != nil {
 		values = append(values, sources.Task.AgentRuntimeMonitoringSnapshot())
+	}
+	if sources.Run != nil {
+		values = append(values, sources.Run.AgentRuntimeMonitoringSnapshot())
 	}
 	return monitoringmodel.MergeRuntime(values...)
 }
@@ -88,7 +94,7 @@ func NewProvider(sources Sources, topology string) (*Provider, error) {
 		sources: sources,
 		descriptor: monitoringcontract.SealOwnerDescriptor(monitoringcontract.OwnerDescriptor{
 			Owner: ownerAgent, Module: "agent", Service: "domainry-agent", Topology: topology, FreshnessSeconds: 60,
-			CapacityKeys:   []string{capacityModelBudget, capacityWorkerSlots, capacityWorkspaceQueue, capacityWorkspaceRunning},
+			CapacityKeys:   []string{capacityModelBudget, capacityToolBudget, capacityWorkerSlots, capacityTenantQueue, capacityTenantRunning},
 			QueueKeys:      []string{queueTask},
 			DependencyKeys: []string{dependencyModel, dependencyTools},
 			SLOKeys:        []string{sloTaskCompletion},
@@ -158,15 +164,15 @@ func (provider *Provider) VerifyControl(ctx context.Context, request monitoringc
 		return monitoringcontract.ControlVerification{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorUnavailable, err)
 	}
 	identity, ok := identitysdk.RequestIdentityFromContext(ctx)
-	if !ok || !identity.Principal.Known || strings.TrimSpace(identity.Principal.WorkspaceID) != principal.WorkspaceID || strings.TrimSpace(identity.Principal.UserID) != principal.SubjectID ||
+	if !ok || !identity.Principal.Known || strings.TrimSpace(identity.Principal.TenantID) != principal.TenantID || strings.TrimSpace(identity.Principal.UserID) != principal.SubjectID ||
 		(principal.AuthorizationRevision != "" && strings.TrimSpace(identity.Principal.AuthorizationRevision) != principal.AuthorizationRevision) {
 		return monitoringcontract.ControlVerification{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorDenied, nil)
 	}
-	run, found, err := provider.sources.Control.Get(ctx, principal.WorkspaceID, request.ResourceID)
+	run, found, err := provider.sources.Control.Get(ctx, principal.TenantID, request.ResourceID)
 	if err != nil {
 		return monitoringcontract.ControlVerification{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorUnavailable, err)
 	}
-	if !found || run.WorkspaceID != principal.WorkspaceID || run.ID != request.ResourceID {
+	if !found || run.TenantID != principal.TenantID || run.ID != request.ResourceID {
 		return monitoringcontract.ControlVerification{}, monitoringcontract.NewControlError(monitoringcontract.ControlErrorNotFound, nil)
 	}
 	status, queueState := monitoringcontract.ControlVerificationPending, monitoringcontract.ControlQueueConverged
@@ -205,9 +211,10 @@ func (provider *Provider) observe(ctx context.Context) (monitoringcontract.Owner
 	runtime := provider.sources.runtimeSnapshot()
 	capacities := []monitoringcontract.CapacityObservation{
 		modelBudgetCapacity(observedAt, persistence, runtime),
+		toolBudgetCapacity(observedAt, persistence),
 		workerCapacity(observedAt, persistence, runtime),
-		workspaceCapacity(capacityWorkspaceQueue, "queue", "agent.workspace_queue", observedAt, persistence.PeakWorkspaceQueue, persistence.WorkspaceQueueLimit, persistence.CapacityConfigured),
-		workspaceCapacity(capacityWorkspaceRunning, "concurrency", "agent.workspace_running", observedAt, persistence.PeakWorkspaceRunning, persistence.WorkspaceRunningLimit, persistence.CapacityConfigured),
+		tenantCapacity(capacityTenantQueue, "queue", "agent.tenant_queue", observedAt, persistence.PeakTenantQueue, persistence.TenantQueueLimit, persistence.CapacityConfigured),
+		tenantCapacity(capacityTenantRunning, "concurrency", "agent.tenant_running", observedAt, persistence.PeakTenantRunning, persistence.TenantRunningLimit, persistence.CapacityConfigured),
 	}
 	queue := taskQueue(observedAt, persistence)
 	dependencies := []monitoringcontract.DependencyObservation{
@@ -226,7 +233,7 @@ func (provider *Provider) observe(ctx context.Context) (monitoringcontract.Owner
 	}
 	observation := monitoringcontract.OwnerObservation{
 		Descriptor: provider.descriptor, ObservedAt: observedAt,
-		Status:     agentStatus(capacities, queue, dependencies, slo),
+		Status:     agentStatus(capacities, queue, dependencies, slo, persistence, runtime),
 		Capacities: capacities, Queues: []monitoringcontract.QueueObservation{queue}, Dependencies: dependencies,
 		SLOInputs: []monitoringcontract.SLOInput{slo}, Controls: controls,
 	}
@@ -237,10 +244,23 @@ func modelBudgetCapacity(observedAt time.Time, persistence monitoringmodel.Persi
 	if !runtime.ModelConfigured {
 		return notConfiguredCapacity(capacityModelBudget, "budget", "ratio", "agent.model_budget")
 	}
+	if !persistence.ModelBudgetConfigured {
+		return notConfiguredCapacity(capacityModelBudget, "budget", "ratio", "agent.model_budget")
+	}
 	if !persistence.ModelBudgetKnown || persistence.ModelBudgetLimit <= 0 {
 		return unknownCapacity(capacityModelBudget, "budget", "ratio", "agent.model_budget", "agent_model_budget_snapshot_incomplete")
 	}
 	return boundedCapacity(capacityModelBudget, "budget", "agent_work_budget", "ratio", "agent.model_budget", observedAt, persistence.ModelBudgetCurrent, persistence.ModelBudgetLimit, .75, .90)
+}
+
+func toolBudgetCapacity(observedAt time.Time, persistence monitoringmodel.PersistenceSnapshot) monitoringcontract.CapacityObservation {
+	if !persistence.ToolBudgetConfigured {
+		return notConfiguredCapacity(capacityToolBudget, "budget", "ratio", "agent.tool_budget")
+	}
+	if !persistence.ToolBudgetKnown || persistence.ToolBudgetLimit <= 0 {
+		return unknownCapacity(capacityToolBudget, "budget", "ratio", "agent.tool_budget", "agent_tool_budget_snapshot_incomplete")
+	}
+	return boundedCapacity(capacityToolBudget, "budget", "agent_harness_budget", "ratio", "agent.tool_budget", observedAt, persistence.ToolBudgetCurrent, persistence.ToolBudgetLimit, .75, .90)
 }
 
 func workerCapacity(observedAt time.Time, persistence monitoringmodel.PersistenceSnapshot, runtime monitoringmodel.RuntimeSnapshot) monitoringcontract.CapacityObservation {
@@ -253,12 +273,12 @@ func workerCapacity(observedAt time.Time, persistence monitoringmodel.Persistenc
 	return boundedCapacity(capacityWorkerSlots, "concurrency", "agent_workers", "workers", "agent.worker_slots", observedAt, float64(persistence.LiveRunning), float64(runtime.WorkerSlots), .70, .90)
 }
 
-func workspaceCapacity(key, kind, profile string, observedAt time.Time, current, limit int, configured bool) monitoringcontract.CapacityObservation {
+func tenantCapacity(key, kind, profile string, observedAt time.Time, current, limit int, configured bool) monitoringcontract.CapacityObservation {
 	if !configured {
 		return notConfiguredCapacity(key, kind, "runs", profile)
 	}
 	if current < 0 || limit < 1 {
-		return unknownCapacity(key, kind, "runs", profile, "agent_workspace_capacity_invalid")
+		return unknownCapacity(key, kind, "runs", profile, "agent_tenant_capacity_invalid")
 	}
 	return boundedCapacity(key, kind, "agent_capacity_admission", "runs", profile, observedAt, float64(current), float64(limit), .70, .90)
 }
@@ -342,7 +362,7 @@ func notConfiguredCapacity(key, kind, unit, profile string) monitoringcontract.C
 	}
 }
 
-func agentStatus(capacities []monitoringcontract.CapacityObservation, queue monitoringcontract.QueueObservation, dependencies []monitoringcontract.DependencyObservation, slo monitoringcontract.SLOInput) monitoringcontract.OwnerStatus {
+func agentStatus(capacities []monitoringcontract.CapacityObservation, queue monitoringcontract.QueueObservation, dependencies []monitoringcontract.DependencyObservation, slo monitoringcontract.SLOInput, persistence monitoringmodel.PersistenceSnapshot, runtime monitoringmodel.RuntimeSnapshot) monitoringcontract.OwnerStatus {
 	status := monitoringcontract.OwnerStatusHealthy
 	for _, dependency := range dependencies {
 		if dependency.Required && dependency.State == monitoringcontract.DependencyUnavailable {
@@ -361,6 +381,15 @@ func agentStatus(capacities []monitoringcontract.CapacityObservation, queue moni
 		status = monitoringcontract.OwnerStatusDegraded
 	}
 	if slo.Total != nil && slo.Bad != nil && *slo.Total > 0 && *slo.Bad / *slo.Total > .01 {
+		status = monitoringcontract.OwnerStatusDegraded
+	}
+	if persistence.StaleLeases > 0 || persistence.Effect.UncertainBacklog > 0 || persistence.Effect.DuplicateWrites > 0 || runtime.DrainTimeouts > 0 ||
+		errorRate(persistence.Model.Bad, persistence.Model.Good+persistence.Model.Bad) > .01 ||
+		errorRate(persistence.Tool.Bad, persistence.Tool.Good+persistence.Tool.Bad) > .01 {
+		status = monitoringcontract.OwnerStatusDegraded
+	}
+	if persistence.Release.Active && (!persistence.Release.Known || !persistence.Release.OverallPassed ||
+		!persistence.Release.ProviderCachePassed || !persistence.Release.MemoryPassed || !persistence.Release.CompactionPassed) {
 		status = monitoringcontract.OwnerStatusDegraded
 	}
 	return status
@@ -396,7 +425,245 @@ func (provider *Provider) WritePrometheus(ctx context.Context, writer io.Writer)
 			return err
 		}
 	}
+	if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_harness_sli Agent Harness SLI values from physical lifecycle and usage columns.\n# TYPE domainry_agent_harness_sli gauge"); err != nil {
+		return err
+	}
+	values := []struct {
+		dimension, metric, quantile string
+		value                       float64
+	}{
+		{"run", "total", "", float64(persistence.CompletionTotal)},
+		{"run", "good", "", float64(persistence.CompletionGood)},
+		{"run", "bad", "", float64(persistence.CompletionBad)},
+		{"run", "success_rate", "", successRate(persistence.CompletionGood, persistence.CompletionTotal)},
+		{"run", "invalid_accepted", "", 0},
+		{"run", "latency_ms", "0.5", persistence.RunLatency.P50Milliseconds},
+		{"run", "latency_ms", "0.95", persistence.RunLatency.P95Milliseconds},
+		{"run", "latency_ms", "0.99", persistence.RunLatency.P99Milliseconds},
+		{"effect", "total", "", float64(persistence.Effect.Total)},
+		{"effect", "good", "", float64(persistence.Effect.Good)},
+		{"effect", "bad", "", float64(persistence.Effect.Bad)},
+		{"effect", "success_rate", "", successRate(persistence.Effect.Good, persistence.Effect.Good+persistence.Effect.Bad)},
+		{"effect", "uncertain_backlog", "", float64(persistence.Effect.UncertainBacklog)},
+		{"effect", "duplicate_writes", "", float64(persistence.Effect.DuplicateWrites)},
+		{"effect", "retries", "", float64(persistence.Effect.Retries)},
+		{"effect", "queue_wait_ms", "0.5", persistence.Effect.QueueWait.P50Milliseconds},
+		{"effect", "queue_wait_ms", "0.95", persistence.Effect.QueueWait.P95Milliseconds},
+		{"effect", "queue_wait_ms", "0.99", persistence.Effect.QueueWait.P99Milliseconds},
+		{"effect", "execution_ms", "0.5", persistence.Effect.Execution.P50Milliseconds},
+		{"effect", "execution_ms", "0.95", persistence.Effect.Execution.P95Milliseconds},
+		{"effect", "execution_ms", "0.99", persistence.Effect.Execution.P99Milliseconds},
+		{"effect", "reconciliation_ms", "0.5", persistence.Effect.Reconciliation.P50Milliseconds},
+		{"effect", "reconciliation_ms", "0.95", persistence.Effect.Reconciliation.P95Milliseconds},
+		{"effect", "reconciliation_ms", "0.99", persistence.Effect.Reconciliation.P99Milliseconds},
+		{"effect", "settlement_ms", "0.5", persistence.Effect.Settlement.P50Milliseconds},
+		{"effect", "settlement_ms", "0.95", persistence.Effect.Settlement.P95Milliseconds},
+		{"effect", "settlement_ms", "0.99", persistence.Effect.Settlement.P99Milliseconds},
+		{"effect", "input_tokens", "", float64(persistence.Effect.InputTokens)},
+		{"effect", "output_tokens", "", float64(persistence.Effect.OutputTokens)},
+		{"effect", "cost_micros", "", float64(persistence.Effect.CostMicros)},
+		{"effect", "cost_units", "", float64(persistence.Effect.CostUnits)},
+		{"model", "total", "", float64(persistence.Model.Total)},
+		{"model", "good", "", float64(persistence.Model.Good)},
+		{"model", "bad", "", float64(persistence.Model.Bad)},
+		{"model", "error_rate", "", errorRate(persistence.Model.Bad, persistence.Model.Good+persistence.Model.Bad)},
+		{"model", "execution_ms", "0.5", persistence.Model.Execution.P50Milliseconds},
+		{"model", "execution_ms", "0.95", persistence.Model.Execution.P95Milliseconds},
+		{"model", "execution_ms", "0.99", persistence.Model.Execution.P99Milliseconds},
+		{"model", "input_tokens", "", float64(persistence.Model.InputTokens)},
+		{"model", "output_tokens", "", float64(persistence.Model.OutputTokens)},
+		{"model", "cost_micros", "", float64(persistence.Model.CostMicros)},
+		{"model", "cost_units", "", float64(persistence.Model.CostUnits)},
+		{"tool", "total", "", float64(persistence.Tool.Total)},
+		{"tool", "good", "", float64(persistence.Tool.Good)},
+		{"tool", "bad", "", float64(persistence.Tool.Bad)},
+		{"tool", "error_rate", "", errorRate(persistence.Tool.Bad, persistence.Tool.Good+persistence.Tool.Bad)},
+		{"tool", "execution_ms", "0.5", persistence.Tool.Execution.P50Milliseconds},
+		{"tool", "execution_ms", "0.95", persistence.Tool.Execution.P95Milliseconds},
+		{"tool", "execution_ms", "0.99", persistence.Tool.Execution.P99Milliseconds},
+		{"tool", "input_tokens", "", float64(persistence.Tool.InputTokens)},
+		{"tool", "output_tokens", "", float64(persistence.Tool.OutputTokens)},
+		{"tool", "cost_micros", "", float64(persistence.Tool.CostMicros)},
+		{"tool", "cost_units", "", float64(persistence.Tool.CostUnits)},
+		{"provider_cache", "eligible_requests", "", float64(persistence.Cache.EligibleRequests)},
+		{"provider_cache", "hit_requests", "", float64(persistence.Cache.HitRequests)},
+		{"provider_cache", "miss_requests", "", float64(max(0, persistence.Cache.EligibleRequests-persistence.Cache.HitRequests))},
+		{"provider_cache", "request_hit_rate", "", successRate(persistence.Cache.HitRequests, persistence.Cache.EligibleRequests)},
+		{"provider_cache", "input_tokens", "", float64(persistence.Cache.InputTokens)},
+		{"provider_cache", "cache_read_tokens", "", float64(persistence.Cache.ReadTokens)},
+		{"provider_cache", "cache_write_tokens", "", float64(persistence.Cache.WriteTokens)},
+		{"provider_cache", "cached_input_token_ratio", "", ratioMetric(persistence.Cache.ReadTokens, persistence.Cache.InputTokens)},
+		{"provider_cache", "cost_micros", "", float64(persistence.Cache.CostMicros)},
+		{"provider_cache", "priced_requests", "", float64(persistence.Cache.PricedRequests)},
+		{"provider_cache", "savings_known", "", boolMetric(persistence.Cache.SavingsKnown)},
+		{"provider_cache", "uncached_input_cost_micros", "", float64(persistence.Cache.UncachedInputCostMicros)},
+		{"provider_cache", "actual_input_cost_micros", "", float64(persistence.Cache.ActualInputCostMicros)},
+		{"provider_cache", "cache_write_cost_micros", "", float64(persistence.Cache.CacheWriteCostMicros)},
+		{"provider_cache", "net_savings_micros", "", float64(persistence.Cache.NetSavingsMicros)},
+		{"provider_cache", "net_savings_ratio", "", signedRatioMetric(persistence.Cache.NetSavingsMicros, persistence.Cache.UncachedInputCostMicros)},
+		{"provider_cache", "release_quality_known", "", boolMetric(persistence.Release.Active && persistence.Release.Known)},
+		{"provider_cache", "release_gate_passed", "", boolMetric(persistence.Release.Active && persistence.Release.Known && persistence.Release.ProviderCachePassed)},
+		{"memory", "queries", "", float64(persistence.Memory.Queries)},
+		{"memory", "non_empty", "", float64(persistence.Memory.NonEmpty)},
+		{"memory", "non_empty_rate", "", successRate(persistence.Memory.NonEmpty, persistence.Memory.Queries)},
+		{"memory", "degraded", "", float64(persistence.Memory.Degraded)},
+		{"memory", "degraded_rate", "", successRate(persistence.Memory.Degraded, persistence.Memory.Queries)},
+		{"memory", "candidate_count", "", float64(persistence.Memory.CandidateCount)},
+		{"memory", "average_candidate_count", "", averageMetric(persistence.Memory.CandidateCount, persistence.Memory.Queries)},
+		{"memory", "selected_count", "", float64(persistence.Memory.SelectedCount)},
+		{"memory", "average_selected_count", "", averageMetric(persistence.Memory.SelectedCount, persistence.Memory.Queries)},
+		{"memory", "selected_bytes", "", float64(persistence.Memory.SelectedBytes)},
+		{"memory", "average_selected_bytes", "", averageMetric(persistence.Memory.SelectedBytes, persistence.Memory.Queries)},
+		{"memory", "selected_token_eligible", "", float64(persistence.Memory.SelectedTokenEligible)},
+		{"memory", "selected_token_known", "", float64(persistence.Memory.SelectedTokenKnown)},
+		{"memory", "selected_token_coverage", "", successRate(persistence.Memory.SelectedTokenKnown, persistence.Memory.SelectedTokenEligible)},
+		{"memory", "selected_tokens", "", float64(persistence.Memory.SelectedTokens)},
+		{"memory", "average_selected_tokens", "", averageMetric(persistence.Memory.SelectedTokens, persistence.Memory.SelectedTokenKnown)},
+		{"memory", "adoption_eligible", "", float64(persistence.Memory.AdoptionEligible)},
+		{"memory", "adoption_known", "", float64(persistence.Memory.AdoptionKnown)},
+		{"memory", "adoption_coverage", "", successRate(persistence.Memory.AdoptionKnown, persistence.Memory.AdoptionEligible)},
+		{"memory", "adopted_queries", "", float64(persistence.Memory.AdoptedQueries)},
+		{"memory", "query_adoption_rate", "", successRate(persistence.Memory.AdoptedQueries, persistence.Memory.AdoptionKnown)},
+		{"memory", "adoption_selected_items", "", float64(persistence.Memory.AdoptionSelectedItems)},
+		{"memory", "adopted_items", "", float64(persistence.Memory.AdoptedItems)},
+		{"memory", "selected_item_adoption_rate", "", ratioMetric(persistence.Memory.AdoptedItems, persistence.Memory.AdoptionSelectedItems)},
+		{"memory", "retrieval_ms", "0.5", persistence.Memory.Retrieval.P50Milliseconds},
+		{"memory", "retrieval_ms", "0.95", persistence.Memory.Retrieval.P95Milliseconds},
+		{"memory", "retrieval_ms", "0.99", persistence.Memory.Retrieval.P99Milliseconds},
+		{"memory", "release_quality_known", "", boolMetric(persistence.Release.Active && persistence.Release.Known)},
+		{"memory", "release_gate_passed", "", boolMetric(persistence.Release.Active && persistence.Release.Known && persistence.Release.MemoryPassed)},
+		{"compaction", "events", "", float64(persistence.Compaction.Total)},
+		{"compaction", "history_summaries", "", float64(persistence.Compaction.HistorySummaries)},
+		{"compaction", "history_rebuilds", "", float64(persistence.Compaction.HistoryRebuilds)},
+		{"compaction", "execution_contexts", "", float64(persistence.Compaction.ExecutionContexts)},
+		{"compaction", "tool_result_events", "", float64(persistence.Compaction.ToolResultEvents)},
+		{"compaction", "interval_events", "", float64(persistence.Compaction.IntervalEvents)},
+		{"compaction", "before_bytes", "", float64(persistence.Compaction.BeforeBytes)},
+		{"compaction", "after_bytes", "", float64(persistence.Compaction.AfterBytes)},
+		{"compaction", "saved_bytes", "", float64(persistence.Compaction.BeforeBytes - persistence.Compaction.AfterBytes)},
+		{"compaction", "byte_compression_factor", "", positiveRatioMetric(persistence.Compaction.BeforeBytes, persistence.Compaction.AfterBytes)},
+		{"compaction", "byte_saved_ratio", "", ratioMetric(persistence.Compaction.BeforeBytes-persistence.Compaction.AfterBytes, persistence.Compaction.BeforeBytes)},
+		{"compaction", "release_quality_known", "", boolMetric(persistence.Release.Active && persistence.Release.Known)},
+		{"compaction", "release_gate_passed", "", boolMetric(persistence.Release.Active && persistence.Release.Known && persistence.Release.CompactionPassed)},
+		{"release_quality", "active", "", boolMetric(persistence.Release.Active)},
+		{"release_quality", "known", "", boolMetric(persistence.Release.Known)},
+		{"release_quality", "model_families", "", float64(persistence.Release.ModelFamilies)},
+		{"release_quality", "overall_passed", "", boolMetric(persistence.Release.Active && persistence.Release.Known && persistence.Release.OverallPassed)},
+		{"scheduler", "active_runs", "", float64(persistence.ActiveHarnessRuns)},
+		{"scheduler", "ready_runs", "", float64(persistence.ReadyRuns)},
+		{"scheduler", "stale_leases", "", float64(persistence.StaleLeases)},
+		{"scheduler", "retry_scheduled", "", float64(persistence.RetryScheduledRuns)},
+		{"drain", "remaining_runs", "", float64(persistence.ActiveHarnessRuns)},
+		{"drain", "unsettled_effects", "", float64(persistence.UnsettledEffects)},
+		{"tenant", "observed", "", float64(persistence.Tenant.Observed)},
+		{"tenant", "peak_queue", "", float64(persistence.Tenant.PeakQueue)},
+		{"tenant", "peak_running", "", float64(persistence.Tenant.PeakRunning)},
+		{"tenant", "success_rate", "", successRate(persistence.CompletionGood, persistence.CompletionTotal)},
+	}
+	runtime := provider.sources.runtimeSnapshot()
+	for _, value := range []struct {
+		metric string
+		value  float64
+	}{
+		{"active_execution", float64(runtime.ActiveExecution)},
+		{"timeouts", float64(runtime.DrainTimeouts)},
+		{"harness_commit_failures_total", float64(runtime.HarnessCommitFailures)},
+		{"draining", boolMetric(runtime.Draining)},
+	} {
+		if _, err = fmt.Fprintf(writer, "domainry_agent_harness_sli{dimension=%q,metric=%q,quantile=%q} %g\n", "drain", value.metric, "", value.value); err != nil {
+			return err
+		}
+	}
+	for _, value := range values {
+		if _, err = fmt.Fprintf(writer, "domainry_agent_harness_sli{dimension=%q,metric=%q,quantile=%q} %g\n", value.dimension, value.metric, value.quantile, value.value); err != nil {
+			return err
+		}
+	}
+	if persistence.Cache.Currency != "" {
+		if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_provider_cache_price_info Frozen Provider Cache price currency in the observation window.\n# TYPE domainry_agent_provider_cache_price_info gauge"); err != nil {
+			return err
+		}
+		if _, err = fmt.Fprintf(writer, "domainry_agent_provider_cache_price_info{currency=%q} 1\n", persistence.Cache.Currency); err != nil {
+			return err
+		}
+	}
+	if len(persistence.Provider) > monitoringmodel.EffectHandlerCardinalityLimit {
+		return fmt.Errorf("Agent monitoring provider handler cardinality exceeds export bound")
+	}
+	for _, providerSLI := range persistence.Provider {
+		if !harness.EffectKind(providerSLI.Kind).Valid() {
+			return fmt.Errorf("Agent monitoring provider Effect kind %q is invalid", providerSLI.Kind)
+		}
+		handlerReference := monitoringmodel.ContentReference("handler", providerSLI.Key)
+		if handlerReference == "" {
+			return fmt.Errorf("Agent monitoring provider handler reference is invalid")
+		}
+		for _, value := range []struct {
+			metric, quantile string
+			value            float64
+		}{
+			{"total", "", float64(providerSLI.Total)}, {"good", "", float64(providerSLI.Good)}, {"bad", "", float64(providerSLI.Bad)},
+			{"success_rate", "", successRate(providerSLI.Good, providerSLI.Good+providerSLI.Bad)},
+			{"execution_ms", "0.5", providerSLI.Execution.P50Milliseconds},
+			{"execution_ms", "0.95", providerSLI.Execution.P95Milliseconds}, {"execution_ms", "0.99", providerSLI.Execution.P99Milliseconds},
+			{"input_tokens", "", float64(providerSLI.InputTokens)}, {"output_tokens", "", float64(providerSLI.OutputTokens)},
+			{"cost_micros", "", float64(providerSLI.CostMicros)}, {"cost_units", "", float64(providerSLI.CostUnits)},
+		} {
+			if _, err = fmt.Fprintf(writer, "domainry_agent_harness_sli{dimension=%q,kind=%q,provider=%q,metric=%q,quantile=%q} %g\n", "provider", providerSLI.Kind, handlerReference, value.metric, value.quantile, value.value); err != nil {
+				return err
+			}
+		}
+	}
 	return nil
+}
+
+func boolMetric(value bool) float64 {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+func successRate(good, total int) float64 {
+	if total <= 0 || good < 0 || good > total {
+		return 0
+	}
+	return float64(good) / float64(total)
+}
+
+func errorRate(bad, terminal int) float64 {
+	if terminal <= 0 || bad < 0 || bad > terminal {
+		return 0
+	}
+	return float64(bad) / float64(terminal)
+}
+
+func ratioMetric(numerator, denominator int64) float64 {
+	if denominator <= 0 || numerator < 0 || numerator > denominator {
+		return 0
+	}
+	return float64(numerator) / float64(denominator)
+}
+
+func signedRatioMetric(numerator, denominator int64) float64 {
+	if denominator <= 0 {
+		return 0
+	}
+	return float64(numerator) / float64(denominator)
+}
+
+func positiveRatioMetric(numerator, denominator int64) float64 {
+	if numerator < 0 || denominator <= 0 {
+		return 0
+	}
+	return float64(numerator) / float64(denominator)
+}
+
+func averageMetric(total int64, count int) float64 {
+	if total < 0 || count <= 0 {
+		return 0
+	}
+	return float64(total) / float64(count)
 }
 
 var _ monitoringmodulehost.Provider = (*Provider)(nil)

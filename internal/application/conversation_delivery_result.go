@@ -9,7 +9,7 @@ import (
 	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
-func (s *ConversationService) ReadConversationDeliveryResult(ctx context.Context, id string, in sdk.ConversationDeliveryResultRead, a sdk.ConversationAuthority) (sdk.ConversationResultSlice, error) {
+func (s *conversationCollaborationUseCases) ReadConversationDeliveryResult(ctx context.Context, id string, in sdk.ConversationDeliveryResultRead, a sdk.ConversationAuthority) (sdk.ConversationResultSlice, error) {
 	record, err := s.authorizedDeliveryResult(ctx, id, in, a)
 	if err != nil {
 		return sdk.ConversationResultSlice{}, err
@@ -17,7 +17,7 @@ func (s *ConversationService) ReadConversationDeliveryResult(ctx context.Context
 	return s.conversationResultSlice(in.ConversationResultRead, *record.Result)
 }
 
-func (s *ConversationService) authorizedDeliveryResult(ctx context.Context, id string, in sdk.ConversationDeliveryResultRead, a sdk.ConversationAuthority) (persistence.ConversationToolExecution, error) {
+func (s *conversationCollaborationUseCases) authorizedDeliveryResult(ctx context.Context, id string, in sdk.ConversationDeliveryResultRead, a sdk.ConversationAuthority) (persistence.ConversationToolExecution, error) {
 	var empty persistence.ConversationToolExecution
 	if err := s.authorizeCollaborationID(ctx, id, "delivery_read", a); err != nil {
 		return empty, err
@@ -40,8 +40,8 @@ func (s *ConversationService) authorizedDeliveryResult(ctx context.Context, id s
 		}
 		delivery, verification = d.Delivery, d.Verification
 	} else {
-		repo, ok := s.repo.(persistence.ConversationDeliveryVerificationRepository)
-		if !ok {
+		repo := s.repositoryCapabilities().collaboration.deliveryVerification
+		if repo == nil {
 			return empty, conversationFailure("unavailable", "collaboration_unavailable")
 		}
 		history, err := repo.ConversationDeliveryHistory(ctx, id, in.DeliveryRevision+1, a)
@@ -71,12 +71,12 @@ func (s *ConversationService) authorizedDeliveryResult(ctx context.Context, id s
 	if !matched {
 		return empty, conversationFailure("forbidden", "delivery_result_not_released")
 	}
-	repo, ok := s.repo.(persistence.ConversationResultRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().sources.results
+	if repo == nil {
 		return empty, conversationFailure("unavailable", "result_read_unavailable")
 	}
 	ref := sdk.ConversationRunReference{ConversationID: in.Reference.ConversationID, RunID: in.Reference.RunID, BeforeStep: in.Reference.Step + 2}
-	if _, ok := s.repo.(persistence.ConversationSourceReleaseRepository); ok {
+	if s.repositoryCapabilities().sources.releases != nil {
 		ctx = context.WithValue(ctx, conversationPublishedSourceKey{}, conversationPublishedSource{purpose: "delivery", delegationID: id, roots: []sdk.ConversationRunReference{ref}})
 	}
 	// Published evidence can have the same storage owner and a different
@@ -96,7 +96,7 @@ func (s *ConversationService) authorizedDeliveryResult(ctx context.Context, id s
 	if err != nil {
 		return empty, err
 	}
-	if record.Result == nil || record.State != "completed" || record.Result.Status != "completed" || record.Result.ErrorCode != "" || record.Call.ID != in.Reference.CallID || record.Step != in.Reference.Step || conversationDigest(record.Result) != in.Reference.SHA256 {
+	if record.Result == nil || record.State != "completed" || record.Result.Status != "completed" || record.Result.ErrorCode != "" || record.Call.ID != in.Reference.CallID || record.Step != in.Reference.Step || mustConversationDigest(record.Result) != in.Reference.SHA256 {
 		return empty, conversationFailure("conflict", "result_reference_changed")
 	}
 	ctx = deliveryResultSourceContext(ctx, id, record)

@@ -48,7 +48,7 @@ func TestContractPublicationPreservesOriginalAndBindsActualPublisherWithExactRet
 	}
 	publisher := issuer
 	publisher.RoleKey = "actual-contract-publisher"
-	in := sdk.ConversationDelegationUpdate{ClientID: "explicit-original-contract", ExpectedRevision: d.Revision, Action: "republish_contract", Reason: "Share exact original", ContractPublication: &sdk.ConversationContractPublication{AgreementRevision: 1, RecordDigest: conversationHash(original)}}
+	in := sdk.ConversationDelegationUpdate{ClientID: "explicit-original-contract", ExpectedRevision: d.Revision, Action: "republish_contract", Reason: "Share exact original", ContractPublication: &sdk.ConversationContractPublication{AgreementRevision: 1, RecordDigest: requireConversationValueHash(t, original)}}
 	for _, kind := range []string{"digest", "revision", "actor", "mixed"} {
 		bad := in
 		selection := *in.ContractPublication

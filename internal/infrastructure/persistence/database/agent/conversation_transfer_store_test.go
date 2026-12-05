@@ -31,7 +31,10 @@ func TestTransferReceiptLookupDoesNotClaimMissingMutation(t *testing.T) {
 	if _, found, err := repo.ConversationDelegationTransferReceipt(t.Context(), d.ID, in, a); err != nil || found {
 		t.Fatalf("missing receipt lookup: found=%v err=%v", found, err)
 	}
-	command := agentOperationCommand("agent.collaboration_mutation", "agent.collaboration.mutate", transferMutationKey(d.ID, in.ClientID), in, a)
+	command, err := agentOperationCommand("agent.collaboration_mutation", "agent.collaboration.mutate", transferMutationKey(d.ID, in.ClientID), in, a)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, found, err := repo.store.operations.Get(t.Context(), sharedoperation.ManagedIdentity{OperationID: command.OperationID, Scope: command.Scope, Owner: command.Owner, Kind: command.Kind}); err != nil || found {
 		t.Fatalf("receipt lookup wrote operation: found=%v err=%v", found, err)
 	}
@@ -79,7 +82,7 @@ func TestPeerTransferPreservesHistoryBudgetAndReusesCompletedEffects(t *testing.
 	if err != nil || len(listed) != 1 || listed[0].ID != d.ID {
 		t.Fatal("old conversation lost relationship", err)
 	}
-	launch, found, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID)
+	launch, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || launch.Task.Budget.MaxSteps != d.Budget.MaxSteps-1 || launch.Task.Budget.MaxToolCalls != d.Budget.MaxToolCalls-1 || launch.Run.BackgroundTask.Handoff == nil {
 		t.Fatalf("budget or handoff reset %+v %v", launch, err)
 	}
@@ -128,7 +131,7 @@ func TestPeerTransferPreservesHistoryBudgetAndReusesCompletedEffects(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch, found, err = repo.LaunchConversationTask(t.Context(), a.RuntimeID)
+	launch, found, err = repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || launch.Task.Budget.MaxSteps != 3 || launch.Task.Budget.MaxToolCalls != 4 || len(launch.Task.Handoff.Effects) != 1 {
 		t.Fatalf("cumulative work lost on repeated transfer %+v %v", launch, err)
 	}

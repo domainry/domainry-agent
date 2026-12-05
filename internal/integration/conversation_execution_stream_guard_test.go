@@ -38,7 +38,7 @@ func TestConversationExecutionRejectsFaultyStreamingModelsBeforeToolEffects(t *t
 			repo := conversationRepository(t)
 			host := &executionHost{allowed: true}
 			model := &faultyExecutionModel{failure: failure}
-			service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host})
+			service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 			if err != nil {
 				t.Fatal(err)
 			}

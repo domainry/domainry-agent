@@ -5,12 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"sort"
 	"strings"
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent/internal/execution"
 )
 
 const interactiveConversationReferenceKind = "domainry.interactive_context.v1"
@@ -30,30 +32,68 @@ type interactiveConversationReferencePayload struct {
 	OutputSchema   map[string]any            `json:"output_schema,omitempty"`
 }
 
+type interactiveConversationTerminalRoute struct {
+	RouteType     string `json:"route_type"`
+	TargetKey     string `json:"target_key"`
+	TargetVersion string `json:"target_version,omitempty"`
+}
+
 type interactiveConversationContextProjection struct {
-	ContractVersion           string   `json:"contract_version"`
-	ContextRevision           string   `json:"context_revision"`
-	EntrypointKey             string   `json:"entrypoint_key"`
-	AgentKey                  string   `json:"agent_key"`
-	RouteKey                  string   `json:"route_key"`
-	ObjectKey                 string   `json:"object_key,omitempty"`
-	RecordID                  string   `json:"record_id,omitempty"`
-	SelectedRecordIDs         []string `json:"selected_record_ids,omitempty"`
-	Locale                    string   `json:"locale,omitempty"`
-	Timezone                  string   `json:"timezone,omitempty"`
-	AllowedTaskKeys           []string `json:"allowed_task_keys,omitempty"`
-	AllowedWorkflowKeys       []string `json:"allowed_workflow_keys,omitempty"`
-	AvailableOperations       []string `json:"available_operation_ids,omitempty"`
-	ReadableFields            []string `json:"readable_fields,omitempty"`
-	RouteContractSHA256       string   `json:"route_contract_sha256,omitempty"`
-	InteractiveOutputContract string   `json:"interactive_output_contract,omitempty"`
+	ContractVersion           string                                 `json:"contract_version"`
+	ContextRevision           string                                 `json:"context_revision"`
+	EntrypointKey             string                                 `json:"entrypoint_key"`
+	AgentKey                  string                                 `json:"agent_key"`
+	RouteKey                  string                                 `json:"route_key"`
+	ObjectKey                 string                                 `json:"object_key,omitempty"`
+	RecordID                  string                                 `json:"record_id,omitempty"`
+	SelectedRecordIDs         []string                               `json:"selected_record_ids,omitempty"`
+	Locale                    string                                 `json:"locale,omitempty"`
+	Timezone                  string                                 `json:"timezone,omitempty"`
+	AllowedTaskKeys           []string                               `json:"allowed_task_keys,omitempty"`
+	AllowedWorkflowKeys       []string                               `json:"allowed_workflow_keys,omitempty"`
+	AvailableOperations       []string                               `json:"available_operation_ids,omitempty"`
+	TerminalRoutes            []interactiveConversationTerminalRoute `json:"terminal_routes,omitempty"`
+	ReadableFields            []string                               `json:"readable_fields,omitempty"`
+	RouteContractSHA256       string                                 `json:"route_contract_sha256,omitempty"`
+	InteractiveOutputContract string                                 `json:"interactive_output_contract,omitempty"`
+	InteractiveOutputSHA256   string                                 `json:"interactive_output_sha256,omitempty"`
 }
 
 func interactiveRouteContractDigest(candidates []agentsdk.RouteCandidate) string {
 	if len(candidates) == 0 {
 		return ""
 	}
-	return conversationDigest(candidates)
+	canonical := append([]agentsdk.RouteCandidate(nil), candidates...)
+	for index := range canonical {
+		canonical[index].InputSchema = cloneTaskMap(canonical[index].InputSchema)
+		if canonical[index].InputSchema == nil {
+			continue
+		}
+		raw, err := json.Marshal(canonical[index].InputSchema)
+		if err != nil {
+			return ""
+		}
+		normalized, _, err := execution.CanonicalJSONContract(raw)
+		if err != nil || json.Unmarshal(normalized, &canonical[index].InputSchema) != nil {
+			return ""
+		}
+	}
+	return mustConversationDigest(canonical)
+}
+
+func interactiveOutputContractDigest(schema map[string]any) string {
+	if schema == nil {
+		return ""
+	}
+	raw, err := json.Marshal(schema)
+	if err != nil {
+		return ""
+	}
+	_, digest, err := execution.CanonicalJSONContract(raw)
+	if err != nil {
+		return ""
+	}
+	return digest
 }
 
 func interactiveConversationReference(request agentsdk.InteractiveRequest) (agentsdk.ConversationReference, error) {
@@ -100,7 +140,7 @@ func interactiveConversationReferencePayloadFor(request agentsdk.ConversationCon
 	readableFields, valid := interactiveReadableFields(payload.Context.ObjectKey, payload.ReadableFields)
 	if payload.Version != 1 || strings.TrimSpace(payload.Context.AgentKey) == "" || strings.TrimSpace(payload.Context.EntrypointKey) == "" ||
 		!valid ||
-		strings.TrimSpace(principal.WorkspaceID) != strings.TrimSpace(request.Authority.WorkspaceID) ||
+		strings.TrimSpace(principal.TenantID) != strings.TrimSpace(request.Authority.TenantID) ||
 		strings.TrimSpace(principal.UserID) != strings.TrimSpace(request.Authority.UserID) ||
 		strings.TrimSpace(principal.RoleKey) != strings.TrimSpace(request.Authority.RoleKey) {
 		return interactiveConversationReferencePayload{}, interactiveConversationError("forbidden", "agent.interactive.context_authority_changed")
@@ -131,21 +171,35 @@ func interactiveReadableFields(objectKey string, fields []string) ([]string, boo
 
 func interactiveConversationProjection(payload interactiveConversationReferencePayload) interactiveConversationContextProjection {
 	c := payload.Context
+	terminalRoutes := make([]interactiveConversationTerminalRoute, 0, len(payload.Candidates))
+	for _, candidate := range payload.Candidates {
+		if candidate.RouteType == agentsdk.AgentRouteInteractiveQuery {
+			continue
+		}
+		terminalRoutes = append(terminalRoutes, interactiveConversationTerminalRoute{
+			RouteType: strings.TrimSpace(candidate.RouteType), TargetKey: strings.TrimSpace(candidate.TargetKey), TargetVersion: strings.TrimSpace(candidate.Version),
+		})
+	}
 	return interactiveConversationContextProjection{
 		ContractVersion: strings.TrimSpace(c.ContractVersion), ContextRevision: strings.TrimSpace(c.ContextRevision),
 		EntrypointKey: strings.TrimSpace(c.EntrypointKey), AgentKey: strings.TrimSpace(c.AgentKey), RouteKey: strings.TrimSpace(c.RouteKey),
 		ObjectKey: strings.TrimSpace(c.ObjectKey), RecordID: strings.TrimSpace(c.RecordID),
 		SelectedRecordIDs: append([]string(nil), c.SelectedRecordIDs...), Locale: strings.TrimSpace(c.Locale), Timezone: strings.TrimSpace(c.Timezone),
 		AllowedTaskKeys: append([]string(nil), c.AllowedTaskKeys...), AllowedWorkflowKeys: append([]string(nil), c.AllowedWorkflowKeys...),
-		AvailableOperations: append([]string(nil), c.AvailableOperations...), ReadableFields: append([]string(nil), payload.ReadableFields...),
+		AvailableOperations: append([]string(nil), c.AvailableOperations...), TerminalRoutes: terminalRoutes, ReadableFields: append([]string(nil), payload.ReadableFields...),
 		RouteContractSHA256:       interactiveRouteContractDigest(payload.Candidates),
 		InteractiveOutputContract: compactInteractiveOutputSchema(payload.OutputSchema),
+		InteractiveOutputSHA256:   interactiveOutputContractDigest(payload.OutputSchema),
 	}
 }
 
 type interactiveConversationContextSource struct {
 	definition agentsdk.ConversationContextSourceDefinition
 	protocol   bool
+}
+
+type interactiveConversationContextSourceBatcher struct {
+	definitions map[string]agentsdk.ConversationContextSourceDefinition
 }
 
 // InteractiveConversationContextSources returns the server-owned protocol and
@@ -173,6 +227,73 @@ func InteractiveConversationContextSources(contextBytes int) []agentsdk.Conversa
 	}
 }
 
+// InteractiveConversationContextSourceBatcher resolves the paired protocol
+// and request contributors as one in-memory collection. The host must install
+// it with InteractiveConversationContextSources; a multi-source registry is
+// deliberately rejected when no real batch boundary is available.
+func InteractiveConversationContextSourceBatcher(contextBytes int) ConversationContextSourceBatcher {
+	sources := InteractiveConversationContextSources(contextBytes)
+	definitions := make(map[string]agentsdk.ConversationContextSourceDefinition, len(sources))
+	for _, source := range sources {
+		definition := source.ConversationContextSourceDefinition()
+		definitions[definition.Key] = definition
+	}
+	return &interactiveConversationContextSourceBatcher{definitions: definitions}
+}
+
+func interactiveConversationContextContents(request agentsdk.ConversationContextSourceRequest, keys []string) ([]ConversationContextSourceBatchContent, []error) {
+	results := make([]ConversationContextSourceBatchContent, len(keys))
+	itemErrors := make([]error, len(keys))
+	payload, err := interactiveConversationReferencePayloadFor(request)
+	for index, key := range keys {
+		results[index].Key = key
+		if err != nil {
+			itemErrors[index] = err
+			continue
+		}
+		content := interactiveConversationProtocol
+		switch key {
+		case interactiveConversationProtocolSourceKey:
+		case interactiveConversationRequestSourceKey:
+			content, err = marshalConversationJSONText(interactiveConversationProjection(payload))
+			if err != nil {
+				itemErrors[index] = err
+				continue
+			}
+		default:
+			itemErrors[index] = fmt.Errorf("unknown interactive context contributor %q", key)
+			continue
+		}
+		results[index].Content = agentsdk.ConversationContextSourceContent{
+			Version: mustConversationDigest([]any{key, content}), Content: content, UpdatedAt: time.Unix(1, 0).UTC(),
+		}
+	}
+	return results, itemErrors
+}
+
+func (batcher *interactiveConversationContextSourceBatcher) ReadConversationContexts(_ context.Context, request agentsdk.ConversationContextSourceRequest, keys []string) ([]ConversationContextSourceBatchContent, []error, error) {
+	results, itemErrors := interactiveConversationContextContents(request, keys)
+	return results, itemErrors, nil
+}
+
+func (batcher *interactiveConversationContextSourceBatcher) AuthorizeConversationContexts(_ context.Context, request agentsdk.ConversationContextSourceRequest, references []agentsdk.ConversationContextSourceReference) ([]string, []error, error) {
+	keys := make([]string, len(references))
+	for index, reference := range references {
+		keys[index] = reference.Key
+	}
+	current, itemErrors := interactiveConversationContextContents(request, keys)
+	for index, reference := range references {
+		definition, exists := batcher.definitions[reference.Key]
+		if itemErrors[index] != nil {
+			continue
+		}
+		if !exists || reference.DefinitionHash != mustConversationDigest(definition) || current[index].Content.Version != reference.Version || mustConversationDigest(current[index].Content.Content) != reference.ContentHash {
+			itemErrors[index] = conversationFailure("conflict", "context_source_changed")
+		}
+	}
+	return keys, itemErrors, nil
+}
+
 func (s interactiveConversationContextSource) ConversationContextSourceDefinition() agentsdk.ConversationContextSourceDefinition {
 	return s.definition
 }
@@ -193,13 +314,16 @@ func (s interactiveConversationContextSource) ReadConversationContext(_ context.
 	}
 	content := interactiveConversationProtocol
 	if !s.protocol {
-		content = conversationJSONText(interactiveConversationProjection(payload))
+		content, err = marshalConversationJSONText(interactiveConversationProjection(payload))
+		if err != nil {
+			return agentsdk.ConversationContextSourceContent{}, err
+		}
 	}
 	return agentsdk.ConversationContextSourceContent{
 		// Context manifests reject both the zero time and the Unix epoch. Use a
 		// stable non-zero sentinel because these code-owned sources change by
 		// version hash, not by wall clock.
-		Version: conversationDigest([]any{s.definition.Key, content}), Content: content, UpdatedAt: time.Unix(1, 0).UTC(),
+		Version: mustConversationDigest([]any{s.definition.Key, content}), Content: content, UpdatedAt: time.Unix(1, 0).UTC(),
 	}, nil
 }
 
@@ -208,7 +332,7 @@ func (s interactiveConversationContextSource) AuthorizeConversationContext(ctx c
 	if err != nil {
 		return err
 	}
-	if current.Version != reference.Version || conversationDigest(current.Content) != reference.ContentHash {
+	if current.Version != reference.Version || mustConversationDigest(current.Content) != reference.ContentHash {
 		return interactiveConversationError("forbidden", "agent.interactive.context_changed")
 	}
 	return nil

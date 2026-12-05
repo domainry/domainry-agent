@@ -24,7 +24,7 @@ func (s *adapter) cancelTask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	run, replayed, err := s.operations.Cancel(r.Context(), principal.WorkspaceID, strings.TrimSpace(r.PathValue("taskRunID")), request.Reason, principal)
+	run, replayed, err := s.operations.Cancel(r.Context(), principal.TenantID, strings.TrimSpace(r.PathValue("taskRunID")), request.Reason, principal)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -37,7 +37,7 @@ func (s *adapter) operateTask(w http.ResponseWriter, r *http.Request, kind, acti
 	if !ok {
 		return
 	}
-	run, replayed, err := s.operations.Operate(r.Context(), principal.WorkspaceID, strings.TrimSpace(r.PathValue("taskRunID")), kind, strings.TrimSpace(r.Header.Get("Idempotency-Key")), request.Reason, principal)
+	run, replayed, err := s.operations.Operate(r.Context(), principal.TenantID, strings.TrimSpace(r.PathValue("taskRunID")), kind, strings.TrimSpace(r.Header.Get("Idempotency-Key")), request.Reason, principal)
 	if err != nil {
 		writeError(w, err)
 		return

@@ -3,6 +3,7 @@ package agentevalsqlite
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -38,13 +39,13 @@ type FeedbackImprovementAdapter struct {
 }
 
 func NewFeedbackImprovementAdapter(authority agentsdk.ConversationAuthority) (*FeedbackImprovementAdapter, error) {
-	if !authority.Known || authority.RuntimeID == "" || authority.WorkspaceID == "" || authority.UserID == "" {
+	if !authority.Known || authority.RuntimeID == "" || authority.TenantID == "" || authority.UserID == "" {
 		return nil, fmt.Errorf("feedback improvement adapter requires a complete authority")
 	}
 	return &FeedbackImprovementAdapter{authority: authority}, nil
 }
 
-func (adapter *FeedbackImprovementAdapter) Seed(ctx context.Context, environment *Environment, request SeedRequest) (json.RawMessage, error) {
+func (adapter *FeedbackImprovementAdapter) Seed(ctx context.Context, environment *Environment, request SeedRequest) (*SeedSnapshot, error) {
 	input, err := decodeFeedbackImprovementInput(request.Case.Input)
 	if err != nil {
 		return nil, err
@@ -70,10 +71,10 @@ func (adapter *FeedbackImprovementAdapter) Seed(ctx context.Context, environment
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(feedbackImprovementSeed{ConversationID: conversation.ID, RunID: run.ID, FeedbackID: feedback.ID})
+	return NewSeedSnapshot(feedbackImprovementSeed{ConversationID: conversation.ID, RunID: run.ID, FeedbackID: feedback.ID}, request.Case)
 }
 
-func (adapter *FeedbackImprovementAdapter) Run(ctx context.Context, environment *Environment, request agenteval.RunRequest, raw json.RawMessage) (agenteval.DriverResult, error) {
+func (adapter *FeedbackImprovementAdapter) Run(ctx context.Context, environment *Environment, request agenteval.RunRequest, raw json.RawMessage) (_ agenteval.DriverResult, returnErr error) {
 	started := time.Now()
 	var seed feedbackImprovementSeed
 	if err := json.Unmarshal(raw, &seed); err != nil {
@@ -89,21 +90,30 @@ func (adapter *FeedbackImprovementAdapter) Run(ctx context.Context, environment 
 	if err = agenteval.ValidateFailureSpecs(request.Case.FailureInjections, nil); err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	model, err := newFeedbackImprovementModel(request.Case.Model, request.Case.Budget)
+	simulatedModel, err := newFeedbackImprovementModel(request.Case.Model, request.Case.Budget)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	service, err := conversationassembly.NewService(environment.Repository, model, adapter.authority.RuntimeID, feedbackImprovementOptions(request.Case.Budget))
+	modelSession, err := environment.Models.Open(ctx, request, simulatedModel)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	defer service.Close()
+	model := modelSession.Model()
+	service, err := conversationassembly.NewService(ctx, environment.Repository, model, adapter.authority.RuntimeID, feedbackImprovementOptions(request.Case.Budget))
+	if err != nil {
+		return agenteval.DriverResult{}, err
+	}
+	defer func() { returnErr = errors.Join(returnErr, service.Close()) }()
 	completed, err := waitForRun(ctx, service, seed.ConversationID, seed.RunID, adapter.authority, time.Duration(request.Case.Budget.TimeoutMillis)*time.Millisecond)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
 	if completed.Status != "completed" {
-		return agenteval.DriverResult{}, fmt.Errorf("feedback improvement source run ended in status %s", completed.Status)
+		attempts := make([]string, 0, len(completed.ModelAttempts))
+		for _, attempt := range completed.ModelAttempts {
+			attempts = append(attempts, attempt.Status+":"+attempt.ErrorCode)
+		}
+		return agenteval.DriverResult{}, fmt.Errorf("feedback improvement source run ended in status %s with code %s attempt=%d model_attempts=%v", completed.Status, completed.ErrorCode, completed.Attempt, attempts)
 	}
 	trajectory, err := service.ConversationTrajectory(ctx, seed.ConversationID, seed.RunID, adapter.authority)
 	if err != nil {
@@ -116,12 +126,15 @@ func (adapter *FeedbackImprovementAdapter) Run(ctx context.Context, environment 
 	if len(feedbacks) != 1 {
 		return agenteval.DriverResult{}, fmt.Errorf("read durable feedback: got %d records, want 1", len(feedbacks))
 	}
-	proposal, _ := json.Marshal(map[string]any{
+	proposal, err := json.Marshal(map[string]any{
 		"minimum_reviewed_deliveries": 2,
 		"prefer_cost":                 true,
 		"prefer_coordination":         true,
 		"prefer_duration":             true,
 	})
+	if err != nil {
+		return agenteval.DriverResult{}, fmt.Errorf("encode improvement proposal: %w", err)
+	}
 	candidate, err := service.CreateConversationImprovementCandidate(ctx, agentsdk.ConversationImprovementCandidateCreate{
 		ClientID: request.Case.ID + "-candidate", Kind: "delegation_strategy", TargetKey: "default", Version: input.CandidateConfig,
 		FeedbackIDs: []string{seed.FeedbackID}, Proposal: proposal, Reason: "Apply the exact adopted artifact feedback.",
@@ -154,7 +167,7 @@ func (adapter *FeedbackImprovementAdapter) Run(ctx context.Context, environment 
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
-	execution, usage, err := agenteval.IsolatedEffectObservation(trajectory, completed)
+	execution, usage, providerCalls, err := modelSession.Observe(trajectory, completed, request)
 	if err != nil {
 		return agenteval.DriverResult{}, err
 	}
@@ -176,7 +189,7 @@ func (adapter *FeedbackImprovementAdapter) Run(ctx context.Context, environment 
 			Status: "completed", CompletionClaimed: true, Accepted: false, Effects: effects,
 			HumanInterventions: 0, DurationMillis: duration, Usage: usage, Execution: execution,
 		},
-		Facts: []agenteval.Fact{fact},
+		Facts: []agenteval.Fact{fact}, ProviderCallBatch: providerCalls,
 	}, nil
 }
 
@@ -222,9 +235,9 @@ func feedbackImprovementOptions(budget agenteval.Budget) agentapplication.Conver
 	authorizer := feedbackImprovementAuthorizer{}
 	return agentapplication.ConversationOptions{
 		CollaborationAuthorizer: authorizer, ExecutionAuthorizer: authorizer,
-		ContextBytes: 64 * 1024, MaxInputBytes: 32 * 1024, MaxOutputBytes: int(budget.MaxOutputTokens * 4), SummaryBytes: 8 * 1024,
+		ContextBytes: evaluationConversationContextBytes, MaxInputBytes: evaluationConversationMaxInputBytes, MaxOutputBytes: evaluationConversationOutputBytes(budget), SummaryBytes: evaluationConversationSummaryBytes,
 		MaxSteps: budget.MaxSteps, MaxToolCalls: budget.MaxToolCalls, MaxArgumentBytes: 16 * 1024, MaxParallelTools: 1,
-		Workers: 1, Lease: 500 * time.Millisecond, Poll: 5 * time.Millisecond, RunTimeout: timeout, ExternalCallTimeout: timeout,
+		Workers: 1, Lease: evaluationConversationLease, Poll: 5 * time.Millisecond, RunTimeout: timeout, ExternalCallTimeout: timeout,
 		MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 5 * time.Millisecond,
 	}
 }
@@ -235,11 +248,12 @@ func (feedbackImprovementAuthorizer) AuthorizeConversationCollaboration(_ contex
 	return agentsdk.ConversationCollaborationAuthorization{Allowed: append([]string(nil), request.Operations...), Revision: "feedback-improvement-policy-v1"}, nil
 }
 
-func (feedbackImprovementAuthorizer) AuthorizeConversationExecution(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
-	return true, nil
+func (feedbackImprovementAuthorizer) AuthorizeConversationExecution(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
+	return agentsdk.ConversationExecutionAuthorization{Granted: true, Revision: "feedback-improvement-policy-v1"}, nil
 }
 
 type feedbackImprovementModel struct {
+	fixtureTokenEstimator
 	identity agentsdk.ConversationModelIdentity
 	effort   string
 	maxOut   int
@@ -253,7 +267,7 @@ func newFeedbackImprovementModel(model agenteval.Model, budget agenteval.Budget)
 	}
 	return &feedbackImprovementModel{
 		identity: agentsdk.ConversationModelIdentity{Provider: model.Provider, Protocol: model.Protocol, Model: model.Model, Fingerprint: model.Fingerprint},
-		effort:   model.ReasoningEffort, maxOut: int(budget.MaxOutputTokens),
+		effort:   model.ReasoningEffort, maxOut: evaluationConversationOutputTokens(budget),
 	}, nil
 }
 

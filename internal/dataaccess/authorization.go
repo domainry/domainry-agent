@@ -9,7 +9,7 @@ import (
 
 // Authorization is the explicit application-to-repository record boundary for
 // one exact permission. All deliberately means persistence must add no range
-// predicate beyond the mandatory workspace boundary.
+// predicate beyond the mandatory tenant boundary.
 type Authorization struct {
 	Principal       modulehost.Principal
 	PermissionKey   string
@@ -20,7 +20,7 @@ type Authorization struct {
 
 func (authorization Authorization) Normalized() Authorization {
 	authorization.PermissionKey = strings.TrimSpace(authorization.PermissionKey)
-	authorization.Principal.WorkspaceID = strings.TrimSpace(authorization.Principal.WorkspaceID)
+	authorization.Principal.TenantID = strings.TrimSpace(authorization.Principal.TenantID)
 	authorization.Principal.UserID = strings.TrimSpace(authorization.Principal.UserID)
 	if authorization.All {
 		authorization.SubjectIDs = nil
@@ -32,10 +32,10 @@ func (authorization Authorization) Normalized() Authorization {
 	return authorization
 }
 
-func (authorization Authorization) ValidFor(permissionKey, workspaceID string) bool {
+func (authorization Authorization) ValidFor(permissionKey, tenantID string) bool {
 	authorization = authorization.Normalized()
-	permissionKey, workspaceID = strings.TrimSpace(permissionKey), strings.TrimSpace(workspaceID)
-	if permissionKey == "" || workspaceID == "" || authorization.PermissionKey != permissionKey || authorization.Principal.WorkspaceID != workspaceID || !authorization.Principal.HasAuthorizedAction(permissionKey) {
+	permissionKey, tenantID = strings.TrimSpace(permissionKey), strings.TrimSpace(tenantID)
+	if permissionKey == "" || tenantID == "" || authorization.PermissionKey != permissionKey || authorization.Principal.TenantID != tenantID || !authorization.Principal.HasAuthorizedAction(permissionKey) {
 		return false
 	}
 	return authorization.All || len(authorization.SubjectIDs) > 0 || len(authorization.OrganizationIDs) > 0

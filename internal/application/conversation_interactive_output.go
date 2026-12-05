@@ -3,18 +3,20 @@ package application
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/execution"
-	"github.com/santhosh-tekuri/jsonschema/v6"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 const interactiveConversationOutputCorrectionPrefix = "HOST INTERACTIVE OUTPUT CORRECTION:"
 
 var errInteractiveConversationOutputInvalid = errors.New("interactive conversation output does not match its contract")
 
-func compileInteractiveConversationOutputSchema(schema map[string]any) (*jsonschema.Schema, json.RawMessage, error) {
+func compileInteractiveConversationOutputSchema(schema map[string]any) (*execution.JSONContract, json.RawMessage, error) {
 	if schema == nil {
 		return nil, nil, nil
 	}
@@ -22,14 +24,14 @@ func compileInteractiveConversationOutputSchema(schema map[string]any) (*jsonsch
 	if err != nil || len(raw) > 16<<10 {
 		return nil, nil, errInteractiveConversationOutputInvalid
 	}
-	compiled, err := execution.CompileSchema(raw)
+	compiled, err := execution.CompileJSONContract(raw)
 	if err != nil {
 		return nil, nil, errInteractiveConversationOutputInvalid
 	}
-	return compiled, raw, nil
+	return compiled, compiled.CanonicalSchema(), nil
 }
 
-func validateInteractiveConversationOutput(content string, schema *jsonschema.Schema) error {
+func validateInteractiveConversationOutput(content string, schema *execution.JSONContract) error {
 	envelope, ok := decodeInteractiveConversationEnvelope(content)
 	if !ok {
 		return errInteractiveConversationOutputInvalid
@@ -43,7 +45,7 @@ func validateInteractiveConversationOutput(content string, schema *jsonschema.Sc
 		return errInteractiveConversationOutputInvalid
 	}
 	raw, err := json.Marshal(envelope.Structured)
-	if err != nil || execution.ValidateJSON(schema, raw) != nil {
+	if err != nil || schema.Validate(raw, 1<<20) != nil {
 		return errInteractiveConversationOutputInvalid
 	}
 	return nil
@@ -71,7 +73,7 @@ func interactiveConversationRouteResponse(input agentsdk.ConversationStepRequest
 	return ok && envelope.Route != nil
 }
 
-func interactiveConversationOutputContract(input agentsdk.ConversationStepRequest, run agentsdk.ConversationRun) (*jsonschema.Schema, json.RawMessage, bool, error) {
+func interactiveConversationOutputContract(input agentsdk.ConversationStepRequest, run agentsdk.ConversationRun) (*execution.JSONContract, json.RawMessage, bool, error) {
 	projection, active, err := interactiveConversationRequestProjection(input)
 	if !active {
 		return nil, nil, false, nil
@@ -86,6 +88,9 @@ func interactiveConversationOutputContract(input agentsdk.ConversationStepReques
 		return nil, nil, false, nil
 	}
 	compiled, raw, err := compileInteractiveConversationOutputSchema(run.Agent.Profile.InteractiveOutputSchema)
+	if err == nil && projection.InteractiveOutputSHA256 != compiled.Digest() {
+		return nil, nil, true, errInteractiveConversationOutputInvalid
+	}
 	return compiled, raw, true, err
 }
 
@@ -111,33 +116,59 @@ func interactiveConversationRequestProjection(input agentsdk.ConversationStepReq
 	if requestMessage == "" {
 		return interactiveConversationContextProjection{}, true, errInteractiveConversationOutputInvalid
 	}
-	newline := strings.IndexByte(requestMessage, '\n')
-	if newline < 0 || newline+1 >= len(requestMessage) {
+	var fragment agentharness.ContextFragment
+	if err := json.Unmarshal([]byte(requestMessage), &fragment); err != nil {
+		return interactiveConversationContextProjection{}, true, fmt.Errorf("%w: decode context fragment: %w", errInteractiveConversationOutputInvalid, err)
+	}
+	if fragment.Trust() != agentharness.ContextTrustUntrustedData || fragment.Kind() != agentharness.ContextKindData {
 		return interactiveConversationContextProjection{}, true, errInteractiveConversationOutputInvalid
 	}
 	var sourceEnvelope struct {
+		Key     string          `json:"key"`
+		Kind    string          `json:"kind"`
+		Scope   string          `json:"scope"`
 		Content json.RawMessage `json:"content"`
 	}
-	if json.Unmarshal([]byte(requestMessage[newline+1:]), &sourceEnvelope) != nil || len(sourceEnvelope.Content) == 0 {
+	if err := json.Unmarshal(fragment.Payload().Payload(), &sourceEnvelope); err != nil {
+		return interactiveConversationContextProjection{}, true, fmt.Errorf("%w: decode context payload: %w", errInteractiveConversationOutputInvalid, err)
+	}
+	if sourceEnvelope.Key != interactiveConversationRequestSourceKey || sourceEnvelope.Kind != agentsdk.ConversationContextKindHostData || sourceEnvelope.Scope != agentsdk.ConversationContextScopeConversation || len(sourceEnvelope.Content) == 0 {
 		return interactiveConversationContextProjection{}, true, errInteractiveConversationOutputInvalid
 	}
 	var projection interactiveConversationContextProjection
-	if json.Unmarshal(sourceEnvelope.Content, &projection) != nil {
-		return interactiveConversationContextProjection{}, true, errInteractiveConversationOutputInvalid
+	if err := json.Unmarshal(sourceEnvelope.Content, &projection); err != nil {
+		return interactiveConversationContextProjection{}, true, fmt.Errorf("%w: decode interactive projection: %w", errInteractiveConversationOutputInvalid, err)
 	}
 	return projection, true, nil
 }
 
+const interactiveConversationOutputCorrectionContextType = "interactive_output_correction"
+
 func interactiveConversationOutputCorrectionUsed(messages []agentsdk.ConversationStepMessage) bool {
 	for _, message := range messages {
-		if message.Role == "system" && strings.HasPrefix(strings.TrimSpace(message.Content), interactiveConversationOutputCorrectionPrefix) {
-			return true
+		if message.Role == agentharness.ContextControlRole {
+			contextType, ok := conversationContextObjectType(message.Content)
+			if ok && contextType == interactiveConversationOutputCorrectionContextType {
+				return true
+			}
 		}
 	}
 	return false
 }
 
-func interactiveConversationOutputCorrection() agentsdk.ConversationStepMessage {
-	return agentsdk.ConversationStepMessage{Role: "system", Content: interactiveConversationOutputCorrectionPrefix +
-		" The previous response did not complete the server-owned interactive terminal protocol. No business operation was performed. Call exactly one available domainry_interactive_answer or domainry_interactive_route_* terminal tool now. Obey that tool's JSON Schema. Do not call business tools, add facts, repeat an action or switch to a different route."}
+func interactiveConversationOutputCorrection(claim persistence.ConversationClaim, step int) (agentsdk.ConversationStepMessage, error) {
+	instruction := interactiveConversationOutputCorrectionPrefix +
+		" The previous response did not complete the server-owned interactive terminal protocol. No business operation was performed. Call exactly one available domainry_interactive_answer or domainry_interactive_route_* terminal tool now. Obey that tool's JSON Schema. Do not call business tools, add facts, repeat an action or switch to a different route."
+	return conversationContextPolicyStepMessage(conversationContextObjectSpec{
+		Authority: claim.Authority, ConversationID: claim.Run.ConversationID,
+		IDPrefix: "interactive-output-correction", Kind: agentharness.ContextKindPolicy, Trust: agentharness.ContextTrustPolicyInstruction,
+		OriginClass: agentharness.ContextOriginCodePolicy,
+		Locator:     fmt.Sprintf("interactive-output-correction:%s:%d", claim.Run.ID, step),
+		Revision:    "v1",
+		Payload: map[string]any{
+			"context_type": interactiveConversationOutputCorrectionContextType,
+			"error_code":   "interactive_output_invalid",
+			"instruction":  instruction,
+		},
+	})
 }

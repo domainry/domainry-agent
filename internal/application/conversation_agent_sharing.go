@@ -11,10 +11,10 @@ import (
 )
 
 func executionSubject(a sdk.ConversationAuthority) *sdk.ConversationExecutionSubject {
-	return &sdk.ConversationExecutionSubject{RuntimeID: a.RuntimeID, WorkspaceID: a.WorkspaceID, UserID: a.UserID}
+	return &sdk.ConversationExecutionSubject{RuntimeID: a.RuntimeID, TenantID: a.TenantID, UserID: a.UserID}
 }
 
-func (s *ConversationService) validateAgentSharingSubjects(ctx context.Context, a sdk.ConversationAuthority, users []string) error {
+func (s *conversationAgentUseCases) validateAgentSharingSubjects(ctx context.Context, a sdk.ConversationAuthority, users []string) error {
 	if len(users) == 0 {
 		return nil
 	}
@@ -30,7 +30,7 @@ func (s *ConversationService) validateAgentSharingSubjects(ctx context.Context, 
 	return ctx.Err()
 }
 
-func (s *ConversationService) prepareAgentSharing(ctx context.Context, id string, in *sdk.ConversationAgentWrite, a sdk.ConversationAuthority) error {
+func (s *conversationAgentUseCases) prepareAgentSharing(ctx context.Context, id string, in *sdk.ConversationAgentWrite, a sdk.ConversationAuthority) error {
 	var prior []string
 	if id != "" {
 		agent, err := s.conversationAgent(ctx, id, a)

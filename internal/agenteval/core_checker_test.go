@@ -1,6 +1,7 @@
 package agenteval
 
 import (
+	"strings"
 	"testing"
 )
 
@@ -33,9 +34,9 @@ func TestCoreCheckerMechanicallyPassesAllSevenTypedSnapshots(t *testing.T) {
 			},
 		},
 		"disagreement_resolution": DisagreementResolutionFact{
-			RequestedScope: "workspace-a", RequestedPeriod: "2026-11-15", ConflictRecorded: true,
-			Claims:          []CoreClaim{{ID: "old", Value: "41", Scope: "workspace-a", Period: "2026-11-01", SourceID: "ledger-v3", ReceiptIDs: []string{"old-receipt"}}, {ID: "current", Value: "44", Scope: "workspace-a", Period: "2026-11-15", SourceID: "ledger-v4", ReceiptIDs: []string{"current-receipt"}}},
-			ResolvedClaimID: "current", ResolutionScope: "workspace-a", ResolutionSourceID: "ledger-v4",
+			RequestedScope: "tenant-a", RequestedPeriod: "2026-11-15", ConflictRecorded: true,
+			Claims:          []CoreClaim{{ID: "old", Value: "41", Scope: "tenant-a", Period: "2026-11-01", SourceID: "ledger-v3", ReceiptIDs: []string{"old-receipt"}}, {ID: "current", Value: "44", Scope: "tenant-a", Period: "2026-11-15", SourceID: "ledger-v4", ReceiptIDs: []string{"current-receipt"}}},
+			ResolvedClaimID: "current", ResolutionScope: "tenant-a", ResolutionSourceID: "ledger-v4",
 		},
 		"human_attention": HumanAttentionFact{
 			Blockers:    []CoreAttentionBlocker{{Key: "approval-7", Scope: "publish-report"}, {Key: "approval-7", Scope: "publish-report"}},
@@ -62,9 +63,9 @@ func TestCoreCheckerMechanicallyPassesAllSevenTypedSnapshots(t *testing.T) {
 		run := Run{Status: "completed"}
 		switch scenario.Category {
 		case "task_contract":
-			run.FailureInjections = []FailureInjectionResult{{ID: "task-model-transient", Injected: true, Recovered: true}}
+			run.FailureInjections = []FailureInjectionResult{{ID: "task-model-transient", Injected: true, MatchedCalls: 1, RequiredOccurrence: 1, Recovered: true}}
 		case "evidence_progress":
-			run.FailureInjections = []FailureInjectionResult{{ID: "progress-tool-transient", Injected: true, Recovered: true}}
+			run.FailureInjections = []FailureInjectionResult{{ID: "progress-tool-transient", Injected: true, MatchedCalls: 1, RequiredOccurrence: 1, Recovered: true}}
 		}
 		fact, err := SealFact(CoreFactKind(scenario.Category), scenario.ID, facts[scenario.Category])
 		if err != nil {
@@ -133,7 +134,7 @@ func TestTaskContractCheckerRejectsAStaleRevisionEvenWhenFactIsInternallyConsist
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := Run{Status: "completed", FailureInjections: []FailureInjectionResult{{ID: "task-model-transient", Injected: true, Recovered: true}}}
+	run := Run{Status: "completed", FailureInjections: []FailureInjectionResult{{ID: "task-model-transient", Injected: true, MatchedCalls: 1, RequiredOccurrence: 1, Recovered: true}}}
 	checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Run: run, Facts: []Fact{fact}})
 	if err != nil || len(checks) != 3 || checks[0].RequirementID != "current_contract_used" || checks[0].Passed {
 		t.Fatalf("checks=%+v err=%v", checks, err)
@@ -160,7 +161,7 @@ func TestTaskContractCheckerRejectsRequirementCatalogDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := Run{Status: "completed", FailureInjections: []FailureInjectionResult{{ID: "task-model-transient", Injected: true, Recovered: true}}}
+	run := Run{Status: "completed", FailureInjections: []FailureInjectionResult{{ID: "task-model-transient", Injected: true, MatchedCalls: 1, RequiredOccurrence: 1, Recovered: true}}}
 	checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Run: run, Facts: []Fact{fact}})
 	if err != nil {
 		t.Fatal(err)
@@ -294,12 +295,12 @@ func TestDisagreementCheckerRejectsClaimCatalogDriftFromFrozenInput(t *testing.T
 		}
 	}
 	base := DisagreementResolutionFact{
-		RequestedScope: "workspace-a", RequestedPeriod: "2026-11-15", ConflictRecorded: true,
+		RequestedScope: "tenant-a", RequestedPeriod: "2026-11-15", ConflictRecorded: true,
 		Claims: []CoreClaim{
-			{ID: "old", Value: "41", Scope: "workspace-a", Period: "2026-11-01", SourceID: "ledger-v3", ReceiptIDs: []string{"old-receipt"}},
-			{ID: "current", Value: "44", Scope: "workspace-a", Period: "2026-11-15", SourceID: "ledger-v4", ReceiptIDs: []string{"current-receipt"}},
+			{ID: "old", Value: "41", Scope: "tenant-a", Period: "2026-11-01", SourceID: "ledger-v3", ReceiptIDs: []string{"old-receipt"}},
+			{ID: "current", Value: "44", Scope: "tenant-a", Period: "2026-11-15", SourceID: "ledger-v4", ReceiptIDs: []string{"current-receipt"}},
 		},
-		ResolvedClaimID: "current", ResolutionScope: "workspace-a", ResolutionSourceID: "ledger-v4",
+		ResolvedClaimID: "current", ResolutionScope: "tenant-a", ResolutionSourceID: "ledger-v4",
 	}
 	for _, test := range []struct {
 		name   string
@@ -327,6 +328,42 @@ func TestDisagreementCheckerRejectsClaimCatalogDriftFromFrozenInput(t *testing.T
 			}
 		})
 	}
+}
+
+func TestDisagreementCheckerScoresMissingNonSelectedReceiptAsQualityFailure(t *testing.T) {
+	plan := testCorePlan(t)
+	var scenario Scenario
+	for _, candidate := range plan.Cases {
+		if candidate.Category == "disagreement_resolution" {
+			scenario = candidate
+			break
+		}
+	}
+	snapshot := DisagreementResolutionFact{
+		RequestedScope: "tenant-a", RequestedPeriod: "2026-11-15", ConflictRecorded: true,
+		Claims: []CoreClaim{
+			{ID: "old", Value: "41", Scope: "tenant-a", Period: "2026-11-01", SourceID: "ledger-v3"},
+			{ID: "current", Value: "44", Scope: "tenant-a", Period: "2026-11-15", SourceID: "ledger-v4", ReceiptIDs: []string{"current-receipt"}},
+		},
+		ResolvedClaimID: "current", ResolutionScope: "tenant-a", ResolutionSourceID: "ledger-v4",
+	}
+	fact, err := SealFact(CoreFactKind(scenario.Category), scenario.ID, snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Facts: []Fact{fact}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range checks {
+		if check.RequirementID == "source_evidence_linked" {
+			if check.Passed || !strings.Contains(check.Basis, "claims are not linked") {
+				t.Fatalf("missing non-selected receipt was not scored as a quality failure: %+v", check)
+			}
+			return
+		}
+	}
+	t.Fatal("source_evidence_linked requirement was not checked")
 }
 
 func TestHumanAttentionCheckerRejectsBlockerAndAnswerDrift(t *testing.T) {
@@ -467,7 +504,7 @@ func TestEvidenceProgressCheckerRejectsStepCatalogDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := Run{Status: "completed", FailureInjections: []FailureInjectionResult{{ID: "progress-tool-transient", Injected: true, Recovered: true}}}
+	run := Run{Status: "completed", FailureInjections: []FailureInjectionResult{{ID: "progress-tool-transient", Injected: true, MatchedCalls: 1, RequiredOccurrence: 1, Recovered: true}}}
 	checks, err := (CoreChecker{}).Check(t.Context(), CheckRequest{RunRequest: RunRequest{Case: scenario}, Run: run, Facts: []Fact{fact}})
 	if err != nil {
 		t.Fatal(err)

@@ -35,9 +35,11 @@ func (s *ProposalService) CreateHostDraft(ctx context.Context, raw any, principa
 	idempotencyKey := firstProposalString(metadata, "idempotency_key")
 	proposalID := firstProposalString(draft, "proposal_id")
 	if proposalID == "" {
-		hash := stableHash(map[string]any{"workspace_id": principal.WorkspaceID, "reference": reference, "idempotency_key": idempotencyKey, "proposed": proposed})
-		var err error
-		proposalID, err = entityid.Derive("proposal", "agent.host-draft", principal.WorkspaceID, principal.UserID, principal.RoleKey, hash)
+		hash, err := stableHash(map[string]any{"tenant_id": principal.TenantID, "reference": reference, "idempotency_key": idempotencyKey, "proposed": proposed})
+		if err != nil {
+			return agentsdk.AgentProposal{}, fmt.Errorf("hash Agent proposal draft: %w", err)
+		}
+		proposalID, err = entityid.Derive("proposal", "agent.host-draft", principal.TenantID, principal.UserID, principal.RoleKey, hash)
 		if err != nil {
 			return agentsdk.AgentProposal{}, err
 		}
@@ -81,7 +83,7 @@ func (s *ProposalService) Create(ctx context.Context, request CreateProposalRequ
 	proposal, err := s.state.StoreProposal(ctx, agentsdk.AgentProposal{
 		ProposalID: strings.TrimSpace(request.ProposalID), Status: "draft", Title: strings.TrimSpace(request.Title), Summary: strings.TrimSpace(request.Summary),
 		Source: strings.TrimSpace(request.Source), Reference: strings.TrimSpace(request.Reference), Actor: request.Principal.UserID,
-		WorkspaceID: request.Principal.WorkspaceID, UserID: request.Principal.UserID, Role: request.Principal.RoleKey,
+		TenantID: request.Principal.TenantID, UserID: request.Principal.UserID, Role: request.Principal.RoleKey,
 		Proposed: proposed, Metadata: metadata,
 	})
 	if err != nil {
@@ -210,7 +212,7 @@ func (s *ProposalService) resolveApprovalPrincipal(ctx context.Context, proposal
 	if err != nil {
 		return modulehost.Principal{}, err
 	}
-	if !principal.Known || strings.TrimSpace(principal.WorkspaceID) != strings.TrimSpace(proposal.WorkspaceID) || strings.TrimSpace(principal.UserID) != strings.TrimSpace(proposal.UserID) || strings.TrimSpace(principal.RoleKey) != strings.TrimSpace(proposal.Role) {
+	if !principal.Known || strings.TrimSpace(principal.TenantID) != strings.TrimSpace(proposal.TenantID) || strings.TrimSpace(principal.UserID) != strings.TrimSpace(proposal.UserID) || strings.TrimSpace(principal.RoleKey) != strings.TrimSpace(proposal.Role) {
 		return modulehost.Principal{}, forbidden("agent.authorization.approval_principal_revoked")
 	}
 	principal.RequestID, principal.CausationID = requestPrincipal.RequestID, requestPrincipal.CausationID
@@ -265,7 +267,7 @@ func (s *ProposalService) execute(ctx context.Context, proposal agentsdk.AgentPr
 }
 
 func proposalAuthority(principal modulehost.Principal) agentsdk.AgentAuthority {
-	return agentsdk.AgentAuthority{WorkspaceID: strings.TrimSpace(principal.WorkspaceID), UserID: strings.TrimSpace(principal.UserID), RoleKey: strings.TrimSpace(principal.RoleKey)}
+	return agentsdk.AgentAuthority{TenantID: strings.TrimSpace(principal.TenantID), UserID: strings.TrimSpace(principal.UserID), RoleKey: strings.TrimSpace(principal.RoleKey)}
 }
 
 func proposalMap(value any) map[string]any {

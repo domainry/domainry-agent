@@ -42,7 +42,7 @@ func (audit *conversationSourceAudit) artifactToolRecord(ctx context.Context, ow
 // saved delivery. Ordinary history/result replay retains the execution policy.
 func (audit *conversationSourceAudit) artifactToolResult(ctx context.Context, owner agentsdk.ConversationRunReference, execution persistence.ConversationToolExecution, deliveryRead bool) ([]agentsdk.ConversationRunReference, error) {
 	definition, ok := artifactTool(execution.Call.Name)
-	if !ok || conversationDigest(definition) != conversationDigest(execution.Definition) {
+	if !ok || !sameConversationToolDefinition(definition, execution.Definition) {
 		return nil, conversationFailure("conflict", "tool_changed")
 	}
 	policy := audit.s.options.PersonalAuthorizer
@@ -60,7 +60,10 @@ func (audit *conversationSourceAudit) artifactToolResult(ctx context.Context, ow
 			return nil, conversationFailure("forbidden", "tool_access_denied")
 		}
 		if definition.Key == "artifact_edit" || definition.Key == "artifact_export" {
-			request = artifactReadAuthorizationRequest(request)
+			request, err = artifactReadAuthorizationRequest(request)
+			if err != nil {
+				return nil, err
+			}
 			decision, err := audit.s.authorizeConversationTool(ctx, policy, request)
 			if err != nil {
 				return nil, err
@@ -92,7 +95,7 @@ func (audit *conversationSourceAudit) artifactToolResult(ctx context.Context, ow
 		if err != nil {
 			return record, err
 		}
-		if meta.Version < 1 || conversationDigest(record.Artifact) != conversationDigest(meta) || record.Sources == nil || record.Sources.Version != 1 || len(record.Sources.Omitted) != 0 {
+		if meta.Version < 1 || mustConversationDigest(record.Artifact) != mustConversationDigest(meta) || record.Sources == nil || record.Sources.Version != 1 || len(record.Sources.Omitted) != 0 {
 			return record, conversationFailure("conflict", "artifact_result_invalid")
 		}
 		part, err := audit.sources(ctx, record.Sources)
@@ -115,7 +118,11 @@ func (audit *conversationSourceAudit) artifactToolResult(ctx context.Context, ow
 			// later disclosure also requires read access to that exact version.
 			read, _ := artifactTool("artifact_read")
 			request.Definition = read
-			request.Call = agentsdk.ConversationToolCall{ID: execution.Call.ID, Name: read.Key, Arguments: conversationJSONText(map[string]any{"id": result.Artifact.ID, "version": result.Artifact.Version})}
+			arguments, marshalErr := marshalConversationJSONText(map[string]any{"id": result.Artifact.ID, "version": result.Artifact.Version})
+			if marshalErr != nil {
+				return nil, marshalErr
+			}
+			request.Call = agentsdk.ConversationToolCall{ID: execution.Call.ID, Name: read.Key, Arguments: arguments}
 			decision, err := audit.s.authorizeConversationTool(ctx, policy, request)
 			if err != nil {
 				return nil, err
@@ -145,7 +152,7 @@ func (audit *conversationSourceAudit) artifactToolResult(ctx context.Context, ow
 			return nil, err
 		}
 		expected, err := artifactReadPage(agentsdk.ConversationArtifactVersion{Artifact: record.Artifact, Content: content}, args)
-		if err != nil || conversationDigest(expected) != conversationDigest(result) {
+		if err != nil || mustConversationDigest(expected) != mustConversationDigest(result) {
 			return nil, conversationFailure("conflict", "artifact_result_invalid")
 		}
 	case "artifact_list", "artifact_versions":
@@ -191,7 +198,7 @@ func (audit *conversationSourceAudit) artifactToolResult(ctx context.Context, ow
 			return nil, conversationFailure("conflict", "artifact_result_invalid")
 		}
 		metadata.Downloads, metadata.LastDownloadedAt = 0, nil
-		if conversationDigest(metadata) != conversationDigest(result.Export) {
+		if mustConversationDigest(metadata) != mustConversationDigest(result.Export) {
 			return nil, conversationFailure("conflict", "artifact_result_invalid")
 		}
 		record, err := repo.ArtifactRecord(ctx, args.ID, args.Version, audit.a)

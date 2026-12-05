@@ -75,7 +75,7 @@ func TestCancellationRetainsReceiptsAndFencesAllOtherWrites(t *testing.T) {
 		t.Fatal("local effect accepted cancelled lease")
 	}
 	second := agentsdk.ConversationToolResult{Status: "completed", ResourceID: "saved-second", Content: json.RawMessage(`{"id":"saved-second"}`)}
-	for _, invalid := range []string{"owner", "fence", "user", "workspace"} {
+	for _, invalid := range []string{"owner", "fence", "user", "tenant"} {
 		bad := claim
 		switch invalid {
 		case "owner":
@@ -84,8 +84,8 @@ func TestCancellationRetainsReceiptsAndFencesAllOtherWrites(t *testing.T) {
 			bad.Fence++
 		case "user":
 			bad.Authority.UserID = "other"
-		case "workspace":
-			bad.Authority.WorkspaceID = "other"
+		case "tenant":
+			bad.Authority.TenantID = "other"
 		}
 		if err = repo.FinishExecutionTool(t.Context(), bad, 0, "in-flight", second); err == nil {
 			t.Fatalf("invalid %s receipt accepted", invalid)
@@ -117,27 +117,10 @@ func TestCancellationRetainsReceiptsAndFencesAllOtherWrites(t *testing.T) {
 	if err != nil || len(page.Items) != 1 || page.Items[0].Role != "user" {
 		t.Fatal("cancelled reply entered history", page, err)
 	}
-	if _, err = repo.Resume(t.Context(), c.ID, run.ID, a); err != nil {
-		t.Fatal(err)
-	}
-	if err = repo.FinishExecutionTool(t.Context(), claim, 0, "in-flight", second); err == nil {
-		t.Fatal("old receipt crossed resume fence")
-	}
-	recovered, ok, err := repo.Claim(t.Context(), a.RuntimeID, "new-worker", time.Minute)
-	if err != nil || !ok {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"done", "in-flight"} {
-		call, replay, err := repo.BeginExecutionTool(t.Context(), recovered, 0, id, auth)
-		if err != nil || !replay || call.State != "completed" {
-			t.Fatalf("lost durable receipt %s: %+v %v", id, call, err)
-		}
-	}
-	if _, _, err = repo.BeginExecutionTool(t.Context(), recovered, 0, "untouched", auth); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = repo.Cancel(t.Context(), c.ID, run.ID, a); err != nil {
-		t.Fatal(err)
+	_, err = repo.Resume(t.Context(), c.ID, run.ID, a)
+	requireConversationCode(t, err, "terminal_run_immutable")
+	if _, found, claimErr := repo.Claim(t.Context(), a.RuntimeID, "new-worker", time.Minute); claimErr != nil || found {
+		t.Fatalf("cancelled terminal Run became claimable: found=%v err=%v", found, claimErr)
 	}
 	c, err = repo.Get(t.Context(), c.ID, a)
 	if err != nil {
@@ -145,8 +128,5 @@ func TestCancellationRetainsReceiptsAndFencesAllOtherWrites(t *testing.T) {
 	}
 	if err = repo.Delete(t.Context(), c.ID, c.Revision, a); err != nil {
 		t.Fatal(err)
-	}
-	if err = repo.FinishExecutionTool(t.Context(), recovered, 0, "untouched", second); err == nil {
-		t.Fatal("deleted execution accepted late receipt")
 	}
 }

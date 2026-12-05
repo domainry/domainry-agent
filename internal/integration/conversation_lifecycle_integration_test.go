@@ -11,6 +11,7 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	application "github.com/domainry/domainry-agent/internal/application"
 	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
+	"github.com/domainry/domainry-agent/internal/harness"
 )
 
 type lifecycleTestExtension struct {
@@ -29,11 +30,26 @@ func (e *lifecycleTestExtension) HandleConversationLifecycle(_ context.Context, 
 	return e.handle(event)
 }
 
+func (e *lifecycleTestExtension) ConversationLifecycleRegistrationContract() application.ConversationLifecycleRegistrationContract {
+	if e.definition.Kind == agentsdk.ConversationLifecycleKindPolicy {
+		return application.ConversationLifecycleRegistrationContract{Criticality: harness.ExtensionCriticalityCritical, Determinism: harness.ExtensionDeterministic}
+	}
+	return application.ConversationLifecycleRegistrationContract{Criticality: harness.ExtensionCriticalityNonCritical, Determinism: harness.ExtensionIdempotent}
+}
+
 func lifecycleTestDefinition(key string, order int, kind, failure string, stages ...agentsdk.ConversationLifecycleStage) agentsdk.ConversationLifecycleExtensionDefinition {
 	return agentsdk.ConversationLifecycleExtensionDefinition{Key: key, Version: "1", ConfigurationVersion: "test-1", Order: order, Kind: kind, FailureMode: failure, Stages: stages}
 }
 
-func TestConversationLifecycleComposesPlanningCompactionToolsAndObservation(t *testing.T) {
+func lifecyclePolicy(extension agentsdk.ConversationLifecycleExtension) application.ConversationLifecyclePolicyRegistration {
+	return application.ConversationLifecyclePolicyRegistration{Extension: extension, Criticality: harness.ExtensionCriticalityCritical, Determinism: harness.ExtensionDeterministic}
+}
+
+func lifecycleObserver(extension agentsdk.ConversationLifecycleExtension) application.ConversationLifecycleObserverRegistration {
+	return application.ConversationLifecycleObserverRegistration{Extension: extension, Criticality: harness.ExtensionCriticalityNonCritical, Determinism: harness.ExtensionIdempotent}
+}
+
+func TestConversationLifecycleSeparatesCompactionPolicyAndCommittedObservation(t *testing.T) {
 	repo := conversationRepository(t)
 	host := &executionHost{allowed: true}
 	var mu sync.Mutex
@@ -44,13 +60,6 @@ func TestConversationLifecycleComposesPlanningCompactionToolsAndObservation(t *t
 		observed = append(observed, key+":"+string(stage))
 		mu.Unlock()
 	}
-	planner := &lifecycleTestExtension{
-		definition: lifecycleTestDefinition("planner", 10, agentsdk.ConversationLifecycleKindPolicy, agentsdk.ConversationLifecycleFailureFailClosed, agentsdk.ConversationLifecycleContextAssembling),
-		handle: func(event agentsdk.ConversationLifecycleEvent) (agentsdk.ConversationLifecycleDecision, error) {
-			record("planner", event.Stage)
-			return agentsdk.ConversationLifecycleDecision{PlanningInstructions: []string{"PLAN_MARKER: verify the saved receipt before answering."}}, nil
-		},
-	}
 	compactor := &lifecycleTestExtension{
 		definition: lifecycleTestDefinition("compactor", 20, agentsdk.ConversationLifecycleKindPolicy, agentsdk.ConversationLifecycleFailureFailClosed, agentsdk.ConversationLifecycleContextCompacting),
 		handle: func(event agentsdk.ConversationLifecycleEvent) (agentsdk.ConversationLifecycleDecision, error) {
@@ -59,11 +68,8 @@ func TestConversationLifecycleComposesPlanningCompactionToolsAndObservation(t *t
 		},
 	}
 	allStages := []agentsdk.ConversationLifecycleStage{
-		agentsdk.ConversationLifecycleInputReceived, agentsdk.ConversationLifecycleContextAssembling,
-		agentsdk.ConversationLifecycleContextCompacting, agentsdk.ConversationLifecycleContextAssembled,
-		agentsdk.ConversationLifecycleModelRequest, agentsdk.ConversationLifecycleModelCompleted,
-		agentsdk.ConversationLifecycleModelFailed, agentsdk.ConversationLifecycleModelRetry,
-		agentsdk.ConversationLifecycleToolBefore, agentsdk.ConversationLifecycleToolCompleted,
+		agentsdk.ConversationLifecycleInputReceived, agentsdk.ConversationLifecycleModelCompleted,
+		agentsdk.ConversationLifecycleModelRetry, agentsdk.ConversationLifecycleToolCompleted,
 		agentsdk.ConversationLifecycleToolFailed, agentsdk.ConversationLifecycleRunFinished,
 	}
 	observer := &lifecycleTestExtension{
@@ -82,15 +88,7 @@ func TestConversationLifecycleComposesPlanningCompactionToolsAndObservation(t *t
 			if event.ToolCall != nil {
 				event.ToolCall.Arguments = `{"title":"MUTATED"}`
 			}
-			if event.Stage == agentsdk.ConversationLifecycleToolBefore {
-				host.mu.Lock()
-				authorized, invoked := host.authorizes, host.invokes
-				host.mu.Unlock()
-				if authorized == 0 || invoked != 0 {
-					t.Errorf("tool.before must follow authorization and precede invocation: authorization=%d invocation=%d", authorized, invoked)
-				}
-			}
-			if event.Stage == agentsdk.ConversationLifecycleContextAssembled {
+			if event.Stage == agentsdk.ConversationLifecycleModelCompleted {
 				return agentsdk.ConversationLifecycleDecision{}, errors.New("ignored observer outage")
 			}
 			return agentsdk.ConversationLifecycleDecision{}, nil
@@ -106,8 +104,10 @@ func TestConversationLifecycleComposesPlanningCompactionToolsAndObservation(t *t
 		}
 		return model.answerResult(), nil
 	}
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{
-		ToolHost: host, LifecycleExtensions: []agentsdk.ConversationLifecycleExtension{observer, compactor, planner},
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{
+		ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host),
+		LifecyclePolicies:  []application.ConversationLifecyclePolicyRegistration{lifecyclePolicy(compactor)},
+		LifecycleObservers: []application.ConversationLifecycleObserverRegistration{lifecycleObserver(observer)},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -122,7 +122,7 @@ func TestConversationLifecycleComposesPlanningCompactionToolsAndObservation(t *t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Lifecycle == nil || len(run.Lifecycle.Extensions) != 3 || run.Lifecycle.Extensions[0].Key != "planner" || run.Lifecycle.Extensions[1].Key != "compactor" || run.Lifecycle.Extensions[2].Key != "observer" {
+	if run.Lifecycle == nil || len(run.Lifecycle.Extensions) != 2 || run.Lifecycle.Extensions[0].Key != "compactor" || run.Lifecycle.Extensions[1].Key != "observer" {
 		t.Fatalf("ordered lifecycle manifest was not frozen: %+v", run.Lifecycle)
 	}
 	final := waitConversation(t, service, conversation.ID, run.ID)
@@ -156,8 +156,8 @@ func TestConversationLifecycleComposesPlanningCompactionToolsAndObservation(t *t
 	for _, message := range inputs[0].Messages {
 		joined += message.Content
 	}
-	if !strings.Contains(joined, "PLAN_MARKER") || strings.Contains(joined, "MUTATED") {
-		t.Fatalf("planning decision or event isolation failed: %s", joined)
+	if strings.Contains(joined, "MUTATED") {
+		t.Fatalf("Observer mutated frozen execution input: %s", joined)
 	}
 	host.mu.Lock()
 	invokes := host.invokes
@@ -167,21 +167,14 @@ func TestConversationLifecycleComposesPlanningCompactionToolsAndObservation(t *t
 	}
 	for _, required := range []string{
 		"observer:" + string(agentsdk.ConversationLifecycleInputReceived),
-		"planner:" + string(agentsdk.ConversationLifecycleContextAssembling),
-		"observer:" + string(agentsdk.ConversationLifecycleContextAssembled),
 		"compactor:" + string(agentsdk.ConversationLifecycleContextCompacting),
-		"observer:" + string(agentsdk.ConversationLifecycleModelRequest),
 		"observer:" + string(agentsdk.ConversationLifecycleModelCompleted),
-		"observer:" + string(agentsdk.ConversationLifecycleToolBefore),
 		"observer:" + string(agentsdk.ConversationLifecycleToolCompleted),
 		"observer:" + string(agentsdk.ConversationLifecycleRunFinished),
 	} {
 		if !containsString(events, required) {
 			t.Errorf("missing lifecycle event %s in %v", required, events)
 		}
-	}
-	if indexString(events, "planner:"+string(agentsdk.ConversationLifecycleContextAssembling)) > indexString(events, "observer:"+string(agentsdk.ConversationLifecycleContextAssembling)) {
-		t.Fatalf("lifecycle order was not applied: %v", events)
 	}
 }
 
@@ -204,8 +197,8 @@ func TestConversationLifecycleRetryPolicyNarrowsEngineAndInputPolicyFailsClosed(
 		}
 		options := conversationOptions()
 		options.ContextBytes = 8_000
-		options.LifecycleExtensions = []agentsdk.ConversationLifecycleExtension{policy}
-		service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+		options.LifecyclePolicies = []application.ConversationLifecyclePolicyRegistration{lifecyclePolicy(policy)}
+		service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -240,7 +233,7 @@ func TestConversationLifecycleRetryPolicyNarrowsEngineAndInputPolicyFailsClosed(
 				return agentsdk.ConversationLifecycleDecision{Retry: &agentsdk.ConversationLifecycleRetryDecision{Retry: false}}, nil
 			},
 		}
-		service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 200 * time.Millisecond, LifecycleExtensions: []agentsdk.ConversationLifecycleExtension{policy}})
+		service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 200 * time.Millisecond, LifecyclePolicies: []application.ConversationLifecyclePolicyRegistration{lifecyclePolicy(policy)}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -277,8 +270,8 @@ func TestConversationLifecycleRetryPolicyNarrowsEngineAndInputPolicyFailsClosed(
 			},
 		}
 		options := conversationOptions()
-		options.LifecycleExtensions = []agentsdk.ConversationLifecycleExtension{policy}
-		service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+		options.LifecyclePolicies = []application.ConversationLifecyclePolicyRegistration{lifecyclePolicy(policy)}
+		service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 		if err != nil {
 			t.Fatal(err)
 		}

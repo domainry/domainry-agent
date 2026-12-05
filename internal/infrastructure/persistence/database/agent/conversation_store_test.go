@@ -16,10 +16,85 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent/internal/infrastructure/persistence/sqlite"
 	ormdialect "github.com/domainry/domainry-orm/dialect"
+	"github.com/domainry/domainry-orm/query"
 )
 
 func conversationTestAuthority() agentsdk.ConversationAuthority {
-	return agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user", RoleKey: "member"}
+	return agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "member"}
+}
+
+func TestConversationTransactionCommitErrorPreservesCancellationCause(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err := conversationTransactionCommitError(ctx, sql.ErrTxDone)
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, sql.ErrTxDone) {
+		t.Fatalf("commit error did not preserve cancellation and SQL causes: %v", err)
+	}
+}
+
+func TestConversationHeartbeatRetryPreservesTransientAndCancellationCauses(t *testing.T) {
+	t.Parallel()
+
+	transient := errors.New("lock timeout")
+	ctx, cancel := context.WithCancel(context.Background())
+	calls := 0
+	retained, err := retryConversationHeartbeat(ctx, func(err error) bool { return errors.Is(err, transient) }, func() (bool, error) {
+		calls++
+		if calls == 1 {
+			return false, transient
+		}
+		return true, nil
+	})
+	if err != nil || !retained || calls != 2 {
+		t.Fatalf("transient heartbeat retry retained=%t calls=%d err=%v", retained, calls, err)
+	}
+
+	calls = 0
+	_, err = retryConversationHeartbeat(ctx, func(err error) bool { return errors.Is(err, transient) }, func() (bool, error) {
+		calls++
+		cancel()
+		return false, transient
+	})
+	if !errors.Is(err, context.Canceled) || !errors.Is(err, transient) || calls != 1 {
+		t.Fatalf("cancelled heartbeat lost causes calls=%d err=%v", calls, err)
+	}
+}
+
+func insertConversationProjectionFixture(t *testing.T, store *Store, database *sql.DB, authority agentsdk.ConversationAuthority, conversation agentsdk.Conversation, clientID, requestHash string) {
+	t.Helper()
+	if conversation.TitleOrigin == "" || conversation.TitleStatus == "" {
+		conversation.TitleOrigin, conversation.TitleStatus = conversationTitleState(conversation.Title)
+	}
+	statement, args, err := setConversationInsertProjection(query.NewInsertBuilder(store.Renderer(), "_agent_conversations"), conversationOwner(authority), clientID, requestHash, conversation.ID, conversation).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.ExecContext(t.Context(), statement, args...); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConversationRootUsesOnlyPhysicalTypedFields(t *testing.T) {
+	store, database := openAgentStore(t)
+	repository := newTestConversationStore(t, store)
+	authority := conversationTestAuthority()
+	conversation, err := repository.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "root-physical", Title: "Physical root"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payloadColumns int
+	if err = database.QueryRowContext(t.Context(), `SELECT count(*) FROM pragma_table_info('_agent_conversations') WHERE name='payload_json'`).Scan(&payloadColumns); err != nil {
+		t.Fatal(err)
+	}
+	if payloadColumns != 0 {
+		t.Fatal("Conversation root still has a payload_json dual truth source")
+	}
+	loaded, err := repository.Get(t.Context(), conversation.ID, authority)
+	if err != nil || loaded != conversation {
+		t.Fatalf("physical Conversation=%+v want=%+v err=%v", loaded, conversation, err)
+	}
 }
 
 func TestConversationSearchIndexExcludesAssistantOutput(t *testing.T) {
@@ -135,6 +210,26 @@ func requireConversationCode(t *testing.T, err error, code string) {
 	}
 }
 
+func requireConversationValueHash(t *testing.T, value any) string {
+	t.Helper()
+	digest, err := conversationValueHash(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}
+
+// conversationHash remains test-only while older assertions are migrated to
+// explicit test helpers. Unlike the removed production helper, encode failure
+// is never discarded.
+func conversationHash(value any) string {
+	digest, err := conversationValueHash(value)
+	if err != nil {
+		panic(err)
+	}
+	return digest
+}
+
 func TestConversationAtomicIdempotencyAndOwnerIsolation(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
@@ -185,7 +280,7 @@ func TestConversationAtomicIdempotencyAndOwnerIsolation(t *testing.T) {
 	requireConversationCode(t, err, "idempotency_conflict")
 	_, err = repo.Enqueue(ctx, c.ID, agentsdk.ConversationSend{ClientMessageID: "second", Message: "blocked"}, a)
 	requireConversationCode(t, err, "busy")
-	for _, other := range []agentsdk.ConversationAuthority{{Known: true, RuntimeID: "other", WorkspaceID: a.WorkspaceID, UserID: a.UserID}, {Known: true, RuntimeID: a.RuntimeID, WorkspaceID: "other", UserID: a.UserID}, {Known: true, RuntimeID: a.RuntimeID, WorkspaceID: a.WorkspaceID, UserID: "other"}} {
+	for _, other := range []agentsdk.ConversationAuthority{{Known: true, RuntimeID: "other", TenantID: a.TenantID, UserID: a.UserID}, {Known: true, RuntimeID: a.RuntimeID, TenantID: "other", UserID: a.UserID}, {Known: true, RuntimeID: a.RuntimeID, TenantID: a.TenantID, UserID: "other"}} {
 		_, err = repo.Get(ctx, c.ID, other)
 		requireConversationCode(t, err, "not_found")
 		_, err = repo.Run(ctx, c.ID, runID, other)
@@ -245,6 +340,36 @@ func TestConversationEnqueuePublishesReceiptBeforeWorkerPlans(t *testing.T) {
 	}
 	if len(events.Items) != 1 || events.Items[0].Type != "run.queued" {
 		t.Fatalf("run receipt must be durable before worker planning: %+v", events.Items)
+	}
+}
+
+func TestConversationHeartbeatRecognizesSameFenceTerminalRelease(t *testing.T) {
+	store, _ := openAgentStore(t)
+	repository := newTestConversationStore(t, store)
+	authority := conversationTestAuthority()
+	conversation, err := repository.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "heartbeat-terminal"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repository.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "heartbeat-message", Message: "finish"}, authority); err != nil {
+		t.Fatal(err)
+	}
+	claim, found, err := repository.Claim(t.Context(), authority.RuntimeID, "heartbeat-worker", time.Minute)
+	if err != nil || !found {
+		t.Fatalf("claim found=%v err=%v", found, err)
+	}
+	if err = repository.Finish(t.Context(), claim, agentsdk.ConversationModelResult{Content: "done"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	retained, err := repository.Heartbeat(t.Context(), claim, time.Minute)
+	if err != nil || !retained {
+		t.Fatalf("terminal heartbeat retained=%v err=%v", retained, err)
+	}
+	superseded := claim
+	superseded.Fence++
+	retained, err = repository.Heartbeat(t.Context(), superseded, time.Minute)
+	if err != nil || retained {
+		t.Fatalf("superseded heartbeat retained=%v err=%v", retained, err)
 	}
 }
 
@@ -326,24 +451,16 @@ func TestConversationRestartLeaseFenceAndFrozenInput(t *testing.T) {
 	}
 	err = repo.Finish(ctx, old, agentsdk.ConversationModelResult{Content: "late"}, "")
 	requireConversationCode(t, err, "lease_lost")
-	if _, err = repo.Cancel(ctx, c.ID, run.ID, a); err != nil {
+	cancelled, err := repo.Cancel(ctx, c.ID, run.ID, a)
+	if err != nil {
 		t.Fatal(err)
 	}
 	err = repo.Finish(ctx, recovered, agentsdk.ConversationModelResult{Content: "late"}, "")
 	requireConversationCode(t, err, "lease_lost")
-	if _, err = repo.Resume(ctx, c.ID, run.ID, a); err != nil {
-		t.Fatal(err)
-	}
-	final, ok, err := repo.Claim(ctx, a.RuntimeID, "final", time.Minute)
-	if err != nil || !ok {
-		t.Fatal(err)
-	}
-	if err = repo.Finish(ctx, final, agentsdk.ConversationModelResult{Content: "done"}, ""); err != nil {
-		t.Fatal(err)
-	}
-	messages, err := repo.Messages(ctx, c.ID, agentsdk.ConversationMessageQuery{}, a)
-	if err != nil || len(messages.Items) != 3 || messages.Items[1].Content != "durable partial" || messages.Items[1].Generation.Status != "interrupted" || messages.Items[2].Content != "done" {
-		t.Fatalf("partial response was lost or a fenced late reply committed %+v %v", messages, err)
+	_, err = repo.Resume(ctx, c.ID, run.ID, a)
+	requireConversationCode(t, err, "terminal_run_immutable")
+	if _, found, claimErr := repo.Claim(ctx, a.RuntimeID, "final", time.Minute); claimErr != nil || found {
+		t.Fatalf("cancelled terminal Run became claimable: found=%v err=%v", found, claimErr)
 	}
 	cursor := int64(0)
 	terminal := false
@@ -355,7 +472,7 @@ func TestConversationRestartLeaseFenceAndFrozenInput(t *testing.T) {
 		cursor = events.NextSeq
 		terminal = events.Terminal
 	}
-	if cursor != 8 {
+	if cursor != cancelled.LastEventSeq {
 		t.Fatalf("lost event sequence: %d", cursor)
 	}
 	_, err = repo.Events(ctx, c.ID, run.ID, cursor+1, 1, a)
@@ -364,7 +481,7 @@ func TestConversationRestartLeaseFenceAndFrozenInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = db.ExecContext(ctx, `INSERT INTO _agent_conversation_work_budgets(runtime_id,workspace_id,root_conversation_id,updated_at,payload_json) VALUES(?,?,?,?,?)`, a.RuntimeID, a.WorkspaceID, c.ID, time.Now().UnixMilli(), `{}`); err != nil {
+	if _, err = db.ExecContext(ctx, `INSERT INTO _agent_conversation_work_budgets(runtime_id,tenant_id,root_conversation_id,revision,max_input_tokens,max_output_tokens,max_duration_milliseconds,usage_started_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?)`, a.RuntimeID, a.TenantID, c.ID, int64(1), int64(1), int64(1), int64(1000), time.Now().UnixMilli(), time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	if err = repo.Delete(ctx, c.ID, latest.Revision, a); err != nil {
@@ -422,31 +539,17 @@ func TestConversationDraftCommitReplayAndAttemptFence(t *testing.T) {
 		t.Fatal("cancel lost draft", err)
 	}
 	requireConversationCode(t, repo.AppendDelta(ctx, claim, 6, "late"), "lease_lost")
-	resumed, err := repo.Resume(ctx, c.ID, run.ID, a)
-	if err != nil || resumed.DraftText != "" {
-		t.Fatal("resume retained old draft", err)
-	}
-	next, ok, err := repo.Claim(ctx, a.RuntimeID, "worker", time.Minute)
-	if err != nil || !ok || next.Run.Attempt != 2 {
-		t.Fatal(err)
-	}
-	if err = repo.AppendDelta(ctx, next, 0, "done"); err != nil {
-		t.Fatal(err)
-	}
-	requireConversationCode(t, repo.Finish(ctx, next, agentsdk.ConversationModelResult{Content: "different"}, ""), "draft_mismatch")
-	if err = repo.Finish(ctx, next, agentsdk.ConversationModelResult{Content: "done"}, ""); err != nil {
-		t.Fatal(err)
-	}
-	done, err := repo.Run(ctx, c.ID, run.ID, a)
-	if err != nil || done.DraftText != "" || done.DraftBytes != 0 || done.AssistantMessageID == "" {
-		t.Fatal("completed draft not promoted", err)
+	_, err = repo.Resume(ctx, c.ID, run.ID, a)
+	requireConversationCode(t, err, "terminal_run_immutable")
+	if _, found, claimErr := repo.Claim(ctx, a.RuntimeID, "worker", time.Minute); claimErr != nil || found {
+		t.Fatalf("cancelled terminal Run became claimable: found=%v err=%v", found, claimErr)
 	}
 	messages, err = repo.Messages(ctx, c.ID, agentsdk.ConversationMessageQuery{}, a)
-	if err != nil || len(messages.Items) != 3 || messages.Items[1].Content != "你好" || messages.Items[1].Generation.Status != "interrupted" || messages.Items[2].Content != "done" || messages.Items[2].Generation.Status != "completed" || messages.Items[1].ID == messages.Items[2].ID {
-		t.Fatal("incorrect history after resume", err)
+	if err != nil || len(messages.Items) != 2 || messages.Items[1].Content != "你好" || messages.Items[1].Generation.Status != "interrupted" {
+		t.Fatal("cancelled draft history changed", err)
 	}
 	events, err := repo.Events(ctx, c.ID, run.ID, snapshot.LastEventSeq, 100, a)
-	if err != nil || !events.Terminal || events.NextSeq != done.LastEventSeq {
+	if err != nil || !events.Terminal || events.NextSeq != cancelled.LastEventSeq {
 		t.Fatal("snapshot event cursor mismatch", err)
 	}
 }

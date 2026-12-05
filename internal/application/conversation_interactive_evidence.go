@@ -13,7 +13,7 @@ import (
 	"github.com/domainry/domainry-agent/internal/execution"
 )
 
-func (s *ConversationService) deriveInteractiveAnswerEvidence(ctx context.Context, claim persistence.ConversationClaim, terminalStep int, run agentsdk.ConversationRun, content string) (string, error) {
+func (s *conversationExecutionUseCases) deriveInteractiveAnswerEvidence(ctx context.Context, claim persistence.ConversationClaim, terminalStep int, run agentsdk.ConversationRun, content string) (string, error) {
 	if run.Agent == nil {
 		return "", errors.New("interactive evidence Agent snapshot is missing")
 	}
@@ -37,8 +37,8 @@ func (s *ConversationService) deriveInteractiveAnswerEvidence(ctx context.Contex
 	if len(targets) == 0 {
 		return content, nil
 	}
-	repository, ok := s.repo.(persistence.ConversationExecutionRepository)
-	if !ok {
+	repository := s.repositoryCapabilities().execution.execution
+	if repository == nil {
 		return "", errors.New("interactive evidence execution repository is unavailable")
 	}
 	executions := []persistence.ConversationToolExecution{}
@@ -136,9 +136,12 @@ func interactiveBusinessRecordData(raw json.RawMessage, citation agentsdk.Conver
 	var input struct {
 		ObjectKey string `json:"object_key"`
 	}
-	_ = json.Unmarshal(evidence.Input, &input)
+	if err := json.Unmarshal(evidence.Input, &input); err != nil {
+		return nil, false, fmt.Errorf("decode interactive business evidence input: %w", err)
+	}
 	var page agentsdk.ConversationBusinessRecordPage
-	if json.Unmarshal(evidence.Data, &page) == nil && page.ObjectKey == citation.ObjectKey {
+	pageErr := json.Unmarshal(evidence.Data, &page)
+	if pageErr == nil && page.ObjectKey == citation.ObjectKey {
 		for _, record := range page.Items {
 			if record.ID == citation.RecordID {
 				return record.Data, true, nil
@@ -146,8 +149,15 @@ func interactiveBusinessRecordData(raw json.RawMessage, citation agentsdk.Conver
 		}
 	}
 	var record agentsdk.ConversationBusinessRecord
-	if json.Unmarshal(evidence.Data, &record) == nil && input.ObjectKey == citation.ObjectKey && record.ID == citation.RecordID {
+	recordErr := json.Unmarshal(evidence.Data, &record)
+	if recordErr == nil && input.ObjectKey == citation.ObjectKey && record.ID == citation.RecordID {
 		return record.Data, true, nil
+	}
+	if pageErr != nil && recordErr != nil {
+		return nil, false, errors.Join(
+			fmt.Errorf("decode interactive business record page: %w", pageErr),
+			fmt.Errorf("decode interactive business record: %w", recordErr),
+		)
 	}
 	return nil, false, nil
 }

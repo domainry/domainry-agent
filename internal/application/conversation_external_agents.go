@@ -7,15 +7,15 @@ import (
 	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
-func (s *ConversationService) externalAgentRepository() (persistence.ConversationExternalAgentRepository, error) {
-	repo, ok := s.repo.(persistence.ConversationExternalAgentRepository)
-	if !ok {
+func (s *conversationAgentUseCases) externalAgentRepository() (persistence.ConversationExternalAgentRepository, error) {
+	repo := s.repositoryCapabilities().collaboration.externalAgents
+	if repo == nil {
 		return nil, conversationFailure("unavailable", "external_agent_unavailable")
 	}
 	return repo, nil
 }
 
-func (s *ConversationService) authorizeExternalAgentTask(ctx context.Context, task agentsdk.ConversationTask, agentID string, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegation, error) {
+func (s *conversationAgentUseCases) authorizeExternalAgentTask(ctx context.Context, task agentsdk.ConversationTask, agentID string, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegation, error) {
 	if task.Agent == nil || task.Agent.ID != agentID || task.Agent.External == nil || task.ExternalExecution == nil || task.DelegationID == "" {
 		return agentsdk.ConversationDelegation{}, conversationFailure("not_found", "external_agent_task_not_found")
 	}
@@ -37,7 +37,7 @@ func (s *ConversationService) authorizeExternalAgentTask(ctx context.Context, ta
 	return d, err
 }
 
-func (s *ConversationService) ConversationExternalAgentAssignments(ctx context.Context, in agentsdk.ConversationExternalAgentAssignmentQuery, a agentsdk.ConversationAuthority) (agentsdk.ConversationExternalAgentAssignmentPage, error) {
+func (s *conversationAgentUseCases) ConversationExternalAgentAssignments(ctx context.Context, in agentsdk.ConversationExternalAgentAssignmentQuery, a agentsdk.ConversationAuthority) (agentsdk.ConversationExternalAgentAssignmentPage, error) {
 	out := agentsdk.ConversationExternalAgentAssignmentPage{Items: []agentsdk.ConversationExternalAgentAssignment{}, Complete: true}
 	if err := s.authorize(a); err != nil || !conversationKey(in.AgentID) || in.Limit < 0 || in.Limit > 32 {
 		if err != nil {
@@ -71,7 +71,7 @@ func (s *ConversationService) ConversationExternalAgentAssignments(ctx context.C
 	return out, nil
 }
 
-func (s *ConversationService) ClaimConversationExternalAgentTask(ctx context.Context, taskID string, in agentsdk.ConversationExternalAgentClaim, a agentsdk.ConversationAuthority) (agentsdk.ConversationExternalAgentClaimReceipt, error) {
+func (s *conversationAgentUseCases) ClaimConversationExternalAgentTask(ctx context.Context, taskID string, in agentsdk.ConversationExternalAgentClaim, a agentsdk.ConversationAuthority) (agentsdk.ConversationExternalAgentClaimReceipt, error) {
 	var out agentsdk.ConversationExternalAgentClaimReceipt
 	if err := s.authorize(a); err != nil {
 		return out, err
@@ -86,7 +86,7 @@ func (s *ConversationService) ClaimConversationExternalAgentTask(ctx context.Con
 	if _, err = s.authorizeExternalAgentTask(ctx, task, in.AgentID, a); err != nil {
 		return out, err
 	}
-	if conversationDigest(in.Capabilities) != conversationDigest(task.Agent.External.Capabilities) {
+	if mustConversationDigest(in.Capabilities) != mustConversationDigest(task.Agent.External.Capabilities) {
 		return out, conversationFailure("conflict", "external_agent_capability_mismatch")
 	}
 	repo, err := s.externalAgentRepository()
@@ -102,7 +102,7 @@ func (s *ConversationService) ClaimConversationExternalAgentTask(ctx context.Con
 	return out, err
 }
 
-func (s *ConversationService) ReportConversationExternalAgentTask(ctx context.Context, taskID string, in agentsdk.ConversationExternalAgentReport, a agentsdk.ConversationAuthority) (agentsdk.ConversationExternalAgentReportReceipt, error) {
+func (s *conversationAgentUseCases) ReportConversationExternalAgentTask(ctx context.Context, taskID string, in agentsdk.ConversationExternalAgentReport, a agentsdk.ConversationAuthority) (agentsdk.ConversationExternalAgentReportReceipt, error) {
 	var out agentsdk.ConversationExternalAgentReportReceipt
 	if err := s.authorize(a); err != nil {
 		return out, err

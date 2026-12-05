@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 
@@ -11,7 +13,7 @@ import (
 	"github.com/domainry/domainry-orm/query"
 )
 
-func (s *ConversationStore) PendingConversationMemoryCandidateDeliveries(ctx context.Context, runtimeID string, limit int) ([]agentpersistence.ConversationMemoryCandidateDelivery, error) {
+func (s *ConversationStore) PendingConversationMemoryCandidateDeliveries(ctx context.Context, runtimeID string, limit int) (out []agentpersistence.ConversationMemoryCandidateDelivery, returnErr error) {
 	runtimeID = strings.TrimSpace(runtimeID)
 	if runtimeID == "" {
 		return nil, conversationError("bad_request", "runtime_invalid")
@@ -20,7 +22,7 @@ func (s *ConversationStore) PendingConversationMemoryCandidateDeliveries(ctx con
 		limit = 100
 	}
 	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).
-		Columns("payload_json", "authority_json").
+		Columns(conversationRunColumns...).
 		Where(query.And(agentRunKindPredicate(agentRunKindConversation), query.Equal("runtime_id", runtimeID), query.Equal("status", "completed"), query.Equal("memory_candidate_state", memoryCandidateStatePending))).
 		OrderBy(query.Ascending("updated_at"), query.Ascending("run_id")).Limit(limit).Build()
 	if err != nil {
@@ -30,23 +32,22 @@ func (s *ConversationStore) PendingConversationMemoryCandidateDeliveries(ctx con
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := []agentpersistence.ConversationMemoryCandidateDelivery{}
+	defer func() {
+		if closeErr := rows.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("close pending Conversation Memory candidate rows: %w", closeErr))
+		}
+	}()
 	for rows.Next() {
-		var payload, authorityPayload []byte
-		var delivery agentpersistence.ConversationMemoryCandidateDelivery
-		if err = rows.Scan(&payload, &authorityPayload); err != nil {
-			return nil, err
+		row, scanErr := scanConversationRun(rows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan pending Conversation Memory candidate delivery: %w", scanErr)
 		}
-		if err = unmarshalDurableJSON(payload, &delivery.Run); err != nil {
-			return nil, err
-		}
-		if err = unmarshalDurableJSON(authorityPayload, &delivery.Authority); err != nil {
-			return nil, err
-		}
-		out = append(out, delivery)
+		out = append(out, agentpersistence.ConversationMemoryCandidateDelivery{Run: row.Run, Authority: row.Authority})
 	}
-	return out, rows.Err()
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate pending Conversation Memory candidate deliveries: %w", err)
+	}
+	return out, nil
 }
 
 func (s *ConversationStore) RecordConversationMemoryCandidateReceipts(ctx context.Context, conversationID, runID string, receipts []agentsdk.AgentMemoryCandidateReceipt, authority agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error) {

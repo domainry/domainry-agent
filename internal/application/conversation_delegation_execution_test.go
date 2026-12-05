@@ -112,8 +112,8 @@ func TestDelegationDiscoveryUsesReceiverToolGrants(t *testing.T) {
 }
 
 func TestDelegationExecutorRelationshipDoesNotGrantIssuerManagement(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "executor"}
-	s := &ConversationService{runtimeID: a.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "executor"}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}})
 	d := sdk.ConversationDelegation{ID: "work", OwnerUserID: "issuer", ExecutionSubject: executionSubject(a)}
 	for _, op := range []string{"view", "receive", "communicate", "execution_read", "delivery_read"} {
 		if err := s.authorizeCollaboration(t.Context(), op, &d, a); err != nil {

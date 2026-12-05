@@ -8,7 +8,7 @@ import (
 	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
-func (s *ConversationService) authorizedDeliveryArtifact(ctx context.Context, id string, in sdk.ConversationDeliveryArtifactRead, a sdk.ConversationAuthority) (context.Context, error) {
+func (s *conversationCollaborationUseCases) authorizedDeliveryArtifact(ctx context.Context, id string, in sdk.ConversationDeliveryArtifactRead, a sdk.ConversationAuthority) (context.Context, error) {
 	if in.Version < 1 || !conversationKey(in.ArtifactID) {
 		return ctx, conversationFailure("bad_request", "artifact_result_invalid")
 	}
@@ -54,7 +54,7 @@ func deliveryArtifactMatches(record persistence.ConversationToolExecution, in sd
 	return value.Artifact.ID == in.ArtifactID && value.Artifact.Version == in.Version
 }
 
-func (s *ConversationService) ReadConversationDeliveryArtifact(ctx context.Context, id string, in sdk.ConversationDeliveryArtifactRead, a sdk.ConversationAuthority) (sdk.ConversationArtifactVersion, error) {
+func (s *conversationCollaborationUseCases) ReadConversationDeliveryArtifact(ctx context.Context, id string, in sdk.ConversationDeliveryArtifactRead, a sdk.ConversationAuthority) (sdk.ConversationArtifactVersion, error) {
 	if in.ExportID != "" {
 		return sdk.ConversationArtifactVersion{}, conversationFailure("bad_request", "artifact_result_invalid")
 	}
@@ -67,7 +67,7 @@ func (s *ConversationService) ReadConversationDeliveryArtifact(ctx context.Conte
 	return s.Artifact(ctx, in.ArtifactID, in.Version, a)
 }
 
-func (s *ConversationService) DownloadConversationDeliveryArtifact(ctx context.Context, id string, in sdk.ConversationDeliveryArtifactRead, a sdk.ConversationAuthority) (sdk.ConversationArtifactDownload, error) {
+func (s *conversationCollaborationUseCases) DownloadConversationDeliveryArtifact(ctx context.Context, id string, in sdk.ConversationDeliveryArtifactRead, a sdk.ConversationAuthority) (sdk.ConversationArtifactDownload, error) {
 	if !conversationKey(in.ExportID) {
 		return sdk.ConversationArtifactDownload{}, conversationFailure("bad_request", "artifact_export_invalid")
 	}

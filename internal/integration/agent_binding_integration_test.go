@@ -21,11 +21,13 @@ import (
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent-sdk/saashost"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
+	agentprovider "github.com/domainry/domainry-agent/internal/adapters/model"
 	agentapplication "github.com/domainry/domainry-agent/internal/application"
+	enterprisetask "github.com/domainry/domainry-agent/internal/enterprise/task"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 	agentinfra "github.com/domainry/domainry-agent/internal/infrastructure/persistence"
 	agentstore "github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/agent"
 	"github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/artifactkernel"
-	agentprovider "github.com/domainry/domainry-agent/internal/infrastructure/provider"
 	agentserver "github.com/domainry/domainry-agent/internal/transport/http/saas"
 	agentmodule "github.com/domainry/domainry-agent/module"
 	sharedartifact "github.com/domainry/domainry-foundation/artifact"
@@ -48,7 +50,7 @@ func TestPublicAgentBindingPersistsRecoversAndExecutesWithHostAuthority(t *testi
 	for _, mode := range []agentsdk.DeploymentMode{agentsdk.DeploymentModeModule, agentsdk.DeploymentModeSaaS} {
 		t.Run(string(mode), func(t *testing.T) {
 			harness := newBindingHarness(t, mode)
-			request := taskRequest("recover-run", "workspace-a", 2)
+			request := taskRequest("recover-run", "tenant-a", 2)
 
 			first := harness.open(t)
 			agentcontracttest.VerifyBinding(t, first, mode)
@@ -56,10 +58,10 @@ func TestPublicAgentBindingPersistsRecoversAndExecutesWithHostAuthority(t *testi
 				t.Fatalf("unauthorized Start result=%+v err=%v", result, err)
 			}
 			result, err := first.TaskRunner().Start(serviceContext(t.Context(), agentsdk.ActionAgentTaskExecutionStart), request)
-			if err != nil || result.Status != agentsdk.ProviderRunAccepted || result.ExternalRunID != "workspace-a/recover-run" {
+			if err != nil || result.Status != agentsdk.ProviderRunAccepted || result.ExternalRunID != "tenant-a/recover-run" {
 				t.Fatalf("initial Start result=%+v err=%v", result, err)
 			}
-			assertStoredTask(t, first, "workspace-a", "recover-run", agentmodel.AgentTaskRunPending)
+			assertStoredTask(t, first, "tenant-a", "recover-run", agentmodel.AgentTaskRunPending)
 			if err := first.Close(context.Background()); err != nil {
 				t.Fatal(err)
 			}
@@ -72,7 +74,7 @@ func TestPublicAgentBindingPersistsRecoversAndExecutesWithHostAuthority(t *testi
 			state := second.(agentpersistence.ExecutionStateBinding).AgentTaskState()
 			host := newTaskHost(state)
 			bindApplicationHost(t, second, host)
-			recovered := loadStoredTask(t, second, "workspace-a", "recover-run")
+			recovered := loadStoredTask(t, second, "tenant-a", "recover-run")
 			if recovered.Status != agentmodel.AgentTaskRunPending && recovered.Status != agentmodel.AgentTaskRunRunning {
 				t.Fatalf("recovered task status=%q want pending or running", recovered.Status)
 			}
@@ -89,7 +91,7 @@ func TestPublicAgentBindingPersistsRecoversAndExecutesWithHostAuthority(t *testi
 						errorsBySubmitter <- err
 						return
 					}
-					if result.ExternalRunID != "workspace-a/recover-run" {
+					if result.ExternalRunID != "tenant-a/recover-run" {
 						errorsBySubmitter <- fmt.Errorf("duplicate locator=%q", result.ExternalRunID)
 					}
 				}()
@@ -101,7 +103,7 @@ func TestPublicAgentBindingPersistsRecoversAndExecutesWithHostAuthority(t *testi
 			}
 			harness.external.releaseSuccess()
 
-			result = waitForTaskResult(t, second.TaskRunner(), "workspace-a/recover-run", "command-recover-run")
+			result = waitForTaskResult(t, second.TaskRunner(), "tenant-a/recover-run", "command-recover-run")
 			if result.Status != agentsdk.ProviderRunCompleted || result.Outcome != "success" || result.Output["result"] != "ok" {
 				t.Fatalf("terminal result=%+v", result)
 			}
@@ -110,7 +112,7 @@ func TestPublicAgentBindingPersistsRecoversAndExecutesWithHostAuthority(t *testi
 				t.Fatalf("completion callback=%+v", callback)
 			}
 
-			run := waitForStoredTask(t, second, "workspace-a", "recover-run", func(run agentmodel.AgentTaskRun) bool {
+			run := waitForStoredTask(t, second, "tenant-a", "recover-run", func(run agentmodel.AgentTaskRun) bool {
 				return run.Status == agentmodel.AgentTaskRunSucceeded && !run.Reconciliation.Required && run.Reconciliation.State == "workflow_callback_delivered"
 			})
 			if run.Status != agentmodel.AgentTaskRunSucceeded || run.Attempt != 1 || run.Revision < 4 || run.Reconciliation.Required || run.Reconciliation.State != "workflow_callback_delivered" {
@@ -128,22 +130,26 @@ func TestPublicAgentBindingPersistsRecoversAndExecutesWithHostAuthority(t *testi
 			}
 			providerRequest := harness.external.requestFor("recover-run")
 			metadata, _ := providerRequest.payload["metadata"].(map[string]any)
-			if providerRequest.authorization != "Bearer "+providerAPIKey || metadata["execution_credential"] != hostCredentialPrefix+"workspace-a" || metadata["execution_credential"] == callerCredential {
+			if providerRequest.authorization != "Bearer "+providerAPIKey || metadata["execution_credential"] != hostCredentialPrefix+"tenant-a" || metadata["execution_credential"] == callerCredential {
 				t.Fatalf("provider request crossed the wrong credential boundary: auth=%q metadata=%+v", providerRequest.authorization, metadata)
 			}
-			if authorizations, credentials := host.callCounts(); authorizations != 1 || credentials != 1 {
+			// Memory Snapshot and Provider are distinct Effects. Each Prepare
+			// freezes its authorization decision and each Execute reauthorizes at
+			// its own external boundary. Credential minting remains provider-only.
+			if authorizations, credentials := host.callCounts(); authorizations != 4 || credentials != 1 {
 				t.Fatalf("host calls authorize=%d credential=%d", authorizations, credentials)
 			}
 			if calls := harness.external.startCount("recover-run"); calls != 1 {
 				t.Fatalf("concurrent idempotent submissions started provider %d times", calls)
 			}
+			assertTaskMemorySnapshotSettledBeforeProviderDispatch(t, harness.database, run.ID)
 
-			wrongWorkspace := waitForSinglePoll(t, second.TaskRunner(), "workspace-b/recover-run", "command-recover-run")
-			if wrongWorkspace.Status != agentsdk.ProviderRunUnknown || wrongWorkspace.ErrorCode != "agent.task.not_found" {
-				t.Fatalf("cross-workspace poll=%+v", wrongWorkspace)
+			wrongTenant := waitForSinglePoll(t, second.TaskRunner(), "tenant-b/recover-run", "command-recover-run")
+			if wrongTenant.Status != agentsdk.ProviderRunUnknown || wrongTenant.ErrorCode != "agent.task.not_found" {
+				t.Fatalf("cross-tenant poll=%+v", wrongTenant)
 			}
-			if _, found, err := second.(agentpersistence.Binding).AgentTaskRunRepository().Get(t.Context(), "workspace-b", "recover-run"); err != nil || found {
-				t.Fatalf("cross-workspace repository read found=%t err=%v", found, err)
+			if _, found, err := second.(agentpersistence.Binding).AgentTaskRunRepository().Get(t.Context(), "tenant-b", "recover-run"); err != nil || found {
+				t.Fatalf("cross-tenant repository read found=%t err=%v", found, err)
 			}
 
 			semantics[mode] = taskSemantics{Status: result.Status, Outcome: result.Outcome, Output: result.Output, Attempts: run.Attempt, State: run.Status, CallbackStatus: callback.value.Status}
@@ -163,12 +169,12 @@ func TestPublicAgentBindingRetriesAndPreservesProviderFailureCodes(t *testing.T)
 			host := newTaskHost(binding.(agentpersistence.ExecutionStateBinding).AgentTaskState())
 			bindApplicationHost(t, binding, host)
 
-			retryRequest := taskRequest("retry-run", "workspace-a", 2)
+			retryRequest := taskRequest("retry-run", "tenant-a", 2)
 			if result, err := binding.TaskRunner().Start(serviceContext(t.Context(), agentsdk.ActionAgentTaskExecutionStart), retryRequest); err != nil || result.Status != agentsdk.ProviderRunAccepted {
 				t.Fatalf("retry Start result=%+v err=%v", result, err)
 			}
-			retryResult := waitForTaskResult(t, binding.TaskRunner(), "workspace-a/retry-run", retryRequest.IdempotencyKey)
-			retryRun := loadStoredTask(t, binding, "workspace-a", "retry-run")
+			retryResult := waitForTaskResult(t, binding.TaskRunner(), "tenant-a/retry-run", retryRequest.IdempotencyKey, binding)
+			retryRun := loadStoredTask(t, binding, "tenant-a", "retry-run")
 			if retryResult.Status != agentsdk.ProviderRunCompleted || retryRun.Status != agentmodel.AgentTaskRunSucceeded || retryRun.Attempt != 2 || len(retryRun.Attempts) != 2 || retryRun.Attempts[0].ErrorCode != "agent.runner.provider_http_429" || !retryRun.Attempts[0].Retryable {
 				t.Fatalf("retry result=%+v run=%+v", retryResult, retryRun)
 			}
@@ -176,12 +182,12 @@ func TestPublicAgentBindingRetriesAndPreservesProviderFailureCodes(t *testing.T)
 				t.Fatalf("retry provider starts=%d", calls)
 			}
 
-			failureRequest := taskRequest("failure-run", "workspace-a", 1)
+			failureRequest := taskRequest("failure-run", "tenant-a", 1)
 			if _, err := binding.TaskRunner().Start(serviceContext(t.Context(), agentsdk.ActionAgentTaskExecutionStart), failureRequest); err != nil {
 				t.Fatal(err)
 			}
-			failureResult := waitForTaskResult(t, binding.TaskRunner(), "workspace-a/failure-run", failureRequest.IdempotencyKey)
-			failureRun := loadStoredTask(t, binding, "workspace-a", "failure-run")
+			failureResult := waitForTaskResult(t, binding.TaskRunner(), "tenant-a/failure-run", failureRequest.IdempotencyKey)
+			failureRun := loadStoredTask(t, binding, "tenant-a", "failure-run")
 			if failureResult.Status != agentsdk.ProviderRunFailed || failureResult.ErrorCode != "agent.runner.provider_http_422" || failureRun.Status != agentmodel.AgentTaskRunDeadLetter || failureRun.LastErrorCode != failureResult.ErrorCode || failureRun.Attempt != 1 {
 				t.Fatalf("failure result=%+v run=%+v", failureResult, failureRun)
 			}
@@ -202,6 +208,7 @@ type bindingHarness struct {
 	mode       agentsdk.DeploymentMode
 	external   *externalProvider
 	moduleHost *sqliteModuleHost
+	database   *sql.DB
 	remoteURL  string
 	remoteHTTP *http.Client
 }
@@ -212,10 +219,12 @@ func newBindingHarness(t *testing.T, mode agentsdk.DeploymentMode) *bindingHarne
 	harness := &bindingHarness{mode: mode, external: external}
 	if mode == agentsdk.DeploymentModeModule {
 		harness.moduleHost = newSQLiteModuleHost(t, "runtime-integration")
+		harness.database = harness.moduleHost.database
 		return harness
 	}
 
 	database := openSQLite(t, "saas")
+	harness.database = database
 	if err := agentinfra.EnsureSchema(t.Context(), database, "sqlite", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +236,7 @@ func newBindingHarness(t *testing.T, mode agentsdk.DeploymentMode) *bindingHarne
 	if err != nil {
 		t.Fatal(err)
 	}
-	repositories := agentstore.NewRepositories(store)
+	repositories := assembleTaskRepositories(t, store)
 	runner := agentprovider.New(agentprovider.Config{BaseURL: external.url(), APIKey: providerAPIKey, AgentID: 41, Timeout: 10 * time.Second, Client: external.client()})
 	service, err := agentserver.New(agentserver.Config{
 		APIKey: "saas-api-secret", Runner: runner, Interactive: runner,
@@ -241,6 +250,48 @@ func newBindingHarness(t *testing.T, mode agentsdk.DeploymentMode) *bindingHarne
 	t.Cleanup(httpServer.Close)
 	harness.remoteURL, harness.remoteHTTP = httpServer.URL, httpServer.Client()
 	return harness
+}
+
+func assertTaskMemorySnapshotSettledBeforeProviderDispatch(t *testing.T, database *sql.DB, runID string) {
+	t.Helper()
+	if database == nil {
+		t.Fatal("Task integration database is unavailable")
+	}
+	readEffectID := func(handlerKey string) string {
+		var effectID string
+		if err := database.QueryRowContext(t.Context(), `SELECT effect_id FROM _agent_run_effects WHERE run_namespace='task' AND run_id=? AND handler_key=?`, runID, handlerKey).Scan(&effectID); err != nil {
+			t.Fatalf("read Task Effect %q: %v", handlerKey, err)
+		}
+		return effectID
+	}
+	memoryEffectID := readEffectID(enterprisetask.MemorySnapshotEffectHandlerKey)
+	providerEffectID := readEffectID(enterprisetask.ProviderEffectHandlerKey)
+	rows, err := database.QueryContext(t.Context(), `SELECT sequence,signal_kind,commit_json FROM _agent_run_journal WHERE run_namespace='task' AND run_id=? ORDER BY sequence`, runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var memorySettled, providerDispatched int64
+	for rows.Next() {
+		var sequence int64
+		var signalKind string
+		var commitJSON []byte
+		if err = rows.Scan(&sequence, &signalKind, &commitJSON); err != nil {
+			t.Fatal(err)
+		}
+		if signalKind == string(agentharness.SignalKindEffectsSettled) && strings.Contains(string(commitJSON), memoryEffectID) && memorySettled == 0 {
+			memorySettled = sequence
+		}
+		if signalKind == string(agentharness.SignalKindDispatch) && strings.Contains(string(commitJSON), providerEffectID) && providerDispatched == 0 {
+			providerDispatched = sequence
+		}
+	}
+	if err = rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if memorySettled == 0 || providerDispatched == 0 || memorySettled >= providerDispatched {
+		t.Fatalf("Task Memory Snapshot was not settled before Provider dispatch: memory=%d provider=%d", memorySettled, providerDispatched)
+	}
 }
 
 func (h *bindingHarness) open(t *testing.T) agentsdk.Binding {
@@ -293,8 +344,8 @@ func newSQLiteModuleHost(t *testing.T, runtimeID string) *sqliteModuleHost {
 
 func (h *sqliteModuleHost) RuntimeID() string { return h.runtimeID }
 
-func (h *sqliteModuleHost) AuthorizeConversationExecution(_ context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
-	return in.Authority.Known && in.Authority.RuntimeID == h.runtimeID, nil
+func (h *sqliteModuleHost) AuthorizeConversationExecution(_ context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
+	return agentsdk.ConversationExecutionAuthorization{Granted: in.Authority.Known && in.Authority.RuntimeID == h.runtimeID, Revision: "sqlite-module-host-v1"}, nil
 }
 
 func (h *sqliteModuleHost) Database() modulehost.Database                       { return h.database }
@@ -443,8 +494,8 @@ func (h *taskHost) AuthorizeTask(_ context.Context, request modulehost.TaskAutho
 	h.mu.Lock()
 	h.authorizationCalls++
 	h.mu.Unlock()
-	if request.WorkspaceID == "" || request.Identity.Initiator.WorkspaceID != request.WorkspaceID || request.Identity.Execution.WorkspaceID != request.WorkspaceID {
-		return modulehost.TaskAuthorization{}, &agentsdk.Error{Class: "forbidden", Code: "host.workspace_denied"}
+	if request.TenantID == "" || request.Identity.Initiator.TenantID != request.TenantID || request.Identity.Execution.TenantID != request.TenantID {
+		return modulehost.TaskAuthorization{}, &agentsdk.Error{Class: "forbidden", Code: "host.tenant_denied"}
 	}
 	identity := request.Identity
 	identity.Execution.AuthorizationRevision = "host-auth-revision"
@@ -453,7 +504,7 @@ func (h *taskHost) AuthorizeTask(_ context.Context, request modulehost.TaskAutho
 		AllowedObjects: []string{"customer"}, AllowedOutcomes: []string{"success"}, AllowedTools: []string{agentsdk.AgentToolQueryRecords},
 	}
 	return modulehost.TaskAuthorization{
-		Principal: modulehost.Principal{Known: true, WorkspaceID: request.WorkspaceID, UserID: identity.Execution.UserID, RoleKey: identity.Execution.RoleKey, AuthorizationRevision: identity.Execution.AuthorizationRevision},
+		Principal: modulehost.Principal{Known: true, TenantID: request.TenantID, UserID: identity.Execution.UserID, RoleKey: identity.Execution.RoleKey, AuthorizationRevision: identity.Execution.AuthorizationRevision},
 		Identity:  identity, Task: taskDefinition(request.TaskKey), Evidence: evidence, AllowedTools: append([]string(nil), evidence.AllowedTools...),
 	}, nil
 }
@@ -462,10 +513,10 @@ func (h *taskHost) IssueTaskCredential(_ context.Context, request modulehost.Tas
 	h.mu.Lock()
 	h.credentialCalls++
 	h.mu.Unlock()
-	if !request.Principal.Known || request.Principal.WorkspaceID != request.WorkspaceID || len(request.AllowedTools) != 1 {
+	if !request.Principal.Known || request.Principal.TenantID != request.TenantID || len(request.AllowedTools) != 1 {
 		return "", &agentsdk.Error{Class: "forbidden", Code: "host.credential_scope_denied"}
 	}
-	return hostCredentialPrefix + request.WorkspaceID, nil
+	return hostCredentialPrefix + request.TenantID, nil
 }
 
 func (*taskHost) InvokeTaskTool(context.Context, modulehost.TaskToolRequest) (modulehost.TaskToolResult, error) {
@@ -473,7 +524,7 @@ func (*taskHost) InvokeTaskTool(context.Context, modulehost.TaskToolRequest) (mo
 }
 
 func (h *taskHost) CompleteWorkflowTask(ctx context.Context, completion modulehost.WorkflowTaskCompletion) error {
-	run, found, err := h.state.Get(ctx, completion.WorkspaceID, completion.TaskRunID)
+	run, found, err := h.state.Get(ctx, completion.TenantID, completion.TaskRunID)
 	observation := completionObservation{value: completion, persistedBeforeCallback: err == nil && found && run.Status.Terminal(), err: err}
 	select {
 	case h.completions <- observation:
@@ -567,14 +618,14 @@ func bindApplicationHost(t *testing.T, binding agentsdk.Binding, task *taskHost)
 	}
 }
 
-func taskRequest(runID, workspaceID string, maxAttempts int) agentsdk.TaskRequest {
+func taskRequest(runID, tenantID string, maxAttempts int) agentsdk.TaskRequest {
 	identity := agentsdk.ExecutionIdentity{
 		Mode:      "service_principal",
-		Initiator: agentsdk.PrincipalReference{WorkspaceID: workspaceID, UserID: "initiator", RoleKey: "operator", AuthorizationRevision: "command-auth-revision"},
-		Execution: agentsdk.PrincipalReference{WorkspaceID: workspaceID, UserID: "agent-user", RoleKey: "agent-role", AuthorizationRevision: "command-auth-revision"},
+		Initiator: agentsdk.PrincipalReference{TenantID: tenantID, UserID: "initiator", RoleKey: "operator", AuthorizationRevision: "command-auth-revision"},
+		Execution: agentsdk.PrincipalReference{TenantID: tenantID, UserID: "agent-user", RoleKey: "agent-role", AuthorizationRevision: "command-auth-revision"},
 	}
 	return agentsdk.TaskRequest{
-		TaskRunID: runID, ProcessID: "process-" + runID, NodeInstanceID: "node-" + runID, WorkspaceID: workspaceID,
+		TaskRunID: runID, ProcessID: "process-" + runID, NodeInstanceID: "node-" + runID, TenantID: tenantID,
 		Task: taskDefinition("review"), Identity: identity, Input: map[string]any{"record_id": "customer-1"},
 		AllowedObjects: []string{"customer"}, AllowedOutcomes: []string{"success"}, AllowedTools: []string{agentsdk.AgentToolQueryRecords},
 		ExecutionCredential: callerCredential, IdempotencyKey: "command-" + runID,
@@ -595,7 +646,7 @@ func serviceContext(ctx context.Context, action string) context.Context {
 	return agentsdk.WithAuthorizedServiceAction(ctx, action, agentsdk.AgentRuntimeServiceAudience)
 }
 
-func waitForTaskResult(t *testing.T, runner agentsdk.TaskRunner, locator, key string) agentsdk.TaskResult {
+func waitForTaskResult(t *testing.T, runner agentsdk.TaskRunner, locator, key string, bindings ...agentsdk.Binding) agentsdk.TaskResult {
 	t.Helper()
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {
@@ -605,6 +656,13 @@ func waitForTaskResult(t *testing.T, runner agentsdk.TaskRunner, locator, key st
 			return result
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+	if len(bindings) == 1 {
+		tenantID, runID, found := strings.Cut(locator, "/")
+		if found {
+			run := loadStoredTask(t, bindings[0], tenantID, runID)
+			t.Fatalf("timed out waiting for task %s; persisted run=%+v", locator, run)
+		}
 	}
 	t.Fatalf("timed out waiting for task %s", locator)
 	return agentsdk.TaskResult{}
@@ -619,38 +677,38 @@ func waitForSinglePoll(t *testing.T, runner agentsdk.TaskRunner, locator, key st
 	return result
 }
 
-func assertStoredTask(t *testing.T, binding agentsdk.Binding, workspaceID, runID string, status agentmodel.AgentTaskRunStatus) {
+func assertStoredTask(t *testing.T, binding agentsdk.Binding, tenantID, runID string, status agentmodel.AgentTaskRunStatus) {
 	t.Helper()
-	run := loadStoredTask(t, binding, workspaceID, runID)
+	run := loadStoredTask(t, binding, tenantID, runID)
 	if run.Status != status {
 		t.Fatalf("stored task status=%q want=%q", run.Status, status)
 	}
 }
 
-func loadStoredTask(t *testing.T, binding agentsdk.Binding, workspaceID, runID string) agentmodel.AgentTaskRun {
+func loadStoredTask(t *testing.T, binding agentsdk.Binding, tenantID, runID string) agentmodel.AgentTaskRun {
 	t.Helper()
 	repositories, ok := binding.(agentpersistence.Binding)
 	if !ok {
 		t.Fatal("Agent Binding does not expose persistence contract")
 	}
-	run, found, err := repositories.AgentTaskRunRepository().Get(t.Context(), workspaceID, runID)
+	run, found, err := repositories.AgentTaskRunRepository().Get(t.Context(), tenantID, runID)
 	if err != nil || !found {
-		t.Fatalf("load task workspace=%q run=%q found=%t err=%v", workspaceID, runID, found, err)
+		t.Fatalf("load task tenant=%q run=%q found=%t err=%v", tenantID, runID, found, err)
 	}
 	return run
 }
 
-func waitForStoredTask(t *testing.T, binding agentsdk.Binding, workspaceID, runID string, ready func(agentmodel.AgentTaskRun) bool) agentmodel.AgentTaskRun {
+func waitForStoredTask(t *testing.T, binding agentsdk.Binding, tenantID, runID string, ready func(agentmodel.AgentTaskRun) bool) agentmodel.AgentTaskRun {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		run := loadStoredTask(t, binding, workspaceID, runID)
+		run := loadStoredTask(t, binding, tenantID, runID)
 		if ready(run) {
 			return run
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatalf("timed out waiting for persisted task %s/%s", workspaceID, runID)
+	t.Fatalf("timed out waiting for persisted task %s/%s", tenantID, runID)
 	return agentmodel.AgentTaskRun{}
 }
 

@@ -9,7 +9,7 @@ import (
 
 type taskToolInvokeRequest struct {
 	Credential     string         `json:"credential"`
-	WorkspaceID    string         `json:"workspace_id"`
+	TenantID       string         `json:"tenant_id"`
 	TaskRunID      string         `json:"task_run_id"`
 	Tool           string         `json:"tool"`
 	Input          map[string]any `json:"input"`
@@ -21,12 +21,12 @@ func (s *adapter) invokeTaskTool(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &payload) {
 		return
 	}
-	if strings.TrimSpace(payload.Credential) == "" || strings.TrimSpace(payload.WorkspaceID) == "" || strings.TrimSpace(payload.TaskRunID) == "" || strings.TrimSpace(payload.Tool) == "" || strings.TrimSpace(payload.IdempotencyKey) == "" {
+	if strings.TrimSpace(payload.Credential) == "" || strings.TrimSpace(payload.TenantID) == "" || strings.TrimSpace(payload.TaskRunID) == "" || strings.TrimSpace(payload.Tool) == "" || strings.TrimSpace(payload.IdempotencyKey) == "" {
 		writeCode(w, http.StatusBadRequest, "agent.tool.request_invalid")
 		return
 	}
 	result, err := s.taskTools.Invoke(r.Context(), agentapplication.TaskToolInvocation{
-		Credential: payload.Credential, WorkspaceID: payload.WorkspaceID, TaskRunID: payload.TaskRunID,
+		Credential: payload.Credential, TenantID: payload.TenantID, TaskRunID: payload.TaskRunID,
 		Tool: payload.Tool, Input: cloneMap(payload.Input), IdempotencyKey: payload.IdempotencyKey,
 	})
 	if err != nil {

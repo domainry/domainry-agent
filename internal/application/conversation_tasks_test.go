@@ -12,6 +12,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	persistence "github.com/domainry/domainry-agent-sdk/persistence"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 )
 
 type conversationTaskCatalogHost struct {
@@ -37,6 +38,10 @@ func (r completionSchemaAuthorizationRepository) Run(context.Context, string, st
 }
 
 func (r *idleConversationTaskRepository) LaunchConversationTask(context.Context, string) (persistence.ConversationTaskLaunch, bool, error) {
+	r.calls.Add(1)
+	return persistence.ConversationTaskLaunch{}, false, nil
+}
+func (r *idleConversationTaskRepository) LaunchConversationTaskWithHarness(context.Context, string, enterpriseconversation.BackgroundRunAdmissionDecider) (persistence.ConversationTaskLaunch, bool, error) {
 	r.calls.Add(1)
 	return persistence.ConversationTaskLaunch{}, false, nil
 }
@@ -82,7 +87,7 @@ func taskStartRequest(t *testing.T, allowed []string, budget agentsdk.Conversati
 		t.Fatal(err)
 	}
 	return agentsdk.ConversationToolRequest{
-		Authority:      agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"},
+		Authority:      agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"},
 		ConversationID: "conversation", RunID: "run", Definition: agentsdk.BackgroundTaskConversationTool(),
 		Call: agentsdk.ConversationToolCall{Name: "task_start", Arguments: string(arguments)},
 	}
@@ -90,7 +95,7 @@ func taskStartRequest(t *testing.T, allowed []string, budget agentsdk.Conversati
 
 func TestPrepareConversationTaskFreezesGoalScopeAuthorizationAndBudget(t *testing.T) {
 	host := &conversationTaskCatalogHost{definitions: taskDefinitions(t, "task_start", "time_now", "calculate")}
-	s := &ConversationService{options: ConversationOptions{ToolHost: host, MaxInputBytes: 16 * 1024, MaxSteps: 12, MaxToolCalls: 8, MaxOutputBytes: 8192, RunTimeout: 5 * time.Minute}}
+	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions, MaxInputBytes: 16 * 1024, MaxSteps: 12, MaxToolCalls: 8, MaxOutputBytes: 8192, RunTimeout: 5 * time.Minute}})
 	budget := agentsdk.ConversationTaskBudget{MaxSteps: 4, MaxToolCalls: 3, MaxOutputBytes: 2048, TimeoutSeconds: 30}
 	task, err := s.prepareConversationTask(t.Context(), taskStartRequest(t, []string{"time_now", "calculate"}, budget))
 	if err != nil {
@@ -112,7 +117,7 @@ func TestPrepareConversationTaskFreezesGoalScopeAuthorizationAndBudget(t *testin
 
 func TestPrepareConversationTaskKeepsExplicitAgreementFieldsAndInfersTheRemainder(t *testing.T) {
 	host := &conversationTaskCatalogHost{definitions: taskDefinitions(t, "task_start")}
-	s := &ConversationService{options: ConversationOptions{ToolHost: host, MaxInputBytes: 16 * 1024, MaxSteps: 12, MaxToolCalls: 8, MaxOutputBytes: 8192, RunTimeout: 5 * time.Minute}}
+	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions, MaxInputBytes: 16 * 1024, MaxSteps: 12, MaxToolCalls: 8, MaxOutputBytes: 8192, RunTimeout: 5 * time.Minute}})
 	budget := agentsdk.ConversationTaskBudget{MaxSteps: 3, MaxToolCalls: 2, MaxOutputBytes: 1024, TimeoutSeconds: 30}
 	brief := agentsdk.ConversationTaskBrief{
 		Version: 1, Goal: "核对发布", Deliverable: "发布核对报告", Audience: "项目负责人",
@@ -151,7 +156,7 @@ func TestPrepareConversationTaskKeepsExplicitAgreementFieldsAndInfersTheRemainde
 
 func TestPrepareConversationTaskRejectsRecursiveUnavailableAndDeploymentExceedingScope(t *testing.T) {
 	host := &conversationTaskCatalogHost{definitions: taskDefinitions(t, "task_start", "time_now"), denied: map[string]bool{"time_now": true}}
-	s := &ConversationService{options: ConversationOptions{ToolHost: host, MaxInputBytes: 16 * 1024, MaxSteps: 4, MaxToolCalls: 4, MaxOutputBytes: 2048, RunTimeout: time.Minute}}
+	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions, MaxInputBytes: 16 * 1024, MaxSteps: 4, MaxToolCalls: 4, MaxOutputBytes: 2048, RunTimeout: time.Minute}})
 	valid := agentsdk.ConversationTaskBudget{MaxSteps: 2, MaxToolCalls: 2, MaxOutputBytes: 1024, TimeoutSeconds: 30}
 	for _, test := range []struct {
 		name    string
@@ -180,13 +185,13 @@ func TestConversationTaskRunCatalogAndBudgetsStayFrozen(t *testing.T) {
 	definitions := taskDefinitions(t, "task_start", "time_now", "calculate", "plan_update", "completion_submit")
 	host := &conversationTaskCatalogHost{definitions: definitions}
 	checked := []string{}
-	s := &ConversationService{options: ConversationOptions{ToolHost: host, ToolAvailability: catalogAvailabilityFunc(func(_ context.Context, _ agentsdk.ConversationAuthority, key string) (bool, error) {
+	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions, ToolAvailability: catalogAvailabilityFunc(func(_ context.Context, _ agentsdk.ConversationAuthority, key string) (bool, error) {
 		checked = append(checked, key)
 		if key != "time_now" {
 			return false, errors.New("unselected connection must not be inspected")
 		}
 		return true, nil
-	}), MaxSteps: 12, MaxToolCalls: 8, MaxOutputBytes: 8192, RunTimeout: 5 * time.Minute}}
+	}), MaxSteps: 12, MaxToolCalls: 8, MaxOutputBytes: 8192, RunTimeout: 5 * time.Minute}})
 	var selected agentsdk.ConversationToolDefinition
 	for _, definition := range definitions {
 		if definition.Key == "time_now" {
@@ -196,7 +201,7 @@ func TestConversationTaskRunCatalogAndBudgetsStayFrozen(t *testing.T) {
 	budget := agentsdk.ConversationTaskBudget{MaxSteps: 3, MaxToolCalls: 2, MaxOutputBytes: 1024, TimeoutSeconds: 15}
 	completionDataSchema := json.RawMessage(`{"type":"object","properties":{"status":{"const":"ready"}},"required":["status"],"additionalProperties":false}`)
 	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{BackgroundTask: &agentsdk.ConversationTaskExecution{
-		TaskID: "task", CompletionMode: agentsdk.ConversationTaskCompletionModeAssessed, CompletionDataSchema: completionDataSchema, Budget: budget, ToolScope: []agentsdk.ConversationTaskToolScope{{Key: selected.Key, Version: selected.Version, ActionKey: selected.ActionKey, DefinitionHash: conversationDigest(selected)}},
+		TaskID: "task", CompletionMode: agentsdk.ConversationTaskCompletionModeAssessed, CompletionDataSchema: completionDataSchema, Budget: budget, ToolScope: []agentsdk.ConversationTaskToolScope{{Key: selected.Key, Version: selected.Version, ActionKey: selected.ActionKey, DefinitionHash: mustConversationDigest(selected)}},
 	}}}
 	visible, compiled, err := s.executionCatalogForRun(t.Context(), claim)
 	if err != nil || len(visible) != 3 || visible[0].Key != "time_now" || visible[1].Key != "completion_submit" || visible[2].Key != "plan_update" || len(compiled) != 3 {
@@ -257,8 +262,8 @@ func TestPersonalHostAcceptsOnlyRunBoundCompletionSchema(t *testing.T) {
 		ID: "run", ConversationID: "conversation", WriteScope: &agentsdk.ConversationWriteScope{BackgroundTasks: true},
 		BackgroundTask: &agentsdk.ConversationTaskExecution{TaskID: "task", CompletionDataSchema: dataSchema},
 	}}
-	host := &PersonalConversationHost{repo: repo, tasks: &ConversationService{}, authorizer: &conversationTaskCatalogHost{}}
-	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	host := &PersonalConversationHost{repo: repo, tasks: bindConversationServiceForTest(&ConversationService{}), authorizer: &conversationTaskCatalogHost{}}
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	request := agentsdk.ConversationToolRequest{Authority: authority, ConversationID: "conversation", RunID: "run", Definition: definition}
 	authorization, err := host.AuthorizeConversationTool(t.Context(), request)
 	if err != nil || !authorization.Granted || authorization.ConfirmationRequired {
@@ -278,7 +283,7 @@ func TestPersonalHostAcceptsOnlyRunBoundCompletionSchema(t *testing.T) {
 
 func TestConversationPlanAndCompletionToolsAreOnlyVisibleToEligibleBackgroundTaskRuns(t *testing.T) {
 	definitions := taskDefinitions(t, "time_now", "plan_update", "completion_submit")
-	s := &ConversationService{options: ConversationOptions{ToolHost: &conversationTaskCatalogHost{definitions: definitions}}}
+	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: &conversationTaskCatalogHost{definitions: definitions}, ToolDefinitions: definitions}})
 	visible, compiled, err := s.executionCatalogForRun(t.Context(), persistence.ConversationClaim{})
 	if err != nil || len(visible) != 1 || visible[0].Key != "time_now" || len(compiled) != 1 {
 		t.Fatalf("interactive catalog=%+v compiled=%d err=%v", visible, len(compiled), err)
@@ -357,23 +362,25 @@ func TestConversationTaskDiagnosticChoosesWaitAdjustAndConcreteBlockers(t *testi
 
 func TestConversationTaskWorkerWaitsForStateTransitionWhenQueueIsEmpty(t *testing.T) {
 	repo := &idleConversationTaskRepository{}
-	s := &ConversationService{runtimeID: "runtime", options: ConversationOptions{Poll: 5 * time.Millisecond}, taskWake: make(chan struct{}, 1)}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", options: ConversationOptions{Poll: 5 * time.Millisecond}})
+	runtime := newConversationMaintenanceRuntime(t.Context(), s)
+	s.maintenance = runtime
 	ctx, cancel := context.WithCancel(t.Context())
-	s.wg.Add(1)
-	go s.conversationTaskWorker(ctx, repo)
+	runtime.wg.Add(1)
+	go runtime.conversationTaskWorker(ctx, repo)
 	deadline := time.Now().Add(time.Second)
 	for repo.calls.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(time.Millisecond)
 	}
 	if repo.calls.Load() != 1 {
 		cancel()
-		s.wg.Wait()
+		runtime.wg.Wait()
 		t.Fatalf("startup recovery calls=%d", repo.calls.Load())
 	}
 	time.Sleep(50 * time.Millisecond)
 	if repo.calls.Load() != 1 {
 		cancel()
-		s.wg.Wait()
+		runtime.wg.Wait()
 		t.Fatalf("empty queue was polled: calls=%d", repo.calls.Load())
 	}
 	s.signalConversationTasks()
@@ -382,7 +389,7 @@ func TestConversationTaskWorkerWaitsForStateTransitionWhenQueueIsEmpty(t *testin
 		time.Sleep(time.Millisecond)
 	}
 	cancel()
-	s.wg.Wait()
+	runtime.wg.Wait()
 	if repo.calls.Load() != 2 {
 		t.Fatalf("state transition did not wake worker: calls=%d", repo.calls.Load())
 	}

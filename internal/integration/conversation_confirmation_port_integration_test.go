@@ -11,11 +11,17 @@ import (
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent/internal/application"
 	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 )
+
+type confirmationBatchVerifier interface {
+	VerifyConversationToolConfirmations(context.Context, []sdk.ConversationToolRequest) ([]bool, []error, error)
+}
 
 type verifiedConfirmationHost struct {
 	sdk.ConversationToolHost
 	verifier sdk.ConversationConfirmationVerifier
+	batch    confirmationBatchVerifier
 	t        *testing.T
 	mu       sync.Mutex
 	executed []sdk.ConversationToolRequest
@@ -37,6 +43,47 @@ func (h *verifiedConfirmationHost) AuthorizeConversationTool(ctx context.Context
 	return auth, nil
 }
 
+func (h *verifiedConfirmationHost) AuthorizeConversationTools(ctx context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolAuthorization, []error, error) {
+	authorizer, ok := h.ConversationToolHost.(enterpriseconversation.ToolBatchAuthorizer)
+	if !ok {
+		return nil, nil, fmt.Errorf("batch authorizer missing")
+	}
+	authorizations, itemErrors, err := authorizer.AuthorizeConversationTools(ctx, requests)
+	if err != nil {
+		return nil, nil, err
+	}
+	verifyRequests := make([]sdk.ConversationToolRequest, 0, len(requests))
+	verifyIndexes := make([]int, 0, len(requests))
+	for index, request := range requests {
+		if index >= len(authorizations) || !authorizations[index].Granted {
+			continue
+		}
+		authorizations[index].ConfirmationRequired = true
+		if request.Confirmation != nil {
+			verifyRequests = append(verifyRequests, request)
+			verifyIndexes = append(verifyIndexes, index)
+		}
+	}
+	if len(verifyRequests) == 0 {
+		return authorizations, itemErrors, nil
+	}
+	verified, verifyErrors, err := h.batch.VerifyConversationToolConfirmations(ctx, verifyRequests)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(verified) != len(verifyRequests) || len(verifyErrors) != 0 && len(verifyErrors) != len(verifyRequests) {
+		return nil, nil, fmt.Errorf("confirmation batch cardinality changed")
+	}
+	for localIndex, index := range verifyIndexes {
+		if len(verifyErrors) != 0 && verifyErrors[localIndex] != nil {
+			itemErrors[index] = verifyErrors[localIndex]
+			continue
+		}
+		authorizations[index].ConfirmationRequired = !verified[localIndex]
+	}
+	return authorizations, itemErrors, nil
+}
+
 func (h *verifiedConfirmationHost) InvokeConversationTool(ctx context.Context, r sdk.ConversationToolRequest) (sdk.ConversationToolResult, error) {
 	valid, err := h.verifier.VerifyConversationToolConfirmation(ctx, r)
 	if err != nil || !valid {
@@ -46,7 +93,7 @@ func (h *verifiedConfirmationHost) InvokeConversationTool(ctx context.Context, r
 	// Every changed field must fail without changing the stored interaction.
 	for name, mutate := range map[string]func(*sdk.ConversationToolRequest){
 		"actor":            func(q *sdk.ConversationToolRequest) { q.Authority.UserID = "another-user" },
-		"workspace":        func(q *sdk.ConversationToolRequest) { q.Authority.WorkspaceID = "another-workspace" },
+		"tenant":           func(q *sdk.ConversationToolRequest) { q.Authority.TenantID = "another-tenant" },
 		"runtime":          func(q *sdk.ConversationToolRequest) { q.Authority.RuntimeID = "another-runtime" },
 		"unknown_identity": func(q *sdk.ConversationToolRequest) { q.Authority.Known = false },
 		"conversation":     func(q *sdk.ConversationToolRequest) { q.ConversationID = "another-conversation" },
@@ -81,6 +128,45 @@ func (h *verifiedConfirmationHost) InvokeConversationTool(ctx context.Context, r
 	h.mu.Unlock()
 	return h.ConversationToolHost.InvokeConversationTool(ctx, r)
 }
+
+func (h *verifiedConfirmationHost) InvokeConversationTools(ctx context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolResult, []error, error) {
+	verified, itemErrors, err := h.batch.VerifyConversationToolConfirmations(ctx, requests)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(verified) != len(requests) || len(itemErrors) != 0 && len(itemErrors) != len(requests) {
+		return nil, nil, fmt.Errorf("confirmation batch cardinality changed")
+	}
+	if len(itemErrors) == 0 {
+		itemErrors = make([]error, len(requests))
+	}
+	for index, valid := range verified {
+		if !valid && itemErrors[index] == nil {
+			itemErrors[index] = fmt.Errorf("durable approval missing")
+		}
+	}
+	for _, itemErr := range itemErrors {
+		if itemErr != nil {
+			return make([]sdk.ConversationToolResult, len(requests)), itemErrors, nil
+		}
+	}
+	h.mu.Lock()
+	h.executed = append(h.executed, requests...)
+	h.mu.Unlock()
+	invoker, ok := h.ConversationToolHost.(enterpriseconversation.ToolBatchInvoker)
+	if !ok {
+		return nil, nil, fmt.Errorf("batch invoker missing")
+	}
+	return invoker.InvokeConversationTools(ctx, requests)
+}
+
+func (h *verifiedConfirmationHost) ReconcileConversationTools(ctx context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolResult, []error, error) {
+	reconciler, ok := h.ConversationToolHost.(enterpriseconversation.ToolBatchReconciler)
+	if !ok {
+		return nil, nil, fmt.Errorf("batch reconciler missing")
+	}
+	return reconciler.ReconcileConversationTools(ctx, requests)
+}
 func (h *verifiedConfirmationHost) count() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -95,12 +181,16 @@ func TestConversationConfirmationPortUsesDurableExactApproval(t *testing.T) {
 			gate := &executionPauseGate{}
 			var current *verifiedConfirmationHost
 			var all []*verifiedConfirmationHost
-			options := application.ConversationOptions{ToolHost: base, ExecutionAuthorizer: gate, Lease: 2 * time.Second, Poll: 10 * time.Millisecond, AssembleTools: func(host sdk.ConversationToolHost) (sdk.ConversationToolHost, error) {
+			options := application.ConversationOptions{ToolHost: base, ToolDefinitions: registeredConversationToolDefinitions(t, base), ExecutionAuthorizer: gate, Lease: 2 * time.Second, Poll: 10 * time.Millisecond, AssembleTools: func(host sdk.ConversationToolHost) (sdk.ConversationToolHost, error) {
 				verifier, ok := host.(sdk.ConversationConfirmationVerifier)
 				if !ok {
 					return nil, fmt.Errorf("missing confirmation port")
 				}
-				current = &verifiedConfirmationHost{ConversationToolHost: host, verifier: verifier, t: t}
+				batch, ok := host.(confirmationBatchVerifier)
+				if !ok {
+					return nil, fmt.Errorf("missing confirmation batch port")
+				}
+				current = &verifiedConfirmationHost{ConversationToolHost: host, verifier: verifier, batch: batch, t: t}
 				all = append(all, current)
 				return current, nil
 			}}
@@ -113,7 +203,7 @@ func TestConversationConfirmationPortUsesDurableExactApproval(t *testing.T) {
 				}
 				return (&executionModel{}).answerResult(), nil
 			}}
-			s, err := conversationassembly.NewService(repo, model, a.RuntimeID, options)
+			s, err := conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, options)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -167,7 +257,7 @@ func TestConversationConfirmationPortUsesDurableExactApproval(t *testing.T) {
 				t.Fatal("approval bypassed paused execution")
 			}
 			gate.pause.Store(false)
-			s, err = conversationassembly.NewService(repo, model, a.RuntimeID, options)
+			s, err = conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, options)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -225,7 +315,7 @@ func (h *originalResultPolicyHost) AuthorizeConversationToolResult(context.Conte
 func TestConversationConfirmationAssemblyPreservesOriginalOptionalPolicies(t *testing.T) {
 	base := &originalResultPolicyHost{interactionHost: &interactionHost{executionHost: executionHost{allowed: true}, respondAllowed: true}}
 	var wrapped sdk.ConversationToolHost
-	s, err := conversationassembly.NewService(conversationRepository(t), &executionModel{}, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: base, AssembleTools: func(h sdk.ConversationToolHost) (sdk.ConversationToolHost, error) { wrapped = h; return h, nil }})
+	s, err := conversationassembly.NewService(t.Context(), conversationRepository(t), &executionModel{}, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: base, ToolDefinitions: registeredConversationToolDefinitions(t, base), AssembleTools: func(h sdk.ConversationToolHost) (sdk.ConversationToolHost, error) { wrapped = h; return h, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

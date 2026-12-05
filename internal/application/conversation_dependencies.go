@@ -4,7 +4,6 @@ import (
 	"context"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/execution"
 )
 
@@ -25,7 +24,7 @@ func validateDependencyInputs(refs []sdk.ConversationDependencyInput) error {
 	return nil
 }
 
-func (s *ConversationService) validateDependencySources(ctx context.Context, refs []sdk.ConversationDependencyInput, consumer string, a sdk.ConversationAuthority) error {
+func (s *conversationCollaborationUseCases) validateDependencySources(ctx context.Context, refs []sdk.ConversationDependencyInput, consumer string, a sdk.ConversationAuthority) error {
 	if err := validateDependencyInputs(refs); err != nil {
 		return err
 	}
@@ -35,7 +34,7 @@ func (s *ConversationService) validateDependencySources(ctx context.Context, ref
 	for len(queue) > 0 {
 		ref := queue[0]
 		queue = queue[1:]
-		key := conversationDigest(ref)
+		key := mustConversationDigest(ref)
 		if seen[key] {
 			continue
 		}
@@ -67,7 +66,7 @@ func (s *ConversationService) validateDependencySources(ctx context.Context, ref
 	return nil
 }
 
-func (s *ConversationService) ConversationAgreementHistory(ctx context.Context, id string, before int64, a sdk.ConversationAuthority) (sdk.ConversationAgreementHistory, error) {
+func (s *conversationCollaborationUseCases) ConversationAgreementHistory(ctx context.Context, id string, before int64, a sdk.ConversationAuthority) (sdk.ConversationAgreementHistory, error) {
 	var out sdk.ConversationAgreementHistory
 	if err := s.authorizeCollaborationID(ctx, id, "view", a); err != nil {
 		return out, err
@@ -84,7 +83,7 @@ func (s *ConversationService) ConversationAgreementHistory(ctx context.Context, 
 	for _, item := range out.Items {
 		itemCtx := ctx
 		refs := []sdk.ConversationRunReference{}
-		if publications, ok := s.repo.(persistence.ConversationContractPublicationRepository); ok {
+		if publications := s.repositoryCapabilities().sources.contracts; publications != nil {
 			record, recordErr := publications.ConversationContractPublicationRecord(ctx, id, item.Revision, a)
 			if recordErr != nil {
 				return sdk.ConversationAgreementHistory{}, recordErr
@@ -130,7 +129,7 @@ func (s *ConversationService) ConversationAgreementHistory(ctx context.Context, 
 	return out, nil
 }
 
-func (s *ConversationService) dependencyStates(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) ([]sdk.ConversationDependencyState, error) {
+func (s *conversationCollaborationUseCases) dependencyStates(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) ([]sdk.ConversationDependencyState, error) {
 	out := []sdk.ConversationDependencyState{}
 	repo, err := s.collaborationRepository()
 	if err != nil {
@@ -152,7 +151,7 @@ func (s *ConversationService) dependencyStates(ctx context.Context, d sdk.Conver
 		if err != nil {
 			return nil, err
 		}
-		if conversationDigest(values) != edge.Digest {
+		if mustConversationDigest(values) != edge.Digest {
 			state.State = "changed"
 		}
 		for _, change := range upstream.PendingChanges {

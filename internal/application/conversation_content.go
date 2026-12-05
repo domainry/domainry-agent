@@ -55,6 +55,11 @@ func cloneConversationContentBlocks(in []agentsdk.ConversationContentBlock) []ag
 			}
 			out[index].Image = &image
 		}
+		if block.File != nil {
+			file := *block.File
+			file.Data = append([]byte(nil), block.File.Data...)
+			out[index].File = &file
+		}
 	}
 	return out
 }
@@ -101,7 +106,7 @@ func freezeConversationReferences(in []agentsdk.ConversationReference) ([]agents
 	return out, nil
 }
 
-func (s *ConversationService) freezeConversationSendContent(ctx context.Context, conversationID string, in agentsdk.ConversationSend, a agentsdk.ConversationAuthority) (agentsdk.ConversationSend, error) {
+func (s *conversationContentUseCases) freezeConversationSendContent(ctx context.Context, conversationID string, in agentsdk.ConversationSend, a agentsdk.ConversationAuthority) (agentsdk.ConversationSend, error) {
 	if len(in.Content) == 0 {
 		if !conversationText(in.Message, s.options.MaxInputBytes, len(in.References) == 0) {
 			return in, conversationFailure("bad_request", "message_invalid")
@@ -173,7 +178,7 @@ func sameConversationImage(a, b agentsdk.ConversationImageReference) bool {
 		a.ContentType == b.ContentType && a.Bytes == b.Bytes && a.SHA256 == b.SHA256
 }
 
-func (s *ConversationService) readConversationImage(ctx context.Context, image agentsdk.ConversationImageReference, a agentsdk.ConversationAuthority) ([]byte, error) {
+func (s *conversationContentUseCases) readConversationImage(ctx context.Context, image agentsdk.ConversationImageReference, a agentsdk.ConversationAuthority) ([]byte, error) {
 	if _, err := hex.DecodeString(image.SHA256); !conversationImageAttachmentID.MatchString(image.AttachmentID) || !conversationKey(image.ConversationID) || !conversationImageType(image.ContentType) || image.Bytes < 1 || image.Bytes > agentsdk.ConversationAttachmentMaxBytes || err != nil || len(image.SHA256) != 64 || image.Revision < 1 ||
 		(image.Detail != "auto" && image.Detail != "low" && image.Detail != "high") {
 		return nil, conversationFailure("unavailable", "message_image_reference_invalid")
@@ -219,7 +224,7 @@ func snapshotContainsConversationImage(snapshot persistence.ConversationSourceSn
 	return false
 }
 
-func (s *ConversationService) reauthorizeSnapshotImages(ctx context.Context, snapshot persistence.ConversationSourceSnapshot) error {
+func (s *conversationContentUseCases) reauthorizeSnapshotImages(ctx context.Context, snapshot persistence.ConversationSourceSnapshot) error {
 	check := func(blocks []agentsdk.ConversationContentBlock) error {
 		for _, block := range blocks {
 			if block.Type != "image" || block.Image == nil || block.Image.Source != nil {
@@ -248,7 +253,7 @@ func (s *ConversationService) reauthorizeSnapshotImages(ctx context.Context, sna
 	return nil
 }
 
-func (s *ConversationService) hydrateConversationImage(ctx context.Context, claim persistence.ConversationClaim, image agentsdk.ConversationImageReference) ([]byte, error) {
+func (s *conversationContentUseCases) hydrateConversationImage(ctx context.Context, claim persistence.ConversationClaim, image agentsdk.ConversationImageReference) ([]byte, error) {
 	if image.Source == nil {
 		if image.ConversationID != claim.Run.ConversationID {
 			return nil, conversationFailure("forbidden", "message_image_source_unavailable")
@@ -274,8 +279,8 @@ func (s *ConversationService) hydrateConversationImage(ctx context.Context, clai
 	if err != nil {
 		return nil, err
 	}
-	repo, ok := s.repo.(persistence.ConversationSourceRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().sources.sources
+	if repo == nil {
 		return nil, conversationFailure("unavailable", "source_read_unavailable")
 	}
 	snapshot, err := repo.ConversationSourceSnapshot(sourceCtx, ref, producer)
@@ -288,7 +293,7 @@ func (s *ConversationService) hydrateConversationImage(ctx context.Context, clai
 	return s.readConversationImage(sourceCtx, image, producer)
 }
 
-func (s *ConversationService) hydrateConversationBlocks(ctx context.Context, claim persistence.ConversationClaim, blocks []agentsdk.ConversationContentBlock) ([]agentsdk.ConversationContentBlock, error) {
+func (s *conversationContentUseCases) hydrateConversationBlocks(ctx context.Context, claim persistence.ConversationClaim, blocks []agentsdk.ConversationContentBlock) ([]agentsdk.ConversationContentBlock, error) {
 	out := cloneConversationContentBlocks(blocks)
 	for index := range out {
 		if out[index].Type != "image" || out[index].Image == nil {
@@ -303,7 +308,7 @@ func (s *ConversationService) hydrateConversationBlocks(ctx context.Context, cla
 	return out, nil
 }
 
-func (s *ConversationService) hydrateConversationModelRequest(ctx context.Context, claim persistence.ConversationClaim, in agentsdk.ConversationModelRequest) (agentsdk.ConversationModelRequest, error) {
+func (s *conversationContentUseCases) hydrateConversationModelRequest(ctx context.Context, claim persistence.ConversationClaim, in agentsdk.ConversationModelRequest) (agentsdk.ConversationModelRequest, error) {
 	out := in
 	out.ConversationID = claim.Run.ConversationID
 	out.Messages = append([]agentsdk.ConversationModelMessage(nil), in.Messages...)
@@ -317,7 +322,7 @@ func (s *ConversationService) hydrateConversationModelRequest(ctx context.Contex
 	return out, nil
 }
 
-func (s *ConversationService) hydrateConversationStepRequest(ctx context.Context, claim persistence.ConversationClaim, in agentsdk.ConversationStepRequest) (agentsdk.ConversationStepRequest, error) {
+func (s *conversationContentUseCases) hydrateConversationStepRequest(ctx context.Context, claim persistence.ConversationClaim, in agentsdk.ConversationStepRequest) (agentsdk.ConversationStepRequest, error) {
 	out := in
 	out.ConversationID = claim.Run.ConversationID
 	out.Messages = append([]agentsdk.ConversationStepMessage(nil), in.Messages...)
@@ -349,7 +354,7 @@ func conversationModelMessagesHaveImages(messages []agentsdk.ConversationModelMe
 	return false
 }
 
-func (s *ConversationService) reauthorizeConversationMessageImages(ctx context.Context, message agentsdk.ConversationMessage, a agentsdk.ConversationAuthority) error {
+func (s *conversationContentUseCases) reauthorizeConversationMessageImages(ctx context.Context, message agentsdk.ConversationMessage, a agentsdk.ConversationAuthority) error {
 	if !conversationBlocksHaveImages(message.ContentBlocks) {
 		return nil
 	}
@@ -362,7 +367,7 @@ func (s *ConversationService) reauthorizeConversationMessageImages(ctx context.C
 	return err
 }
 
-func (s *ConversationService) inheritedConversationRunImages(ctx context.Context, conversationID, runID string, beforeStep int, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationContentBlock, error) {
+func (s *conversationContentUseCases) inheritedConversationRunImages(ctx context.Context, conversationID, runID string, beforeStep int, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationContentBlock, error) {
 	if runID == "" || s.repo == nil {
 		return nil, nil
 	}
@@ -390,7 +395,7 @@ func (s *ConversationService) inheritedConversationRunImages(ctx context.Context
 	return out, nil
 }
 
-func (s *ConversationService) requireConversationImageModel(ctx context.Context, blocks []agentsdk.ConversationContentBlock) error {
+func (s *conversationContentUseCases) requireConversationImageModel(ctx context.Context, blocks []agentsdk.ConversationContentBlock) error {
 	if !conversationBlocksHaveImages(blocks) {
 		return nil
 	}

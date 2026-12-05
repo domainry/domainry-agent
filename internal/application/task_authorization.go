@@ -16,14 +16,14 @@ func authorizeTaskRun(ctx context.Context, host modulehost.TaskHost, run agentmo
 		return modulehost.TaskAuthorization{}, err
 	}
 	authorization, err := host.AuthorizeTask(ctx, modulehost.TaskAuthorizationRequest{
-		TaskRunID: run.ID, WorkspaceID: run.WorkspaceID, ProcessID: run.ProcessID, NodeInstanceID: run.NodeInstanceID,
+		TaskRunID: run.ID, TenantID: run.TenantID, ProcessID: run.ProcessID, NodeInstanceID: run.NodeInstanceID,
 		TaskKey: run.TaskKey, TaskVersion: run.TaskVersion, Identity: run.Identity,
 		PreviousEvidence: append([]agentmodel.AgentAuthorizationEvidence(nil), run.Evidence.Authorization...),
 	})
 	if err != nil {
 		return modulehost.TaskAuthorization{}, err
 	}
-	if !authorization.Principal.Known || authorization.Principal.UserID == "" || authorization.Principal.WorkspaceID != run.WorkspaceID || authorization.Task.Key != run.TaskKey || authorization.Task.Version != run.TaskVersion {
+	if !authorization.Principal.Known || authorization.Principal.UserID == "" || authorization.Principal.TenantID != run.TenantID || authorization.Task.Key != run.TaskKey || authorization.Task.Version != run.TaskVersion {
 		return modulehost.TaskAuthorization{}, forbidden("agent.task.authorization_scope_denied")
 	}
 	if err = ctx.Err(); err != nil {

@@ -9,15 +9,18 @@ import (
 )
 
 func TestArgumentFeedbackLocatesRealArtifactEditSchemaFailure(t *testing.T) {
-	catalog, err := compileConversationTools(agentsdk.ArtifactConversationTools())
+	catalog, err := compileConversationTools(standardConversationToolProtocolRegistry(), agentsdk.ArtifactConversationTools())
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = validateToolJSON(catalog["artifact_edit"].input, []byte(`{"id":"art_test","expected_version":1,"patch":{"kind":"markdown","text":[{"find":"private original text","replace":"replacement"}]}}`))
+	err = catalog["artifact_edit"].validateInput([]byte(`{"id":"art_test","expected_version":1,"patch":{"kind":"markdown","text":[{"find":"private original text","replace":"replacement"}]}}`), 1<<20)
 	if err == nil {
 		t.Fatal("invalid patch accepted")
 	}
-	result := conversationArgumentFailure(err)
+	result, err := conversationArgumentFailure(err)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var out struct {
 		Issues []struct {
 			Path, Keyword string
@@ -41,13 +44,22 @@ func TestArgumentFeedbackBoundsManyErrorsAndRejectsInvalidJSON(t *testing.T) {
 	for i := range values {
 		values[i] = strings.Repeat("private", 100)
 	}
-	raw, _ := json.Marshal(values)
-	result := conversationArgumentFailure(validateToolJSON(schema, raw))
+	raw, err := json.Marshal(values)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := conversationArgumentFailure(validateToolJSON(schema, raw))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var out struct{ Issues []json.RawMessage }
 	if json.Unmarshal(result.Content, &out) != nil || len(out.Issues) != 4 || len(result.Content) > 8192 || strings.Contains(string(result.Content), "private") {
 		t.Fatal("unbounded or value-bearing feedback")
 	}
-	invalid := conversationArgumentFailure(validateToolJSON(schema, []byte(`{"password":"hidden-value"`)))
+	invalid, err := conversationArgumentFailure(validateToolJSON(schema, []byte(`{"password":"hidden-value"`)))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if !json.Valid(invalid.Content) || strings.Contains(string(invalid.Content), "hidden-value") {
 		t.Fatal("invalid JSON feedback echoed input")
 	}
@@ -55,7 +67,7 @@ func TestArgumentFeedbackBoundsManyErrorsAndRejectsInvalidJSON(t *testing.T) {
 
 func TestAgentRejectsOpenBusinessFilterValuesBeforeToolDispatch(t *testing.T) {
 	definitions := append(agentsdk.BusinessConversationTools(), agentsdk.BusinessRelationConversationTools()...)
-	catalog, err := compileConversationTools(definitions)
+	catalog, err := compileConversationTools(standardConversationToolProtocolRegistry(), definitions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,10 +92,10 @@ func TestAgentRejectsOpenBusinessFilterValuesBeforeToolDispatch(t *testing.T) {
 		if tool.definition.Version != "2" {
 			t.Fatalf("%s version=%s, want 2", test.key, tool.definition.Version)
 		}
-		if err := validateToolJSON(tool.input, []byte(test.valid)); err != nil {
+		if err := tool.validateInput([]byte(test.valid), 1<<20); err != nil {
 			t.Errorf("%s rejected typed filter: %v", test.key, err)
 		}
-		if err := validateToolJSON(tool.input, []byte(test.invalid)); err == nil {
+		if err := tool.validateInput([]byte(test.invalid), 1<<20); err == nil {
 			t.Errorf("%s accepted open or mismatched filter value", test.key)
 		}
 	}

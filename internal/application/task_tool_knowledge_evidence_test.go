@@ -56,13 +56,13 @@ func TestTaskKnowledgeReceiptComesFromHostAndIsBoundToActualTool(t *testing.T) {
 }
 func TestTaskKnowledgeServicePersistsHostReceiptAndDropsItOnFailure(t *testing.T) {
 	for _, failed := range []bool{false, true} {
-		state := &taskToolStateStub{run: agentmodel.AgentTaskRun{ID: "task-1", WorkspaceID: "workspace-1", TaskKey: "read", TaskVersion: "1", Status: agentmodel.AgentTaskRunRunning, Lease: agentmodel.AgentTaskLease{Owner: "worker", FencingToken: 1}}}
+		state := &taskToolStateStub{run: agentmodel.AgentTaskRun{ID: "task-1", TenantID: "tenant-1", TaskKey: "read", TaskVersion: "1", Status: agentmodel.AgentTaskRunRunning, Lease: agentmodel.AgentTaskLease{Owner: "worker", FencingToken: 1}}}
 		ledger := &taskToolLedgerStub{}
-		host := &taskToolHostStub{authorization: &modulehost.TaskAuthorization{Principal: modulehost.Principal{Known: true, UserID: "service", WorkspaceID: "workspace-1"}, Task: agentsdk.AgentTaskDefinition{Key: "read", Version: "1"}, AllowedTools: []string{agentsdk.AgentToolKnowledgeSearch}}, result: modulehost.TaskToolResult{Status: "executed", Tool: agentsdk.AgentToolKnowledgeSearch, Output: map[string]any{"citations": []any{}}, Knowledge: taskKnowledgeFixture()}}
+		host := &taskToolHostStub{authorization: &modulehost.TaskAuthorization{Principal: modulehost.Principal{Known: true, UserID: "service", TenantID: "tenant-1"}, Task: agentsdk.AgentTaskDefinition{Key: "read", Version: "1"}, AllowedTools: []string{agentsdk.AgentToolKnowledgeSearch}}, result: modulehost.TaskToolResult{Status: "executed", Tool: agentsdk.AgentToolKnowledgeSearch, Output: map[string]any{"citations": []any{}}, Knowledge: taskKnowledgeFixture()}}
 		if failed {
 			host.err = errors.New("current source access denied")
 		}
-		result, err := NewTaskToolService(state, ledger, host).Invoke(context.Background(), TaskToolInvocation{WorkspaceID: "workspace-1", TaskRunID: "task-1", Tool: agentsdk.AgentToolKnowledgeSearch, Input: map[string]any{"library_id": "library-a", "query": "question"}})
+		result, err := NewTaskToolService(state, ledger, host).Invoke(context.Background(), TaskToolInvocation{TenantID: "tenant-1", TaskRunID: "task-1", Tool: agentsdk.AgentToolKnowledgeSearch, Input: map[string]any{"library_id": "library-a", "query": "question"}})
 		if failed {
 			if err == nil || ledger.finish.Status != "failed" || ledger.finish.Knowledge != nil {
 				t.Fatal("failed read retained trusted citations", ledger.finish, err)

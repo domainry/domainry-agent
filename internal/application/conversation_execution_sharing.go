@@ -8,7 +8,7 @@ import (
 	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
-func (s *ConversationService) PublishConversationDelegationExecution(ctx context.Context, id string, in sdk.ConversationExecutionShare, a sdk.ConversationAuthority) (sdk.ConversationExecutionPublication, error) {
+func (s *conversationExecutionUseCases) PublishConversationDelegationExecution(ctx context.Context, id string, in sdk.ConversationExecutionShare, a sdk.ConversationAuthority) (sdk.ConversationExecutionPublication, error) {
 	var empty sdk.ConversationExecutionPublication
 	peer, _ := ctx.Value(conversationPeerRequestKey{}).(conversationPeerRequest)
 	in.ToolRequest = peer.ToolRequest
@@ -32,8 +32,8 @@ func (s *ConversationService) PublishConversationDelegationExecution(ctx context
 			return empty, err
 		}
 	}
-	repo, ok := s.repo.(persistence.ConversationExecutionSharingRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().execution.sharing
+	if repo == nil {
 		return empty, conversationFailure("unavailable", "execution_sharing_unavailable")
 	}
 	// Withdrawal must remain possible without reading old business data.
@@ -62,7 +62,7 @@ func (s *ConversationService) PublishConversationDelegationExecution(ctx context
 	return repo.PublishConversationDelegationExecution(ctx, id, in, a)
 }
 
-func (s *ConversationService) executionPublicationContext(ctx context.Context, id string, release persistence.ConversationSourceRelease, a sdk.ConversationAuthority) (context.Context, error) {
+func (s *conversationExecutionUseCases) executionPublicationContext(ctx context.Context, id string, release persistence.ConversationSourceRelease, a sdk.ConversationAuthority) (context.Context, error) {
 	if release.DelegationID != id || release.Purpose != "execution" || release.Publisher == nil || release.Reference.BeforeStep != 0 {
 		return ctx, conversationFailure("forbidden", "execution_not_shared")
 	}
@@ -81,12 +81,12 @@ func (s *ConversationService) executionPublicationContext(ctx context.Context, i
 	return ctx, nil
 }
 
-func (s *ConversationService) ConversationDelegationExecutions(ctx context.Context, id string, a sdk.ConversationAuthority) ([]sdk.ConversationExecutionPublication, error) {
+func (s *conversationExecutionUseCases) ConversationDelegationExecutions(ctx context.Context, id string, a sdk.ConversationAuthority) ([]sdk.ConversationExecutionPublication, error) {
 	if err := s.authorizeCollaborationID(ctx, id, "execution_read", a); err != nil {
 		return nil, err
 	}
-	repo, ok := s.repo.(persistence.ConversationExecutionSharingRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().execution.sharing
+	if repo == nil {
 		return nil, conversationFailure("unavailable", "execution_sharing_unavailable")
 	}
 	releases, err := repo.ConversationDelegationExecutions(ctx, id, a)
@@ -106,12 +106,12 @@ func (s *ConversationService) ConversationDelegationExecutions(ctx context.Conte
 	return out, nil
 }
 
-func (s *ConversationService) ConversationDelegationExecutionPublications(ctx context.Context, id string, a sdk.ConversationAuthority) ([]sdk.ConversationExecutionPublication, error) {
+func (s *conversationExecutionUseCases) ConversationDelegationExecutionPublications(ctx context.Context, id string, a sdk.ConversationAuthority) ([]sdk.ConversationExecutionPublication, error) {
 	if err := s.authorizeCollaborationID(ctx, id, "view", a); err != nil {
 		return nil, err
 	}
-	repo, ok := s.repo.(persistence.ConversationExecutionPublicationOwnerRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().execution.publicationOwner
+	if repo == nil {
 		return nil, conversationFailure("unavailable", "execution_publication_controls_unavailable")
 	}
 	values, err := repo.ConversationDelegationExecutionPublications(ctx, id, a)
@@ -120,7 +120,7 @@ func (s *ConversationService) ConversationDelegationExecutionPublications(ctx co
 	}
 	out := []sdk.ConversationExecutionPublication{}
 	for _, value := range values {
-		if value.DelegationID != id || value.Purpose != "execution" || value.Publisher == nil || value.Publisher.UserID != a.UserID || value.Producer.UserID != a.UserID || value.Publisher.RuntimeID != a.RuntimeID || value.Publisher.WorkspaceID != a.WorkspaceID || value.Producer.RuntimeID != a.RuntimeID || value.Producer.WorkspaceID != a.WorkspaceID || value.Reference.BeforeStep != 0 || !conversationKey(value.Reference.ConversationID) || !conversationKey(value.Reference.RunID) {
+		if value.DelegationID != id || value.Purpose != "execution" || value.Publisher == nil || value.Publisher.UserID != a.UserID || value.Producer.UserID != a.UserID || value.Publisher.RuntimeID != a.RuntimeID || value.Publisher.TenantID != a.TenantID || value.Producer.RuntimeID != a.RuntimeID || value.Producer.TenantID != a.TenantID || value.Reference.BeforeStep != 0 || !conversationKey(value.Reference.ConversationID) || !conversationKey(value.Reference.RunID) {
 			return nil, conversationFailure("unavailable", "source_reference_invalid")
 		}
 		out = append(out, sdk.ConversationExecutionPublication{Reference: value.Reference, Publisher: *value.Publisher})
@@ -130,15 +130,15 @@ func (s *ConversationService) ConversationDelegationExecutionPublications(ctx co
 
 var _ sdk.ConversationExecutionPublicationOwnerService = (*ConversationService)(nil)
 
-func (s *ConversationService) sharedDelegationRun(ctx context.Context, id string, ref sdk.ConversationRunReference, a sdk.ConversationAuthority) (context.Context, sdk.ConversationAuthority, error) {
+func (s *conversationExecutionUseCases) sharedDelegationRun(ctx context.Context, id string, ref sdk.ConversationRunReference, a sdk.ConversationAuthority) (context.Context, sdk.ConversationAuthority, error) {
 	if err := s.authorizeCollaborationID(ctx, id, "execution_read", a); err != nil {
 		return ctx, a, err
 	}
 	if ref.BeforeStep != 0 || ref.ConversationID == "" || ref.RunID == "" {
 		return ctx, a, conversationFailure("bad_request", "execution_reference_invalid")
 	}
-	repo, ok := s.repo.(persistence.ConversationExecutionSharingRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().execution.sharing
+	if repo == nil {
 		return ctx, a, conversationFailure("unavailable", "execution_sharing_unavailable")
 	}
 	releases, err := repo.ConversationDelegationExecutions(ctx, id, a)
@@ -158,11 +158,11 @@ func (s *ConversationService) sharedDelegationRun(ctx context.Context, id string
 	return ctx, a, conversationFailure("forbidden", "execution_not_shared")
 }
 
-func (s *ConversationService) ReadConversationDelegationExecution(ctx context.Context, id string, ref sdk.ConversationRunReference, a sdk.ConversationAuthority) (sdk.ConversationRun, error) {
+func (s *conversationExecutionUseCases) ReadConversationDelegationExecution(ctx context.Context, id string, ref sdk.ConversationRunReference, a sdk.ConversationAuthority) (sdk.ConversationRun, error) {
 	return s.readDelegationExecution(ctx, id, ref, a, s.sourceAudit(a))
 }
 
-func (s *ConversationService) readDelegationExecution(ctx context.Context, id string, ref sdk.ConversationRunReference, a sdk.ConversationAuthority, audit *conversationSourceAudit) (sdk.ConversationRun, error) {
+func (s *conversationExecutionUseCases) readDelegationExecution(ctx context.Context, id string, ref sdk.ConversationRunReference, a sdk.ConversationAuthority, audit *conversationSourceAudit) (sdk.ConversationRun, error) {
 	ctx, cancel := s.sourceAccessContext(ctx)
 	defer cancel()
 	ctx, producer, err := s.sharedDelegationRun(ctx, id, ref, a)
@@ -181,7 +181,7 @@ func (s *ConversationService) readDelegationExecution(ctx context.Context, id st
 	}
 	// Receipt-reading policy proves completed outcomes. Pending parameters and
 	// failed payloads have no successful receipt proof and remain private.
-	if source, ok := s.repo.(persistence.ConversationSourceRepository); ok {
+	if source := s.repositoryCapabilities().sources.sources; source != nil {
 		snapshot, err := source.ConversationSourceSnapshot(ctx, ref, producer)
 		if err != nil {
 			return sdk.ConversationRun{}, err
@@ -194,11 +194,11 @@ func (s *ConversationService) readDelegationExecution(ctx context.Context, id st
 	return run, nil
 }
 
-func (s *ConversationService) ReadConversationDelegationExecutionResult(ctx context.Context, id string, in sdk.ConversationResultRead, a sdk.ConversationAuthority) (sdk.ConversationResultSlice, error) {
+func (s *conversationExecutionUseCases) ReadConversationDelegationExecutionResult(ctx context.Context, id string, in sdk.ConversationResultRead, a sdk.ConversationAuthority) (sdk.ConversationResultSlice, error) {
 	return s.readDelegationExecutionResult(ctx, id, in, a, s.sourceAudit(a))
 }
 
-func (s *ConversationService) readDelegationExecutionResult(ctx context.Context, id string, in sdk.ConversationResultRead, a sdk.ConversationAuthority, audit *conversationSourceAudit) (sdk.ConversationResultSlice, error) {
+func (s *conversationExecutionUseCases) readDelegationExecutionResult(ctx context.Context, id string, in sdk.ConversationResultRead, a sdk.ConversationAuthority, audit *conversationSourceAudit) (sdk.ConversationResultSlice, error) {
 	record, err := s.delegationExecutionResultRecord(ctx, id, in.Reference, a, audit)
 	if err != nil {
 		return sdk.ConversationResultSlice{}, err
@@ -206,7 +206,7 @@ func (s *ConversationService) readDelegationExecutionResult(ctx context.Context,
 	return s.conversationResultSlice(in, *record.Result)
 }
 
-func (s *ConversationService) delegationExecutionResultRecord(ctx context.Context, id string, reference sdk.ConversationResultReference, a sdk.ConversationAuthority, audit *conversationSourceAudit) (persistence.ConversationToolExecution, error) {
+func (s *conversationExecutionUseCases) delegationExecutionResultRecord(ctx context.Context, id string, reference sdk.ConversationResultReference, a sdk.ConversationAuthority, audit *conversationSourceAudit) (persistence.ConversationToolExecution, error) {
 	ctx, cancel := s.sourceAccessContext(ctx)
 	defer cancel()
 	ref := sdk.ConversationRunReference{ConversationID: reference.ConversationID, RunID: reference.RunID}
@@ -214,15 +214,15 @@ func (s *ConversationService) delegationExecutionResultRecord(ctx context.Contex
 	if err != nil {
 		return persistence.ConversationToolExecution{}, err
 	}
-	repo, ok := s.repo.(persistence.ConversationResultRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().sources.results
+	if repo == nil {
 		return persistence.ConversationToolExecution{}, conversationFailure("unavailable", "result_read_unavailable")
 	}
 	record, err := repo.ConversationResult(ctx, reference, producer)
 	if err != nil {
 		return persistence.ConversationToolExecution{}, err
 	}
-	if record.Result == nil || record.State != "completed" || record.Step != reference.Step || record.Call.ID != reference.CallID || conversationDigest(record.Result) != reference.SHA256 {
+	if record.Result == nil || record.State != "completed" || record.Step != reference.Step || record.Call.ID != reference.CallID || mustConversationDigest(record.Result) != reference.SHA256 {
 		return persistence.ConversationToolExecution{}, conversationFailure("conflict", "result_reference_changed")
 	}
 	if record.Result.Status != "completed" || record.Result.ErrorCode != "" {

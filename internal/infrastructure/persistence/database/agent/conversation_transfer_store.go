@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -13,7 +14,7 @@ import (
 )
 
 func transferMutationKey(id, clientID string) string {
-	return conversationHash([]string{"transfer", id, clientID})
+	return conversationStringsHash("transfer", id, clientID)
 }
 func (s *ConversationStore) ConversationDelegationTransferReceipt(ctx context.Context, id string, in sdk.ConversationDelegationUpdate, a sdk.ConversationAuthority) (sdk.ConversationDelegation, bool, error) {
 	var out sdk.ConversationDelegation
@@ -41,14 +42,14 @@ func (s *ConversationStore) TransferConversationDelegation(ctx context.Context, 
 	if in.ExecutionAuthority != nil {
 		executor = *in.ExecutionAuthority
 	}
-	if conversationAuthority(executor) != nil || !sameConversationWorkspace(a, executor) {
+	if conversationAuthority(executor) != nil || !sameConversationTenant(a, executor) {
 		return out, conversationError("forbidden", "execution_subject_mismatch")
 	}
 	err := s.transaction(ctx, func(tx *sql.Tx) error {
 		if err := conversationAuthority(a); err != nil {
 			return err
 		}
-		if err := s.lockConversationWorkspaceCapacity(ctx, tx, a); err != nil {
+		if err := s.lockConversationTenantCapacity(ctx, tx, a); err != nil {
 			return err
 		}
 		if err := s.validatePeerMutation(ctx, tx, in.Request.ToolRequest, a); err != nil {
@@ -99,7 +100,7 @@ func (s *ConversationStore) TransferConversationDelegation(ctx context.Context, 
 		} else if conversationOwner(executor) != conversationOwner(a) {
 			return conversationError("forbidden", "execution_subject_mismatch")
 		}
-		if in.Agent.ExecutionSubject != nil && *in.Agent.ExecutionSubject != (sdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, WorkspaceID: executor.WorkspaceID, UserID: executor.UserID}) {
+		if in.Agent.ExecutionSubject != nil && *in.Agent.ExecutionSubject != (sdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, TenantID: executor.TenantID, UserID: executor.UserID}) {
 			return conversationError("forbidden", "execution_subject_mismatch")
 		}
 		cycleReceiver := in.Agent.ID
@@ -150,7 +151,11 @@ func (s *ConversationStore) TransferConversationDelegation(ctx context.Context, 
 		if in.Request.ToolRequest != nil {
 			handoff.Source = &sdk.ConversationRunReference{ConversationID: in.Request.ToolRequest.ConversationID, RunID: in.Request.ToolRequest.RunID, BeforeStep: in.Request.ToolRequest.Step + 1}
 		}
-		if conversationHash(handoff) != conversationHash(in.Handoff) {
+		handoffEqual, compareErr := conversationValuesEqual(handoff, in.Handoff)
+		if compareErr != nil {
+			return fmt.Errorf("compare Conversation Delegation handoff: %w", compareErr)
+		}
+		if !handoffEqual {
 			return conversationError("conflict", "delegation_handoff_changed")
 		}
 		if err := s.validateTransferExecutionPublications(ctx, tx, d, handoff.Runs, a, executor); err != nil {
@@ -165,20 +170,15 @@ func (s *ConversationStore) TransferConversationDelegation(ctx context.Context, 
 			return err
 		}
 		if remaining.MaxSteps < 1 || remaining.MaxToolCalls < 1 {
-			return conversationError("rate_limited", "delegation_budget_exhausted")
+			return conversationError("conflict", "delegation_budget_exhausted")
 		}
 		if err = s.checkConversationQueueCapacity(ctx, tx, executor); err != nil {
 			return err
 		}
-		for _, assignment := range assignments {
-			executor, err := s.assignmentExecutionAuthority(ctx, tx, d, assignment, a)
-			if err != nil {
-				return err
-			}
-			if err = s.insertConversationAssignmentForExecutor(ctx, tx, id, assignment, record, executor); err != nil {
-				return err
-			}
-		}
+		// Existing assignment facts are immutable and were already batch-read and
+		// validated while preparing the handoff. Re-inserting every historical
+		// fact here was an idempotent no-op that caused per-assignment Task reads
+		// and INSERT+SELECT round-trips.
 		now := time.Now().UTC().Truncate(time.Millisecond)
 		number := int64(len(assignments) + 1)
 		conversationID, err := derivedConversationID("agent.delegation-assignment-conversation", id, strconv.FormatInt(number, 10))
@@ -186,7 +186,7 @@ func (s *ConversationStore) TransferConversationDelegation(ctx context.Context, 
 			return err
 		}
 		task := in.Task
-		task.ID = "task_" + conversationHash([]any{id, "assignment", number})[:32]
+		task.ID = "task_" + conversationStringsHash(id, "assignment", strconv.FormatInt(number, 10))[:32]
 		task.Agent, task.DelegationID, task.ExecutionConversationID = &in.Agent, id, conversationID
 		task.Status, task.Budget = sdk.ConversationTaskStatusQueued, remaining
 		task.CreatedAt, task.UpdatedAt = now, now
@@ -208,12 +208,17 @@ func (s *ConversationStore) TransferConversationDelegation(ctx context.Context, 
 		if in.Request.ToolRequest != nil {
 			assignment.Source = &sdk.ConversationRunReference{ConversationID: in.Request.ToolRequest.ConversationID, RunID: in.Request.ToolRequest.RunID, BeforeStep: in.Request.ToolRequest.Step + 1}
 		}
-		conversation := sdk.Conversation{ID: conversationID, DelegationID: id, AgentID: in.Agent.ID, Title: d.Brief.Goal, TitleOrigin: sdk.ConversationTitleOriginUser, TitleStatus: sdk.ConversationTitleStatusReady, RuntimeID: executor.RuntimeID, WorkspaceID: executor.WorkspaceID, UserID: executor.UserID, Revision: 1, CreatedAt: now, UpdatedAt: now}
-		q, args, err = query.NewInsertBuilder(s.store.Renderer(), "_agent_conversations").Columns("owner_key", "conversation_id", "client_id", "request_hash", "binding_kind", "binding_key", "binding_hash", "title", "updated_at", "archived", "revision", "payload_json").Values(conversationOwner(executor), conversationID, id+"-"+conversationHash(number)[:12], conversationHash(assignment), "", "", conversationID, conversation.Title, now.UnixMilli(), 0, 1, conversationJSON(conversation)).Build()
+		assignmentHash, hashErr := conversationValueHash(assignment)
+		if hashErr != nil {
+			return fmt.Errorf("hash Conversation Delegation assignment: %w", hashErr)
+		}
+		conversation := sdk.Conversation{ID: conversationID, DelegationID: id, AgentID: in.Agent.ID, Title: d.Brief.Goal, TitleOrigin: sdk.ConversationTitleOriginUser, TitleStatus: sdk.ConversationTitleStatusReady, RuntimeID: executor.RuntimeID, TenantID: executor.TenantID, UserID: executor.UserID, Revision: 1, CreatedAt: now, UpdatedAt: now}
+		q, args, err = setConversationInsertProjection(query.NewInsertBuilder(s.store.Renderer(), "_agent_conversations"), conversationOwner(executor), id+"-"+conversationInt64Hash(number)[:12], assignmentHash, conversationID, conversation).Build()
 		if err = conversationExec(ctx, tx, q, args, err); err != nil {
 			return err
 		}
-		q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationTaskTable).Columns("record_kind", "owner_key", "workspace_key", "task_id", "runtime_id", "source_conversation_id", "source_run_id", "status", "authority_json", "request_hash", "created_at", "updated_at", "payload_json").Values(conversationTaskKindTask, conversationOwner(executor), conversationHash([]string{executor.RuntimeID, executor.WorkspaceID}), task.ID, executor.RuntimeID, d.SourceConversationID, d.SourceRunID, task.Status, conversationJSON(executor), conversationHash(assignment), now.UnixMilli(), now.UnixMilli(), conversationJSON(task)).Build()
+		columns, values := conversationTaskInsertProjection(executor, task, assignmentHash)
+		q, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationTaskTable).Columns(columns...).Values(values...).Build()
 		if err = conversationExec(ctx, tx, q, args, err); err != nil {
 			return err
 		}
@@ -223,7 +228,7 @@ func (s *ConversationStore) TransferConversationDelegation(ctx context.Context, 
 		out.ConversationID = conversationID
 		out.TaskID = task.ID
 		out.Model = task.Model
-		out.ExecutionSubject = &sdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, WorkspaceID: executor.WorkspaceID, UserID: executor.UserID}
+		out.ExecutionSubject = &sdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, TenantID: executor.TenantID, UserID: executor.UserID}
 		out.AgreementRevision = task.AgreementRevision
 		out.Handoff = &handoff
 		out.Dependencies = dependencies

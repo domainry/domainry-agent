@@ -6,7 +6,7 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 )
 
-const conversationCitationInstruction = " Cite source-backed final answers with an exact [[cite:ID]] supplied by a completed tool; never invent IDs. Uncited source-backed answers are rejected."
+const conversationCitationInstruction = " Cite only exact supplied [[cite:ID]]; never invent IDs."
 
 // Message projections contain only source IDs actually cited in that reply.
 // Other retrieved documents remain available in the corresponding tool record.

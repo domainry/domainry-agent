@@ -14,7 +14,10 @@ import (
 // effect failed, and completed/pending provider receipts remain authoritative.
 // The caller commits these events with the cancellation in one transaction.
 func (s *ConversationStore) interruptConversationWrites(ctx context.Context, tx *sql.Tx, row *conversationRunRow) error {
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).Columns("payload_json").Where(query.And(conversationScope(row.Authority, row.Run.ConversationID), query.Equal("run_id", row.Run.ID))).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).Columns(conversationToolRecordColumns...).Where(query.And(
+		conversationScope(row.Authority, row.Run.ConversationID), query.Equal("run_id", row.Run.ID),
+		query.Equal("state", "started"), query.Equal("effect_kind", "write"),
+	)).OrderBy(query.Ascending("step_no"), query.Ascending("call_key")).Build()
 	if err != nil {
 		return err
 	}
@@ -24,35 +27,41 @@ func (s *ConversationStore) interruptConversationWrites(ctx context.Context, tx 
 	}
 	var calls []persistence.ConversationToolExecution
 	for rows.Next() {
-		var raw []byte
 		var call persistence.ConversationToolExecution
-		if err = rows.Scan(&raw); err == nil {
-			err = unmarshalDurableJSON(raw, &call)
-		}
+		call, err = scanConversationToolRecord(rows)
 		if err != nil {
-			rows.Close()
-			return err
+			return errorsJoinClose(err, rows)
 		}
-		if call.State == "started" && call.Definition.Effect == "write" {
-			calls = append(calls, call)
-		}
+		calls = append(calls, call)
 	}
-	err = rows.Err()
-	rows.Close()
+	err = errorsJoinClose(rows.Err(), rows)
 	if err != nil {
 		return err
 	}
+	if len(calls) == 0 {
+		return nil
+	}
 	claim := persistence.ConversationClaim{Authority: row.Authority, Run: row.Run, Owner: row.Owner, Fence: row.Fence}
-	for _, call := range calls {
-		call.State = "uncertain"
-		call.Result = &agentsdk.ConversationToolResult{Status: "uncertain", ErrorCode: "external_result_unknown"}
-		call.UpdatedAt = time.Now().UTC()
-		if err = s.executionWrite(ctx, tx, conversationRunStepKindTool, claim, call.Step, call.Call.ID, call, false); err != nil {
-			return err
+	now := time.Now().UTC()
+	step := calls[0].Step
+	items := make([]conversationToolBatchEventItem, len(calls))
+	for index := range calls {
+		if calls[index].Step != step {
+			return conversationError("conflict", "tool_projection_drift")
 		}
-		if err = s.event(ctx, tx, row, "tool.uncertain", map[string]any{"step": call.Step, "call_id": call.Call.ID, "tool": call.Call.Name, "status": "uncertain", "error_code": "external_result_unknown", "attempt": row.Run.Attempt, "parent_call_id": call.ParentCallID, "dispatch_index": call.DispatchIndex}); err != nil {
-			return err
+		calls[index].State = "uncertain"
+		calls[index].Result = &agentsdk.ConversationToolResult{Status: "uncertain", ErrorCode: "external_result_unknown"}
+		calls[index].UpdatedAt = now
+		items[index] = conversationToolBatchEventItem{
+			CallID: calls[index].Call.ID, Tool: calls[index].Call.Name, Status: "uncertain", Effect: calls[index].Definition.Effect,
+			ErrorCode: "external_result_unknown",
 		}
+	}
+	if err = s.updateConversationToolBatch(ctx, tx, claim, step, calls); err != nil {
+		return err
+	}
+	if err = s.event(ctx, tx, row, "tools.settled", map[string]any{"step": step, "attempt": row.Run.Attempt, "items": items}); err != nil {
+		return err
 	}
 	return nil
 }

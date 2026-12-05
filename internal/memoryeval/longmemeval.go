@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -21,6 +22,8 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent/internal/application"
+	enterprisememory "github.com/domainry/domainry-agent/internal/enterprise/memory"
+	"github.com/domainry/domainry-agent/internal/execution"
 )
 
 const (
@@ -32,7 +35,8 @@ const (
 	LongMemEvalModeRRFSemantic       = "domainry_rrf_semantic_provider"
 	LongMemEvalModePrecisionCoverage = "domainry_precision_coverage_provider"
 	LongMemEvalOfficialSHA256        = "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
-	longMemEvalAlgorithmVersion      = "domainry-longmemeval-v5"
+	LongMemEvalAlgorithmVersion      = "domainry-longmemeval-v5"
+	longMemEvalAlgorithmVersion      = LongMemEvalAlgorithmVersion
 
 	longMemEvalProvider = "longmemeval"
 )
@@ -104,18 +108,19 @@ type LongMemEvalIntegrity struct {
 }
 
 type LongMemEvalModeReport struct {
-	Mode                 string                               `json:"mode"`
-	Description          string                               `json:"description"`
-	Cases                int                                  `json:"cases"`
-	CandidateRecallAny   float64                              `json:"candidate_recall_any"`
-	CandidateRecallAll   float64                              `json:"candidate_recall_all"`
-	AverageCandidates    float64                              `json:"average_candidates"`
-	AverageSelectedItems float64                              `json:"average_selected_items"`
-	AverageSelectedBytes float64                              `json:"average_selected_bytes"`
-	LatencyP50Millis     float64                              `json:"latency_p50_millis"`
-	LatencyP95Millis     float64                              `json:"latency_p95_millis"`
-	Metrics              map[string]LongMemEvalRetrievalScore `json:"metrics"`
-	ByQuestionType       map[string]LongMemEvalRetrievalScore `json:"by_question_type_at_10"`
+	Mode                  string                               `json:"mode"`
+	Description           string                               `json:"description"`
+	Cases                 int                                  `json:"cases"`
+	NonEmptySelectionRate float64                              `json:"non_empty_selection_rate"`
+	CandidateRecallAny    float64                              `json:"candidate_recall_any"`
+	CandidateRecallAll    float64                              `json:"candidate_recall_all"`
+	AverageCandidates     float64                              `json:"average_candidates"`
+	AverageSelectedItems  float64                              `json:"average_selected_items"`
+	AverageSelectedBytes  float64                              `json:"average_selected_bytes"`
+	LatencyP50Millis      float64                              `json:"latency_p50_millis"`
+	LatencyP95Millis      float64                              `json:"latency_p95_millis"`
+	Metrics               map[string]LongMemEvalRetrievalScore `json:"metrics"`
+	ByQuestionType        map[string]LongMemEvalRetrievalScore `json:"by_question_type_at_10"`
 }
 
 type LongMemEvalRetrievalScore struct {
@@ -174,12 +179,12 @@ type longMemEvalRetrievalInput struct {
 }
 
 type longMemEvalAccumulator struct {
-	description                              string
-	cases, candidateAny, candidateAll        int
-	candidates, selectedItems, selectedBytes int
-	latencies                                []float64
-	metrics                                  map[int]*longMemEvalMetricAccumulator
-	byType                                   map[string]*longMemEvalMetricAccumulator
+	description                                                  string
+	cases, candidateAny, candidateAll                            int
+	candidates, selectedItems, selectedBytes, nonEmptySelections int
+	latencies                                                    []float64
+	metrics                                                      map[int]*longMemEvalMetricAccumulator
+	byType                                                       map[string]*longMemEvalMetricAccumulator
 }
 
 type longMemEvalMetricAccumulator struct {
@@ -224,7 +229,7 @@ type longMemEvalSemanticSession struct {
 	TurnScores    []float64 `json:"turn_scores"`
 }
 
-func RunLongMemEval(ctx context.Context, config LongMemEvalConfig) (LongMemEvalReport, error) {
+func RunLongMemEval(ctx context.Context, config LongMemEvalConfig) (_ LongMemEvalReport, returnErr error) {
 	if strings.TrimSpace(config.InputPath) == "" {
 		return LongMemEvalReport{}, fmt.Errorf("LongMemEval input path is required")
 	}
@@ -268,7 +273,11 @@ func RunLongMemEval(ctx context.Context, config LongMemEvalConfig) (LongMemEvalR
 	if err != nil {
 		return LongMemEvalReport{}, err
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("close LongMemEval input: %w", closeErr))
+		}
+	}()
 	decoder := json.NewDecoder(bufio.NewReaderSize(file, 1<<20))
 	token, err := decoder.Token()
 	if err != nil || token != json.Delim('[') {
@@ -462,7 +471,7 @@ func runLongMemEvalCase(ctx context.Context, test longMemEvalRetrievalInput, sem
 		providerKey, referenceHistory = agentsdk.AgentMemoryProviderHistory, true
 	}
 	request := agentsdk.MemoryContextRequest{
-		Consumer: agentsdk.AgentMemoryConsumerTask, WorkspaceID: "longmemeval", UserID: "benchmark", RunID: "benchmark",
+		Consumer: agentsdk.AgentMemoryConsumerTask, TenantID: "longmemeval", UserID: "benchmark", RunID: "benchmark",
 		Query: test.Question, Policy: agentsdk.AgentMemoryPolicy{ContractVersion: agentsdk.AgentMemoryPolicyVersion, Enabled: true, ReferenceHistory: referenceHistory, ProviderKeys: []string{providerKey}, RetrievalMode: agentsdk.AgentMemoryRetrievalHybrid, MaxItems: topK, MaxBytes: agentsdk.AgentMemoryMaxBytes},
 	}
 	started := time.Now()
@@ -747,7 +756,7 @@ func longMemEvalPrecisionCoverageItems(test longMemEvalRetrievalInput, semantic 
 	return out, nil
 }
 
-func loadLongMemEvalSemanticCache(path, datasetSHA256 string) (*longMemEvalSemanticCache, error) {
+func loadLongMemEvalSemanticCache(path, datasetSHA256 string) (_ *longMemEvalSemanticCache, returnErr error) {
 	hash, _, err := hashLongMemEvalFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("hash LongMemEval semantic cache: %w", err)
@@ -756,7 +765,11 @@ func loadLongMemEvalSemanticCache(path, datasetSHA256 string) (*longMemEvalSeman
 	if err != nil {
 		return nil, fmt.Errorf("open LongMemEval semantic cache: %w", err)
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("close LongMemEval semantic cache: %w", closeErr))
+		}
+	}()
 	var cache longMemEvalSemanticCache
 	decoder := json.NewDecoder(bufio.NewReaderSize(file, 1<<20))
 	if err = decoder.Decode(&cache); err != nil {
@@ -802,18 +815,19 @@ func longMemEvalTextHash(value string) string {
 }
 
 func longMemEvalSessionHash(id, date string, turns []longMemEvalTurn) string {
-	digest := sha256.New()
+	var payload strings.Builder
 	for _, value := range []string{id, date} {
-		_, _ = digest.Write([]byte(value))
-		_, _ = digest.Write([]byte{0})
+		payload.WriteString(value)
+		payload.WriteByte(0)
 	}
 	for _, turn := range turns {
-		_, _ = digest.Write([]byte(turn.Role))
-		_, _ = digest.Write([]byte{0})
-		_, _ = digest.Write([]byte(turn.Content))
-		_, _ = digest.Write([]byte{0})
+		payload.WriteString(turn.Role)
+		payload.WriteByte(0)
+		payload.WriteString(turn.Content)
+		payload.WriteByte(0)
 	}
-	return hex.EncodeToString(digest.Sum(nil))
+	digest := sha256.Sum256([]byte(payload.String()))
+	return hex.EncodeToString(digest[:])
 }
 
 func longMemEvalHybridScores(query string, sessions [][]longMemEvalTurn) ([]float64, [][]float64) {
@@ -925,7 +939,10 @@ func normalizeLongMemEvalRange(scores []float64) {
 
 func longMemEvalDefaultHistoryItems(ctx context.Context, test longMemEvalRetrievalInput, request agentsdk.MemoryContextRequest) ([]agentsdk.MemoryContextItem, error) {
 	repository := newLongMemEvalHistoryRepository(test)
-	providers := application.NewDefaultMemoryContextProviders(repository, longMemEvalCandidateRanker{})
+	providers, err := enterprisememory.NewDefaultProviders(repository, longMemEvalCandidateRanker{}, execution.WallClock{})
+	if err != nil {
+		return nil, fmt.Errorf("assemble production Memory Providers: %w", err)
+	}
 	for _, provider := range providers {
 		result, err := provider.ResolveMemoryContext(ctx, request)
 		if err != nil {
@@ -974,6 +991,52 @@ func newLongMemEvalHistoryRepository(test longMemEvalRetrievalInput) *longMemEva
 
 func (r *longMemEvalHistoryRepository) Memories(context.Context, agentsdk.ConversationAuthority) ([]agentsdk.ConversationMemory, error) {
 	return nil, nil
+}
+
+func (r *longMemEvalHistoryRepository) RecallMemories(context.Context, enterprisememory.PersonalRecallQuery, agentsdk.ConversationAuthority) ([]agentsdk.ConversationMemory, error) {
+	return nil, nil
+}
+
+func (r *longMemEvalHistoryRepository) MemoryHistory(_ context.Context, query enterprisememory.HistoryQuery, _ agentsdk.ConversationAuthority) ([]agentsdk.ConversationHistoryHit, error) {
+	if query.Limit < 1 {
+		return nil, fmt.Errorf("benchmark Memory History limit is invalid")
+	}
+	type rankedHit struct {
+		hit     agentsdk.ConversationHistoryHit
+		matched bool
+	}
+	ranked := make([]rankedHit, 0, min(len(r.hits), query.Limit))
+	for _, hit := range r.hits {
+		if hit.ConversationID == query.ExcludeConversationID || hit.Role != "user" && hit.Role != "assistant" || strings.TrimSpace(hit.Excerpt) == "" {
+			continue
+		}
+		content := strings.ToLower(r.contentByMessage[hit.MessageID])
+		matched := false
+		for _, term := range query.Terms {
+			if strings.Contains(content, strings.ToLower(term)) {
+				matched = true
+				break
+			}
+		}
+		if !matched && !query.IncludeRecent {
+			continue
+		}
+		ranked = append(ranked, rankedHit{hit: hit, matched: matched})
+	}
+	sort.SliceStable(ranked, func(left, right int) bool {
+		if ranked[left].matched != ranked[right].matched {
+			return ranked[left].matched
+		}
+		return ranked[left].hit.CreatedAt.After(ranked[right].hit.CreatedAt)
+	})
+	if len(ranked) > query.Limit {
+		ranked = ranked[:query.Limit]
+	}
+	out := make([]agentsdk.ConversationHistoryHit, len(ranked))
+	for index := range ranked {
+		out[index] = ranked[index].hit
+	}
+	return out, nil
 }
 
 func (r *longMemEvalHistoryRepository) SearchHistory(_ context.Context, search agentsdk.ConversationHistorySearch, _ agentsdk.ConversationAuthority) (agentsdk.ConversationHistorySearchResult, error) {
@@ -1034,7 +1097,7 @@ func (longMemEvalCandidateRanker) RankMemoryContext(context.Context, agentsdk.Me
 
 func longMemEvalItem(providerKey, id, revision, kind, title, content, sourceID string, updatedAt time.Time) agentsdk.MemoryContextItem {
 	return agentsdk.MemoryContextItem{
-		ID: id, ProviderKey: providerKey, Revision: revision, Kind: kind, Scope: agentsdk.ConversationMemoryScopeWorkspace,
+		ID: id, ProviderKey: providerKey, Revision: revision, Kind: kind, Scope: agentsdk.ConversationMemoryScopeTenant,
 		Title: title, Content: content, Status: agentsdk.AgentMemoryStatusActive, Importance: 0.4, Confidence: 1, UpdatedAt: updatedAt,
 		Source: agentsdk.AgentMemorySource{ProviderKey: providerKey, SourceID: sourceID, SourceRevision: revision, Kind: "conversation_session", CapturedAt: updatedAt},
 	}
@@ -1124,6 +1187,9 @@ func (a *longMemEvalAccumulator) add(questionType string, expected []string, res
 	a.candidates += result.CandidateSessionCount
 	a.selectedItems += result.SelectedItemCount
 	a.selectedBytes += result.SelectedBytes
+	if result.SelectedItemCount > 0 {
+		a.nonEmptySelections++
+	}
 	a.latencies = append(a.latencies, float64(result.LatencyMicros)/1000)
 	for _, k := range longMemEvalCutoffs {
 		a.metrics[k].add(expected, result.SelectedSessionIDs, k)
@@ -1184,7 +1250,8 @@ func (a *longMemEvalAccumulator) report(mode string) LongMemEvalModeReport {
 	sort.Float64s(a.latencies)
 	return LongMemEvalModeReport{
 		Mode: mode, Description: a.description, Cases: a.cases,
-		CandidateRecallAny: ratio(a.candidateAny, a.cases), CandidateRecallAll: ratio(a.candidateAll, a.cases),
+		NonEmptySelectionRate: ratio(a.nonEmptySelections, a.cases),
+		CandidateRecallAny:    ratio(a.candidateAny, a.cases), CandidateRecallAll: ratio(a.candidateAll, a.cases),
 		AverageCandidates: ratio(a.candidates, a.cases), AverageSelectedItems: ratio(a.selectedItems, a.cases), AverageSelectedBytes: ratio(a.selectedBytes, a.cases),
 		LatencyP50Millis: percentileLongMemEval(a.latencies, 0.50), LatencyP95Millis: percentileLongMemEval(a.latencies, 0.95),
 		Metrics: metrics, ByQuestionType: byType,
@@ -1372,12 +1439,16 @@ func longMemEvalStopWords() map[string]bool {
 	}
 }
 
-func hashLongMemEvalFile(path string) (string, int64, error) {
+func hashLongMemEvalFile(path string) (_ string, _ int64, returnErr error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", 0, err
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("close LongMemEval file while hashing: %w", closeErr))
+		}
+	}()
 	digest := sha256.New()
 	size, err := io.Copy(digest, file)
 	if err != nil {

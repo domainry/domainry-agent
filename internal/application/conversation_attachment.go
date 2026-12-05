@@ -3,6 +3,8 @@ package application
 import (
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -12,12 +14,12 @@ import (
 	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
-func (s *ConversationService) attachmentAccess(ctx context.Context, action string, a agentsdk.ConversationAuthority) (persistence.ConversationAttachmentRepository, error) {
+func (s *conversationContextUseCases) attachmentAccess(ctx context.Context, action string, a agentsdk.ConversationAuthority) (persistence.ConversationAttachmentRepository, error) {
 	if err := s.authorize(a); err != nil {
 		return nil, err
 	}
-	repo, ok := s.repo.(persistence.ConversationAttachmentRepository)
-	if !ok || s.options.AttachmentAuthorizer == nil {
+	repo := s.repositoryCapabilities().content.attachments
+	if repo == nil || s.options.AttachmentAuthorizer == nil {
 		return nil, conversationFailure("unavailable", "attachments_unavailable")
 	}
 	if err := s.options.AttachmentAuthorizer.AuthorizeConversationAttachment(ctx, action, a); err != nil {
@@ -45,7 +47,7 @@ func attachmentImageContentType(data []byte) string {
 	}
 }
 
-func (s *ConversationService) UploadAttachment(ctx context.Context, conversationID string, in agentsdk.ConversationAttachmentUpload, a agentsdk.ConversationAuthority) (agentsdk.ConversationAttachment, error) {
+func (s *conversationContextUseCases) UploadAttachment(ctx context.Context, conversationID string, in agentsdk.ConversationAttachmentUpload, a agentsdk.ConversationAuthority) (agentsdk.ConversationAttachment, error) {
 	var zero agentsdk.ConversationAttachment
 	repo, err := s.attachmentAccess(ctx, "attachments_upload", a)
 	if err != nil {
@@ -81,21 +83,25 @@ func (s *ConversationService) UploadAttachment(ctx context.Context, conversation
 	if _, err := s.attachmentAccess(ctx, "attachments_upload", a); err != nil {
 		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if deleting, transitionErr := repo.TransitionAttachment(cleanupCtx, record.Attachment.ID, record.Attachment.Revision, persistence.ConversationAttachmentTransition{State: "deleting"}, a); transitionErr == nil {
-			_ = repo.DeleteAttachmentContent(cleanupCtx, record.Attachment.ID, a)
-			_, _ = repo.TransitionAttachment(cleanupCtx, record.Attachment.ID, deleting.Attachment.Revision, persistence.ConversationAttachmentTransition{State: "deleted"}, a)
+		deleting, transitionErr := repo.TransitionAttachment(cleanupCtx, record.Attachment.ID, record.Attachment.Revision, persistence.ConversationAttachmentTransition{State: "deleting"}, a)
+		if transitionErr != nil {
+			return zero, errors.Join(err, fmt.Errorf("mark unauthorized Attachment for cleanup: %w", transitionErr))
 		}
-		return zero, err
+		if deleteErr := repo.DeleteAttachmentContent(cleanupCtx, record.Attachment.ID, a); deleteErr != nil {
+			return zero, errors.Join(err, fmt.Errorf("delete unauthorized Attachment content: %w", deleteErr))
+		}
+		_, deletedErr := repo.TransitionAttachment(cleanupCtx, record.Attachment.ID, deleting.Attachment.Revision, persistence.ConversationAttachmentTransition{State: "deleted"}, a)
+		return zero, errors.Join(err, deletedErr)
 	}
 	return s.attachmentView(record.Attachment), nil
 }
 
-func (s *ConversationService) attachmentView(item agentsdk.ConversationAttachment) agentsdk.ConversationAttachment {
+func (s *conversationContextUseCases) attachmentView(item agentsdk.ConversationAttachment) agentsdk.ConversationAttachment {
 	item.Indexing = nil
 	return item
 }
 
-func (s *ConversationService) attachmentRecord(ctx context.Context, repo persistence.ConversationAttachmentRepository, conversationID, id string, a agentsdk.ConversationAuthority) (persistence.ConversationAttachmentRecord, error) {
+func (s *conversationContextUseCases) attachmentRecord(ctx context.Context, repo persistence.ConversationAttachmentRepository, conversationID, id string, a agentsdk.ConversationAuthority) (persistence.ConversationAttachmentRecord, error) {
 	if _, err := s.Get(ctx, conversationID, a); err != nil {
 		return persistence.ConversationAttachmentRecord{}, err
 	}
@@ -106,7 +112,7 @@ func (s *ConversationService) attachmentRecord(ctx context.Context, repo persist
 	return record, err
 }
 
-func (s *ConversationService) Attachments(ctx context.Context, conversationID, after string, limit int, a agentsdk.ConversationAuthority) (agentsdk.ConversationAttachmentPage, error) {
+func (s *conversationContextUseCases) Attachments(ctx context.Context, conversationID, after string, limit int, a agentsdk.ConversationAuthority) (agentsdk.ConversationAttachmentPage, error) {
 	repo, err := s.attachmentAccess(ctx, "attachments_list", a)
 	if err != nil {
 		return agentsdk.ConversationAttachmentPage{}, err
@@ -118,7 +124,7 @@ func (s *ConversationService) Attachments(ctx context.Context, conversationID, a
 	return page, err
 }
 
-func (s *ConversationService) Attachment(ctx context.Context, conversationID, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationAttachment, error) {
+func (s *conversationContextUseCases) Attachment(ctx context.Context, conversationID, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationAttachment, error) {
 	repo, err := s.attachmentAccess(ctx, "attachments_get", a)
 	if err != nil {
 		return agentsdk.ConversationAttachment{}, err
@@ -133,7 +139,7 @@ func (s *ConversationService) Attachment(ctx context.Context, conversationID, id
 	return s.attachmentView(record.Attachment), nil
 }
 
-func (s *ConversationService) DownloadAttachment(ctx context.Context, conversationID, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationAttachmentDownload, error) {
+func (s *conversationContextUseCases) DownloadAttachment(ctx context.Context, conversationID, id string, a agentsdk.ConversationAuthority) (agentsdk.ConversationAttachmentDownload, error) {
 	var out agentsdk.ConversationAttachmentDownload
 	repo, err := s.attachmentAccess(ctx, "attachments_download", a)
 	if err != nil {
@@ -166,7 +172,7 @@ func (s *ConversationService) DownloadAttachment(ctx context.Context, conversati
 	return agentsdk.ConversationAttachmentDownload{Attachment: s.attachmentView(current.Attachment), Data: raw}, nil
 }
 
-func (s *ConversationService) DeleteAttachment(ctx context.Context, conversationID, id string, expected int64, a agentsdk.ConversationAuthority) (agentsdk.ConversationAttachment, error) {
+func (s *conversationContextUseCases) DeleteAttachment(ctx context.Context, conversationID, id string, expected int64, a agentsdk.ConversationAuthority) (agentsdk.ConversationAttachment, error) {
 	var zero agentsdk.ConversationAttachment
 	repo, err := s.attachmentAccess(ctx, "attachments_delete", a)
 	if err != nil {

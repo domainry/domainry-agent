@@ -26,11 +26,11 @@ import (
 const (
 	ProfileVersion = "domainry-coding-v2"
 	runtimeID      = "domainry-headless"
-	workspaceID    = "benchmark-workspace"
+	tenantID       = "benchmark-tenant"
 	userID         = "benchmark-agent"
 )
 
-const codingInstructions = "You are Domainry's autonomous coding agent running in an isolated workspace. " +
+const codingInstructions = "You are Domainry's autonomous coding agent running in an isolated tenant. " +
 	"Complete the user's repository task end to end: inspect the relevant code and repository instructions, make the smallest correct changes, and verify the result with focused checks. " +
 	"Use the supplied coding tools for all observations and effects. Do not claim a file changed, a command passed, or the task completed without the corresponding tool evidence. " +
 	"Prefer coding_process_run for ordinary one-shot commands, coding_process_start only for background services, and a terminal only for genuinely interactive work. " +
@@ -59,9 +59,9 @@ type Result struct {
 }
 
 // Run executes one isolated coding task. The benchmark process is the trusted
-// user for this one workspace, but write tools still pass through Agent's exact
+// user for this one tenant, but write tools still pass through Agent's exact
 // confirmation receipt path before the injected Runtime can execute them.
-func Run(ctx context.Context, request Request) (Result, error) {
+func Run(ctx context.Context, request Request) (_ Result, returnErr error) {
 	request, err := normalize(request)
 	if err != nil {
 		return Result{}, err
@@ -70,20 +70,28 @@ func Run(ctx context.Context, request Request) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("create headless state: %w", err)
 	}
-	defer os.RemoveAll(root)
+	defer func() {
+		if cleanupErr := os.RemoveAll(root); cleanupErr != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("remove headless state: %w", cleanupErr))
+		}
+	}()
 
 	repository, closeRepository, err := openRepository(ctx, filepath.Join(root, "agent.db"))
 	if err != nil {
 		return Result{}, err
 	}
-	defer closeRepository()
+	defer func() {
+		if closeErr := closeRepository(); closeErr != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("close headless repository: %w", closeErr))
+		}
+	}()
 
 	authority := agentsdk.ConversationAuthority{
-		Known: true, RuntimeID: runtimeID, WorkspaceID: workspaceID, UserID: userID,
+		Known: true, RuntimeID: runtimeID, TenantID: tenantID, UserID: userID,
 	}
 	host := &codingHost{authority: authority}
 	profile := codingProfile(request)
-	service, err := conversationassembly.NewService(repository, request.Model, runtimeID, agentapplication.ConversationOptions{
+	service, err := conversationassembly.NewService(ctx, repository, request.Model, runtimeID, agentapplication.ConversationOptions{
 		Agent:                   &profile,
 		ToolHost:                host,
 		PersonalAuthorizer:      host,
@@ -99,14 +107,18 @@ func Run(ctx context.Context, request Request) (Result, error) {
 		RunTimeout:              request.Timeout,
 		ExternalCallTimeout:     min(request.Timeout, 5*time.Minute),
 		MaxQueuedPerUser:        1,
-		MaxQueuedPerWorkspace:   1,
+		MaxQueuedPerTenant:      1,
 		MaxRunningPerUser:       1,
-		MaxRunningPerWorkspace:  1,
+		MaxRunningPerTenant:     1,
 	})
 	if err != nil {
 		return Result{}, fmt.Errorf("open headless Agent service: %w", err)
 	}
-	defer service.Close()
+	defer func() {
+		if closeErr := service.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("close headless Agent service: %w", closeErr))
+		}
+	}()
 
 	key := stableKey(request.SessionID)
 	conversation, err := service.Create(ctx, agentsdk.ConversationCreate{ClientID: "session-" + key, Title: "Coding benchmark"}, authority)
@@ -199,8 +211,7 @@ func openRepository(ctx context.Context, path string) (*agentstore.ConversationS
 	}
 	database.SetMaxOpenConns(1)
 	fail := func(cause error) (*agentstore.ConversationStore, func() error, error) {
-		_ = database.Close()
-		return nil, nil, cause
+		return nil, nil, errors.Join(cause, database.Close())
 	}
 	if err = agentinfra.EnsureSchema(ctx, database, "sqlite", ""); err != nil {
 		return fail(fmt.Errorf("initialize headless database: %w", err))
@@ -213,7 +224,15 @@ func openRepository(ctx context.Context, path string) (*agentstore.ConversationS
 	if err != nil {
 		return fail(err)
 	}
-	return agentstore.NewConversationStore(store), database.Close, nil
+	repository := agentstore.NewConversationStore(store)
+	projectors, err := agentstore.ConversationHarnessProjectionHandlers(repository)
+	if err != nil {
+		return fail(fmt.Errorf("compile headless Conversation Harness projectors: %w", err))
+	}
+	if err = repository.BindHarnessProjectionHandlers(projectors...); err != nil {
+		return fail(fmt.Errorf("bind headless Conversation Harness projectors: %w", err))
+	}
+	return repository, database.Close, nil
 }
 
 func wait(ctx context.Context, service *agentapplication.ConversationService, conversationID, runID string, authority agentsdk.ConversationAuthority, interval time.Duration) (agentsdk.ConversationRun, error) {
@@ -250,9 +269,9 @@ func wait(ctx context.Context, service *agentapplication.ConversationService, co
 		select {
 		case <-ctx.Done():
 			cancelCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-			_, _ = service.Cancel(cancelCtx, conversationID, runID, authority)
+			_, cancelErr := service.Cancel(cancelCtx, conversationID, runID, authority)
 			cancel()
-			return agentsdk.ConversationRun{}, ctx.Err()
+			return agentsdk.ConversationRun{}, errors.Join(ctx.Err(), cancelErr)
 		case <-ticker.C:
 		}
 	}
@@ -308,8 +327,8 @@ func (host *codingHost) AuthorizeConversationInteraction(_ context.Context, auth
 	return agentsdk.ConversationToolAuthorization{Granted: granted, Revision: ProfileVersion}, nil
 }
 
-func (host *codingHost) AuthorizeConversationExecution(_ context.Context, request agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
-	return request.Authority == host.authority, nil
+func (host *codingHost) AuthorizeConversationExecution(_ context.Context, request agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
+	return agentsdk.ConversationExecutionAuthorization{Granted: request.Authority == host.authority, Revision: ProfileVersion}, nil
 }
 
 func (host *codingHost) AuthorizeConversationCollaboration(_ context.Context, request agentsdk.ConversationCollaborationAuthorizationRequest) (agentsdk.ConversationCollaborationAuthorization, error) {

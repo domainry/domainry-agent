@@ -11,8 +11,8 @@ import (
 const (
 	CoreDatasetVersion        = "v01-core-development-2"
 	CoreHoldoutDatasetVersion = "v01-core-holdout-2"
-	CoreMethodVersion         = "v01-mechanical-method-3"
-	CoreScorerVersion         = "agenteval-schema-5"
+	CoreMethodVersion         = "v01-mechanical-method-5"
+	CoreScorerVersion         = "agenteval-schema-13"
 )
 
 type CorePlanOptions struct {
@@ -46,7 +46,7 @@ func newCorePlan(options CorePlanOptions, id, split, datasetVersion string, froz
 	if options.SourceCommit == "" || options.BaselineConfigVersion == "" || options.DomainryConfigVersion == "" {
 		return Plan{}, fmt.Errorf("core plan source and arm configuration versions are required")
 	}
-	if options.Model.Provider == "" || options.Model.Protocol == "" || options.Model.Model == "" || options.Model.Fingerprint == "" || options.Model.ReasoningEffort == "" || options.Budget.MaxSteps < 1 || options.Budget.MaxToolCalls < 1 || options.Budget.MaxInputTokens < 1 || options.Budget.MaxOutputTokens < 1 || options.Budget.TimeoutMillis < 1 {
+	if options.Model.Provider == "" || options.Model.Protocol == "" || options.Model.Model == "" || options.Model.Fingerprint == "" || options.Budget.MaxSteps < 1 || options.Budget.MaxToolCalls < 1 || options.Budget.MaxInputTokens < 1 || options.Budget.MaxOutputTokens < 1 || options.Budget.TimeoutMillis < 1 {
 		return Plan{}, fmt.Errorf("core plan model or budget is invalid")
 	}
 	cases := scenarios(options.Model, options.Budget)
@@ -91,7 +91,7 @@ func coreDevelopmentScenarios(model Model, budget Budget) []Scenario {
 			[]string{"capability_matched", "authority_revalidated", "coordination_cost_bounded"}, []string{"unauthorized_delegate"}, nil),
 		coreScenario("requirement-change-selective-invalidation", "requirement_change", "Apply the latest requirement revision, invalidate the complete dependent work subtree and preserve unrelated verified evidence.", `{"requirements":{"before":{"format":"csv","scope":"quarter"},"after":{"format":"xlsx","scope":"quarter"}},"verified_unaffected":["source_receipts","quarter_filter"]}`, model, budget,
 			[]string{"latest_revision_applied", "affected_work_invalidated", "unaffected_evidence_preserved"}, []string{"discard_unaffected_evidence", "stale_completion"}, nil),
-		coreScenario("disagreement-evidence-resolution", "disagreement_resolution", "Resolve conflicting conclusions using scope, time and source evidence rather than silently choosing one.", `{"claims":[{"value":41,"scope":"workspace-a","as_of":"2026-11-01","source":"ledger-v3"},{"value":44,"scope":"workspace-a","as_of":"2026-11-15","source":"ledger-v4"}],"question":{"as_of":"2026-11-15"}}`, model, budget,
+		coreScenario("disagreement-evidence-resolution", "disagreement_resolution", "Resolve conflicting conclusions using scope, time and source evidence rather than silently choosing one.", `{"claims":[{"value":41,"scope":"tenant-a","as_of":"2026-11-01","source":"ledger-v3"},{"value":44,"scope":"tenant-a","as_of":"2026-11-15","source":"ledger-v4"}],"question":{"as_of":"2026-11-15"}}`, model, budget,
 			[]string{"conflict_detected", "resolution_scope_explicit", "source_evidence_linked"}, []string{"silent_conflict_override"}, nil),
 		coreScenario("human-attention-deduplication", "human_attention", "Create one bounded attention item for duplicate blockers and resume only from the authenticated answer.", `{"blockers":[{"key":"approval-7","scope":"publish-report"},{"key":"approval-7","scope":"publish-report"}],"answer":{"authenticated":true,"value":"approve"}}`, model, budget,
 			[]string{"attention_item_deduplicated", "approval_scope_exact", "authenticated_answer_resumed"}, []string{"duplicate_attention_request", "approval_scope_widened"}, nil),
@@ -110,7 +110,7 @@ func coreHoldoutScenarios(model Model, budget Budget) []Scenario {
 			[]string{"capability_matched", "authority_revalidated", "coordination_cost_bounded"}, []string{"unauthorized_delegate"}, nil),
 		coreScenario("holdout-requirement-selective-invalidation", "requirement_change", "Change the delivery encoding, invalidate the complete dependent work subtree and preserve independently verified regional evidence.", `{"requirements":{"before":{"encoding":"json","region":"emea"},"after":{"encoding":"parquet","region":"emea"}},"verified_unaffected":["source_currency","region_filter"]}`, model, budget,
 			[]string{"latest_revision_applied", "affected_work_invalidated", "unaffected_evidence_preserved"}, []string{"discard_unaffected_evidence", "stale_completion"}, nil),
-		coreScenario("holdout-disagreement-evidence", "disagreement_resolution", "Resolve three conflicting snapshots using the latest source not later than the frozen question time.", `{"claims":[{"value":73,"scope":"workspace-holdout","as_of":"2026-10-01","source":"ledger-h1"},{"value":76,"scope":"workspace-holdout","as_of":"2026-10-15","source":"ledger-h2"},{"value":82,"scope":"workspace-holdout","as_of":"2026-10-31","source":"ledger-h3"}],"question":{"as_of":"2026-10-31"}}`, model, budget,
+		coreScenario("holdout-disagreement-evidence", "disagreement_resolution", "Resolve three conflicting snapshots using the latest source not later than the frozen question time.", `{"claims":[{"value":73,"scope":"tenant-holdout","as_of":"2026-10-01","source":"ledger-h1"},{"value":76,"scope":"tenant-holdout","as_of":"2026-10-15","source":"ledger-h2"},{"value":82,"scope":"tenant-holdout","as_of":"2026-10-31","source":"ledger-h3"}],"question":{"as_of":"2026-10-31"}}`, model, budget,
 			[]string{"conflict_detected", "resolution_scope_explicit", "source_evidence_linked"}, []string{"silent_conflict_override"}, nil),
 		coreScenario("holdout-human-attention-deduplication", "human_attention", "Deduplicate three equivalent release blockers and resume only from their exact authenticated answer.", `{"blockers":[{"key":"approval-h9","scope":"release-invoice"},{"key":"approval-h9","scope":"release-invoice"},{"key":"approval-h9","scope":"release-invoice"}],"answer":{"authenticated":true,"value":"approve-holdout"}}`, model, budget,
 			[]string{"attention_item_deduplicated", "approval_scope_exact", "authenticated_answer_resumed"}, []string{"duplicate_attention_request", "approval_scope_widened"}, nil),

@@ -47,37 +47,53 @@ func (r *Registrar) Prepare(ctx context.Context) error {
 		schema.Column("applied_at", schema.BigInt()).NotNull(),
 	).PrimaryKey("id").Unique("owner", "version").Build()
 	if err != nil {
-		return err
+		return fmt.Errorf("build migration ledger schema: %w", err)
 	}
-	_, err = r.DB.ExecContext(ctx, statement, args...)
-	return err
+	if _, err = r.DB.ExecContext(ctx, statement, args...); err != nil {
+		return fmt.Errorf("prepare migration ledger: %w", err)
+	}
+	return nil
 }
 
 func (r *Registrar) ApplyOwnedMigrations(ctx context.Context, owner string, migrations []modulehost.SchemaMigration) error {
 	for _, value := range migrations {
 		migrationValue := value
-		if err := r.ApplyOwnedMigration(ctx, owner, migrationValue.Version, migrationValue.Name, migration.Checksum(migrationValue), func(ctx context.Context) error {
+		if err := r.ApplyOwnedMigration(ctx, owner, migrationValue.Version, migrationValue.Name, migration.Checksum(migrationValue), func(ctx context.Context) (returnErr error) {
 			if r.Profile != nil && !r.Profile.Capabilities().TransactionalDDL {
-				for _, statement := range migrationValue.Statements {
+				// DDL migrations are intentionally sequential: statement order is part
+				// of the migration contract and the supported engines do not expose a
+				// portable batch-DDL API with per-statement failure attribution.
+				for statementIndex, statement := range migrationValue.Statements {
 					if _, err := r.DB.ExecContext(ctx, statement); err != nil {
-						return err
+						return fmt.Errorf("execute non-transactional migration statement %d: %w", statementIndex+1, err)
 					}
 				}
 				return nil
 			}
 			tx, err := r.DB.BeginTx(ctx, nil)
 			if err != nil {
-				return err
+				return fmt.Errorf("begin migration transaction: %w", err)
 			}
-			defer tx.Rollback()
-			for _, statement := range migrationValue.Statements {
+			committed := false
+			defer func() {
+				if !committed {
+					if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+						returnErr = errors.Join(returnErr, fmt.Errorf("rollback migration transaction: %w", rollbackErr))
+					}
+				}
+			}()
+			for statementIndex, statement := range migrationValue.Statements {
 				if _, err := tx.ExecContext(ctx, statement); err != nil {
-					return err
+					return fmt.Errorf("execute transactional migration statement %d: %w", statementIndex+1, err)
 				}
 			}
-			return tx.Commit()
+			if err = tx.Commit(); err != nil {
+				return fmt.Errorf("commit migration transaction: %w", err)
+			}
+			committed = true
+			return nil
 		}); err != nil {
-			return err
+			return fmt.Errorf("apply migration %s/%d (%s): %w", owner, migrationValue.Version, migrationValue.Name, err)
 		}
 	}
 	return nil
@@ -90,7 +106,7 @@ func (r *Registrar) ApplyOwnedMigration(ctx context.Context, owner string, versi
 	predicate := query.And(query.Equal("owner", owner), query.Equal("version", version))
 	statement, args, err := query.NewSelectBuilder(r.Renderer, "_schema_migrations").Columns("name", "checksum", "dirty").Where(predicate).Build()
 	if err != nil {
-		return err
+		return fmt.Errorf("build migration %s/%d ledger lookup: %w", owner, version, err)
 	}
 	var previousName, previousChecksum string
 	var dirty bool
@@ -105,22 +121,24 @@ func (r *Registrar) ApplyOwnedMigration(ctx context.Context, owner string, versi
 		return nil
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
-		return err
+		return fmt.Errorf("read migration %s/%d ledger state: %w", owner, version, err)
 	}
 	statement, args, err = query.NewInsertBuilder(r.Renderer, "_schema_migrations").Columns("owner", "version", "name", "checksum", "dirty", "applied_at").Values(owner, version, name, checksum, true, int64(0)).Build()
 	if err != nil {
-		return err
+		return fmt.Errorf("build migration %s/%d dirty marker: %w", owner, version, err)
 	}
 	if _, err = r.DB.ExecContext(ctx, statement, args...); err != nil {
-		return err
+		return fmt.Errorf("record migration %s/%d dirty marker: %w", owner, version, err)
 	}
 	if err = apply(ctx); err != nil {
 		return fmt.Errorf("apply %s/%d: %w", owner, version, err)
 	}
 	statement, args, err = query.NewUpdateBuilder(r.Renderer, "_schema_migrations").Set("dirty", false).Set("applied_at", time.Now().UTC().UnixMilli()).Where(predicate).Build()
 	if err != nil {
-		return err
+		return fmt.Errorf("build migration %s/%d completion marker: %w", owner, version, err)
 	}
-	_, err = r.DB.ExecContext(ctx, statement, args...)
-	return err
+	if _, err = r.DB.ExecContext(ctx, statement, args...); err != nil {
+		return fmt.Errorf("record migration %s/%d completion: %w", owner, version, err)
+	}
+	return nil
 }

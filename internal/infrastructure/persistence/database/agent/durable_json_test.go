@@ -2,14 +2,35 @@ package agent
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	lifecyclemodel "github.com/domainry/domainry-lifecycle-sdk/model"
 )
+
+func TestConversationValueHashMatchesStandardJSONWithoutTimes(t *testing.T) {
+	skill := sdk.SkillSchema{
+		Key: "report", Version: "2", Name: "Report", Description: "Prepare a reviewed report",
+		Instructions: "BODY TWO", InputSchema: json.RawMessage(`{"type":"object"}`), OutputSchema: json.RawMessage(`{"type":"object"}`),
+		Resources: []sdk.SkillResource{{Key: "template", Name: "Template", MediaType: "text/markdown", Content: "RESOURCE TWO"}},
+		Workflow:  []sdk.SkillWorkflowStep{{Key: "inspect", Name: "Inspect", Instructions: "Inspect the source"}},
+	}
+	standard, err := json.Marshal(skill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("%x", sha256.Sum256(standard))
+	got, err := conversationValueHash(skill)
+	if err != nil || got != want {
+		t.Fatalf("hash mismatch: got=%q want=%q err=%v", got, want, err)
+	}
+}
 
 func TestDurableJSONUsesMillisAndPreservesRawEvidence(t *testing.T) {
 	type payload struct {
@@ -37,9 +58,17 @@ func TestDurableJSONUsesMillisAndPreservesRawEvidence(t *testing.T) {
 	}
 }
 
+func TestConversationJSONParameterReturnsEncodingFailure(t *testing.T) {
+	parameter := conversationJSONParam(map[string]any{"unsupported": func() {}})
+	value, err := parameter.Value()
+	if err == nil || value != nil || !strings.Contains(err.Error(), "encode durable Conversation JSON parameter") {
+		t.Fatalf("value=%v err=%v", value, err)
+	}
+}
+
 func TestDurableJSONRespectsCustomMillisecondUnmarshaler(t *testing.T) {
 	instant := time.Date(2026, 9, 25, 5, 0, 0, 123_000_000, time.UTC)
-	step := lifecyclemodel.SubjectExecutionStep{WorkspaceID: "workspace", RequestID: "request", Owner: "agent", Operation: "erase", Payload: json.RawMessage(`{"ok":true}`), CompletedAt: instant}
+	step := lifecyclemodel.SubjectExecutionStep{TenantID: "tenant", RequestID: "request", Owner: "agent", Operation: "erase", Payload: json.RawMessage(`{"ok":true}`), CompletedAt: instant}
 	raw, err := marshalDurableJSON(step)
 	if err != nil {
 		t.Fatal(err)

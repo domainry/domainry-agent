@@ -45,12 +45,12 @@ func delegationPermissionFixture(t *testing.T, definition sdk.ConversationToolDe
 		Purpose: "Independent review", Brief: brief, Input: "Review only the assigned report", Budget: budget,
 	}
 	var arguments map[string]json.RawMessage
-	if err = unmarshalDurableJSON(conversationJSON(request), &arguments); err != nil {
+	if err = unmarshalDurableJSON(agentTestDurableJSON(t, request), &arguments); err != nil {
 		t.Fatal(err)
 	}
 	delete(arguments, "client_id")
 	delete(arguments, "conversation_id")
-	call := sdk.ConversationToolCall{ID: key + "-call", Name: definition.Key, Arguments: string(conversationJSON(arguments))}
+	call := sdk.ConversationToolCall{ID: key + "-call", Name: definition.Key, Arguments: string(agentTestDurableJSON(t, arguments))}
 	input := executionStoreInput()
 	input.Tools = []sdk.ConversationToolDefinition{definition}
 	if _, _, err = repo.ExecutionStep(t.Context(), claim, 0, &input); err != nil {

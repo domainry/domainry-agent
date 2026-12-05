@@ -13,7 +13,7 @@ import (
 
 func runningScheduledPlanTask(t *testing.T, repo *ConversationStore) (sdk.ConversationAuthority, persistence.ConversationClaim, sdk.ConversationTask) {
 	t.Helper()
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "plan-user"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "plan-user"}
 	conversation, err := repo.Create(t.Context(), sdk.ConversationCreate{ClientID: "plan-conversation", Title: "Plan"}, a)
 	if err != nil {
 		t.Fatal(err)
@@ -24,7 +24,7 @@ func runningScheduledPlanTask(t *testing.T, repo *ConversationStore) (sdk.Conver
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch, launched, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID)
+	launch, launched, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !launched || launch.Task.ID != receipt.Task.ID || launch.Run.WriteScope == nil || !launch.Run.WriteScope.Allows("plan_update") {
 		t.Fatalf("launch=%+v launched=%v err=%v", launch, launched, err)
 	}
@@ -137,7 +137,7 @@ func TestConversationPlanVersionsPreserveCompletedWorkAndReactToFailureAndAgreem
 	if err != nil || len(history.Items) != 5 || history.Items[0].Version != 5 || history.Items[4].Version != 1 {
 		t.Fatalf("history=%+v err=%v", history, err)
 	}
-	if _, err = repo.ConversationTaskPlan(t.Context(), task.ID, 1, sdk.ConversationAuthority{Known: true, RuntimeID: a.RuntimeID, WorkspaceID: a.WorkspaceID, UserID: "other"}); err == nil {
+	if _, err = repo.ConversationTaskPlan(t.Context(), task.ID, 1, sdk.ConversationAuthority{Known: true, RuntimeID: a.RuntimeID, TenantID: a.TenantID, UserID: "other"}); err == nil {
 		t.Fatal("cross-owner plan read succeeded")
 	}
 }
@@ -161,7 +161,7 @@ func TestConversationPlanFollowsConversationLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := NewLifecycleStore(store).conversationLifecyclePayload(t.Context(), conversationOwner(a), conversation.ID, conversationJSON(conversation))
+	payload, err := NewLifecycleStore(store).conversationLifecyclePayload(t.Context(), conversationOwner(a), conversation.ID, agentTestDurableJSON(t, conversation))
 	if err != nil || !json.Valid(payload) || !containsJSONText(payload, "Persist the work graph") || !containsJSONText(payload, "execution completed with unfinished plan steps") {
 		t.Fatalf("lifecycle payload=%s err=%v", payload, err)
 	}

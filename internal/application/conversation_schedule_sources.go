@@ -23,7 +23,7 @@ func scheduleResultReadDefinition(key string) (sdk.ConversationToolDefinition, b
 // private inputs from which a task/reminder was authored.
 func (audit *conversationSourceAudit) scheduleToolRecord(ctx context.Context, owner sdk.ConversationRunReference, record persistence.ConversationToolExecution) ([]sdk.ConversationRunReference, error) {
 	definition, known := scheduleResultReadDefinition(record.Call.Name)
-	if !known || conversationDigest(definition) != conversationDigest(record.Definition) || record.Result == nil {
+	if !known || !sameConversationToolDefinition(definition, record.Definition) || record.Result == nil {
 		return nil, invalidPersonalReceipt()
 	}
 	ctx, cancel := audit.s.sourceAccessContext(ctx)

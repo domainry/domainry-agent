@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/hex"
+	"fmt"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
@@ -25,7 +26,11 @@ func (s *ConversationStore) ConversationResult(ctx context.Context, ref agentsdk
 	if !found || out.State != "completed" || out.Result == nil {
 		return out, conversationError("not_found", "result_not_found")
 	}
-	if conversationHash(out.Result) != ref.SHA256 {
+	resultHash, err := conversationValueHash(out.Result)
+	if err != nil {
+		return persistence.ConversationToolExecution{}, fmt.Errorf("hash Conversation result reference: %w", err)
+	}
+	if resultHash != ref.SHA256 {
 		return persistence.ConversationToolExecution{}, conversationError("conflict", "result_reference_changed")
 	}
 	return out, nil

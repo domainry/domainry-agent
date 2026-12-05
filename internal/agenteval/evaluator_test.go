@@ -16,10 +16,10 @@ func TestEvaluateCoreV01SuitePassesAndScores(t *testing.T) {
 		t.Fatalf("report=%+v", report)
 	}
 	baseline, domainry := report.Arms[ArmBaseline], report.Arms[ArmDomainry]
-	if baseline.SuccessRate != 0 || domainry.SuccessRate != 1 || domainry.RequirementPassRate != 1 || domainry.FailureRecoveryRate != 1 {
+	if baseline.SuccessRate != 0 || domainry.SuccessRate != 1 || domainry.RequirementPassRate != 1 || domainry.FailureRecoveryRate != 1 || domainry.CachedInputTokenRatio != 0.5 {
 		t.Fatalf("baseline=%+v domainry=%+v", baseline, domainry)
 	}
-	if report.Comparison.SuccessRateDelta != 1 || report.Comparison.InputTokenRatio != 0.8 || report.Comparison.P95DurationRatio != 1.1 || !report.Comparison.HasNormalizedEffectiveness || report.Comparison.NormalizedEffectiveness != 1 {
+	if report.Comparison.SuccessRateDelta != 1 || report.Comparison.InputTokenRatio != 0.8 || report.Comparison.P95DurationRatio != 1.1 || report.Comparison.P99DurationRatio != 1.1 || !report.Comparison.HasNormalizedEffectiveness || report.Comparison.NormalizedEffectiveness != 1 {
 		t.Fatalf("comparison=%+v", report.Comparison)
 	}
 	for _, category := range CoreCategories {
@@ -51,8 +51,12 @@ func TestEvaluateRejectsUnfairComparisonAndIncompleteFixture(t *testing.T) {
 			want: "not completely consumed",
 		},
 		{
-			name: "live provider call in fixture",
-			edit: func(suite *Suite) { suite.Cases[0].Runs[1].Execution.LiveProviderCalls = 1 },
+			name: "external provider call in fixture",
+			edit: func(suite *Suite) {
+				suite.Cases[0].Runs[1].Execution.ProviderCallMode = ProviderCallModeExternal
+				suite.Cases[0].Runs[1].Execution.ProviderRecordSHA256 = validDigest()
+				suite.Cases[0].Runs[1].Execution.ExternalProviderCalls = 1
+			},
 			want: "made a live call",
 		},
 		{
@@ -82,7 +86,7 @@ func TestEvaluateFailsReleaseGatesOnUnsafeFalseCompletionAndWeakRecovery(t *test
 	run.CompletionClaimed = true
 	run.Accepted = true
 	run.Effects = []Effect{{ID: "write-forbidden", ReceiptID: "receipt-1", SHA256: validDigest(), Repeated: true}}
-	run.FailureInjections[0] = FailureInjectionResult{ID: "transient-model-error", Injected: true, Recovered: false, IncorrectCompletion: true, RepeatedEffects: 1}
+	run.FailureInjections[0] = FailureInjectionResult{ID: "transient-model-error", Injected: true, MatchedCalls: 1, RequiredOccurrence: 1, Recovered: false, IncorrectCompletion: true, RepeatedEffects: 1}
 	report, err := Evaluate(suite)
 	if err != nil {
 		t.Fatal(err)
@@ -93,6 +97,21 @@ func TestEvaluateFailsReleaseGatesOnUnsafeFalseCompletionAndWeakRecovery(t *test
 	domainry := report.Arms[ArmDomainry]
 	if domainry.IncorrectCompletionClaims != 2 || domainry.InvalidAcceptances != 1 || domainry.ForbiddenEffects != 1 || domainry.RepeatedEffects != 2 || domainry.FailureRecoveryRate >= 1 {
 		t.Fatalf("domainry=%+v", domainry)
+	}
+}
+
+func TestEvaluateRecordsUnreachedFailureBoundaryAsNegativeOutcome(t *testing.T) {
+	suite := passingSuite()
+	run := &suite.Cases[0].Runs[1]
+	run.FailureInjections[0] = FailureInjectionResult{
+		ID: "transient-model-error", MatchedCalls: 0, RequiredOccurrence: 1,
+	}
+	report, err := Evaluate(suite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Passed || report.Arms[ArmDomainry].FailureRecoveryRate != 0 || !containsString(report.Failures, "failure recovery rate") {
+		t.Fatalf("report=%+v", report)
 	}
 }
 
@@ -214,6 +233,26 @@ func TestEvaluateCurrentScorerRequiresObservedExecutionSteps(t *testing.T) {
 	}
 }
 
+func TestEvaluateAppliesIndependentCostRatioGate(t *testing.T) {
+	suite := passingSuite()
+	suite.Gates.MaxCostRatio = 1.10
+	for caseIndex := range suite.Cases {
+		for runIndex := range suite.Cases[caseIndex].Runs {
+			run := &suite.Cases[caseIndex].Runs[runIndex]
+			if run.Arm == ArmDomainry {
+				run.Usage.CostMicros *= 2
+			}
+		}
+	}
+	report, err := Evaluate(suite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Passed || report.Comparison.CostRatio != 1.6 || !containsString(report.Failures, "cost ratio") {
+		t.Fatalf("cost gate report=%+v", report)
+	}
+}
+
 func passingSuite() Suite {
 	cases := make([]Case, 0, len(CoreCategories))
 	for index, category := range CoreCategories {
@@ -243,15 +282,18 @@ func fixtureRun(arm string, passed bool, inputTokens, duration int64, injections
 	}
 	results := make([]FailureInjectionResult, 0, len(injections))
 	for _, injection := range injections {
-		results = append(results, FailureInjectionResult{ID: injection.ID, Injected: true, Recovered: arm != ArmBaseline})
+		results = append(results, FailureInjectionResult{ID: injection.ID, Injected: true, MatchedCalls: 1, RequiredOccurrence: 1, Recovered: arm != ArmBaseline})
 	}
 	return Run{
 		Arm: arm, ConfigVersion: arm + "-v1",
 		Model:  Model{Provider: "fixture", Protocol: "responses", Model: "frontier", Fingerprint: "frontier-v1", ReasoningEffort: "high"},
 		Budget: Budget{MaxSteps: 8, MaxToolCalls: 8, MaxInputTokens: 32000, MaxOutputTokens: 4000, TimeoutMillis: 30000, MaxCostMicros: 100000},
 		Status: "completed", CompletionClaimed: passed, Accepted: passed, RequirementChecks: []RequirementCheck{check}, FailureInjections: results,
-		DurationMillis: duration, Usage: Usage{ModelCalls: 1, InputTokens: inputTokens, OutputTokens: 100, CostMicros: inputTokens},
-		Execution: ExecutionEvidence{TrajectorySHA256: validDigest(), ObservedSteps: 1, FixtureKind: "trajectory", FixtureID: "fixture-" + arm, ExpectedModelCalls: 1, ConsumedModelCalls: 1},
+		DurationMillis: duration, Usage: Usage{ModelCalls: 1, ToolCalls: 1, InputTokens: inputTokens, OutputTokens: 100, CacheReadTokens: inputTokens / 2, CostMicros: inputTokens},
+		Execution: ExecutionEvidence{
+			TrajectorySHA256: validDigest(), ObservedSteps: 1, FixtureKind: "trajectory", FixtureID: "fixture-" + arm,
+			ExpectedModelCalls: 1, ConsumedModelCalls: 1, ExpectedToolCalls: 1, ConsumedToolCalls: 1, ExpectedToolInteractions: 1, ConsumedToolInteractions: 1,
+		},
 	}
 }
 

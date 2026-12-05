@@ -17,7 +17,7 @@ func executionCollaborationTool(key string) bool {
 	return false
 }
 
-func (s *ConversationService) invokeDelegationExecutionTool(ctx context.Context, in sdk.ConversationToolRequest, clientID string) (any, string, error) {
+func (s *conversationExecutionUseCases) invokeDelegationExecutionTool(ctx context.Context, in sdk.ConversationToolRequest, clientID string) (any, string, error) {
 	switch in.Definition.Key {
 	case "delegation_execution_publish":
 		var args sdk.ConversationDelegationExecutionPublish
@@ -66,7 +66,7 @@ func (s *ConversationService) invokeDelegationExecutionTool(ctx context.Context,
 // Share the parent's traversal guards so wrappers cannot hide reference cycles.
 func (audit *conversationSourceAudit) executionToolRecord(ctx context.Context, owner sdk.ConversationRunReference, record persistence.ConversationToolExecution) ([]sdk.ConversationRunReference, error) {
 	definition, ok := collaborationTool(record.Call.Name)
-	if !ok || conversationDigest(definition) != conversationDigest(record.Definition) || record.Result.ErrorCode != "" {
+	if !ok || !sameConversationToolDefinition(definition, record.Definition) || record.Result.ErrorCode != "" {
 		return nil, invalidPersonalReceipt()
 	}
 	if err := audit.connectedTool(ctx, definition.Key); err != nil {
@@ -105,7 +105,7 @@ func (audit *conversationSourceAudit) executionToolRecord(ctx context.Context, o
 		for _, publication := range saved.Publications {
 			found := false
 			for _, value := range current {
-				found = found || conversationDigest(value) == conversationDigest(publication)
+				found = found || mustConversationDigest(value) == mustConversationDigest(publication)
 			}
 			if !found || seen[publication.Reference] {
 				return nil, conversationFailure("forbidden", "execution_not_shared")
@@ -154,12 +154,12 @@ func verifiedExecutionObservation(saved, current sdk.ConversationRun) bool {
 		return false
 	}
 	if saved.Status != "running" && saved.Status != "queued" {
-		return conversationDigest(saved) == conversationDigest(current)
+		return mustConversationDigest(saved) == mustConversationDigest(current)
 	}
 	// While execution advances, earlier completed steps/calls remain exact.
 	// Validate text prefixes and every public payload instead of replacing an
 	// old observation with the newer run or requiring an unchanged live hash.
-	if saved.ID != current.ID || saved.ConversationID != current.ConversationID || saved.Attempt != current.Attempt || saved.ClientMessageID != current.ClientMessageID || saved.UserSeq != current.UserSeq || conversationDigest(saved.Agent) != conversationDigest(current.Agent) || conversationDigest(saved.BackgroundTask) != conversationDigest(current.BackgroundTask) || !strings.HasPrefix(current.DraftText, saved.DraftText) || len(saved.Steps) > len(current.Steps) {
+	if saved.ID != current.ID || saved.ConversationID != current.ConversationID || saved.Attempt != current.Attempt || saved.ClientMessageID != current.ClientMessageID || saved.UserSeq != current.UserSeq || mustConversationDigest(saved.Agent) != mustConversationDigest(current.Agent) || mustConversationDigest(saved.BackgroundTask) != mustConversationDigest(current.BackgroundTask) || !strings.HasPrefix(current.DraftText, saved.DraftText) || len(saved.Steps) > len(current.Steps) {
 		return false
 	}
 	for i, step := range saved.Steps {
@@ -170,12 +170,12 @@ func verifiedExecutionObservation(saved, current sdk.ConversationRun) bool {
 		for j, call := range step.Calls {
 			other := actual.Calls[j]
 			if call.Status == "completed" && call.AccessError == "" {
-				if conversationDigest(call) != conversationDigest(other) {
+				if mustConversationDigest(call) != mustConversationDigest(other) {
 					return false
 				}
 			} else {
 				public := sdk.ConversationToolView{ID: other.ID, Name: other.Name, Effect: other.Effect, Status: call.Status, StartedAt: call.StartedAt, CompletedAt: call.CompletedAt, DurationMilliseconds: call.DurationMilliseconds, AccessError: "execution_result_not_readable"}
-				if conversationDigest(call) != conversationDigest(public) {
+				if mustConversationDigest(call) != mustConversationDigest(public) {
 					return false
 				}
 			}

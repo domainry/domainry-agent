@@ -24,7 +24,7 @@ func TestPeerVerificationReadsActualReceiptsAndCannotOverrideFailedData(t *testi
 	brief.Version++
 	brief.CompletionConditions = []string{"Created the requested record", "Delivery total is 3"}
 	brief.VerificationRules = []sdk.ConversationCompletionRule{
-		{Condition: 0, Kind: "receipt", Tool: "create_thing", ArgumentsSchema: json.RawMessage(`{"type":"object","properties":{"name":{"const":"requested"}},"required":["name"]}`), ResultSchema: json.RawMessage(`{"type":"object","required":["id"]}`)},
+		{Condition: 0, Kind: "receipt", Tool: "create_thing", ArgumentsSchema: json.RawMessage(`{"type":"object","properties":{"name":{"const":"requested"}},"required":["name"]}`), ResultSchema: json.RawMessage(`{"type":"object","properties":{"id":{"type":"string"}},"required":["id"]}`)},
 		{Condition: 1, Kind: "data", Schema: json.RawMessage(`{"type":"object","properties":{"total":{"const":3}},"required":["total"]}`)},
 	}
 	var err error
@@ -33,7 +33,7 @@ func TestPeerVerificationReadsActualReceiptsAndCannotOverrideFailedData(t *testi
 		t.Fatal(err)
 	}
 	d = decidePeer(t, repo, a, d, "resume", nil)
-	if _, found, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID); err != nil || !found {
+	if _, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !found {
 		t.Fatal(err)
 	}
 	claim, found, err := repo.Claim(t.Context(), a.RuntimeID, "worker", time.Minute)
@@ -110,7 +110,7 @@ func TestPeerVerificationReadsActualReceiptsAndCannotOverrideFailedData(t *testi
 
 func TestPeerVerificationRequiresIndependentCurrentReviewAndRetainsHistory(t *testing.T) {
 	repo, a, d := peerFixture(t)
-	if _, found, err := repo.LaunchConversationTask(t.Context(), a.RuntimeID); err != nil || !found {
+	if _, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), a.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !found {
 		t.Fatal(err)
 	}
 	claim, found, err := repo.Claim(t.Context(), a.RuntimeID, "reviewer", time.Minute)

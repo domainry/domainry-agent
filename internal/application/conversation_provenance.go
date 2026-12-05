@@ -5,7 +5,6 @@ import (
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
-	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 )
 
 // PublishConversationProvenance persists a turn that was executed by a trusted
@@ -18,8 +17,8 @@ func (service *ConversationService) PublishConversationProvenance(ctx context.Co
 	if err := publication.Validate(); err != nil {
 		return agentsdk.ConversationProvenanceReceipt{}, conversationFailure("bad_request", "provenance_invalid")
 	}
-	repository, ok := service.repo.(agentpersistence.ConversationProvenanceRepository)
-	if !ok {
+	repository := service.repositoryCapabilities().sources.provenance
+	if repository == nil {
 		return agentsdk.ConversationProvenanceReceipt{}, conversationFailure("unavailable", "provenance_unavailable")
 	}
 	conversation, err := service.repo.Create(ctx, agentsdk.ConversationCreate{

@@ -18,7 +18,7 @@ func completedSubjectAssignment(t *testing.T) (*ConversationStore, sdk.Conversat
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := repo.LaunchConversationTask(t.Context(), issuer.RuntimeID); err != nil || !ok {
+	if _, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), issuer.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !ok {
 		t.Fatal("launch", ok, err)
 	}
 	claim, ok, err := repo.Claim(t.Context(), issuer.RuntimeID, "assignment-worker", time.Minute)
@@ -95,21 +95,21 @@ func TestAssignmentAuthorityRejectsForgedRoutingBeforeHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"role", "workspace", "task"} {
+	for _, field := range []string{"role", "tenant", "task"} {
 		t.Run(field, func(t *testing.T) {
 			forged := executor
 			assignment := assignments[0]
 			switch field {
 			case "role":
 				forged.RoleKey = "unrecorded-role"
-			case "workspace":
-				forged.WorkspaceID = "other-workspace"
+			case "tenant":
+				forged.TenantID = "other-tenant"
 			case "task":
 				assignment.TaskID = "unrelated-task"
 			}
 			record := conversationAssignmentRecord{ConversationDelegationAssignment: assignment, ExecutionAuthority: &forged}
 			err := repo.transaction(t.Context(), func(tx *sql.Tx) error {
-				q, args, err := query.NewUpdateBuilder(repo.store.Renderer(), conversationItemTable).Set("payload_json", conversationJSON(record)).Where(query.And(delegationHistoryPredicate(conversationOwner(issuer), conversationItemDelegationAssignment, d.ID, ""), query.Equal("seq", 1))).Build()
+				q, args, err := query.NewUpdateBuilder(repo.store.Renderer(), conversationItemTable).Set("payload_json", conversationJSONParam(record)).Where(query.And(delegationHistoryPredicate(conversationOwner(issuer), conversationItemDelegationAssignment, d.ID, ""), query.Equal("seq", 1))).Build()
 				return conversationCAS(t.Context(), tx, q, args, err)
 			})
 			if err != nil {

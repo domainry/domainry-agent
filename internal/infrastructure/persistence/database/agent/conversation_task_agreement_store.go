@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -93,7 +94,11 @@ func (s *ConversationStore) UpdateConversationTaskAgreement(ctx context.Context,
 		if !personalMemoryKey(taskID) || !personalMemoryKey(in.ClientID) || in.ExpectedRevision < 1 || !executionText(in.Reason, 4096, true) || !validStoredConversationTaskBrief(in.Brief) {
 			return conversationError("bad_request", "task_agreement_invalid")
 		}
-		owner, requestHash := conversationOwner(a), conversationHash(in)
+		requestHash, err := conversationValueHash(in)
+		if err != nil {
+			return fmt.Errorf("hash Conversation Task agreement update: %w", err)
+		}
+		owner := conversationOwner(a)
 		if existing, found, err := s.readConversationTaskAgreementUpdate(ctx, tx, owner, taskID, in.ClientID); err != nil {
 			return err
 		} else if found {
@@ -145,13 +150,13 @@ func (s *ConversationStore) UpdateConversationTaskAgreement(ctx context.Context,
 			return err
 		}
 		setConversationTaskGoalPhase(&out, now)
-		statement, args, err = query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable).Set("status", out.Status).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationJSON(out)).Where(query.And(conversationTaskPredicate(owner, taskID), query.Equal("status", fromStatus), query.Equal("updated_at", fromUpdated.UnixMilli()))).Build()
+		statement, args, err = setConversationTaskPhysical(query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable), out).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationTaskPayloadParam(out)).Where(query.And(conversationTaskPredicate(owner, taskID), query.Equal("status", fromStatus), query.Equal("updated_at", fromUpdated.UnixMilli()))).Build()
 		if err = conversationCAS(ctx, tx, statement, args, err); err != nil {
 			return err
 		}
 		record := conversationTaskAgreementUpdateRecord{RequestHash: requestHash, Update: in, Task: out}
 		reference := conversationTaskItemReference(taskID, in.ClientID)
-		statement, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationItemTable).Columns("owner_key", "conversation_id", "item_kind", "item_key", "reference_id", "subject_id", "run_id", "seq", "payload_json").Values(owner, out.SourceConversationID, conversationItemAgreement, reference, reference, taskID, out.SourceRunID, out.AgreementRevision, conversationJSON(record)).Build()
+		statement, args, err = query.NewInsertBuilder(s.store.Renderer(), conversationItemTable).Columns("owner_key", "conversation_id", "item_kind", "item_key", "reference_id", "subject_id", "run_id", "seq", "payload_json").Values(owner, out.SourceConversationID, conversationItemAgreement, reference, reference, taskID, out.SourceRunID, out.AgreementRevision, conversationJSONParam(record)).Build()
 		return conversationExec(ctx, tx, statement, args, err)
 	})
 	return out, replay, err

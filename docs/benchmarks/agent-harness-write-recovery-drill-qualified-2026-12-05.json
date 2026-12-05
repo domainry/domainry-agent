@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "generated_at": "2026-12-04T18:52:43.032062Z",
+  "duration_ms": 807,
+  "postgresql_version": "16.16 (Debian 16.16-1.pgdg13+1)",
+  "single_service_sequential": true,
+  "same_address": true,
+  "same_database_schema": true,
+  "before_kill": {
+    "kernel_revision": 6,
+    "fence": 2,
+    "lease_owner": "7657b04a720024d4b8afe357e94ad3ce",
+    "product_status": "running",
+    "kernel_status": "running",
+    "journal_rows": 6,
+    "executing_effects": 1,
+    "settled_effects": 1
+  },
+  "after_kill": {
+    "kernel_revision": 6,
+    "fence": 2,
+    "lease_owner": "7657b04a720024d4b8afe357e94ad3ce",
+    "product_status": "running",
+    "kernel_status": "running",
+    "journal_rows": 6,
+    "executing_effects": 1,
+    "settled_effects": 1
+  },
+  "after_recovery": {
+    "kernel_revision": 11,
+    "fence": 3,
+    "lease_owner": "",
+    "product_status": "completed",
+    "kernel_status": "completed",
+    "journal_rows": 11,
+    "executing_effects": 0,
+    "settled_effects": 3
+  },
+  "before_kill_write_executing": 1,
+  "before_kill_write_settled": 0,
+  "after_kill_write_executing": 1,
+  "after_kill_write_settled": 0,
+  "external_write_calls": 1,
+  "reconcile_calls": 1,
+  "stable_idempotency_key": true,
+  "idempotency_key_sha256": "2f12364583dbf40b0fa40eb2f6ab335a72fc155d9906c4416be49d7312960571",
+  "write_effect_count": 1,
+  "conversation_message_count": 2,
+  "log_summaries": [
+    {
+      "name": "write_before_kill",
+      "bytes": 331,
+      "error_entries": 0,
+      "warning_entries": 0,
+      "sha256": "32f4aaac76f39d8afa2c94f205cfd0860abf7f2d9293159607b51cb90df8b5db"
+    },
+    {
+      "name": "write_after_kill",
+      "bytes": 391,
+      "error_entries": 0,
+      "warning_entries": 0,
+      "sha256": "d4baeeca1c838f14b66dcbbbf11e2cf4fb6ab73131a9662d4122a3c3d25c1968"
+    }
+  ]
+}

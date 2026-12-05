@@ -8,7 +8,7 @@ import (
 	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
-func (s *ConversationService) authorizeDeliveryPublication(ctx context.Context, id string, a sdk.ConversationAuthority) (sdk.ConversationDelegation, persistence.ConversationDelegationAuthorities, error) {
+func (s *conversationCollaborationUseCases) authorizeDeliveryPublication(ctx context.Context, id string, a sdk.ConversationAuthority) (sdk.ConversationDelegation, persistence.ConversationDelegationAuthorities, error) {
 	var d sdk.ConversationDelegation
 	var subjects persistence.ConversationDelegationAuthorities
 	base, err := s.collaborationRepository()
@@ -27,21 +27,21 @@ func (s *ConversationService) authorizeDeliveryPublication(ctx context.Context, 
 	if err = s.authorizeCollaboration(ctx, "share", nil, a); err != nil {
 		return d, subjects, err
 	}
-	actors, ok := s.repo.(persistence.ConversationDelegationExecutionRepository)
-	if !ok {
+	actors := s.repositoryCapabilities().collaboration.delegationExecution
+	if actors == nil {
 		return d, subjects, conversationFailure("unavailable", "collaboration_unavailable")
 	}
 	subjects, err = actors.ConversationDelegationAuthorities(ctx, id, a)
 	if err != nil {
 		return d, subjects, err
 	}
-	if subjects.Executor.UserID != a.UserID || subjects.Executor.RuntimeID != a.RuntimeID || subjects.Executor.WorkspaceID != a.WorkspaceID {
+	if subjects.Executor.UserID != a.UserID || subjects.Executor.RuntimeID != a.RuntimeID || subjects.Executor.TenantID != a.TenantID {
 		return d, subjects, conversationFailure("forbidden", "delegation_actor_invalid")
 	}
 	return d, subjects, nil
 }
 
-func (s *ConversationService) ConversationDeliveryPublicationCandidates(ctx context.Context, id string, before int64, a sdk.ConversationAuthority) (sdk.ConversationDeliveryPublicationCandidates, error) {
+func (s *conversationCollaborationUseCases) ConversationDeliveryPublicationCandidates(ctx context.Context, id string, before int64, a sdk.ConversationAuthority) (sdk.ConversationDeliveryPublicationCandidates, error) {
 	var out sdk.ConversationDeliveryPublicationCandidates
 	if before < 0 || before == math.MaxInt64 {
 		return out, conversationFailure("bad_request", "delivery_revision_invalid")
@@ -50,8 +50,8 @@ func (s *ConversationService) ConversationDeliveryPublicationCandidates(ctx cont
 	if err != nil {
 		return out, err
 	}
-	repo, ok := s.repo.(persistence.ConversationDeliveryVerificationRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().collaboration.deliveryVerification
+	if repo == nil {
 		return out, conversationFailure("unavailable", "delivery_publication_unavailable")
 	}
 	history, err := repo.ConversationDeliveryHistory(ctx, id, before, a)
@@ -65,7 +65,7 @@ func (s *ConversationService) ConversationDeliveryPublicationCandidates(ctx cont
 	return out, nil
 }
 
-func (s *ConversationService) prepareDeliveryPublication(ctx context.Context, id string, revision int64, a sdk.ConversationAuthority) (sdk.ConversationDeliveryPublicationPreview, error) {
+func (s *conversationCollaborationUseCases) prepareDeliveryPublication(ctx context.Context, id string, revision int64, a sdk.ConversationAuthority) (sdk.ConversationDeliveryPublicationPreview, error) {
 	var out sdk.ConversationDeliveryPublicationPreview
 	if revision < 0 || revision == math.MaxInt64 {
 		return out, conversationFailure("bad_request", "delivery_revision_invalid")
@@ -74,8 +74,8 @@ func (s *ConversationService) prepareDeliveryPublication(ctx context.Context, id
 	if err != nil {
 		return out, err
 	}
-	repo, ok := s.repo.(persistence.ConversationDeliveryPublicationRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().collaboration.deliveryPublication
+	if repo == nil {
 		return out, conversationFailure("unavailable", "delivery_publication_unavailable")
 	}
 	record, err := repo.ConversationDeliveryPublicationRecord(ctx, id, revision, a)
@@ -103,10 +103,10 @@ func (s *ConversationService) prepareDeliveryPublication(ctx context.Context, id
 		refs = append(refs, *record.Verification.Source)
 	}
 	if len(refs) > 0 {
-		if _, ok := s.repo.(persistence.ConversationSourceRepository); !ok {
+		if s.repositoryCapabilities().sources.sources == nil {
 			return out, conversationFailure("unavailable", "delivery_publication_source_unavailable")
 		}
-		if _, ok := s.repo.(persistence.ConversationSourceAuthorityRepository); !ok {
+		if s.repositoryCapabilities().sources.authorities == nil {
 			return out, conversationFailure("unavailable", "delivery_publication_source_unavailable")
 		}
 	}
@@ -129,10 +129,10 @@ func (s *ConversationService) prepareDeliveryPublication(ctx context.Context, id
 	if err = ctx.Err(); err != nil {
 		return out, err
 	}
-	return sdk.ConversationDeliveryPublicationPreview{Record: record, RecordDigest: conversationDigest(record), ExpectedRevision: d.Revision, Publisher: a, RecipientUserID: subjects.Issuer.UserID}, nil
+	return sdk.ConversationDeliveryPublicationPreview{Record: record, RecordDigest: mustConversationDigest(record), ExpectedRevision: d.Revision, Publisher: a, RecipientUserID: subjects.Issuer.UserID}, nil
 }
 
-func (s *ConversationService) PreviewConversationDeliveryPublication(ctx context.Context, id string, in sdk.ConversationDeliveryPublicationRequest, a sdk.ConversationAuthority) (sdk.ConversationDeliveryPublicationPreview, error) {
+func (s *conversationCollaborationUseCases) PreviewConversationDeliveryPublication(ctx context.Context, id string, in sdk.ConversationDeliveryPublicationRequest, a sdk.ConversationAuthority) (sdk.ConversationDeliveryPublicationPreview, error) {
 	ctx, cancel := s.sourceAccessContext(ctx)
 	defer cancel()
 	out, err := s.prepareDeliveryPublication(ctx, id, in.DeliveryRevision, a)
@@ -147,7 +147,7 @@ func (s *ConversationService) PreviewConversationDeliveryPublication(ctx context
 	return out, nil
 }
 
-func (s *ConversationService) republishConversationDelivery(ctx context.Context, id string, in sdk.ConversationDelegationUpdate, a sdk.ConversationAuthority) (sdk.ConversationDelegationDetail, error) {
+func (s *conversationCollaborationUseCases) republishConversationDelivery(ctx context.Context, id string, in sdk.ConversationDelegationUpdate, a sdk.ConversationAuthority) (sdk.ConversationDelegationDetail, error) {
 	var out sdk.ConversationDelegationDetail
 	peer, _ := ctx.Value(conversationPeerRequestKey{}).(conversationPeerRequest)
 	if in.Publication == nil || in.ContractPublication != nil || len(in.Publication.RecordDigest) != 64 || in.ToolRequest != nil || peer.ConversationID != "" || in.Delivery != nil || in.Brief != nil || in.Review != nil || in.Disagreement != nil || in.Transfer != nil || in.Inspection != nil || in.StructuredInput != nil || in.Dependencies != nil || in.Participants != nil {
@@ -170,7 +170,7 @@ func (s *ConversationService) republishConversationDelivery(ctx context.Context,
 	if err != nil {
 		return out, err
 	}
-	entry, err := s.repo.(persistence.ConversationDeliveryPublicationRepository).ConversationDeliveryPublicationRecord(ctx, id, d.Revision, a)
+	entry, err := s.repositoryCapabilities().collaboration.deliveryPublication.ConversationDeliveryPublicationRecord(ctx, id, d.Revision, a)
 	if err != nil {
 		return out, err
 	}

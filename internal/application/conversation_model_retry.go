@@ -3,149 +3,261 @@ package application
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
+	"github.com/domainry/domainry-agent/internal/execution"
+	"github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-agent/internal/observability"
 )
 
 func conversationModelFailureDetails(err error) agentsdk.ConversationModelFailureDetails {
-	if err == nil || errors.Is(err, context.Canceled) {
-		return agentsdk.ConversationModelFailureDetails{}
-	}
-	var provider agentsdk.ConversationModelFailureProvider
-	if errors.As(err, &provider) {
-		details := provider.ConversationModelFailureDetails()
-		if details.ErrorCode == "" {
-			details.ErrorCode = conversationModelFailureCode(err, "provider_failed")
-		}
-		return details
-	}
-	var coded *agentsdk.Error
-	if errors.As(err, &coded) {
-		return agentsdk.ConversationModelFailureDetails{Retryable: coded.Retryable, ErrorCode: conversationModelFailureCode(err, "provider_failed")}
-	}
-	return agentsdk.ConversationModelFailureDetails{ErrorCode: conversationModelFailureCode(err, "provider_failed")}
+	return enterpriseconversation.NormalizeModelFailureDetails(err)
 }
 
-func (s *ConversationService) conversationModelRetryDelay(attempt int, details agentsdk.ConversationModelFailureDetails) time.Duration {
-	delay := s.options.ModelRetryBaseDelay
-	for value := 1; value < attempt && delay < s.options.ModelRetryMaxDelay; value++ {
-		delay = min(s.options.ModelRetryMaxDelay, delay*2)
-	}
-	if details.RetryAfter > delay {
-		delay = details.RetryAfter
-	}
-	return min(delay, s.options.ModelRetryMaxDelay)
+// conversationRunRetryDeferred is an internal worker control outcome, not a
+// failure. The Kernel retry Decision is already durable; the execution source
+// must stop the heartbeat before releasing this lease until ReadyAt. Model and
+// retry-safe Effect failures share this one scheduling protocol.
+type conversationRunRetryDeferred struct{ ReadyAt time.Time }
+
+func (outcome *conversationRunRetryDeferred) Error() string {
+	return "Conversation Run retry is durably scheduled"
 }
 
-func (s *ConversationService) waitConversationModelRetry(ctx context.Context, until time.Time) error {
-	delay := time.Until(until)
-	if delay <= 0 {
+func (s *conversationModelUseCases) resumePendingConversationModelRetry(ctx context.Context) error {
+	session := conversationRunSession(ctx)
+	if session == nil {
+		return fmt.Errorf("Conversation Run retry Kernel session is unavailable")
+	}
+	state := session.State()
+	if state.Status() != harness.RunStateRetryScheduled {
 		return nil
 	}
-	timer := time.NewTimer(delay)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
+	if state.RetryAtUnixMilli() <= 0 {
+		return fmt.Errorf("Conversation Model retry time is unavailable")
+	}
+	retryAt := time.UnixMilli(state.RetryAtUnixMilli()).UTC()
+	if time.Now().UTC().Before(retryAt) {
+		// Claim normally filters ready_at. If database/runtime clock skew
+		// still exposes the row early, release the lease through the same durable
+		// deferral path; never park a Worker on a timer while holding the claim.
+		return &conversationRunRetryDeferred{ReadyAt: retryAt}
+	}
+	return readyConversationModelRetryKernel(ctx)
+}
+
+func scheduleConversationRunRetryKernel(ctx context.Context, retryAt time.Time) (time.Time, error) {
+	session := conversationRunSession(ctx)
+	if session == nil {
+		return time.Time{}, fmt.Errorf("Conversation Run retry Kernel session is unavailable")
+	}
+	return scheduleConversationRunRetrySession(ctx, session, retryAt)
+}
+
+func scheduleConversationRunRetrySession(ctx context.Context, session *execution.RunSession, retryAt time.Time) (time.Time, error) {
+	if session == nil {
+		return time.Time{}, fmt.Errorf("Conversation Run retry Kernel session is unavailable")
+	}
+	switch session.State().Status() {
+	case harness.RunStateRunning:
+		decision, err := session.ScheduleRetry(ctx, retryAt, execution.DecisionParticipants{})
+		if err != nil {
+			return time.Time{}, fmt.Errorf("schedule Conversation Run retry in Kernel: %w", err)
+		}
+		return time.UnixMilli(decision.Transition.After.RetryAtUnixMilli()), nil
+	case harness.RunStateRetryScheduled:
+		// Recovery after the durable retry Decision reuses the same schedule.
+		return time.UnixMilli(session.State().RetryAtUnixMilli()), nil
+	default:
+		return time.Time{}, fmt.Errorf("Conversation Run retry cannot be scheduled from Kernel state %q", session.State().Status())
 	}
 }
 
-func latestConversationModelAttempt(run agentsdk.ConversationRun, step int) *agentsdk.ConversationModelAttempt {
-	for index := len(run.ModelAttempts) - 1; index >= 0; index-- {
-		attempt := &run.ModelAttempts[index]
-		if attempt.Step == step && attempt.RunAttempt == run.Attempt {
-			return attempt
+func readyConversationModelRetryKernel(ctx context.Context) error {
+	session := conversationRunSession(ctx)
+	if session == nil {
+		return fmt.Errorf("Conversation Run retry Kernel session is unavailable")
+	}
+	switch session.State().Status() {
+	case harness.RunStateRetryScheduled:
+		if _, err := session.RetryReady(ctx, execution.DecisionParticipants{}); err != nil {
+			return fmt.Errorf("resume Conversation Model retry in Kernel: %w", err)
 		}
+	case harness.RunStateRunning:
+		// Initial attempts and recovery after an already-committed RetryReady
+		// Decision are both already executable.
+	default:
+		return fmt.Errorf("Conversation Model attempt cannot start from Kernel state %q", session.State().Status())
 	}
 	return nil
 }
 
-func (s *ConversationService) waitPendingConversationModelRetry(ctx context.Context, claim persistence.ConversationClaim, step int) error {
-	latest := latestConversationModelAttempt(claim.Run, step)
-	if latest == nil || latest.Status != "retry_scheduled" || latest.RetryAt == nil {
-		return nil
-	}
-	return s.waitConversationModelRetry(ctx, *latest.RetryAt)
-}
-
-func (s *ConversationService) beginConversationModelAttempt(ctx context.Context, claim persistence.ConversationClaim, step int) (agentsdk.ConversationModelAttempt, error) {
-	repo, ok := s.repo.(persistence.ConversationModelAttemptRepository)
-	if !ok {
-		if step >= 0 {
-			if err := s.repo.AppendEvent(ctx, claim, "step.attempt.started", map[string]any{"step": step, "attempt": claim.Run.Attempt, "reset": true}); err != nil {
-				return agentsdk.ConversationModelAttempt{}, err
-			}
-		}
-		return agentsdk.ConversationModelAttempt{Step: step, RunAttempt: claim.Run.Attempt, Number: 1, Status: "started", StartedAt: time.Now().UTC()}, nil
-	}
-	if err := s.waitPendingConversationModelRetry(ctx, claim, step); err != nil {
+func (s *conversationModelUseCases) beginConversationModelAttempt(ctx context.Context, claim persistence.ConversationClaim, step int) (agentsdk.ConversationModelAttempt, error) {
+	if err := s.resumePendingConversationModelRetry(ctx); err != nil {
 		return agentsdk.ConversationModelAttempt{}, err
 	}
-	return repo.BeginConversationModelAttempt(ctx, claim, step)
+	attempt, fresh, err := conversationModelAttemptFromKernel(conversationRunSession(ctx), claim, step)
+	if err != nil {
+		return agentsdk.ConversationModelAttempt{}, err
+	}
+	if fresh && step >= -1 {
+		if err = s.repo.AppendEvent(ctx, claim, "model.generation.started", map[string]any{
+			"step": step, "attempt": claim.Run.Attempt, "model_attempt": attempt.Number, "started_at": attempt.StartedAt,
+		}); err != nil {
+			return agentsdk.ConversationModelAttempt{}, fmt.Errorf("project Conversation Model attempt start: %w", err)
+		}
+	}
+	return attempt, nil
 }
 
-func (s *ConversationService) failConversationModelAttempt(ctx context.Context, claim persistence.ConversationClaim, attempt agentsdk.ConversationModelAttempt, cause error) (time.Time, bool, error) {
+func conversationModelAttemptFromKernel(session *execution.RunSession, claim persistence.ConversationClaim, step int) (agentsdk.ConversationModelAttempt, bool, error) {
+	if session == nil {
+		return agentsdk.ConversationModelAttempt{}, false, fmt.Errorf("Conversation Model Effect Run session is unavailable")
+	}
+	state := session.State()
+	if state.Status() != harness.RunStateRunning {
+		return agentsdk.ConversationModelAttempt{}, false, fmt.Errorf("Conversation Model attempt cannot start from Kernel state %q", state.Status())
+	}
+	var latest *harness.EffectSnapshot
+	for _, effect := range state.Effects() {
+		operation := effect.Request().Operation
+		if effect.Kind() != harness.EffectKindModel || operation == nil || operation.Scope() != "conversation.model" || int(operation.RunAttempt()) != claim.Run.Attempt || int(operation.Step()) != step {
+			continue
+		}
+		if latest == nil || operation.Attempt() > latest.Request().Operation.Attempt() {
+			copy := effect
+			latest = &copy
+		} else if operation.Attempt() == latest.Request().Operation.Attempt() {
+			return agentsdk.ConversationModelAttempt{}, false, fmt.Errorf("duplicate Conversation Model Effect attempt %d for step %d", operation.Attempt(), step)
+		}
+	}
+	now := time.Now().UTC()
+	if latest == nil {
+		return agentsdk.ConversationModelAttempt{Step: step, RunAttempt: claim.Run.Attempt, Number: 1, Status: "started", StartedAt: now}, true, nil
+	}
+	operation := latest.Request().Operation
+	if operation == nil || latest.AttemptNumber() > state.AttemptNumber() {
+		return agentsdk.ConversationModelAttempt{}, false, fmt.Errorf("Conversation Model Effect attempt projection drift")
+	}
+	number := int(operation.Attempt())
+	if latest.State() == harness.EffectStateFailed || latest.State() == harness.EffectStateCancelled {
+		if latest.AttemptNumber() < state.AttemptNumber() {
+			return agentsdk.ConversationModelAttempt{Step: step, RunAttempt: claim.Run.Attempt, Number: number + 1, Status: "started", StartedAt: now}, true, nil
+		}
+	}
+	return agentsdk.ConversationModelAttempt{Step: step, RunAttempt: claim.Run.Attempt, Number: number, Status: "started", StartedAt: now}, false, nil
+}
+
+func (s *conversationModelUseCases) failConversationModelAttempt(ctx context.Context, claim persistence.ConversationClaim, attempt agentsdk.ConversationModelAttempt, cause error) error {
 	// Graceful shutdown and explicit cancellation leave the claimed request
 	// unfinished. The claim fence or cancellation transaction decides recovery;
 	// do not turn a committed stream fragment into a provider failure here.
 	if errors.Is(cause, context.Canceled) {
-		return time.Time{}, false, nil
+		return nil
 	}
 	details := conversationModelFailureDetails(cause)
+	// The durable Run projection intentionally exposes only a stable error code.
+	// Preserve the original Go error at the asynchronous boundary in logs so
+	// callers can diagnose failures without persisting model text or secrets.
+	slog.ErrorContext(ctx, "conversation_model_attempt_failed",
+		"run_id", claim.Run.ID,
+		"step", attempt.Step,
+		"model_attempt", attempt.Number,
+		"error_code", details.ErrorCode,
+		"retryable", details.Retryable,
+		"retry_after", details.RetryAfter,
+		"error", cause,
+	)
 	event := conversationLifecycleEventForClaim(claim, agentsdk.ConversationLifecycleModelFailed)
 	event.Step = attempt.Step
 	event.ModelAttempt = attempt.Number
 	event.Purpose = conversationLifecycleModelPurpose(attempt.Step)
 	event.ModelKey = s.conversationLifecycleModelKey(ctx)
 	event.Failure = &agentsdk.ConversationLifecycleFailure{ErrorCode: details.ErrorCode, Retryable: details.Retryable, RetryAfterMilliseconds: details.RetryAfter.Milliseconds()}
-	decision, lifecycleErr := s.dispatchConversationLifecycle(ctx, event)
-	repo, ok := s.repo.(persistence.ConversationModelAttemptRepository)
-	if !ok {
-		if lifecycleErr != nil {
-			return time.Time{}, false, lifecycleErr
-		}
-		return time.Time{}, false, nil
+	decision, lifecycleErr := s.evaluateConversationLifecyclePolicies(ctx, event)
+	session := conversationRunSession(ctx)
+	if session == nil {
+		return fmt.Errorf("Conversation Run retry Kernel session is unavailable")
 	}
-	maxAttempts := s.options.MaxModelAttempts
-	retry := details.Retryable && attempt.Number < maxAttempts
+	retryPolicy := session.State().RetryPolicy()
+	attemptLimit := retryPolicy.MaxAttempts()
+	retry := details.Retryable
+	minimumDelay := int64(0)
 	if decision.Retry != nil {
 		if !decision.Retry.Retry {
 			retry = false
 		}
 		if decision.Retry.MaxAttempts > 0 {
-			maxAttempts = min(maxAttempts, decision.Retry.MaxAttempts)
-			retry = retry && attempt.Number < maxAttempts
+			attemptLimit = min(attemptLimit, uint32(decision.Retry.MaxAttempts))
 		}
+		minimumDelay = max(int64(0), decision.Retry.DelayMilliseconds)
 	}
 	if lifecycleErr != nil {
 		retry = false
 	}
+	settled := conversationModelFailureWasSettled(cause, attempt)
+	if !settled {
+		// A failure before Effect dispatch (for example a lifecycle veto) has no
+		// canonical provider-attempt fact to resume. Do not manufacture retries
+		// outside the Effect ledger.
+		retry = false
+	}
 	var retryAt *time.Time
-	if retry {
-		delay := s.conversationModelRetryDelay(attempt.Number, details)
-		if decision.Retry != nil && time.Duration(decision.Retry.DelayMilliseconds)*time.Millisecond > delay {
-			delay = min(s.options.ModelRetryMaxDelay, time.Duration(decision.Retry.DelayMilliseconds)*time.Millisecond)
+	if retry && uint32(attempt.Number) < attemptLimit {
+		observedAt := time.Now().UTC()
+		if claim.Run.CreatedAt.IsZero() {
+			return fmt.Errorf("Conversation Model retry Run start time is unavailable")
 		}
-		value := time.Now().UTC().Add(delay)
-		if deadline, ok := ctx.Deadline(); ok && !value.Before(deadline) {
-			retry = false
-		} else {
-			retryAt = &value
+		retryDecision, retryDecisionErr := retryPolicy.Decide(harness.RetryObservation{
+			Attempt: uint32(attempt.Number), StartedAtUnixMilli: claim.Run.CreatedAt.UTC().UnixMilli(), ObservedAtUnixMilli: observedAt.UnixMilli(),
+			RetryAfterMilliseconds: max(int64(0), details.RetryAfter.Milliseconds()), MinimumDelayMilliseconds: minimumDelay,
+			AttemptLimit: attemptLimit, JitterKey: fmt.Sprintf("%s:%d", claim.Run.ID, attempt.Step), Retryable: true,
+		})
+		if retryDecisionErr != nil {
+			return fmt.Errorf("decide Conversation Model retry: %w", retryDecisionErr)
+		}
+		if retryDecision.Scheduled() {
+			value := time.UnixMilli(retryDecision.ReadyAtUnixMilli()).UTC()
+			if deadline, ok := ctx.Deadline(); !ok || value.Before(deadline) {
+				retryAt = &value
+			}
 		}
 	}
-	if err := repo.FailConversationModelAttempt(context.WithoutCancel(ctx), claim, attempt.Step, attempt.Number, details, retryAt); err != nil {
-		return time.Time{}, false, err
+	if attempt.Step >= -1 {
+		if err := s.repo.AppendEvent(context.WithoutCancel(ctx), claim, "model.generation.failed", map[string]any{
+			"step": attempt.Step, "attempt": attempt.RunAttempt, "model_attempt": attempt.Number,
+			"error_code": details.ErrorCode, "completed_at": time.Now().UTC(),
+		}); err != nil {
+			return fmt.Errorf("project Conversation Model attempt failure: %w", err)
+		}
 	}
+	if retryAt != nil {
+		actualRetryAt, err := scheduleConversationRunRetryKernel(ctx, *retryAt)
+		if err != nil {
+			return err
+		}
+		retryAt = &actualRetryAt
+	}
+	slog.InfoContext(ctx, "conversation_model_retry_decision",
+		"run_id", claim.Run.ID,
+		"step", attempt.Step,
+		"model_attempt", attempt.Number,
+		"error_code", details.ErrorCode,
+		"retryable", details.Retryable,
+		"settled_effect", settled,
+		"attempt_limit", attemptLimit,
+		"scheduled", retryAt != nil,
+	)
 	if lifecycleErr != nil {
-		return time.Time{}, false, lifecycleErr
+		return lifecycleErr
 	}
 	if retryAt == nil {
-		return time.Time{}, false, nil
+		return nil
 	}
 	retryEvent := conversationLifecycleEventForClaim(claim, agentsdk.ConversationLifecycleModelRetry)
 	retryEvent.Step = attempt.Step
@@ -153,30 +265,40 @@ func (s *ConversationService) failConversationModelAttempt(ctx context.Context, 
 	retryEvent.Purpose = conversationLifecycleModelPurpose(attempt.Step)
 	retryEvent.ModelKey = s.conversationLifecycleModelKey(ctx)
 	retryEvent.Failure = &agentsdk.ConversationLifecycleFailure{ErrorCode: details.ErrorCode, Retryable: true, RetryAfterMilliseconds: max(int64(0), time.Until(*retryAt).Milliseconds())}
-	_, _ = s.dispatchConversationLifecycle(ctx, retryEvent)
-	return *retryAt, true, nil
+	s.observeConversationLifecycle(ctx, retryEvent)
+	return &conversationRunRetryDeferred{ReadyAt: *retryAt}
 }
 
-func (s *ConversationService) completeConversationModelAttempt(ctx context.Context, claim persistence.ConversationClaim, attempt agentsdk.ConversationModelAttempt, usage map[string]any) error {
-	repo, ok := s.repo.(persistence.ConversationModelAttemptRepository)
-	if !ok {
-		return nil
-	}
-	return repo.CompleteConversationModelAttempt(ctx, claim, attempt.Step, attempt.Number, usage)
+func (s *conversationModelUseCases) completeConversationModelAttempt(ctx context.Context, claim persistence.ConversationClaim, attempt agentsdk.ConversationModelAttempt, usage map[string]any) error {
+	return nil
 }
 
-func (s *ConversationService) generateConversationSummary(ctx context.Context, claim persistence.ConversationClaim, step int, input agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+func conversationModelFailureWasSettled(cause error, attempt agentsdk.ConversationModelAttempt) bool {
+	var failure *recoveredConversationModelFailure
+	return errors.As(cause, &failure) && failure.settledAttempt(attempt)
+}
+
+func (s *conversationModelUseCases) generateConversationSummary(ctx context.Context, claim persistence.ConversationClaim, step int, input agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
 	authorizationStage := "summary"
 	if input.Purpose == "memory" {
 		authorizationStage = "memory"
 	}
+	descriptor, err := s.currentConversationModelDescriptor(ctx)
+	if err != nil {
+		return agentsdk.ConversationModelResult{}, err
+	}
 	for {
-		if err := s.authorizeConversationClaim(ctx, claim, authorizationStage); err != nil {
-			return agentsdk.ConversationModelResult{}, err
+		recovering, recoveryErr := recoveringConversationModelEffect(ctx, claim, step)
+		if recoveryErr != nil {
+			return agentsdk.ConversationModelResult{}, recoveryErr
 		}
-		hydrated, err := s.hydrateConversationModelRequest(ctx, claim, input)
-		if err != nil {
-			return agentsdk.ConversationModelResult{}, err
+		if !recovering {
+			if err := s.authorizeConversationClaim(ctx, claim, authorizationStage); err != nil {
+				return agentsdk.ConversationModelResult{}, err
+			}
+			if err := s.authorizeConversationModelInput(ctx, claim, input); err != nil {
+				return agentsdk.ConversationModelResult{}, err
+			}
 		}
 		attempt, err := s.beginConversationModelAttempt(ctx, claim, step)
 		if err != nil {
@@ -186,15 +308,21 @@ func (s *ConversationService) generateConversationSummary(ctx context.Context, c
 		if err = s.dispatchConversationModelRequestLifecycle(modelCtx, claim, attempt, &input, nil); err != nil {
 			details := conversationModelFailureDetails(err)
 			modelTrace.Finish(observability.ModelResult{ErrorCode: details.ErrorCode, Usage: details.Usage}, err)
-			_, _, recordErr := s.failConversationModelAttempt(modelCtx, claim, attempt, err)
+			recordErr := s.failConversationModelAttempt(modelCtx, claim, attempt, err)
 			if recordErr != nil {
 				return agentsdk.ConversationModelResult{}, recordErr
 			}
 			return agentsdk.ConversationModelResult{}, err
 		}
-		callCtx, cancel := s.externalCallContext(modelCtx, 0)
-		result, callErr := s.conversationModel(modelCtx).GenerateConversation(callCtx, hydrated)
-		cancel()
+		modelEffect, callErr := s.runConversationModelEffect(modelCtx, claim, attempt, descriptor, enterpriseconversation.ModelEffectModeSummary, &input, nil, input.MemoryContext, nil)
+		var result agentsdk.ConversationModelResult
+		if callErr == nil {
+			if modelEffect.Result == nil {
+				callErr = errors.New("Conversation Model Effect returned no summary result")
+			} else {
+				result = *modelEffect.Result
+			}
+		}
 		if callErr == nil {
 			modelTrace.Finish(observability.ModelResult{ResponseModel: result.Model, Usage: result.Usage}, nil)
 			if err = s.completeConversationModelAttempt(ctx, claim, attempt, result.Usage); err != nil {
@@ -205,15 +333,10 @@ func (s *ConversationService) generateConversationSummary(ctx context.Context, c
 		}
 		details := conversationModelFailureDetails(callErr)
 		modelTrace.Finish(observability.ModelResult{ResponseModel: result.Model, ErrorCode: details.ErrorCode, Usage: details.Usage}, callErr)
-		retryAt, retry, recordErr := s.failConversationModelAttempt(modelCtx, claim, attempt, callErr)
+		recordErr := s.failConversationModelAttempt(modelCtx, claim, attempt, callErr)
 		if recordErr != nil {
 			return agentsdk.ConversationModelResult{}, recordErr
 		}
-		if !retry {
-			return agentsdk.ConversationModelResult{}, callErr
-		}
-		if err = s.waitConversationModelRetry(ctx, retryAt); err != nil {
-			return agentsdk.ConversationModelResult{}, err
-		}
+		return agentsdk.ConversationModelResult{}, callErr
 	}
 }

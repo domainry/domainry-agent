@@ -10,6 +10,7 @@ import (
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
 
 type testModel struct {
@@ -32,6 +33,22 @@ func (*testModel) ConversationModelCapabilities() agentsdk.ConversationModelCapa
 func (*testModel) ConversationModelDefaultReasoningEffort() string { return "high" }
 
 func (*testModel) ConversationModelMaxOutputTokens() int { return 8192 }
+
+func (*testModel) EstimateConversationInputTokens(request agentsdk.ConversationModelRequest) (harnessports.TokenEstimate, error) {
+	return testModelTokenEstimate(request)
+}
+
+func (*testModel) EstimateConversationStepInputTokens(request agentsdk.ConversationStepRequest) (harnessports.TokenEstimate, error) {
+	return testModelTokenEstimate(request)
+}
+
+func testModelTokenEstimate(request any) (harnessports.TokenEstimate, error) {
+	raw, err := json.Marshal(request)
+	if err != nil {
+		return harnessports.TokenEstimate{}, err
+	}
+	return harnessports.NewTokenEstimate(len(raw), len(raw), false)
+}
 
 func (model *testModel) StreamConversationStep(_ context.Context, request agentsdk.ConversationStepRequest, emit func(agentsdk.ConversationModelEvent) error) (agentsdk.ConversationStepResult, error) {
 	model.mu.Lock()

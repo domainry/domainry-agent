@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	enterprisememory "github.com/domainry/domainry-agent/internal/enterprise/memory"
 	"github.com/domainry/domainry-orm/query"
 )
 
@@ -92,24 +94,40 @@ func (s *ConversationStore) SearchHistory(ctx context.Context, in agentsdk.Conve
 	}
 	keyInput := in
 	keyInput.Cursor = ""
-	owner, hash := conversationOwner(a), conversationHash(keyInput)
+	hash, err := conversationValueHash(keyInput)
+	if err != nil {
+		return out, fmt.Errorf("hash Conversation history query: %w", err)
+	}
+	owner := conversationOwner(a)
 	predicate := query.Equal("owner_key", owner)
 	if in.ConversationID != "" {
 		predicate = query.And(predicate, query.Equal("conversation_id", in.ConversationID))
 	}
 	if in.Cursor != "" {
-		raw, err := base64.RawURLEncoding.DecodeString(in.Cursor)
+		raw, decodeErr := base64.RawURLEncoding.DecodeString(in.Cursor)
 		var cursor historyCursor
-		if err != nil || unmarshalDurableJSON(raw, &cursor) != nil || cursor.Owner != owner || cursor.Query != hash || cursor.Before < 1 {
+		if decodeErr != nil {
+			return out, errors.Join(conversationError("bad_request", "history_cursor_invalid"), fmt.Errorf("decode Conversation history cursor base64: %w", decodeErr))
+		}
+		if decodeErr = unmarshalDurableJSON(raw, &cursor); decodeErr != nil {
+			return out, errors.Join(conversationError("bad_request", "history_cursor_invalid"), fmt.Errorf("decode Conversation history cursor: %w", decodeErr))
+		}
+		if cursor.Owner != owner || cursor.Query != hash || cursor.Before < 1 {
 			return out, conversationError("bad_request", "history_cursor_invalid")
 		}
 		predicate = query.And(predicate, query.LessThan("id", cursor.Before))
 	}
-	predicate = query.And(predicate, query.Equal("item_kind", conversationItemMessage))
-	// The typed item journal stores original message content in an opaque JSON
-	// payload. Scan bounded keyset pages instead of searching JSON encodings or
-	// silently claiming that a capped scan searched the whole user's history.
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns("id", "payload_json").Where(predicate).OrderBy(query.Descending("id")).Limit(301).Build()
+	normalized := strings.ToLower(strings.Join(strings.Fields(in.Query), " "))
+	term := strings.NewReplacer("~", "~~", "%", "~%", "_", "~_").Replace(normalized)
+	predicate = query.And(predicate, query.Equal("item_kind", conversationItemMessage), query.LikeEscaped("search_text", "%"+term+"%"))
+	if !after.IsZero() {
+		predicate = query.And(predicate, query.GreaterThanOrEqual("created_at", after.UnixMilli()))
+	}
+	if !before.IsZero() {
+		predicate = query.And(predicate, query.LessThan("created_at", before.UnixMilli()))
+	}
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).
+		Columns(conversationMessageRecordColumns...).Where(predicate).OrderBy(query.Descending("id")).Limit(in.Limit + 1).Build()
 	if err != nil {
 		return out, err
 	}
@@ -117,38 +135,40 @@ func (s *ConversationStore) SearchHistory(ctx context.Context, in agentsdk.Conve
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
-	scanned := 0
 	last := int64(0)
 	more := false
-	needle := strings.ToLower(in.Query)
 	for rows.Next() {
-		if scanned >= 300 || len(out.Items) >= in.Limit {
+		if len(out.Items) >= in.Limit {
 			more = true
 			break
 		}
-		var physicalID int64
-		var raw []byte
-		var message agentsdk.ConversationMessage
-		if err = rows.Scan(&physicalID, &raw); err != nil {
-			return out, err
+		record, scanErr := scanConversationMessageRecord(rows)
+		if scanErr != nil {
+			return out, errorsJoinClose(scanErr, rows)
 		}
-		if err = unmarshalDurableJSON(raw, &message); err != nil {
-			return out, err
+		message := record.message
+		if message.Role != "user" {
+			return out, errorsJoinClose(fmt.Errorf("history search returned non-indexable Message role %q", message.Role), rows)
 		}
-		scanned++
-		last = physicalID
-		if !after.IsZero() && message.CreatedAt.Before(after) || !before.IsZero() && !message.CreatedAt.Before(before) || !strings.Contains(strings.ToLower(message.Content), needle) {
-			continue
+		if !strings.Contains(conversationMessageSearchText(message), normalized) {
+			return out, errorsJoinClose(fmt.Errorf("history search physical predicate drift for Message %q", message.ID), rows)
 		}
+		last = record.physicalID
 		out.Items = append(out.Items, agentsdk.ConversationHistoryHit{ConversationID: message.ConversationID, MessageID: message.ID, RunID: message.RunID, Seq: message.Seq, Role: message.Role, Excerpt: historyMatchExcerpt(message.Content, in.Query, 1024), CreatedAt: message.CreatedAt})
 	}
 	if err = rows.Err(); err != nil {
+		return out, errorsJoinClose(err, rows)
+	}
+	if err = rows.Close(); err != nil {
 		return out, err
 	}
 	out.Complete = !more
 	if more {
-		out.NextCursor = base64.RawURLEncoding.EncodeToString(conversationJSON(historyCursor{Owner: owner, Query: hash, Before: last}))
+		payload, encodeErr := marshalDurableJSON(historyCursor{Owner: owner, Query: hash, Before: last})
+		if encodeErr != nil {
+			return out, fmt.Errorf("encode history cursor: %w", encodeErr)
+		}
+		out.NextCursor = base64.RawURLEncoding.EncodeToString(payload)
 	}
 	return out, nil
 }
@@ -161,13 +181,15 @@ func (s *ConversationStore) RecentMemoryHistory(ctx context.Context, excludeConv
 	if len(excludeConversationID) > 96 || limit < 1 || limit > 128 {
 		return nil, conversationError("bad_request", "history_query_invalid")
 	}
-	predicate := query.And(query.Equal("owner_key", conversationOwner(a)), query.Equal("item_kind", conversationItemMessage))
+	predicate := query.And(
+		query.Equal("owner_key", conversationOwner(a)), query.Equal("item_kind", conversationItemMessage),
+		query.In("message_role", "user", "assistant"), query.Equal("message_has_content", true),
+	)
 	if excludeConversationID != "" {
 		predicate = query.And(predicate, query.NotEqual("conversation_id", excludeConversationID))
 	}
-	scanLimit := min(512, limit*4)
 	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).
-		Columns("payload_json").Where(predicate).OrderBy(query.Descending("id")).Limit(scanLimit).Build()
+		Columns(conversationMessageRecordColumns...).Where(predicate).OrderBy(query.Descending("id")).Limit(limit).Build()
 	if err != nil {
 		return nil, err
 	}
@@ -175,23 +197,104 @@ func (s *ConversationStore) RecentMemoryHistory(ctx context.Context, excludeConv
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := make([]agentsdk.ConversationHistoryHit, 0, limit)
-	for rows.Next() && len(out) < limit {
-		var raw []byte
-		var message agentsdk.ConversationMessage
-		if err = rows.Scan(&raw); err != nil {
-			return nil, err
+	for rows.Next() {
+		record, scanErr := scanConversationMessageRecord(rows)
+		if scanErr != nil {
+			return nil, errorsJoinClose(scanErr, rows)
 		}
-		if err = unmarshalDurableJSON(raw, &message); err != nil {
-			return nil, err
-		}
-		if message.Role != "user" && message.Role != "assistant" || strings.TrimSpace(message.Content) == "" {
-			continue
-		}
+		message := record.message
 		out = append(out, agentsdk.ConversationHistoryHit{ConversationID: message.ConversationID, MessageID: message.ID, RunID: message.RunID, Seq: message.Seq, Role: message.Role, Excerpt: historyPrefix(message.Content, 256), CreatedAt: message.CreatedAt})
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
+}
+
+// MemoryHistory resolves the complete History Provider candidate collection in
+// one SQL statement. Multiple lexical terms become one OR predicate; hybrid
+// recent candidates share the same query and are ordered after lexical hits.
+func (s *ConversationStore) MemoryHistory(ctx context.Context, input enterprisememory.HistoryQuery, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationHistoryHit, error) {
+	return s.memoryHistory(ctx, s.store.Database(), input, a)
+}
+
+func (s *ConversationStore) memoryHistory(ctx context.Context, database conversationDB, input enterprisememory.HistoryQuery, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationHistoryHit, error) {
+	if err := conversationAuthority(a); err != nil {
+		return nil, err
+	}
+	if len(input.Terms) > 4 || len(input.ExcludeConversationID) > 96 || input.Limit < 1 || input.Limit > agentsdk.AgentMemoryMaxRankItems {
+		return nil, conversationError("bad_request", "history_query_invalid")
+	}
+	matches := make([]query.Predicate, 0, len(input.Terms))
+	normalizedTerms := make([]string, 0, len(input.Terms))
+	seen := map[string]struct{}{}
+	for _, value := range input.Terms {
+		normalized := strings.ToLower(strings.Join(strings.Fields(value), " "))
+		if !executionText(normalized, 256, true) {
+			return nil, conversationError("bad_request", "history_query_invalid")
+		}
+		if _, duplicate := seen[normalized]; duplicate {
+			continue
+		}
+		seen[normalized] = struct{}{}
+		normalizedTerms = append(normalizedTerms, normalized)
+		term := strings.NewReplacer("~", "~~", "%", "~%", "_", "~_").Replace(normalized)
+		matches = append(matches, query.LikeEscaped("search_text", "%"+term+"%"))
+	}
+	if len(matches) == 0 && !input.IncludeRecent {
+		return []agentsdk.ConversationHistoryHit{}, nil
+	}
+	predicate := query.And(
+		query.Equal("owner_key", conversationOwner(a)), query.Equal("item_kind", conversationItemMessage),
+		query.In("message_role", "user", "assistant"), query.Equal("message_has_content", true),
+	)
+	if input.ExcludeConversationID != "" {
+		predicate = query.And(predicate, query.NotEqual("conversation_id", input.ExcludeConversationID))
+	}
+	orders := []query.Order{query.Descending("id")}
+	if len(matches) != 0 {
+		matchAny := query.Or(matches...)
+		if !input.IncludeRecent {
+			predicate = query.And(predicate, matchAny)
+		} else {
+			// PostgreSQL resolves untyped CASE branch parameters as text in this
+			// ORDER BY shape. Explicit numeric casts keep the rank physical and
+			// prevent SQLite's dynamic typing from hiding a production bind error.
+			rank := query.CaseWhen(matchAny, query.Cast(query.Value(0), "BIGINT")).Else(query.Cast(query.Value(1), "BIGINT"))
+			orders = []query.Order{query.AscendingExpression(rank), query.Descending("id")}
+		}
+	}
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).
+		Columns(conversationMessageRecordColumns...).Where(predicate).OrderBy(orders...).Limit(input.Limit).Build()
+	if err != nil {
+		return nil, fmt.Errorf("build conversation History Memory query: %w", err)
+	}
+	rows, err := database.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return nil, fmt.Errorf("query conversation History Memory: %w", err)
+	}
+	out := make([]agentsdk.ConversationHistoryHit, 0, input.Limit)
+	for rows.Next() {
+		record, scanErr := scanConversationMessageRecord(rows)
+		if scanErr != nil {
+			return nil, errors.Join(scanErr, rows.Close())
+		}
+		message := record.message
+		excerpt := historyPrefix(message.Content, 256)
+		lowerContent := strings.ToLower(message.Content)
+		for _, term := range normalizedTerms {
+			if strings.Contains(lowerContent, term) {
+				excerpt = historyMatchExcerpt(message.Content, term, 1024)
+				break
+			}
+		}
+		out = append(out, agentsdk.ConversationHistoryHit{ConversationID: message.ConversationID, MessageID: message.ID, RunID: message.RunID, Seq: message.Seq, Role: message.Role, Excerpt: excerpt, CreatedAt: message.CreatedAt})
+	}
+	if err = rows.Err(); err != nil {
+		return nil, errors.Join(err, rows.Close())
+	}
+	if err = rows.Close(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *ConversationStore) HistoryMessage(ctx context.Context, conversationID, messageID string, a agentsdk.ConversationAuthority) (agentsdk.ConversationMessage, error) {
@@ -199,17 +302,16 @@ func (s *ConversationStore) HistoryMessage(ctx context.Context, conversationID, 
 	if _, err := s.Get(ctx, conversationID, a); err != nil {
 		return out, err
 	}
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns("payload_json").Where(query.And(conversationItemScope(a, conversationID, conversationItemMessage), query.Equal("reference_id", messageID))).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns(conversationMessageRecordColumns...).Where(query.And(conversationItemScope(a, conversationID, conversationItemMessage), query.Equal("reference_id", messageID))).Build()
 	if err != nil {
 		return out, err
 	}
-	var raw []byte
-	if err = s.store.Database().QueryRowContext(ctx, q, args...).Scan(&raw); err != nil {
+	record, err := scanConversationMessageRecord(s.store.Database().QueryRowContext(ctx, q, args...))
+	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return out, conversationError("not_found", "message_not_found")
 		}
 		return out, err
 	}
-	err = unmarshalDurableJSON(raw, &out)
-	return out, err
+	return record.message, nil
 }

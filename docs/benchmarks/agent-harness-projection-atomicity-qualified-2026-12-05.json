@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "status": "passed",
+  "generated_at": "2026-12-04T18:52:43.47946Z",
+  "duration_ms": 405,
+  "postgresql_version": "16.16 (Debian 16.16-1.pgdg13+1)",
+  "atomic_transaction": true,
+  "before_crash": {
+    "kernel_revision": 0,
+    "journal_rows": 0,
+    "projection_rows": 0
+  },
+  "after_crash": {
+    "kernel_revision": 0,
+    "journal_rows": 0,
+    "projection_rows": 0
+  },
+  "after_retry": {
+    "kernel_revision": 1,
+    "journal_rows": 1,
+    "projection_rows": 1
+  },
+  "crash_process_reaped": true,
+  "log_summaries": [
+    {
+      "name": "projection_before_crash",
+      "bytes": 55,
+      "error_entries": 0,
+      "warning_entries": 0,
+      "sha256": "24c5dce2c7bd383c4bab630dce65f4373228c0d36b69de8fcb9b8e7fccfc4568"
+    },
+    {
+      "name": "projection_after_crash",
+      "bytes": 123,
+      "error_entries": 0,
+      "warning_entries": 0,
+      "sha256": "2b3594a2b4b6f220945bb00e7be18b70dce175c7dd7fd2b306a1a498350ef112"
+    }
+  ]
+}

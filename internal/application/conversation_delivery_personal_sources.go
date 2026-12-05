@@ -64,7 +64,7 @@ func (audit *conversationSourceAudit) deliveryPersonalToolResult(ctx context.Con
 		if err = decodePersonalReceipt([]byte(record.Call.Arguments), &args); err == nil {
 			var value any
 			value, err = calculateConversation(args)
-			if err == nil && conversationDigest(value) != conversationDigest(json.RawMessage(record.Result.Content)) {
+			if err == nil && mustConversationDigest(value) != mustConversationDigest(json.RawMessage(record.Result.Content)) {
 				err = invalidPersonalReceipt()
 			}
 		}
@@ -99,11 +99,11 @@ func (audit *conversationSourceAudit) attestDeliveryPersonalRecord(ctx context.C
 	}
 	ctx, cancel := audit.s.sourceAccessContext(ctx)
 	defer cancel()
-	reader, ok := audit.s.repo.(persistence.ConversationExecutionReadRepository)
-	if !ok {
+	reader := audit.s.repositoryCapabilities().execution.read
+	if reader == nil {
 		return false, nil
 	} // Legacy stores retain the original policy.
-	if conversationDigest(definition) != conversationDigest(record.Definition) || record.Result == nil || record.State != "completed" || record.Result.Status != "completed" || record.Result.ErrorCode != "" {
+	if !sameConversationToolDefinition(definition, record.Definition) || record.Result == nil || record.State != "completed" || record.Result.Status != "completed" || record.Result.ErrorCode != "" {
 		return true, fmt.Errorf("personal receipt shape: %w", invalidPersonalReceipt())
 	}
 	if err := audit.authorizeReleasedSourceRead(ctx); err != nil {
@@ -122,7 +122,7 @@ func (audit *conversationSourceAudit) attestDeliveryPersonalRecord(ctx context.C
 	if err != nil {
 		return true, err
 	}
-	if original.State != "completed" || original.Result == nil || conversationDigest(original.Call) != conversationDigest(record.Call) || conversationDigest(original.Definition) != conversationDigest(record.Definition) || conversationDigest(original.Result) != conversationDigest(record.Result) || original.IdempotencyKey != record.IdempotencyKey {
+	if original.State != "completed" || original.Result == nil || mustConversationDigest(original.Call) != mustConversationDigest(record.Call) || !sameConversationToolDefinition(original.Definition, record.Definition) || mustConversationDigest(original.Result) != mustConversationDigest(record.Result) || original.IdempotencyKey != record.IdempotencyKey {
 		return true, fmt.Errorf("personal receipt record: %w", invalidPersonalReceipt())
 	}
 	schema, err := compileConversationSchema(definition.InputSchema)
@@ -169,7 +169,7 @@ func readPersonalTimeReceipt(record persistence.ConversationToolExecution) error
 	// Reconstruct using the attested original instant and timezone source, not
 	// today's clock or a subsequently changed profile timezone.
 	value, err := timeutil.Resolve(args, now, zone, userZone)
-	if err != nil || conversationDigest(value) != conversationDigest(json.RawMessage(record.Result.Content)) {
+	if err != nil || mustConversationDigest(value) != mustConversationDigest(json.RawMessage(record.Result.Content)) {
 		return invalidPersonalReceipt()
 	}
 	return nil
@@ -213,7 +213,7 @@ func (audit *conversationSourceAudit) readPersonalMemoryReceipt(ctx context.Cont
 	for _, saved := range memories {
 		saved = normalizeConversationMemory(saved)
 		item, exists := byID[saved.ID]
-		if !exists || conversationDigest(item) != conversationDigest(saved) {
+		if !exists || mustConversationDigest(item) != mustConversationDigest(saved) {
 			return conversationFailure("forbidden", "source_snapshot_changed")
 		}
 	}

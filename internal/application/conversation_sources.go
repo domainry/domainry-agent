@@ -10,6 +10,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
 
 const unavailableHistory = "这条历史回复的资料来源当前无法验证，内容暂不提供。"
@@ -19,11 +20,24 @@ type sourceAuditEntry struct {
 	err   error
 }
 
+type sourceSnapshotEntry struct {
+	snapshot persistence.ConversationSourceSnapshot
+	err      error
+}
+
+type sourceSnapshotKey struct {
+	reference agentsdk.ConversationRunReference
+	authority agentsdk.ConversationAuthority
+}
+
 // Explicit cross-agent releases retain their own current sharing/resource
 // boundary. This audit is not used for ordinary owner history, model inputs,
 // tool preflight or event pages. Its cache never outlives one scoped read.
 type conversationSourceAudit struct {
 	collaboration  map[string]agentsdk.ConversationCollaborationAccess
+	catalog        map[string]conversationCompiledTool
+	catalogErr     error
+	catalogLoaded  bool
 	s              *ConversationService
 	a              agentsdk.ConversationAuthority
 	cache          map[string]sourceAuditEntry
@@ -32,14 +46,86 @@ type conversationSourceAudit struct {
 	conversationID string                          // model consumer; empty only for explicit user reads
 	evidenceOwner  *agentsdk.ConversationAuthority // immutable ledger routing only
 	productReads   map[string][]agentsdk.ConversationRunReference
+	preloaded      map[sourceSnapshotKey]sourceSnapshotEntry
+	contracts      map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult
+	toolRecords    map[string]sourceToolAuthorizationEntry
 }
 
-func (s *ConversationService) sourceAudit(a agentsdk.ConversationAuthority, conversationID ...string) *conversationSourceAudit {
+func (s *conversationContextUseCases) sourceAudit(a agentsdk.ConversationAuthority, conversationID ...string) *conversationSourceAudit {
 	consumer := ""
 	if len(conversationID) > 0 {
 		consumer = conversationID[0]
 	}
-	return &conversationSourceAudit{collaboration: map[string]agentsdk.ConversationCollaborationAccess{}, s: s, a: a, conversationID: consumer, cache: map[string]sourceAuditEntry{}, reading: map[agentsdk.ConversationRunReference]bool{}, records: map[string]bool{}, productReads: map[string][]agentsdk.ConversationRunReference{}}
+	return &conversationSourceAudit{collaboration: map[string]agentsdk.ConversationCollaborationAccess{}, s: s.ConversationService, a: a, conversationID: consumer, cache: map[string]sourceAuditEntry{}, reading: map[agentsdk.ConversationRunReference]bool{}, records: map[string]bool{}, productReads: map[string][]agentsdk.ConversationRunReference{}, preloaded: map[sourceSnapshotKey]sourceSnapshotEntry{}, contracts: map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult{}, toolRecords: map[string]sourceToolAuthorizationEntry{}}
+}
+
+// preload loads one authorization frontier in a single persistence batch.
+// Snapshot reuse is deliberately narrower than authorization-result reuse:
+// immutable bytes are keyed by locator plus evidence owner, while audit.cache
+// still includes the complete publication and evaluation context.
+func (audit *conversationSourceAudit) preload(ctx context.Context, refs []agentsdk.ConversationRunReference) error {
+	if len(refs) == 0 {
+		return nil
+	}
+	if audit.s.sourceSnapshots == nil {
+		// Constructor-composed production services require this port. Keeping
+		// nil as a no-op supports focused object tests that inject the single
+		// repository directly without creating a fake batch implementation.
+		return nil
+	}
+	queries := make([]dataaccess.ConversationSourceSnapshotQuery, 0, len(refs))
+	keys := make([]sourceSnapshotKey, 0, len(refs))
+	seen := make(map[sourceSnapshotKey]bool, len(refs))
+	for _, ref := range refs {
+		if ref.BeforeStep < 0 || ref.BeforeStep > 257 {
+			return conversationFailure("unavailable", "source_reference_invalid")
+		}
+		authority := audit.evidenceAuthority(ref)
+		if audit.evidenceOwner == nil {
+			resolved, err := audit.s.publishedReferenceContext(ctx, ref, audit.a)
+			if err != nil {
+				return err
+			}
+			if producer := releasedEvidenceAuthority(resolved, ref, audit.a); producer != audit.a {
+				// Cross-authority publication checks carry per-reference context and
+				// remain on the exact recursive path until the frontier scheduler is
+				// able to batch by that complete context.
+				continue
+			}
+		}
+		key := sourceSnapshotKey{reference: ref, authority: authority}
+		if _, loaded := audit.preloaded[key]; loaded || seen[key] {
+			continue
+		}
+		seen[key] = true
+		keys = append(keys, key)
+		queries = append(queries, dataaccess.ConversationSourceSnapshotQuery{Reference: ref, Authority: authority})
+	}
+	if len(queries) == 0 {
+		return nil
+	}
+	results, err := audit.s.sourceSnapshots.ConversationSourceSnapshots(ctx, queries)
+	if err != nil {
+		return err
+	}
+	if len(results) != len(queries) {
+		return conversationFailure("unavailable", "source_read_unavailable")
+	}
+	for index, result := range results {
+		if result.Query != queries[index] {
+			return conversationFailure("unavailable", "source_read_unavailable")
+		}
+		entry := sourceSnapshotEntry{snapshot: result.Snapshot, err: result.Err}
+		audit.preloaded[keys[index]] = entry
+		if result.Err == nil && sameConversationPrincipal(result.Snapshot.Authority, keys[index].authority) {
+			audit.preloaded[sourceSnapshotKey{reference: keys[index].reference, authority: result.Snapshot.Authority}] = entry
+		}
+	}
+	return nil
+}
+
+func (audit *conversationSourceAudit) preloadGraph(ctx context.Context, roots []agentsdk.ConversationRunReference) error {
+	return newConversationSourceFrontier(audit).Preload(ctx, roots)
 }
 
 func mergeConversationSources(groups ...[]agentsdk.ConversationRunReference) []agentsdk.ConversationRunReference {
@@ -78,6 +164,9 @@ func (audit *conversationSourceAudit) sources(ctx context.Context, sources *agen
 	if sources.Version != 1 || len(sources.Runs) > 256 || len(sources.Omitted) > 256 {
 		return nil, conversationFailure("unavailable", "source_reference_invalid")
 	}
+	if err := audit.preloadGraph(ctx, sources.Runs); err != nil {
+		return nil, err
+	}
 	for _, ref := range sources.Runs {
 		part, err := audit.run(ctx, ref)
 		if err != nil {
@@ -89,7 +178,7 @@ func (audit *conversationSourceAudit) sources(ctx context.Context, sources *agen
 }
 
 func sameConversationPrincipal(a, b agentsdk.ConversationAuthority) bool {
-	return a.Known && b.Known && a.RuntimeID == b.RuntimeID && a.WorkspaceID == b.WorkspaceID && a.UserID == b.UserID
+	return a.Known && b.Known && a.RuntimeID == b.RuntimeID && a.TenantID == b.TenantID && a.UserID == b.UserID
 }
 
 func (audit *conversationSourceAudit) authorizeRegisteredContexts(ctx context.Context, snapshot persistence.ConversationSourceSnapshot) error {
@@ -153,11 +242,22 @@ func (audit *conversationSourceAudit) run(ctx context.Context, ref agentsdk.Conv
 	}
 	audit.reading[ref] = true
 	defer func() { delete(audit.reading, ref); audit.cache[cacheKey] = sourceAuditEntry{roots, err} }()
-	repo, ok := audit.s.repo.(persistence.ConversationSourceRepository)
-	if !ok {
-		return nil, conversationFailure("unavailable", "source_read_unavailable")
+	var snapshot persistence.ConversationSourceSnapshot
+	snapshotKey := sourceSnapshotKey{reference: ref, authority: audit.evidenceAuthority(ref)}
+	if _, loaded := audit.preloaded[snapshotKey]; !loaded {
+		if err = audit.preloadGraph(ctx, []agentsdk.ConversationRunReference{ref}); err != nil {
+			return nil, err
+		}
 	}
-	snapshot, err := repo.ConversationSourceSnapshot(ctx, ref, audit.evidenceAuthority(ref))
+	if loaded, ok := audit.preloaded[snapshotKey]; ok {
+		snapshot, err = loaded.snapshot, loaded.err
+	} else {
+		repo := audit.s.repositoryCapabilities().sources.sources
+		if repo == nil {
+			return nil, conversationFailure("unavailable", "source_read_unavailable")
+		}
+		snapshot, err = repo.ConversationSourceSnapshot(ctx, ref, audit.evidenceAuthority(ref))
+	}
 	if err != nil {
 		var coded *agentsdk.Error
 		if audit.evidenceOwner == nil && errors.As(err, &coded) && coded.Class == "not_found" {
@@ -202,7 +302,7 @@ func (audit *conversationSourceAudit) run(ctx context.Context, ref agentsdk.Conv
 		if err := audit.s.authorize(original); err != nil {
 			return nil, err
 		}
-		if original.RuntimeID != ledger.RuntimeID || original.WorkspaceID != ledger.WorkspaceID || original.UserID != ledger.UserID {
+		if original.RuntimeID != ledger.RuntimeID || original.TenantID != ledger.TenantID || original.UserID != ledger.UserID {
 			return nil, conversationFailure("forbidden", "execution_subject_mismatch")
 		}
 		// Preserve each run's proof role, including an older role first shared
@@ -216,7 +316,7 @@ func (audit *conversationSourceAudit) run(ctx context.Context, ref agentsdk.Conv
 			if !found {
 				parent, inherited := ctx.Value(conversationSourceParentKey{}).(agentsdk.ConversationAuthority)
 				release, shared := ctx.Value(conversationSourceReleaseKey{}).(conversationSourceRelease)
-				if !inherited || !shared || release.reader != audit.a || parent.RuntimeID != original.RuntimeID || parent.WorkspaceID != original.WorkspaceID || parent.UserID != original.UserID {
+				if !inherited || !shared || release.reader != audit.a || parent.RuntimeID != original.RuntimeID || parent.TenantID != original.TenantID || parent.UserID != original.UserID {
 					return nil, conversationFailure("forbidden", "source_reference_not_released")
 				}
 				if err := audit.authorizeReleasedSourceRead(ctx); err != nil {
@@ -261,6 +361,9 @@ func (audit *conversationSourceAudit) run(ctx context.Context, ref agentsdk.Conv
 			if handoff.Source != nil {
 				refs = append(refs, *handoff.Source)
 			}
+			if err = audit.preload(ctx, refs); err != nil {
+				return nil, err
+			}
 			for _, ref := range refs {
 				part, e := audit.run(ctx, ref)
 				if e != nil {
@@ -270,11 +373,17 @@ func (audit *conversationSourceAudit) run(ctx context.Context, ref agentsdk.Conv
 			}
 		}
 		if ref := snapshot.Run.BackgroundTask.InputSource; ref != nil {
+			if err = audit.preload(ctx, []agentsdk.ConversationRunReference{*ref}); err != nil {
+				return nil, err
+			}
 			part, err := audit.run(ctx, *ref)
 			if err != nil {
 				return nil, err
 			}
 			roots = mergeConversationSources(roots, part)
+		}
+		if err = audit.preloadDependencies(ctx, snapshot.Run.BackgroundTask.Dependencies); err != nil {
+			return nil, err
 		}
 		for _, edge := range snapshot.Run.BackgroundTask.Dependencies {
 			part, err := audit.dependency(ctx, edge)
@@ -283,6 +392,9 @@ func (audit *conversationSourceAudit) run(ctx context.Context, ref agentsdk.Conv
 			}
 			roots = mergeConversationSources(roots, part)
 		}
+		if err = audit.preload(ctx, snapshot.Run.BackgroundTask.Requirements.Sources); err != nil {
+			return nil, err
+		}
 		for _, required := range snapshot.Run.BackgroundTask.Requirements.Sources {
 			part, err := audit.run(ctx, required)
 			if err != nil {
@@ -290,6 +402,20 @@ func (audit *conversationSourceAudit) run(ctx context.Context, ref agentsdk.Conv
 			}
 			roots = mergeConversationSources(roots, part)
 		}
+	}
+	stepRefs := make([]agentsdk.ConversationRunReference, 0)
+	for _, item := range snapshot.StepSources {
+		if ref.BeforeStep > 0 && item.Step+1 > ref.BeforeStep {
+			continue
+		}
+		for _, source := range item.Sources {
+			if source.ConversationID != ref.ConversationID || source.RunID != ref.RunID || source.BeforeStep == 0 || ref.BeforeStep > 0 && source.BeforeStep > ref.BeforeStep {
+				stepRefs = append(stepRefs, source)
+			}
+		}
+	}
+	if err = audit.preload(ctx, stepRefs); err != nil {
+		return nil, err
 	}
 	for _, item := range snapshot.StepSources {
 		if ref.BeforeStep > 0 && item.Step+1 > ref.BeforeStep {
@@ -333,6 +459,15 @@ func (audit *conversationSourceAudit) run(ctx context.Context, ref agentsdk.Conv
 		}
 		roots = mergeConversationSources(requiredRoots, roots)
 	}
+	peerRefs := make([]agentsdk.ConversationRunReference, 0, len(snapshot.Peers))
+	for _, message := range snapshot.Peers {
+		if (ref.BeforeStep == 0 || message.ConsumedAtStep+1 <= ref.BeforeStep) && message.Source != nil {
+			peerRefs = append(peerRefs, *message.Source)
+		}
+	}
+	if err = audit.preload(ctx, peerRefs); err != nil {
+		return nil, err
+	}
 	for _, message := range snapshot.Peers {
 		if ref.BeforeStep > 0 && message.ConsumedAtStep+1 > ref.BeforeStep {
 			continue
@@ -348,6 +483,9 @@ func (audit *conversationSourceAudit) run(ctx context.Context, ref agentsdk.Conv
 			return nil, e
 		}
 		roots = mergeConversationSources(roots, part)
+	}
+	if err = audit.preauthorizeProductRecords(ctx, ref, snapshot.Calls); err != nil {
+		return nil, err
 	}
 	for _, call := range snapshot.Calls {
 		if ref.BeforeStep > 0 && call.Step+1 >= ref.BeforeStep {
@@ -380,6 +518,15 @@ func (audit *conversationSourceAudit) history(ctx context.Context, id string, th
 		if len(messages) == 0 {
 			return roots, nil
 		}
+		refs := make([]agentsdk.ConversationRunReference, 0, len(messages)/2)
+		for _, message := range messages {
+			if message.Role == "assistant" && message.RunID != "" {
+				refs = append(refs, agentsdk.ConversationRunReference{ConversationID: id, RunID: message.RunID})
+			}
+		}
+		if err = audit.preloadGraph(ctx, refs); err != nil {
+			return nil, err
+		}
 		for _, m := range messages {
 			if m.Role != "assistant" || m.RunID == "" {
 				continue
@@ -402,8 +549,8 @@ func (audit *conversationSourceAudit) history(ctx context.Context, id string, th
 // immutable owner-scoped message instead of treating a missing run as public.
 func (audit *conversationSourceAudit) historyReference(ctx context.Context, conversationID, messageID, runID string) ([]agentsdk.ConversationRunReference, error) {
 	if runID == "" {
-		repo, ok := audit.s.repo.(persistence.ConversationHistoryRepository)
-		if !ok {
+		repo := audit.s.repositoryCapabilities().core.history
+		if repo == nil {
 			return nil, conversationFailure("unavailable", "source_read_unavailable")
 		}
 		message, err := repo.HistoryMessage(ctx, conversationID, messageID, audit.a)
@@ -435,7 +582,7 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 	}
 	// A user may disable any tool, including local/personal tools. Reuse of its
 	// stored output must honor the same live policy as a new invocation.
-	key := conversationDigest([]any{owner, record.Step, record.Call.ID})
+	key := mustConversationDigest([]any{owner, record.Step, record.Call.ID})
 	if audit.records[key] {
 		return nil, conversationFailure("unavailable", "source_reference_invalid")
 	}
@@ -474,8 +621,10 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 		}
 		return []agentsdk.ConversationRunReference{{ConversationID: owner.ConversationID, RunID: owner.RunID, BeforeStep: record.Step + 2}}, nil
 	}
-	if err := audit.connectedTool(ctx, record.Call.Name); err != nil {
-		return nil, err
+	if !audit.productRecordPreauthorized(ctx, owner, record) {
+		if err := audit.connectedTool(ctx, record.Call.Name); err != nil {
+			return nil, err
+		}
 	}
 	readCollaborationSource, err := audit.deliveryCollaborationSource(ctx, record)
 	if err != nil {
@@ -483,12 +632,14 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 	}
 	if !readCollaborationSource && selectedConversationAgent(ctx) != nil && audit.s.options.ToolHost != nil {
 		request := agentsdk.ConversationToolRequest{Authority: audit.a, ConversationID: owner.ConversationID, RunID: owner.RunID, Step: record.Step, Call: record.Call, Definition: record.Definition}
-		auth, err := audit.s.authorizeConversationTool(ctx, audit.s.options.ToolHost, request)
-		if err != nil {
-			return nil, err
-		}
-		if !auth.Granted {
-			return nil, conversationFailure("forbidden", "tool_access_denied")
+		if !audit.productRecordPreauthorized(ctx, owner, record) {
+			auth, err := audit.s.authorizeConversationTool(ctx, audit.s.options.ToolHost, request)
+			if err != nil {
+				return nil, err
+			}
+			if !auth.Granted {
+				return nil, conversationFailure("forbidden", "tool_access_denied")
+			}
 		}
 	}
 	if _, ok := artifactTool(record.Call.Name); ok {
@@ -505,14 +656,7 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 			return nil, conversationFailure("forbidden", "tool_access_denied")
 		}
 		request := agentsdk.ConversationToolRequest{Authority: audit.a, ConversationID: owner.ConversationID, RunID: owner.RunID, Step: record.Step, Call: record.Call, Definition: record.Definition}
-		auth, err := audit.s.authorizeConversationTool(ctx, audit.s.options.ToolHost, request)
-		if err != nil {
-			return nil, err
-		}
-		if !auth.Granted {
-			return nil, conversationFailure("forbidden", "tool_access_denied")
-		}
-		if err = audit.s.authorizeStoredToolResult(ctx, request, *record.Result); err != nil {
+		if err = audit.authorizeProductRecord(ctx, request, *record.Result); err != nil {
 			return nil, err
 		}
 		if _, known := scheduleResultReadDefinition(record.Call.Name); known {
@@ -609,6 +753,9 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 		if d.InputSource != nil {
 			refs = append(refs, *d.InputSource)
 		}
+		if err := audit.preloadDependencies(ctx, d.Dependencies); err != nil {
+			return nil, err
+		}
 		for _, edge := range d.Dependencies {
 			part, err := audit.dependency(ctx, edge)
 			if err != nil {
@@ -647,7 +794,7 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 				ref.BeforeStep = record.Step + 1
 			}
 			executionCtx := ctx
-			if _, ok := audit.s.repo.(persistence.ConversationSourceAuthorityRepository); ok && !readCollaborationSource {
+			if audit.s.repositoryCapabilities().sources.authorities != nil && !readCollaborationSource {
 				// The saved task projection already passed the raw execution
 				// permission above. Keep that data-reading purpose for its exact
 				// original run. A different original role still needs a matching
@@ -728,15 +875,15 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 				return nil, err
 			}
 		}
-		repo, ok := audit.s.repo.(persistence.ConversationExecutionReadRepository)
-		if !ok {
+		repo := audit.s.repositoryCapabilities().execution.read
+		if repo == nil {
 			return nil, conversationFailure("unavailable", "source_read_unavailable")
 		}
 		original, err := repo.ReadExecutionCall(ctx, ref.ConversationID, ref.RunID, args.Reference.Step, args.Reference.CallID, audit.a)
 		if err != nil {
 			return nil, err
 		}
-		if original.Result == nil || conversationDigest(original.Result) != args.Reference.SHA256 {
+		if original.Result == nil || mustConversationDigest(original.Result) != args.Reference.SHA256 {
 			return nil, conversationFailure("conflict", "source_reference_invalid")
 		}
 		if ref.ConversationID == owner.ConversationID && ref.RunID == owner.RunID {
@@ -756,8 +903,8 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 				return nil, err
 			}
 		}
-		repo, ok := audit.s.repo.(persistence.ConversationExecutionReadRepository)
-		if !ok || len(page.Items) > 5 {
+		repo := audit.s.repositoryCapabilities().execution.read
+		if repo == nil || len(page.Items) > 5 {
 			return nil, conversationFailure("unavailable", "source_reference_invalid")
 		}
 		var roots []agentsdk.ConversationRunReference
@@ -787,7 +934,40 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 	if personal {
 		return nil, nil
 	}
+	// Registered product tools may come from the live ToolHost catalog instead
+	// of static ConversationOptions. A contract version change must not erase a
+	// historical result, but the key must still exist and the host must
+	// reauthorize the exact stored call/result under current policy.
+	if audit.conversationID != "" && audit.s.options.ToolHost != nil {
+		tool, err := audit.currentProductTool(ctx, record.Call.Name)
+		if err != nil {
+			return nil, err
+		}
+		if tool == nil {
+			return nil, conversationFailure("forbidden", "tool_access_denied")
+		}
+		request := agentsdk.ConversationToolRequest{Authority: audit.a, ConversationID: owner.ConversationID, RunID: owner.RunID, Step: record.Step, Call: record.Call, Definition: record.Definition}
+		if err = audit.authorizeProductRecord(ctx, request, *record.Result); err != nil {
+			return nil, err
+		}
+		return []agentsdk.ConversationRunReference{{ConversationID: owner.ConversationID, RunID: owner.RunID, BeforeStep: record.Step + 2}}, nil
+	}
 	return nil, conversationFailure("conflict", "tool_changed")
+}
+
+func (audit *conversationSourceAudit) currentProductTool(ctx context.Context, key string) (*conversationCompiledTool, error) {
+	if !audit.catalogLoaded {
+		_, audit.catalog, audit.catalogErr = audit.s.executionCatalog(ctx, audit.a)
+		audit.catalogLoaded = true
+	}
+	if audit.catalogErr != nil {
+		return nil, audit.catalogErr
+	}
+	tool, ok := audit.catalog[key]
+	if !ok {
+		return nil, nil
+	}
+	return &tool, nil
 }
 
 func sourceAccessCode(err error) string {
@@ -798,12 +978,12 @@ func sourceAccessCode(err error) string {
 	return "source_access_unavailable"
 }
 
-func (s *ConversationService) sourceAccessContext(ctx context.Context) (context.Context, context.CancelFunc) {
+func (s *conversationContextUseCases) sourceAccessContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return s.externalCallContext(ctx, 20*time.Second)
 }
 
-func (s *ConversationService) checkRunSources(ctx context.Context, ref agentsdk.ConversationRunReference, a agentsdk.ConversationAuthority) error {
-	if _, ok := s.repo.(persistence.ConversationSourceRepository); !ok {
+func (s *conversationContextUseCases) checkRunSources(ctx context.Context, ref agentsdk.ConversationRunReference, a agentsdk.ConversationAuthority) error {
+	if s.repositoryCapabilities().sources.sources == nil {
 		return nil
 	}
 	ctx, cancel := s.sourceAccessContext(ctx)

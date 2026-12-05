@@ -50,7 +50,7 @@ func validateAgentRequirements(r agentsdk.ConversationAgentRequirements) error {
 	return nil
 }
 
-func (s *ConversationService) MatchConversationAgents(ctx context.Context, in agentsdk.ConversationAgentMatchRequest, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgentMatchPage, error) {
+func (s *conversationAgentUseCases) MatchConversationAgents(ctx context.Context, in agentsdk.ConversationAgentMatchRequest, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgentMatchPage, error) {
 	ctx, end := s.beginCatalogEvaluation(ctx)
 	defer end()
 	var out agentsdk.ConversationAgentMatchPage
@@ -70,10 +70,10 @@ func (s *ConversationService) MatchConversationAgents(ctx context.Context, in ag
 	return s.matchConversationAgentDirectory(ctx, page, in, a)
 }
 
-func (s *ConversationService) matchConversationAgentDirectory(ctx context.Context, page agentsdk.ConversationAgentPage, in agentsdk.ConversationAgentMatchRequest, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgentMatchPage, error) {
-	out := agentsdk.ConversationAgentMatchPage{Items: []agentsdk.ConversationAgentCandidate{}, CheckedAt: time.Now().UTC(), HistoryComplete: true, Basis: "Current issuer authorization, owned or explicitly shared configurations, explicit receiving-role bindings, actual executor tool grants and queue capacity, durable workspace Agent leases, and the latest 200 terminal issuer-owned runs. Execution admission checks these facts again; a recommendation is not a reservation. Ranking: readiness, reviewed outcomes (at least 3 samples), backlog, comparable model cost, reviewed coordination time, run duration, stable ID."}
-	repo, ok := s.repo.(persistence.ConversationAgentDiscoveryRepository)
-	if !ok {
+func (s *conversationAgentUseCases) matchConversationAgentDirectory(ctx context.Context, page agentsdk.ConversationAgentPage, in agentsdk.ConversationAgentMatchRequest, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgentMatchPage, error) {
+	out := agentsdk.ConversationAgentMatchPage{Items: []agentsdk.ConversationAgentCandidate{}, CheckedAt: time.Now().UTC(), HistoryComplete: true, Basis: "Current issuer authorization, owned or explicitly shared configurations, explicit receiving-role bindings, actual executor tool grants and queue capacity, durable tenant Agent leases, and the latest 200 terminal issuer-owned runs. Execution admission checks these facts again; a recommendation is not a reservation. Ranking: readiness, reviewed outcomes (at least 3 samples), backlog, comparable model cost, reviewed coordination time, run duration, stable ID."}
+	repo := s.repositoryCapabilities().collaboration.agentDiscovery
+	if repo == nil {
 		return out, conversationFailure("unavailable", "agent_discovery_unavailable")
 	}
 	observations, err := repo.ConversationAgentObservations(ctx, a)
@@ -82,7 +82,7 @@ func (s *ConversationService) matchConversationAgentDirectory(ctx context.Contex
 	}
 	out.HistoryComplete = observations.HistoryComplete
 	var capacity agentsdk.ConversationExecutionCapacity
-	if cr, ok := s.repo.(persistence.ConversationCapacityRepository); ok {
+	if cr := s.repositoryCapabilities().core.capacity; cr != nil {
 		capacity, err = cr.ConversationExecutionCapacity(ctx, a)
 		if err != nil {
 			return out, err
@@ -108,9 +108,12 @@ func (s *ConversationService) matchConversationAgentDirectory(ctx context.Contex
 	// The prospective consumer is a server-only sentinel, never a user ID.
 	sourceAccess := "not_requested"
 	if len(in.Requirements.Sources) > 0 {
-		sourceAccess = "verified"
-		if err := s.checkProspectiveDelegationSources(ctx, in.Requirements.Sources, a, a); err != nil {
-			sourceAccess = "denied"
+		sourceAccess = "denied"
+		if in.ConversationID != "" {
+			sourceAccess = "verified"
+			if err := s.checkProspectiveDelegationSources(ctx, in.Requirements.Sources, a, a); err != nil {
+				sourceAccess = "denied"
+			}
 		}
 	}
 	for _, agent := range page.Items {
@@ -155,7 +158,7 @@ func (s *ConversationService) matchConversationAgentDirectory(ctx context.Contex
 					}
 					candidateUsable[tool.Key] = auth.Granted
 				}
-				if cr, ok := s.repo.(persistence.ConversationCapacityRepository); ok {
+				if cr := s.repositoryCapabilities().core.capacity; cr != nil {
 					candidateCapacity, err = cr.ConversationExecutionCapacity(executionCtx, executor)
 					if err != nil {
 						return out, err
@@ -204,10 +207,10 @@ func (s *ConversationService) matchConversationAgentDirectory(ctx context.Contex
 		if len(candidate.MissingTools) > 0 || len(candidate.MissingSkills) > 0 {
 			block("capabilities_missing")
 		}
-		if s.options.MaxQueuedPerUser > 0 && candidateCapacity.UserQueued >= s.options.MaxQueuedPerUser || s.options.MaxQueuedPerWorkspace > 0 && candidateCapacity.WorkspaceQueued >= s.options.MaxQueuedPerWorkspace {
+		if s.options.MaxQueuedPerUser > 0 && candidateCapacity.UserQueued >= s.options.MaxQueuedPerUser || s.options.MaxQueuedPerTenant > 0 && candidateCapacity.TenantQueued >= s.options.MaxQueuedPerTenant {
 			block("queue_full")
 		}
-		if candidate.AvailableSlots == 0 || candidate.Queued > 0 || s.options.MaxRunningPerUser > 0 && candidateCapacity.UserRunning >= s.options.MaxRunningPerUser || s.options.MaxRunningPerWorkspace > 0 && candidateCapacity.WorkspaceRunning >= s.options.MaxRunningPerWorkspace {
+		if candidate.AvailableSlots == 0 || candidate.Queued > 0 || s.options.MaxRunningPerUser > 0 && candidateCapacity.UserRunning >= s.options.MaxRunningPerUser || s.options.MaxRunningPerTenant > 0 && candidateCapacity.TenantRunning >= s.options.MaxRunningPerTenant {
 			candidate.AvailableSlots = 0
 			if candidate.CanAccept {
 				candidate.State = "queued"
@@ -259,12 +262,12 @@ func (s *ConversationService) matchConversationAgentDirectory(ctx context.Contex
 	return out, nil
 }
 
-func (s *ConversationService) delegationAncestors(ctx context.Context, id string, a agentsdk.ConversationAuthority) (map[string]bool, error) {
+func (s *conversationAgentUseCases) delegationAncestors(ctx context.Context, id string, a agentsdk.ConversationAuthority) (map[string]bool, error) {
 	seen := map[string]bool{}
 	if id == "" {
 		return seen, nil
 	}
-	if ancestry, ok := s.repo.(persistence.ConversationAgentAncestryRepository); ok {
+	if ancestry := s.repositoryCapabilities().collaboration.agentAncestry; ancestry != nil {
 		conversation, err := s.repo.Get(ctx, id, a)
 		if err != nil {
 			return nil, err
@@ -395,7 +398,7 @@ func usageTokenCounts(usage map[string]any) (int64, int64, bool) {
 	return input, output, iok && ook
 }
 
-func (s *ConversationService) estimateAgentCost(key string, r agentsdk.ConversationAgentRequirements, history agentsdk.ConversationAgentHistory) agentsdk.ConversationAgentCostEstimate {
+func (s *conversationAgentUseCases) estimateAgentCost(key string, r agentsdk.ConversationAgentRequirements, history agentsdk.ConversationAgentHistory) agentsdk.ConversationAgentCostEstimate {
 	out := agentsdk.ConversationAgentCostEstimate{InputTokens: r.InputTokens, OutputTokens: r.OutputTokens, Basis: "usage_unknown", Uncertainty: "Model charges only; tool charges, retries, future revisions and cross-Agent work are excluded. This is an estimate, not a spend limit."}
 	if out.InputTokens > 0 {
 		out.Basis = "requested_total_token_estimate"
@@ -403,7 +406,7 @@ func (s *ConversationService) estimateAgentCost(key string, r agentsdk.Conversat
 		out.InputTokens, out.OutputTokens = history.MeanInputTokens, history.MeanOutputTokens
 		out.Basis = "historical_mean_per_run"
 	}
-	price, exists := s.options.AgentModelPrices[key]
+	price, exists := s.conversationModelPrice(key)
 	if !exists {
 		out.Basis += "; price_unconfigured"
 		return out

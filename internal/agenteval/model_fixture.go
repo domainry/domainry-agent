@@ -12,14 +12,20 @@ import (
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
 
-const ModelFixtureVersion = 2
+const ModelFixtureVersion = 3
 
 const (
 	fixtureCallGenerate = "generate"
 	fixtureCallStep     = "step"
 )
+
+type modelTokenEstimator interface {
+	EstimateConversationInputTokens(agentsdk.ConversationModelRequest) (harnessports.TokenEstimate, error)
+	EstimateConversationStepInputTokens(agentsdk.ConversationStepRequest) (harnessports.TokenEstimate, error)
+}
 
 // ModelFixture records every paid model boundary used by the conversation
 // runtime, including planning, summary, memory and execution calls. Requests
@@ -40,8 +46,10 @@ type ModelFixture struct {
 }
 
 type ModelFixtureSize struct {
-	RequestSHA256 string `json:"request_sha256"`
-	Bytes         int    `json:"bytes"`
+	RequestSHA256        string `json:"request_sha256"`
+	Bytes                int    `json:"bytes"`
+	InputTokenUpperBound int    `json:"input_token_upper_bound"`
+	ExactTokenizer       bool   `json:"exact_tokenizer"`
 }
 
 type ModelFixtureCall struct {
@@ -69,15 +77,15 @@ type RecordingModel struct {
 	base         agentsdk.ConversationModel
 	agent        agentsdk.ConversationAgentModel
 	capabilities agentsdk.ConversationModelCapabilitiesProvider
-	sizer        agentsdk.ConversationStepInputSizer
 	limiter      agentsdk.ConversationModelOutputLimiter
+	estimator    modelTokenEstimator
 
 	mu               sync.Mutex
 	active           int
 	concurrencyGroup int
 	calls            []ModelFixtureCall
 	sizeOrder        []string
-	sizes            map[string]int
+	sizes            map[string]ModelFixtureSize
 }
 
 func NewRecordingModel(base agentsdk.ConversationModel) (*RecordingModel, error) {
@@ -92,19 +100,19 @@ func NewRecordingModel(base agentsdk.ConversationModel) (*RecordingModel, error)
 	if !ok {
 		return nil, fmt.Errorf("recording model requires declared capabilities")
 	}
-	sizer, ok := base.(agentsdk.ConversationStepInputSizer)
-	if !ok {
-		return nil, fmt.Errorf("recording model requires exact input sizing")
-	}
 	limiter, ok := base.(agentsdk.ConversationModelOutputLimiter)
 	if !ok || limiter.ConversationModelMaxOutputTokens() < 1 {
 		return nil, fmt.Errorf("recording model requires an output token limit")
+	}
+	estimator, ok := base.(modelTokenEstimator)
+	if !ok {
+		return nil, fmt.Errorf("recording model requires pure token estimation")
 	}
 	identity := agent.ConversationModelIdentity()
 	if identity.Provider == "" || identity.Protocol == "" || identity.Model == "" || identity.Fingerprint == "" {
 		return nil, fmt.Errorf("recording model identity is incomplete")
 	}
-	return &RecordingModel{base: base, agent: agent, capabilities: capabilities, sizer: sizer, limiter: limiter, sizes: map[string]int{}}, nil
+	return &RecordingModel{base: base, agent: agent, capabilities: capabilities, limiter: limiter, estimator: estimator, sizes: map[string]ModelFixtureSize{}}, nil
 }
 
 func (model *RecordingModel) ConversationModelIdentity() agentsdk.ConversationModelIdentity {
@@ -124,26 +132,51 @@ func (model *RecordingModel) ConversationModelMaxOutputTokens() int {
 }
 
 func (model *RecordingModel) ConversationStepInputBytes(request agentsdk.ConversationStepRequest) (int, error) {
+	estimate, err := model.EstimateConversationStepInputTokens(request)
+	return estimate.SerializedBytes(), err
+}
+
+func (model *RecordingModel) EstimateConversationInputTokens(request agentsdk.ConversationModelRequest) (harnessports.TokenEstimate, error) {
 	digest, err := modelFixtureDigest(request)
 	if err != nil {
-		return 0, err
+		return harnessports.TokenEstimate{}, err
 	}
-	size, err := model.sizer.ConversationStepInputBytes(request)
+	estimate, err := model.estimator.EstimateConversationInputTokens(request)
 	if err != nil {
-		return 0, err
+		return harnessports.TokenEstimate{}, err
 	}
-	if size < 1 {
-		return 0, fmt.Errorf("recorded model input size is invalid")
+	if !estimate.Valid() {
+		return harnessports.TokenEstimate{}, fmt.Errorf("recorded model token estimate is invalid")
 	}
+	return model.recordTokenEstimate(digest, estimate)
+}
+
+func (model *RecordingModel) EstimateConversationStepInputTokens(request agentsdk.ConversationStepRequest) (harnessports.TokenEstimate, error) {
+	digest, err := modelFixtureDigest(request)
+	if err != nil {
+		return harnessports.TokenEstimate{}, err
+	}
+	estimate, err := model.estimator.EstimateConversationStepInputTokens(request)
+	if err != nil {
+		return harnessports.TokenEstimate{}, err
+	}
+	if !estimate.Valid() {
+		return harnessports.TokenEstimate{}, fmt.Errorf("recorded model token estimate is invalid")
+	}
+	return model.recordTokenEstimate(digest, estimate)
+}
+
+func (model *RecordingModel) recordTokenEstimate(digest string, estimate harnessports.TokenEstimate) (harnessports.TokenEstimate, error) {
+	record := ModelFixtureSize{RequestSHA256: digest, Bytes: estimate.SerializedBytes(), InputTokenUpperBound: estimate.InputTokenUpperBound(), ExactTokenizer: estimate.ExactTokenizer()}
 	model.mu.Lock()
 	defer model.mu.Unlock()
-	if previous, exists := model.sizes[digest]; exists && previous != size {
-		return 0, fmt.Errorf("provider returned inconsistent input size")
+	if previous, exists := model.sizes[digest]; exists && previous != record {
+		return harnessports.TokenEstimate{}, fmt.Errorf("provider returned inconsistent token estimate")
 	} else if !exists {
-		model.sizes[digest] = size
+		model.sizes[digest] = record
 		model.sizeOrder = append(model.sizeOrder, digest)
 	}
-	return size, nil
+	return estimate, nil
 }
 
 func (model *RecordingModel) GenerateConversation(ctx context.Context, request agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
@@ -221,14 +254,14 @@ func (model *RecordingModel) Fixture(id string) (ModelFixture, error) {
 		Calls: append([]ModelFixtureCall(nil), model.calls...), Sizes: make([]ModelFixtureSize, 0, len(model.sizeOrder)),
 	}
 	for _, digest := range model.sizeOrder {
-		fixture.Sizes = append(fixture.Sizes, ModelFixtureSize{RequestSHA256: digest, Bytes: model.sizes[digest]})
+		fixture.Sizes = append(fixture.Sizes, model.sizes[digest])
 	}
 	return sealModelFixture(fixture)
 }
 
 type ReplayModel struct {
 	fixture  ModelFixture
-	sizes    map[string]int
+	sizes    map[string]ModelFixtureSize
 	mu       sync.Mutex
 	cursor   int
 	consumed []bool
@@ -242,9 +275,9 @@ func NewReplayModel(fixture ModelFixture) (*ReplayModel, error) {
 	if err != nil {
 		return nil, err
 	}
-	sizes := make(map[string]int, len(fixture.Sizes))
+	sizes := make(map[string]ModelFixtureSize, len(fixture.Sizes))
 	for _, size := range fixture.Sizes {
-		sizes[size.RequestSHA256] = size.Bytes
+		sizes[size.RequestSHA256] = size
 	}
 	return &ReplayModel{fixture: fixture, sizes: sizes, consumed: make([]bool, len(fixture.Calls))}, nil
 }
@@ -266,15 +299,28 @@ func (model *ReplayModel) ConversationModelMaxOutputTokens() int {
 }
 
 func (model *ReplayModel) ConversationStepInputBytes(request agentsdk.ConversationStepRequest) (int, error) {
+	estimate, err := model.EstimateConversationStepInputTokens(request)
+	return estimate.SerializedBytes(), err
+}
+
+func (model *ReplayModel) EstimateConversationInputTokens(request agentsdk.ConversationModelRequest) (harnessports.TokenEstimate, error) {
+	return model.replayTokenEstimate(request)
+}
+
+func (model *ReplayModel) EstimateConversationStepInputTokens(request agentsdk.ConversationStepRequest) (harnessports.TokenEstimate, error) {
+	return model.replayTokenEstimate(request)
+}
+
+func (model *ReplayModel) replayTokenEstimate(request any) (harnessports.TokenEstimate, error) {
 	digest, err := modelFixtureDigest(request)
 	if err != nil {
-		return 0, err
+		return harnessports.TokenEstimate{}, err
 	}
 	size, exists := model.sizes[digest]
 	if !exists {
-		return 0, fmt.Errorf("model fixture has no recorded input size for request %s", digest)
+		return harnessports.TokenEstimate{}, fmt.Errorf("model fixture has no recorded token estimate for request %s", digest)
 	}
-	return size, nil
+	return harnessports.NewTokenEstimate(size.Bytes, size.InputTokenUpperBound, size.ExactTokenizer)
 }
 
 func (model *ReplayModel) GenerateConversation(_ context.Context, request agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
@@ -414,7 +460,7 @@ func validateModelFixture(fixture ModelFixture) error {
 	}
 	seenSizes := map[string]bool{}
 	for _, size := range fixture.Sizes {
-		if !validSHA256(size.RequestSHA256) || size.Bytes < 1 || seenSizes[size.RequestSHA256] {
+		if !validSHA256(size.RequestSHA256) || size.Bytes < 1 || size.InputTokenUpperBound < 1 || seenSizes[size.RequestSHA256] {
 			return fmt.Errorf("model fixture input size is invalid")
 		}
 		seenSizes[size.RequestSHA256] = true
@@ -460,8 +506,25 @@ func cloneFixtureMap(value map[string]any) map[string]any {
 	if value == nil {
 		return nil
 	}
-	raw, _ := json.Marshal(value)
-	var out map[string]any
-	_ = json.Unmarshal(raw, &out)
+	out := make(map[string]any, len(value))
+	for key, item := range value {
+		out[key] = cloneFixtureValue(item)
+	}
 	return out
+}
+
+func cloneFixtureValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		return cloneFixtureMap(typed)
+	case []any:
+		out := make([]any, len(typed))
+		for index, item := range typed {
+			out[index] = cloneFixtureValue(item)
+		}
+		return out
+	default:
+		// JSON scalar values and immutable application scalars are value types.
+		return typed
+	}
 }

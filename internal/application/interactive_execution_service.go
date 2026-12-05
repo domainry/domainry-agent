@@ -11,34 +11,73 @@ import (
 	agentmodulehost "github.com/domainry/domainry-agent-sdk/modulehost"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
+	"github.com/domainry/domainry-agent/internal/definition"
+	enterpriseinteractive "github.com/domainry/domainry-agent/internal/enterprise/interactive"
+	enterprisetask "github.com/domainry/domainry-agent/internal/enterprise/task"
 	"github.com/domainry/domainry-agent/internal/execution"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
+	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 	"github.com/domainry/domainry-foundation/entityid"
 	"github.com/domainry/domainry-foundation/logging"
 )
 
 type InteractiveExecutionDependencies struct {
-	State     agentpersistence.AgentInteractiveStateService
-	Runner    agentsdk.InteractiveRunner
-	Host      agentmodulehost.InteractiveHost
-	Audit     agentmodulehost.AuditHost
-	Proposals *ProposalService
-	Now       func() time.Time
-	NewID     func() (string, error)
-	WakeTask  func(context.Context, string, string)
+	State         agentpersistence.AgentInteractiveStateService
+	Runner        agentsdk.InteractiveRunner
+	Host          agentmodulehost.InteractiveHost
+	Audit         agentmodulehost.AuditHost
+	Proposals     *ProposalService
+	Now           func() time.Time
+	NewID         func() (string, error)
+	WakeTask      func(context.Context, string, string)
+	TaskModel     enterprisetask.ModelSnapshotProvider
+	TaskHandlers  interface{ HarnessHandlerDigest() agentharness.Digest }
+	ReleaseDigest agentharness.Digest
+	WorkerID      string
+	LeaseTTL      time.Duration
 }
 
 // InteractiveExecutionService owns the conversation execution use case.
 // Runtime contributes authorization, tool and workflow capabilities only via
 // InteractiveHost; it does not own this orchestration or its HTTP endpoint.
 type InteractiveExecutionService struct {
-	state     agentpersistence.AgentInteractiveStateService
-	runner    agentsdk.InteractiveRunner
-	host      agentmodulehost.InteractiveHost
-	audit     agentmodulehost.AuditHost
-	proposals *ProposalService
-	now       func() time.Time
-	newID     func() (string, error)
-	wakeTask  func(context.Context, string, string)
+	state         agentpersistence.AgentInteractiveStateService
+	ports         interactiveExecutionPorts
+	runner        agentsdk.InteractiveRunner
+	host          agentmodulehost.InteractiveHost
+	audit         agentmodulehost.AuditHost
+	proposals     *ProposalService
+	now           func() time.Time
+	newID         func() (string, error)
+	wakeTask      func(context.Context, string, string)
+	runCompiler   *enterpriseinteractive.RunCompiler
+	taskModel     enterprisetask.ModelSnapshotProvider
+	taskHandlers  interface{ HarnessHandlerDigest() agentharness.Digest }
+	taskCompiler  *enterprisetask.RunCompiler
+	modelEffects  interactiveModelEffectExecutor
+	handlerDigest agentharness.Digest
+	releaseDigest agentharness.Digest
+	modelErr      error
+	runSource     *interactiveRunExecutionSourceAdapter
+	sourceErr     error
+}
+
+type interactiveModelEffectExecutor interface {
+	Run(context.Context, agentmodel.AgentInteractiveRun, enterpriseinteractive.ModelEffectRequest) (agentsdk.InteractiveResult, error)
+}
+
+type interactiveModelEffectCoordinator struct {
+	state    agentpersistence.AgentInteractiveStateService
+	sessions interactiveModelEffectSessionState
+	runtime  *execution.EffectRuntime
+}
+
+type interactiveModelEffectSessionState interface {
+	openInteractiveModelEffectSession(context.Context, agentmodel.AgentInteractiveRun) (*execution.RunSession, error)
+}
+
+type interactiveFailureState interface {
+	CompleteFailure(context.Context, agentmodel.AgentInteractiveRun, map[string]any, agentharness.EffectFailure) (agentmodel.AgentInteractiveRun, error)
 }
 
 func NewInteractiveExecutionService(dependencies InteractiveExecutionDependencies) *InteractiveExecutionService {
@@ -50,10 +89,79 @@ func NewInteractiveExecutionService(dependencies InteractiveExecutionDependencie
 	if newID == nil {
 		newID = newAgentExecutionID
 	}
-	return &InteractiveExecutionService{
+	ports := compileInteractiveExecutionPorts(dependencies.State)
+	service := &InteractiveExecutionService{
 		state: dependencies.State, runner: dependencies.Runner, host: dependencies.Host, audit: dependencies.Audit, proposals: dependencies.Proposals,
-		now: now, newID: newID, wakeTask: dependencies.WakeTask,
+		ports: ports,
+		now:   now, newID: newID, wakeTask: dependencies.WakeTask, runCompiler: enterpriseinteractive.NewRunCompiler(),
+		taskModel: dependencies.TaskModel, taskHandlers: dependencies.TaskHandlers, taskCompiler: enterprisetask.NewRunCompiler(),
 	}
+	service.releaseDigest = dependencies.ReleaseDigest
+	if !service.releaseDigest.Valid() {
+		if provider, ok := dependencies.TaskHandlers.(interface{ HarnessReleaseDigest() agentharness.Digest }); ok {
+			service.releaseDigest = provider.HarnessReleaseDigest()
+		}
+	}
+	if !service.releaseDigest.Valid() {
+		service.releaseDigest = agentharness.DevelopmentReleaseDigest()
+	}
+	if service.taskHandlers == nil {
+		service.taskHandlers, _ = dependencies.TaskModel.(interface{ HarnessHandlerDigest() agentharness.Digest })
+	}
+	if dependencies.Runner != nil && dependencies.Host != nil && dependencies.State != nil {
+		var handler harnessports.EffectHandler
+		handler, service.modelErr = enterpriseinteractive.NewModelEffectHandler(dependencies.Runner, interactiveModelEffectHost{service: service})
+		if service.modelErr == nil {
+			var registry *harnessports.EffectRegistry
+			registry, service.modelErr = harnessports.NewEffectRegistry(handler)
+			if service.modelErr == nil {
+				var dispatcher *execution.EffectDispatcher
+				dispatcher, service.modelErr = execution.NewEffectDispatcher(registry)
+				if service.modelErr == nil {
+					var runtime *execution.EffectRuntime
+					runtime, service.modelErr = execution.NewEffectRuntime(dispatcher, 5*time.Second)
+					if service.modelErr == nil {
+						service.modelEffects = &interactiveModelEffectCoordinator{state: dependencies.State, sessions: ports.modelSessions, runtime: runtime}
+						service.handlerDigest = runtime.SpecDigest()
+					}
+				}
+			}
+		}
+	}
+	leaseTTL := dependencies.LeaseTTL
+	if leaseTTL <= 0 {
+		leaseTTL = 30 * time.Second
+	}
+	workerID := strings.TrimSpace(dependencies.WorkerID)
+	if workerID == "" {
+		workerID, service.sourceErr = entityid.New("iwrk")
+	}
+	if service.sourceErr == nil {
+		state := ports.execution
+		if state == nil {
+			service.sourceErr = fmt.Errorf("Interactive state does not implement durable claim execution")
+		} else {
+			source := &interactiveRunExecutionSourceAdapter{service: service, state: state, workerID: workerID, leaseTTL: leaseTTL, waiters: map[string]map[chan struct{}]struct{}{}}
+			source.validationErr = ports.validateRequired()
+			source.validator = ports.runtimeValidation
+			service.runSource = source
+		}
+	}
+	return service
+}
+
+func (s *InteractiveExecutionService) ExecutionCapabilityDigest() agentharness.Digest {
+	if s == nil {
+		return ""
+	}
+	return s.ports.descriptor.Digest()
+}
+
+func (s *InteractiveExecutionService) ValidateExecutionCapabilities() error {
+	if s == nil {
+		return fmt.Errorf("Interactive execution service is unavailable")
+	}
+	return s.ports.validateRequired()
 }
 
 func (s *InteractiveExecutionService) ResolveContext(ctx context.Context, request agentmodulehost.InteractiveContextRequest) (agentsdk.GlobalContext, error) {
@@ -86,6 +194,18 @@ func (s *InteractiveExecutionService) Execute(ctx context.Context, request Inter
 	if s == nil || s.state == nil || s.runner == nil || s.host == nil {
 		return InteractiveExecutionResult{}, unavailable("agent.interactive.runner_unavailable")
 	}
+	if s.modelErr != nil {
+		return InteractiveExecutionResult{}, fmt.Errorf("initialize Interactive Model Effect Runtime: %w", s.modelErr)
+	}
+	if s.modelEffects == nil {
+		return InteractiveExecutionResult{}, unavailable("agent.interactive.model_effect_runtime_unavailable")
+	}
+	if s.sourceErr != nil {
+		return InteractiveExecutionResult{}, fmt.Errorf("initialize Interactive Run execution source: %w", s.sourceErr)
+	}
+	if s.runSource == nil {
+		return InteractiveExecutionResult{}, unavailable("agent.interactive.execution_source_unavailable")
+	}
 	request.Message, request.IdempotencyKey = strings.TrimSpace(request.Message), strings.TrimSpace(request.IdempotencyKey)
 	if request.Message == "" || request.IdempotencyKey == "" || !request.Principal.Known {
 		return InteractiveExecutionResult{}, badRequest("agent.interactive.request_invalid")
@@ -98,43 +218,104 @@ func (s *InteractiveExecutionService) Execute(ctx context.Context, request Inter
 		}
 		return InteractiveExecutionResult{}, err
 	}
-	run, replayed, err := s.state.Create(ctx, agentmodel.AgentInteractiveRun{
+	authority := interactiveAuthority(authorized.Principal)
+	runID, err := interactiveHarnessRunID(authority, request.SessionID, request.IdempotencyKey)
+	if err != nil {
+		return InteractiveExecutionResult{}, err
+	}
+	envelope, err := s.compileInteractiveRunEnvelope(ctx, runID, request, authorized)
+	if err != nil {
+		return InteractiveExecutionResult{}, err
+	}
+	admission, ok := s.state.(interactiveRunAdmissionState)
+	if !ok {
+		return InteractiveExecutionResult{}, unavailable("agent.interactive.run_admission_unavailable")
+	}
+	waiter, unregister := s.runSource.registerWaiter(string(runID))
+	defer unregister()
+	run, replayed, err := admission.CreateInteractiveRun(ctx, agentmodel.AgentInteractiveRun{
+		ID:        string(runID),
 		SessionID: request.SessionID, EntrypointKey: authorized.Context.EntrypointKey,
 		AgentKey: authorized.Context.AgentKey, Context: authorized.Context,
 		IdempotencyKey: request.IdempotencyKey,
-	}, interactiveAuthority(authorized.Principal))
+	}, authority, envelope)
 	if err != nil {
 		return InteractiveExecutionResult{}, err
 	}
 	if replayed && run.Status.Terminal() {
 		return restoredInteractiveExecution(run), nil
 	}
-	limits := authorized.Agent.ExecutionLimits
+	result, claimed, err := s.runSource.executeExact(ctx, RunExecutionLocator{Source: interactiveRunExecutionSource, TenantID: run.TenantID, RunID: run.ID})
+	if claimed || err != nil {
+		return result, err
+	}
+	select {
+	case <-ctx.Done():
+		return InteractiveExecutionResult{}, ctx.Err()
+	case <-waiter:
+	}
+	current, found, err := s.state.Get(ctx, run.ID, authority)
+	if err != nil {
+		return InteractiveExecutionResult{}, fmt.Errorf("reload concurrently executed Interactive Run %q: %w", run.ID, err)
+	}
+	if !found {
+		return InteractiveExecutionResult{}, notFound("agent.interactive.run_not_found")
+	}
+	if !current.Status.Terminal() {
+		return InteractiveExecutionResult{}, unavailable("agent.interactive.execution_incomplete")
+	}
+	return restoredInteractiveExecution(current), nil
+}
+
+func (s *InteractiveExecutionService) executeClaimedInteractive(ctx context.Context, claim enterpriseinteractive.RunClaim, spec enterpriseinteractive.RunExecutionSpec) (InteractiveExecutionResult, error) {
+	run, envelope := claim.Run, claim.Envelope
+	principal := agentmodulehost.Principal{
+		Known: true, TenantID: run.TenantID, UserID: run.UserID, RoleKey: run.RoleKey,
+		AuthorizationRevision: spec.AuthorizationRevision, AuthorizedActionKey: spec.AuthorizedActionKey,
+	}
+	authorized, err := s.host.AuthorizeInteractive(ctx, agentmodulehost.InteractiveAuthorizationRequest{Context: spec.Context, Principal: principal})
+	if err != nil {
+		return s.fail(ctx, run, agentsdk.InteractiveResult{RunID: run.ID}, err)
+	}
+	currentEnvelope, err := s.runCompiler.Compile(enterpriseinteractive.RunCompileRequest{
+		RunID: envelope.ID(), SessionID: spec.SessionID, IdempotencyKey: spec.IdempotencyKey, Message: spec.Message,
+		Authorization: authorized, Model: spec.Model, HandlerDigest: s.HarnessHandlerDigest(), ReleaseDigest: s.HarnessReleaseDigest(),
+	})
+	if err != nil {
+		return s.fail(ctx, run, agentsdk.InteractiveResult{RunID: run.ID}, fmt.Errorf("recompile claimed Interactive Run authorization: %w", err))
+	}
+	if !envelope.Equal(currentEnvelope) {
+		return s.fail(ctx, run, agentsdk.InteractiveResult{RunID: run.ID}, conflict("agent.interactive.authorization_changed"))
+	}
+	authority := interactiveAuthority(authorized.Principal)
+	limits := spec.ExecutionLimits
 	timeout := time.Duration(limits.TimeoutSeconds) * time.Second
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
 	workCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	result, runErr := s.runner.Run(workCtx, agentsdk.InteractiveRequest{
-		RunID: run.ID, SessionID: run.SessionID, Context: authorized.Context,
-		Message: request.Message, Candidates: append([]agentsdk.RouteCandidate(nil), authorized.Candidates...),
-		ReadableFields: append([]string(nil), authorized.ReadableFields...),
-		OutputSchema:   cloneTaskMap(authorized.Agent.InteractiveOutputSchema),
-		IdempotencyKey: request.IdempotencyKey, MaxSteps: limits.MaxSteps,
-		MaxToolCalls: limits.MaxToolCalls, Deadline: s.now().UTC().Add(timeout),
+	modelRequest := agentsdk.InteractiveRequest{
+		RunID: run.ID, SessionID: spec.SessionID, Context: spec.Context,
+		Message: spec.Message, Candidates: append([]agentsdk.RouteCandidate(nil), spec.Candidates...),
+		ReadableFields: append([]string(nil), spec.ReadableFields...),
+		OutputSchema:   cloneTaskMap(spec.OutputSchema),
+		IdempotencyKey: spec.IdempotencyKey, MaxSteps: limits.MaxSteps,
+		MaxToolCalls: limits.MaxToolCalls, Deadline: run.CreatedAt.UTC().Add(timeout),
+	}
+	result, runErr := s.modelEffects.Run(workCtx, run, enterpriseinteractive.ModelEffectRequest{
+		RunID: run.ID,
+		Authority: enterpriseinteractive.ModelEffectAuthority{
+			TenantID: authority.TenantID, UserID: authority.UserID, RoleKey: authority.RoleKey,
+			AuthorizationRevision: authority.AuthorizationRevision, ActionKey: strings.TrimSpace(authorized.Principal.AuthorizedActionKey),
+		},
+		Model: envelope.Spec().Model(), TimeoutSeconds: int(timeout / time.Second), Request: modelRequest,
 	})
 	if runErr != nil {
-		code := interactiveExecutionErrorCode(runErr, "agent.interactive.runner_failed")
 		if errors.Is(runErr, context.DeadlineExceeded) || errors.Is(workCtx.Err(), context.DeadlineExceeded) {
-			code = "agent.interactive.timeout"
-			runErr = unavailable(code)
+			runErr = errors.Join(context.DeadlineExceeded, unavailable("agent.interactive.timeout"))
 		}
-		failed, completeErr := s.state.Complete(ctx, run, agentmodel.AgentInteractiveRunFailed, nil, code)
-		if completeErr != nil {
-			return InteractiveExecutionResult{}, completeErr
-		}
-		return InteractiveExecutionResult{Run: failed, Result: result}, runErr
+		return s.fail(ctx, run, result, runErr)
 	}
 	result.RunID = run.ID
 	run.ExternalRunID, run.Model, run.Usage = strings.TrimSpace(result.ExternalRunID), strings.TrimSpace(result.Model), cloneTaskMap(result.Usage)
@@ -167,6 +348,137 @@ func (s *InteractiveExecutionService) Execute(ctx context.Context, request Inter
 		s.appendPermissionDeniedAudit(ctx, authorized.Principal, completed.ID, completed.Context, "agent_response", "agent.interactive.access_denied")
 	}
 	return InteractiveExecutionResult{Run: completed, Result: result}, err
+}
+
+type interactiveModelEffectHost struct{ service *InteractiveExecutionService }
+
+func (host interactiveModelEffectHost) AuthorizeInteractiveModelEffect(ctx context.Context, request enterpriseinteractive.ModelEffectRequest) error {
+	service := host.service
+	if service == nil || service.state == nil || service.host == nil {
+		return unavailable("agent.interactive.model_effect_authorization_unavailable")
+	}
+	authority := agentpersistence.AgentInteractiveAuthority{
+		Known: true, TenantID: request.Authority.TenantID, UserID: request.Authority.UserID,
+		RoleKey: request.Authority.RoleKey, AuthorizationRevision: request.Authority.AuthorizationRevision,
+	}
+	run, found, err := service.state.Get(ctx, request.RunID, authority)
+	if err != nil {
+		return fmt.Errorf("load Interactive Model Effect run: %w", err)
+	}
+	if !found || run.Status != agentmodel.AgentInteractiveRunRunning {
+		return conflict("agent.interactive.model_effect_run_changed")
+	}
+	principal := agentmodulehost.Principal{
+		Known: true, TenantID: request.Authority.TenantID, UserID: request.Authority.UserID,
+		RoleKey: request.Authority.RoleKey, AuthorizationRevision: request.Authority.AuthorizationRevision,
+		AuthorizedActionKey: request.Authority.ActionKey,
+	}
+	authorized, err := service.host.AuthorizeInteractive(ctx, agentmodulehost.InteractiveAuthorizationRequest{Context: request.Request.Context, Principal: principal})
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(authorized.Principal.AuthorizedActionKey) != request.Authority.ActionKey ||
+		interactiveTimeoutSeconds(authorized.Agent.ExecutionLimits.TimeoutSeconds) != request.TimeoutSeconds {
+		return conflict("agent.interactive.model_effect_authorization_changed")
+	}
+	current := agentsdk.InteractiveRequest{
+		RunID: run.ID, SessionID: run.SessionID, Context: authorized.Context, Message: request.Request.Message,
+		Candidates:     append([]agentsdk.RouteCandidate(nil), authorized.Candidates...),
+		ReadableFields: append([]string(nil), authorized.ReadableFields...), OutputSchema: cloneTaskMap(authorized.Agent.InteractiveOutputSchema),
+		IdempotencyKey: run.IdempotencyKey, MaxSteps: authorized.Agent.ExecutionLimits.MaxSteps,
+		MaxToolCalls: authorized.Agent.ExecutionLimits.MaxToolCalls, Deadline: request.Request.Deadline,
+	}
+	want, err := stableHash(request.Request)
+	if err != nil {
+		return fmt.Errorf("hash frozen Interactive Model request: %w", err)
+	}
+	got, err := stableHash(current)
+	if err != nil {
+		return fmt.Errorf("hash current Interactive Model authorization: %w", err)
+	}
+	if got != want {
+		return conflict("agent.interactive.model_effect_authorization_changed")
+	}
+	return nil
+}
+
+func (coordinator *interactiveModelEffectCoordinator) Run(ctx context.Context, run agentmodel.AgentInteractiveRun, request enterpriseinteractive.ModelEffectRequest) (agentsdk.InteractiveResult, error) {
+	if coordinator == nil || coordinator.state == nil || coordinator.runtime == nil {
+		return agentsdk.InteractiveResult{}, unavailable("agent.interactive.model_effect_runtime_unavailable")
+	}
+	sessions := coordinator.sessions
+	if sessions == nil {
+		return agentsdk.InteractiveResult{}, unavailable("agent.interactive.model_effect_session_unavailable")
+	}
+	session, err := sessions.openInteractiveModelEffectSession(ctx, run)
+	if err != nil {
+		return agentsdk.InteractiveResult{}, err
+	}
+	kernelAttempt := session.State().AttemptNumber()
+	if kernelAttempt == 0 {
+		return agentsdk.InteractiveResult{}, fmt.Errorf("Interactive Model Effect Kernel attempt is unavailable")
+	}
+	request.RunAttempt, request.ModelAttempt = int(kernelAttempt), 1
+	effect, err := enterpriseinteractive.NewModelEffectRequest(
+		agentharness.EffectID(fmt.Sprintf("interactive-model:%d", kernelAttempt)), run.IdempotencyKey+fmt.Sprintf(":model:%d", kernelAttempt), request,
+	)
+	if err != nil {
+		return agentsdk.InteractiveResult{}, fmt.Errorf("compile Interactive Model Effect: %w", err)
+	}
+	batch, err := coordinator.runtime.RunBatch(ctx, session, []agentharness.EffectRequest{effect}, execution.EffectDecisionParticipants{})
+	if errors.Is(err, execution.ErrEffectAlreadySettled) {
+		return decodeSettledInteractiveModelEffect(session.State(), effect.ID)
+	}
+	if err != nil {
+		return agentsdk.InteractiveResult{}, err
+	}
+	outcomes := batch.ExecutionOutcomes()
+	if len(outcomes) != 1 || outcomes[0].Index != 0 || outcomes[0].EffectID != effect.ID {
+		return agentsdk.InteractiveResult{}, fmt.Errorf("Interactive Model Effect outcome mapping is invalid")
+	}
+	if outcomes[0].Err != nil {
+		return agentsdk.InteractiveResult{}, outcomes[0].Err
+	}
+	return enterpriseinteractive.DecodeModelEffectResult(outcomes[0].Result)
+}
+
+func decodeSettledInteractiveModelEffect(state agentharness.State, effectID agentharness.EffectID) (agentsdk.InteractiveResult, error) {
+	for _, effect := range state.Effects() {
+		if effect.ID() != effectID {
+			continue
+		}
+		if effect.State() != agentharness.EffectStateSucceeded || effect.Receipt() == nil {
+			if failure := effect.Failure(); failure != nil {
+				outcome := agentharness.EffectOutcomeFailed
+				switch effect.State() {
+				case agentharness.EffectStateCancelled:
+					outcome = agentharness.EffectOutcomeCancelled
+				case agentharness.EffectStateUncertain:
+					outcome = agentharness.EffectOutcomeUncertain
+				}
+				cause := fmt.Errorf("Interactive Model Effect %q settled as %s", effectID, effect.State())
+				classified, err := harnessports.NewClassifiedEffectError(outcome, *failure, cause)
+				if err != nil {
+					return agentsdk.InteractiveResult{}, errors.Join(cause, err)
+				}
+				return agentsdk.InteractiveResult{}, classified
+			}
+			return agentsdk.InteractiveResult{}, fmt.Errorf("Interactive Model Effect %q settled as %s", effectID, effect.State())
+		}
+		result, err := harnessports.NewEffectResultFromReceipt(*effect.Receipt())
+		if err != nil {
+			return agentsdk.InteractiveResult{}, fmt.Errorf("restore Interactive Model Effect %q result: %w", effectID, err)
+		}
+		return enterpriseinteractive.DecodeModelEffectResult(result)
+	}
+	return agentsdk.InteractiveResult{}, fmt.Errorf("settled Interactive Model Effect %q is missing", effectID)
+}
+
+func interactiveTimeoutSeconds(value int) int {
+	if value <= 0 {
+		return 60
+	}
+	return value
 }
 
 func interactiveStructuredAccessDenied(structured map[string]any) bool {
@@ -214,7 +526,7 @@ func (s *InteractiveExecutionService) handoffTask(ctx context.Context, run agent
 	}
 	maxAttempts := 1
 	task := agentmodel.AgentTaskRun{
-		ID: taskID, WorkspaceID: run.WorkspaceID, InteractiveRunID: run.ID,
+		ID: taskID, TenantID: run.TenantID, InteractiveRunID: run.ID,
 		TaskKey: authorization.Task.Key, TaskVersion: authorization.Task.Version,
 		Status: agentmodel.AgentTaskRunPending, Identity: authorization.Identity, Input: cloneTaskMap(route.Input),
 		MaxAttempts: maxAttempts, TimeoutSeconds: authorization.Task.ExecutionLimits.TimeoutSeconds,
@@ -229,12 +541,47 @@ func (s *InteractiveExecutionService) handoffTask(ctx context.Context, run agent
 	if !task.ValidForCreate() {
 		return s.fail(ctx, run, result, badRequest("agent.task.dispatch_invalid"))
 	}
-	handedOff, _, err := s.state.HandoffTask(ctx, run, interactiveRoute(route), task)
+	if s.taskModel == nil || s.taskCompiler == nil {
+		return s.fail(ctx, run, result, unavailable("agent.task.model_snapshot_unavailable"))
+	}
+	model, err := s.taskModel.TaskModelSnapshot(ctx)
+	if err != nil {
+		return s.fail(ctx, run, result, fmt.Errorf("describe Interactive Task Model snapshot: %w", err))
+	}
+	supervision, err := agentharness.NewSupervisionPolicy(agentharness.JoinPolicyFailFast, 2, 1, 1, int64(task.MaxCostUnits))
+	if err != nil {
+		return s.fail(ctx, run, result, fmt.Errorf("compile Interactive Task supervision policy: %w", err))
+	}
+	if s.taskHandlers == nil || !s.taskHandlers.HarnessHandlerDigest().Valid() {
+		return s.fail(ctx, run, result, unavailable("agent.task.harness_handler_registry_unavailable"))
+	}
+	taskEnvelope, err := s.taskCompiler.Compile(enterprisetask.RunCompileRequest{Task: agentsdk.TaskRequest{
+		TaskRunID: task.ID, TenantID: task.TenantID, Task: authorization.Task, Identity: authorization.Identity, Input: cloneTaskMap(route.Input),
+		AllowedObjects: append([]string(nil), authorization.Evidence.AllowedObjects...), AllowedActions: append([]string(nil), authorization.Evidence.AllowedActions...),
+		AllowedOutcomes: append([]string(nil), authorization.Evidence.AllowedOutcomes...), AllowedTools: append([]string(nil), authorization.Evidence.AllowedTools...),
+		IdempotencyKey: task.IdempotencyKey, MaxAttempts: task.MaxAttempts,
+	}, Model: model, HandlerDigest: s.taskHandlers.HarnessHandlerDigest(), ReleaseDigest: s.taskReleaseDigest(), Parent: &agentharness.RunReference{
+		Kind:               agentharness.RunRelationSupervised,
+		Namespace:          enterpriseinteractive.RunNamespace,
+		ScopeKey:           enterpriseinteractive.RunScopeKey(run.TenantID),
+		RunID:              agentharness.RunID(run.ID),
+		EffectID:           agentharness.EffectID("interactive-task-handoff:" + route.IdempotencyKey),
+		DelegatedCostUnits: int64(task.MaxCostUnits),
+		Supervision:        &supervision,
+	}})
+	if err != nil {
+		return s.fail(ctx, run, result, fmt.Errorf("compile Interactive Task Run: %w", err))
+	}
+	admission, ok := s.state.(interactiveTaskRunAdmissionState)
+	if !ok {
+		return s.fail(ctx, run, result, unavailable("agent.interactive.task_run_admission_unavailable"))
+	}
+	handedOff, _, err := admission.HandoffTaskRun(ctx, run, interactiveRoute(route), task, taskEnvelope)
 	if err != nil {
 		return InteractiveExecutionResult{}, err
 	}
 	if s.wakeTask != nil {
-		s.wakeTask(ctx, task.WorkspaceID, task.ID)
+		s.wakeTask(ctx, task.TenantID, task.ID)
 	}
 	result.Status = "handed_off"
 	result.Handoff = &agentsdk.InteractiveAgentHandoff{
@@ -271,21 +618,34 @@ func (s *InteractiveExecutionService) invokeTool(ctx context.Context, run agentm
 	if route.RouteType == agentsdk.AgentRouteProposal {
 		tool = agentsdk.AgentToolInvokeAction
 	}
-	costUnits := execution.TaskToolCostUnits(tool)
-	usedCost := 0
+	costUnits := definition.TaskToolCostUnits(tool)
+	usedCost := int64(0)
 	for _, invocation := range run.ToolInvocations {
 		var err error
-		usedCost, err = execution.AddCost(usedCost, invocation.CostUnits)
+		usedCost, err = agentharness.AddBudgetValue(usedCost, int64(invocation.CostUnits), agentharness.BudgetDimensionCostUnits)
 		if err != nil {
-			return agentmodel.AgentInteractiveRun{}, interactiveToolInvocationResult{}, sdkError("rate_limited", "agent.task.cost_budget_exceeded")
+			return agentmodel.AgentInteractiveRun{}, interactiveToolInvocationResult{}, sdkError("conflict", "agent.task.cost_budget_exceeded")
 		}
 	}
-	_, err := (execution.Budget{Calls: agentTaskMaxToolCalls(authorized.Agent.ExecutionLimits.MaxToolCalls), Cost: execution.TaskCostBudgetUnits(authorized.Agent.ExecutionLimits.CostBudget)}).Reserve(execution.Usage{Calls: run.ToolCallCount, Cost: usedCost}, execution.Usage{Calls: 1, Cost: costUnits})
-	if err == execution.ErrCallLimit {
-		return agentmodel.AgentInteractiveRun{}, interactiveToolInvocationResult{}, sdkError("rate_limited", "agent.task.tool_call_limit")
+	policy, err := agentharness.NewToolBudgetPolicy(int64(agentTaskMaxToolCalls(authorized.Agent.ExecutionLimits.MaxToolCalls)), int64(execution.TaskCostBudgetUnits(authorized.Agent.ExecutionLimits.CostBudget)))
+	if err != nil {
+		return agentmodel.AgentInteractiveRun{}, interactiveToolInvocationResult{}, fmt.Errorf("compile Interactive tool budget: %w", err)
+	}
+	used, err := agentharness.NewToolBudgetUsage(int64(run.ToolCallCount), usedCost)
+	if err != nil {
+		return agentmodel.AgentInteractiveRun{}, interactiveToolInvocationResult{}, fmt.Errorf("compile Interactive tool usage: %w", err)
+	}
+	charge, err := agentharness.NewToolBudgetUsage(1, int64(costUnits))
+	if err != nil {
+		return agentmodel.AgentInteractiveRun{}, interactiveToolInvocationResult{}, fmt.Errorf("compile Interactive tool charge: %w", err)
+	}
+	_, err = policy.Reserve(used, charge)
+	var exceeded *agentharness.BudgetExceededError
+	if errors.As(err, &exceeded) && exceeded.Dimension == agentharness.BudgetDimensionToolCalls {
+		return agentmodel.AgentInteractiveRun{}, interactiveToolInvocationResult{}, sdkError("conflict", "agent.task.tool_call_limit")
 	}
 	if err != nil {
-		return agentmodel.AgentInteractiveRun{}, interactiveToolInvocationResult{}, sdkError("rate_limited", "agent.task.cost_budget_exceeded")
+		return agentmodel.AgentInteractiveRun{}, interactiveToolInvocationResult{}, sdkError("conflict", "agent.task.cost_budget_exceeded")
 	}
 	started := s.now().UTC()
 	hostResult, err := s.host.InvokeInteractiveTool(ctx, agentmodulehost.InteractiveToolInvocationRequest{
@@ -309,9 +669,17 @@ func (s *InteractiveExecutionService) invokeTool(ctx context.Context, run agentm
 		invocation.Proposal = proposal
 	}
 	finished := s.now().UTC()
+	inputHash, err := stableHash(route.Input)
+	if err != nil {
+		return agentmodel.AgentInteractiveRun{}, invocation, fmt.Errorf("hash Interactive Tool input: %w", err)
+	}
+	outputHash, err := stableHash(map[string]any{"output": invocation.Output, "proposal": invocation.Proposal})
+	if err != nil {
+		return agentmodel.AgentInteractiveRun{}, invocation, fmt.Errorf("hash Interactive Tool output: %w", err)
+	}
 	evidence := agentmodel.AgentTaskToolInvocationEvidence{
 		Ref: invocation.CallRef, Tool: invocation.Tool, Status: invocation.Status,
-		InputHash: stableHash(route.Input), OutputHash: stableHash(map[string]any{"output": invocation.Output, "proposal": invocation.Proposal}),
+		InputHash: inputHash, OutputHash: outputHash,
 		Authorization: invocation.Authorization, StartedAt: started, FinishedAt: &finished,
 		DurationMilliseconds: finished.Sub(started).Milliseconds(), CostUnits: invocation.CostUnits,
 	}
@@ -320,9 +688,20 @@ func (s *InteractiveExecutionService) invokeTool(ctx context.Context, run agentm
 }
 
 func (s *InteractiveExecutionService) fail(ctx context.Context, run agentmodel.AgentInteractiveRun, result agentsdk.InteractiveResult, cause error) (InteractiveExecutionResult, error) {
-	failed, err := s.state.Complete(ctx, run, agentmodel.AgentInteractiveRunFailed, nil, interactiveExecutionErrorCode(cause, "agent.interactive.failed"))
+	state := s.ports.failures
+	if state == nil {
+		return InteractiveExecutionResult{}, errors.Join(cause, unavailable("agent.interactive.failure_state_unavailable"))
+	}
+	failure, failureErr := agentharness.NewEffectFailure(
+		failureClassFromCause(cause, agentharness.FailureClassTerminal),
+		interactiveExecutionErrorCode(cause, "agent.interactive.failed"),
+	)
+	if failureErr != nil {
+		return InteractiveExecutionResult{}, errors.Join(cause, fmt.Errorf("compile Interactive failure: %w", failureErr))
+	}
+	failed, err := state.CompleteFailure(ctx, run, nil, failure)
 	if err != nil {
-		return InteractiveExecutionResult{}, err
+		return InteractiveExecutionResult{}, errors.Join(cause, err)
 	}
 	return InteractiveExecutionResult{Run: failed, Result: result}, cause
 }
@@ -341,7 +720,7 @@ func restoredInteractiveExecution(run agentmodel.AgentInteractiveRun) Interactiv
 
 func interactiveAuthority(principal agentmodulehost.Principal) agentpersistence.AgentInteractiveAuthority {
 	return agentpersistence.AgentInteractiveAuthority{
-		Known: principal.Known, WorkspaceID: strings.TrimSpace(principal.WorkspaceID),
+		Known: principal.Known, TenantID: strings.TrimSpace(principal.TenantID),
 		UserID: strings.TrimSpace(principal.UserID), RoleKey: strings.TrimSpace(principal.RoleKey),
 		AuthorizationRevision: strings.TrimSpace(principal.AuthorizationRevision),
 	}

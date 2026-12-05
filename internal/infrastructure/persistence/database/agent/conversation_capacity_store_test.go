@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"database/sql"
 	"errors"
 	"sync"
 	"testing"
@@ -9,10 +10,138 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 )
 
-func TestConversationCapacityAdmissionIsAtomicAndWorkerSkipsSaturatedWorkspace(t *testing.T) {
-	store, _ := openAgentStore(t)
+func TestConversationReadyQueuePersistsTenantAndUserFairness(t *testing.T) {
+	t.Run("tenant", func(t *testing.T) {
+		store, _ := openAgentStore(t)
+		repo := newTestConversationStore(t, store)
+		if err := repo.ConfigureConversationExecutionLimits(agentsdk.ConversationExecutionLimits{MaxQueuedPerUser: 8, MaxQueuedPerTenant: 16, MaxRunningPerUser: 4, MaxRunningPerTenant: 4}); err != nil {
+			t.Fatal(err)
+		}
+		a := conversationTestAuthority()
+		b := a
+		b.TenantID = "fair-tenant-b"
+		enqueue := func(client string, authority agentsdk.ConversationAuthority) agentsdk.ConversationRun {
+			conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: client}, authority)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := repo.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: client + "-message", Message: "fair work"}, authority)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return run
+		}
+		firstA := enqueue("fair-a-one", a)
+		time.Sleep(2 * time.Millisecond)
+		secondA := enqueue("fair-a-two", a)
+		time.Sleep(2 * time.Millisecond)
+		firstB := enqueue("fair-b-one", b)
+		secondB := enqueue("fair-b-two", b)
+		remainingB := map[string]bool{firstB.ID: true, secondB.ID: true}
+		first, found, err := repo.Claim(t.Context(), a.RuntimeID, "fair-worker-one", time.Minute)
+		if err != nil || !found || first.Run.ID != firstA.ID {
+			t.Fatalf("first tenant claim=%+v found=%v err=%v", first, found, err)
+		}
+		second, found, err := repo.Claim(t.Context(), a.RuntimeID, "fair-worker-two", time.Minute)
+		if err != nil || !found || second.Authority.TenantID != b.TenantID || !remainingB[second.Run.ID] {
+			t.Fatalf("second tenant claim=%+v found=%v err=%v", second, found, err)
+		}
+		delete(remainingB, second.Run.ID)
+		third, found, err := repo.Claim(t.Context(), a.RuntimeID, "fair-worker-three", time.Minute)
+		if err != nil || !found || third.Run.ID != secondA.ID {
+			t.Fatalf("third tenant claim=%+v found=%v err=%v", third, found, err)
+		}
+		fourth, found, err := repo.Claim(t.Context(), a.RuntimeID, "fair-worker-four", time.Minute)
+		if err != nil || !found || fourth.Authority.TenantID != b.TenantID || !remainingB[fourth.Run.ID] {
+			t.Fatalf("fourth tenant claim=%+v found=%v err=%v", fourth, found, err)
+		}
+	})
+
+	t.Run("user", func(t *testing.T) {
+		store, _ := openAgentStore(t)
+		repo := newTestConversationStore(t, store)
+		if err := repo.ConfigureConversationExecutionLimits(agentsdk.ConversationExecutionLimits{MaxQueuedPerUser: 8, MaxQueuedPerTenant: 16, MaxRunningPerUser: 4, MaxRunningPerTenant: 4}); err != nil {
+			t.Fatal(err)
+		}
+		a := conversationTestAuthority()
+		b := a
+		b.UserID = "fair-user-b"
+		enqueue := func(client string, authority agentsdk.ConversationAuthority) agentsdk.ConversationRun {
+			conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: client}, authority)
+			if err != nil {
+				t.Fatal(err)
+			}
+			run, err := repo.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: client + "-message", Message: "fair work"}, authority)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return run
+		}
+		firstA := enqueue("fair-user-a-one", a)
+		time.Sleep(2 * time.Millisecond)
+		_ = enqueue("fair-user-a-two", a)
+		time.Sleep(2 * time.Millisecond)
+		firstB := enqueue("fair-user-b-one", b)
+		first, found, err := repo.Claim(t.Context(), a.RuntimeID, "fair-user-worker-one", time.Minute)
+		if err != nil || !found || first.Run.ID != firstA.ID {
+			t.Fatalf("first user claim=%+v found=%v err=%v", first, found, err)
+		}
+		second, found, err := repo.Claim(t.Context(), a.RuntimeID, "fair-user-worker-two", time.Minute)
+		if err != nil || !found || second.Run.ID != firstB.ID {
+			t.Fatalf("second user claim=%+v found=%v err=%v", second, found, err)
+		}
+	})
+}
+
+func TestConversationReadyQueueAgingPreventsPriorityStarvation(t *testing.T) {
+	store, database := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
-	limits := agentsdk.ConversationExecutionLimits{MaxQueuedPerUser: 1, MaxQueuedPerWorkspace: 2, MaxRunningPerUser: 1, MaxRunningPerWorkspace: 1}
+	a := conversationTestAuthority()
+	b := a
+	b.TenantID = "aging-tenant-b"
+	enqueue := func(client string, authority agentsdk.ConversationAuthority) agentsdk.ConversationRun {
+		conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: client}, authority)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, err := repo.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: client + "-message", Message: "priority work"}, authority)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run
+	}
+	low := enqueue("aging-low", a)
+	high := enqueue("aging-high", b)
+	now := time.Now().UTC()
+	old := now.Add(-2 * runPriorityAgingInterval).UnixMilli()
+	if _, err := database.ExecContext(t.Context(), `UPDATE _agent_runs SET priority=0, priority_aged_at=?, created_at=? WHERE run_kind='conversation' AND run_id=?`, old, old, low.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.ExecContext(t.Context(), `UPDATE _agent_runs SET priority=1, priority_aged_at=?, created_at=? WHERE run_kind='conversation' AND run_id=?`, now.UnixMilli(), now.UnixMilli(), high.ID); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := database.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, found, err := repo.selectConversationClaimCandidate(t.Context(), tx, a.RuntimeID, now)
+	if err != nil {
+		_ = tx.Rollback()
+		t.Fatal(err)
+	}
+	if !found || candidate.runID != low.ID {
+		_ = tx.Rollback()
+		t.Fatalf("aged candidate=%+v found=%v", candidate, found)
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConversationCapacityAdmissionIsAtomicAndWorkerSkipsSaturatedTenant(t *testing.T) {
+	store, database := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	limits := agentsdk.ConversationExecutionLimits{MaxQueuedPerUser: 1, MaxQueuedPerTenant: 2, MaxRunningPerUser: 1, MaxRunningPerTenant: 1}
 	if err := repo.ConfigureConversationExecutionLimits(limits); err != nil {
 		t.Fatal(err)
 	}
@@ -22,8 +151,8 @@ func TestConversationCapacityAdmissionIsAtomicAndWorkerSkipsSaturatedWorkspace(t
 	b.UserID = "user-b"
 	c := a
 	c.UserID = "user-c"
-	otherWorkspace := a
-	otherWorkspace.WorkspaceID = "workspace-b"
+	otherTenant := a
+	otherTenant.TenantID = "tenant-b"
 	create := func(client string, authority agentsdk.ConversationAuthority) agentsdk.Conversation {
 		conversation, err := repo.Create(ctx, agentsdk.ConversationCreate{ClientID: client}, authority)
 		if err != nil {
@@ -33,7 +162,7 @@ func TestConversationCapacityAdmissionIsAtomicAndWorkerSkipsSaturatedWorkspace(t
 	}
 	a1, a2 := create("a-one", a), create("a-two", a)
 	b1, c1 := create("b-one", b), create("c-one", c)
-	other := create("other-workspace", otherWorkspace)
+	other := create("other-tenant", otherTenant)
 
 	type enqueueResult struct {
 		run agentsdk.ConversationRun
@@ -71,23 +200,23 @@ func TestConversationCapacityAdmissionIsAtomicAndWorkerSkipsSaturatedWorkspace(t
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = repo.Enqueue(ctx, c1.ID, agentsdk.ConversationSend{ClientMessageID: "message-c", Message: "workspace full"}, c); err == nil {
-		t.Fatal("workspace queue limit was not enforced")
+	if _, err = repo.Enqueue(ctx, c1.ID, agentsdk.ConversationSend{ClientMessageID: "message-c", Message: "tenant full"}, c); err == nil {
+		t.Fatal("tenant queue limit was not enforced")
 	} else {
 		var coded *agentsdk.Error
-		if !errors.As(err, &coded) || coded.Code != "agent.conversation.workspace_queue_full" {
-			t.Fatalf("workspace admission error=%v", err)
+		if !errors.As(err, &coded) || coded.Code != "agent.conversation.tenant_queue_full" {
+			t.Fatalf("tenant admission error=%v", err)
 		}
 	}
 	// Claim order is persisted at millisecond precision. Put the independent
-	// workspace in the next ordering bucket so the test exercises skip logic.
+	// tenant in the next ordering bucket so the test exercises skip logic.
 	time.Sleep(2 * time.Millisecond)
-	otherRun, err := repo.Enqueue(ctx, other.ID, agentsdk.ConversationSend{ClientMessageID: "message-other", Message: "independent"}, otherWorkspace)
+	otherRun, err := repo.Enqueue(ctx, other.ID, agentsdk.ConversationSend{ClientMessageID: "message-other", Message: "independent"}, otherTenant)
 	if err != nil {
 		t.Fatal(err)
 	}
 	capacity, err := repo.ConversationExecutionCapacity(ctx, a)
-	if err != nil || capacity.UserQueued != 1 || capacity.WorkspaceQueued != 2 || capacity.UserRunning != 0 || capacity.WorkspaceRunning != 0 {
+	if err != nil || capacity.UserQueued != 1 || capacity.TenantQueued != 2 || capacity.UserRunning != 0 || capacity.TenantRunning != 0 {
 		t.Fatalf("capacity=%+v err=%v", capacity, err)
 	}
 
@@ -95,9 +224,23 @@ func TestConversationCapacityAdmissionIsAtomicAndWorkerSkipsSaturatedWorkspace(t
 	if err != nil || !found || first.Run.ID != accepted.ID && first.Run.ID != bRun.ID {
 		t.Fatalf("first claim=%+v found=%v err=%v", first, found, err)
 	}
+	saturatedRunID := bRun.ID
+	if first.Run.ID == bRun.ID {
+		saturatedRunID = accepted.ID
+	}
+	var saturatedPayload []byte
+	if err = database.QueryRowContext(ctx, `SELECT payload_json FROM _agent_runs WHERE run_kind='conversation' AND run_id=?`, saturatedRunID).Scan(&saturatedPayload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.ExecContext(ctx, `UPDATE _agent_runs SET payload_json='{"broken":' WHERE run_kind='conversation' AND run_id=?`, saturatedRunID); err != nil {
+		t.Fatal(err)
+	}
 	second, found, err := repo.Claim(ctx, a.RuntimeID, "worker-two", time.Minute)
 	if err != nil || !found || second.Run.ID != otherRun.ID {
-		t.Fatalf("worker did not skip saturated workspace: claim=%+v found=%v err=%v", second, found, err)
+		t.Fatalf("worker did not skip saturated tenant: claim=%+v found=%v err=%v", second, found, err)
+	}
+	if _, err = database.ExecContext(ctx, `UPDATE _agent_runs SET payload_json=? WHERE run_kind='conversation' AND run_id=?`, saturatedPayload, saturatedRunID); err != nil {
+		t.Fatal(err)
 	}
 	if err = repo.Finish(ctx, first, agentsdk.ConversationModelResult{Content: "done"}, ""); err != nil {
 		t.Fatal(err)
@@ -108,14 +251,14 @@ func TestConversationCapacityAdmissionIsAtomicAndWorkerSkipsSaturatedWorkspace(t
 		remaining = accepted.ID
 	}
 	if err != nil || !found || third.Run.ID != remaining {
-		t.Fatalf("workspace slot was not released: claim=%+v found=%v err=%v", third, found, err)
+		t.Fatalf("tenant slot was not released: claim=%+v found=%v err=%v", third, found, err)
 	}
 }
 
 func TestScheduledTaskBacklogSharesCapacityAndReplaySurvivesFullQueue(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
-	if err := repo.ConfigureConversationExecutionLimits(agentsdk.ConversationExecutionLimits{MaxQueuedPerUser: 1, MaxQueuedPerWorkspace: 1, MaxRunningPerUser: 1, MaxRunningPerWorkspace: 1}); err != nil {
+	if err := repo.ConfigureConversationExecutionLimits(agentsdk.ConversationExecutionLimits{MaxQueuedPerUser: 1, MaxQueuedPerTenant: 1, MaxRunningPerUser: 1, MaxRunningPerTenant: 1}); err != nil {
 		t.Fatal(err)
 	}
 	a := conversationTestAuthority()

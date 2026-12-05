@@ -34,7 +34,7 @@ func (r *planReceiptRepository) ConversationTask(_ context.Context, id string, a
 }
 
 func TestPlanSourceReadsExactHistoricalVersionAndRejectsForgedReceipt(t *testing.T) {
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader"}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
 	definition := sdk.ConversationPlanUpdateTool()
 	update := sdk.ConversationPlanUpdate{ClientID: "plan-v1", ExpectedVersion: 0, AgreementRevision: 1, Reason: "initial plan", Steps: []sdk.ConversationPlanStepUpdate{{ID: "inspect", Title: "Inspect", Status: sdk.ConversationPlanStepCompleted, DependsOn: []string{}, Input: "input", ExpectedOutput: "checked", RequirementFields: []string{"goal"}, Evidence: []sdk.ConversationResultReference{}, Artifacts: []sdk.ConversationArtifactReference{}, Outcome: "checked"}}}
 	args, _ := json.Marshal(update)
@@ -45,7 +45,7 @@ func TestPlanSourceReadsExactHistoricalVersionAndRejectsForgedReceipt(t *testing
 	current := plan
 	current.Version = 2
 	repo := &planReceiptRepository{personalReceiptRepository: &personalReceiptRepository{a: a, record: record}, plan: plan, task: sdk.ConversationTask{ID: plan.TaskID, SourceConversationID: "producer", Plan: &current}}
-	s := &ConversationService{runtimeID: a.RuntimeID, repo: repo}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo})
 	owner := sdk.ConversationRunReference{ConversationID: "producer", RunID: "run"}
 	roots, err := s.sourceAudit(a).record(t.Context(), owner, record)
 	if err != nil || len(roots) != 1 || roots[0] != (sdk.ConversationRunReference{ConversationID: "producer", RunID: "run", BeforeStep: 4}) {

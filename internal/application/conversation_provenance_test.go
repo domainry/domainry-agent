@@ -17,7 +17,7 @@ type provenancePublicationRepository struct {
 }
 
 func (repository *provenancePublicationRepository) Create(_ context.Context, create agentsdk.ConversationCreate, authority agentsdk.ConversationAuthority) (agentsdk.Conversation, error) {
-	repository.conversation = agentsdk.Conversation{ID: "conversation-owned", RuntimeID: authority.RuntimeID, WorkspaceID: authority.WorkspaceID, UserID: authority.UserID, Title: create.Title}
+	repository.conversation = agentsdk.Conversation{ID: "conversation-owned", RuntimeID: authority.RuntimeID, TenantID: authority.TenantID, UserID: authority.UserID, Title: create.Title}
 	return repository.conversation, nil
 }
 
@@ -30,8 +30,8 @@ func (repository *provenancePublicationRepository) ImportCompletedConversationRu
 
 func TestPublishConversationProvenanceReturnsOnlyAgentOwnedIdentity(t *testing.T) {
 	repository := &provenancePublicationRepository{}
-	service := &ConversationService{runtimeID: "agent-runtime", repo: repository}
-	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "agent-runtime", WorkspaceID: "workspace-a", UserID: "pm-a", RoleKey: "pm"}
+	service := bindConversationServiceForTest(&ConversationService{runtimeID: "agent-runtime", repo: repository})
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "agent-runtime", TenantID: "tenant-a", UserID: "pm-a", RoleKey: "pm"}
 	publication := agentsdk.ConversationProvenancePublication{
 		ClientID: "deck-turn:1", ConversationClientID: "deck-thread:1", ConversationTitle: "Cancellation",
 		UserMessage: "Allow cancellation.", AssistantMessage: "The cancellation requirement is ready.",

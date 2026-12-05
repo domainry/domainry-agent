@@ -15,7 +15,7 @@ import (
 	"github.com/domainry/domainry-agent-sdk/contracttest"
 	agentlifecycle "github.com/domainry/domainry-agent-sdk/lifecycle"
 	"github.com/domainry/domainry-agent-sdk/modulehost"
-	agentapplication "github.com/domainry/domainry-agent/internal/application"
+	provider "github.com/domainry/domainry-agent/internal/adapters/model"
 	agentstore "github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/agent"
 	"github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/artifactkernel"
 	sharedartifact "github.com/domainry/domainry-foundation/artifact"
@@ -41,8 +41,8 @@ type host struct {
 
 type allowConversationExecution struct{}
 
-func (allowConversationExecution) AuthorizeConversationExecution(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (bool, error) {
-	return true, nil
+func (allowConversationExecution) AuthorizeConversationExecution(context.Context, agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
+	return agentsdk.ConversationExecutionAuthorization{Granted: true, Revision: "factory-test-v1"}, nil
 }
 
 func testFactory(options Options) *Factory {
@@ -63,8 +63,11 @@ func TestModuleMigrationCreatesUnifiedAgentTablesAndIndexes(t *testing.T) {
 	if err := host.database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='_agent_runs'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("unified run table=%d err=%v", count, err)
 	}
-	if err := host.database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name LIKE 'idx_agent_run_%'`).Scan(&count); err != nil || count != 8 {
+	if err := host.database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name LIKE 'idx_agent_run_%'`).Scan(&count); err != nil || count != 26 {
 		t.Fatalf("unified run indexes=%d err=%v", count, err)
+	}
+	if err := host.database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pragma_table_info('_agent_runs') WHERE name IN ('harness_mode','harness_envelope_digest','harness_input_contract','harness_input_version','harness_input_digest','harness_spec_digest','harness_policy_revision','harness_policy_digest','harness_relation_kind','harness_parent_run_id','harness_parent_effect_id','harness_max_delegated_cost_units','harness_delegated_cost_units','harness_child_admission_revision','harness_admitted_child_count','harness_delegated_cost_reserved')`).Scan(&count); err != nil || count != 16 {
+		t.Fatalf("Harness physical identity columns=%d err=%v", count, err)
 	}
 	if err := host.database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN ('_agent_task_runs','_agent_interactive_runs','_agent_conversation_runs')`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("retired run tables=%d err=%v", count, err)
@@ -157,7 +160,7 @@ func TestModuleDescriptor(t *testing.T) {
 	if b.Descriptor().Mode != agentsdk.DeploymentModeModule {
 		t.Fatalf("descriptor=%+v", b.Descriptor())
 	}
-	if len(host.applied) != 16 {
+	if len(host.applied) != 17 {
 		t.Fatalf("Agent migrations=%d", len(host.applied))
 	}
 	for _, owner := range []string{sharedoperation.MigrationOwner, sharedworkerscope.MigrationOwner, sharedsubjectlifecycle.MigrationOwner, agentstore.MigrationOwner} {
@@ -189,7 +192,7 @@ func TestModuleDescriptor(t *testing.T) {
 			t.Fatalf("private Agent Definition table %s count=%d err=%v", table, count, err)
 		}
 	}
-	if latest := host.applied[len(host.applied)-1]; latest.Version != 37 || latest.Name != "agent_run_memory_candidates" {
+	if latest := host.applied[len(host.applied)-1]; latest.Version != 38 || latest.Name != "agent_context_lineage" {
 		t.Fatalf("Agent latest owned migration=%+v", latest)
 	}
 	contracttest.VerifyBinding(t, b, agentsdk.DeploymentModeModule)
@@ -205,8 +208,8 @@ func TestModuleDescriptor(t *testing.T) {
 		t.Fatalf("subject lifecycle owners=%v", owners)
 	}
 	ctx := agentsdk.WithAuthorizedServiceAction(t.Context(), agentsdk.ActionAgentTaskExecutionStart, agentsdk.AgentRuntimeServiceAudience)
-	result, err := b.TaskRunner().Start(ctx, agentsdk.TaskRequest{TaskRunID: "task", WorkspaceID: "workspace", IdempotencyKey: "operation-key", Deadline: time.Now().Add(time.Minute), Input: map[string]any{}, Task: agentsdk.AgentTaskDefinition{ContractVersion: agentsdk.AgentTaskContractVersion, Key: "review", Version: "1", AgentKey: "reviewer", Instruction: "review", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}, AllowedOutcomes: []string{"success"}, SideEffectMode: agentsdk.AgentTaskSideEffectAnalysisOnly, Enabled: true}})
-	if err != nil || result.ExternalRunID != "workspace/task" || result.Status != agentsdk.ProviderRunAccepted {
+	result, err := b.TaskRunner().Start(ctx, agentsdk.TaskRequest{TaskRunID: "task", TenantID: "tenant", IdempotencyKey: "operation-key", Deadline: time.Now().Add(time.Minute), Input: map[string]any{}, Task: agentsdk.AgentTaskDefinition{ContractVersion: agentsdk.AgentTaskContractVersion, Key: "review", Version: "1", AgentKey: "reviewer", Instruction: "review", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}, AllowedOutcomes: []string{"success"}, SideEffectMode: agentsdk.AgentTaskSideEffectAnalysisOnly, Enabled: true}})
+	if err != nil || result.ExternalRunID != "tenant/task" || result.Status != agentsdk.ProviderRunAccepted {
 		t.Fatalf("result=%+v err=%v", result, err)
 	}
 }
@@ -220,6 +223,13 @@ func TestModuleCanPublishDefinitionsBeforeProviderConfiguration(t *testing.T) {
 	t.Cleanup(func() { _ = binding.Close(t.Context()) })
 	if _, err := binding.InteractiveRunner().Run(t.Context(), agentsdk.InteractiveRequest{}); err == nil || !strings.Contains(err.Error(), "provider is not configured") {
 		t.Fatalf("unconfigured provider invocation error=%v", err)
+	}
+}
+
+func TestModuleReleaseConfigurationRequiresBuildProvenance(t *testing.T) {
+	_, err := registerConfiguredReleaseManifest(t.Context(), nil, "release-manifest.json", "source-manifest.json", "", "gate-report.json", "")
+	if err == nil || !strings.Contains(err.Error(), "AGENT_RELEASE_BUILD_PROVENANCE_FILE") {
+		t.Fatalf("module release configuration without Build Provenance was accepted: %v", err)
 	}
 }
 
@@ -237,7 +247,7 @@ func TestModuleExposesSourceOwnedMonitoringProvider(t *testing.T) {
 		t.Fatalf("Agent module omitted Monitoring Provider bridge: %T", binding)
 	}
 	provider := bridge.MonitoringProvider()
-	if descriptor := provider.Descriptor(); descriptor.Owner != "agent" || descriptor.Topology != "module" || len(descriptor.CapacityKeys) != 4 || len(descriptor.QueueKeys) != 1 {
+	if descriptor := provider.Descriptor(); descriptor.Owner != "agent" || descriptor.Topology != "module" || len(descriptor.CapacityKeys) != 5 || len(descriptor.QueueKeys) != 1 {
 		t.Fatalf("monitoring descriptor=%+v", descriptor)
 	}
 	observation, err := provider.Observe(t.Context())
@@ -256,10 +266,10 @@ func TestConfiguredConversationModelBacksInteractiveRunnerLocally(t *testing.T) 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = binding.Close(context.Background()) })
-	if _, ok := binding.InteractiveRunner().(*agentapplication.ConversationInteractiveRunner); !ok {
+	if _, ok := binding.InteractiveRunner().(*provider.ModelInteractiveRunner); !ok {
 		t.Fatalf("interactive runner remained external: %T", binding.InteractiveRunner())
 	}
-	if _, err = binding.InteractiveRunner().Run(t.Context(), agentsdk.InteractiveRequest{}); err == nil || !strings.Contains(err.Error(), "agent.interactive.request_invalid") {
-		t.Fatalf("local interactive runner was not bound to conversations: %v", err)
+	if _, err = binding.InteractiveRunner().Run(t.Context(), agentsdk.InteractiveRequest{}); err == nil || !strings.Contains(err.Error(), "validate Interactive request") {
+		t.Fatalf("local interactive runner did not validate the admitted request directly: %v", err)
 	}
 }

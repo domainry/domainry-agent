@@ -81,7 +81,7 @@ func validateInteractiveCandidateJSON(schema map[string]any, input map[string]an
 	if err != nil {
 		return err
 	}
-	compiled, err := execution.CompileSchema(rawSchema)
+	compiled, err := execution.CompileJSONContract(rawSchema)
 	if err != nil {
 		return err
 	}
@@ -89,5 +89,5 @@ func validateInteractiveCandidateJSON(schema map[string]any, input map[string]an
 	if err != nil {
 		return err
 	}
-	return execution.ValidateJSON(compiled, rawInput)
+	return compiled.Validate(rawInput, 64<<10)
 }

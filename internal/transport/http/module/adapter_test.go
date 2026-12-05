@@ -78,25 +78,25 @@ func (b surfaceBindingStub) AgentInteractiveState() agentpersistence.AgentIntera
 	if b.interactive != nil {
 		return b.interactive
 	}
-	return agenttestsupport.NewInteractiveState(nil, nil, nil)
+	return agenttestsupport.NewInteractiveState(nil, nil)
 }
 
 type taskStateSurfaceStub struct {
 	agentpersistence.AgentTaskStateService
-	runs        []agentmodel.AgentTaskRun
-	run         agentmodel.AgentTaskRun
-	found       bool
-	workspaceID string
-	filter      agentpersistence.AgentTaskRunFilter
+	runs     []agentmodel.AgentTaskRun
+	run      agentmodel.AgentTaskRun
+	found    bool
+	tenantID string
+	filter   agentpersistence.AgentTaskRunFilter
 }
 
-func (s *taskStateSurfaceStub) Get(_ context.Context, workspaceID, _ string) (agentmodel.AgentTaskRun, bool, error) {
-	s.workspaceID = workspaceID
+func (s *taskStateSurfaceStub) Get(_ context.Context, tenantID, _ string) (agentmodel.AgentTaskRun, bool, error) {
+	s.tenantID = tenantID
 	return s.run, s.found, nil
 }
 
-func (s *taskStateSurfaceStub) List(_ context.Context, workspaceID string, filter agentpersistence.AgentTaskRunFilter) ([]agentmodel.AgentTaskRun, error) {
-	s.workspaceID, s.filter = workspaceID, filter
+func (s *taskStateSurfaceStub) List(_ context.Context, tenantID string, filter agentpersistence.AgentTaskRunFilter) ([]agentmodel.AgentTaskRun, error) {
+	s.tenantID, s.filter = tenantID, filter
 	return s.runs, nil
 }
 
@@ -124,7 +124,7 @@ func (s *dialogStateStub) ListSessions(_ context.Context, _ agentsdk.AgentSessio
 }
 func (s *dialogStateStub) UpsertSession(_ context.Context, input agentsdk.AgentSessionUpsertRequest, authority agentsdk.AgentAuthority) (agentsdk.AgentSession, error) {
 	s.authority = authority
-	s.session = agentsdk.AgentSession{ExternalSessionID: input.ExternalSessionID, Title: input.Title, WorkspaceID: authority.WorkspaceID, UserID: authority.UserID, Role: authority.RoleKey}
+	s.session = agentsdk.AgentSession{ExternalSessionID: input.ExternalSessionID, Title: input.Title, TenantID: authority.TenantID, UserID: authority.UserID, Role: authority.RoleKey}
 	return s.session, nil
 }
 func (s *dialogStateStub) SetSessionArchived(_ context.Context, _ string, archived bool, authority agentsdk.AgentAuthority) (agentsdk.AgentSession, error) {
@@ -158,7 +158,7 @@ func TestSurfaceOwnsDialogStateRoutesAndUsesAuthenticatedIdentity(t *testing.T) 
 		t.Fatalf("adapter=%s/%s routes=%d", adapter.Owner(), adapter.Name(), len(adapter.Routes()))
 	}
 	request := httptest.NewRequest(http.MethodGet, "/agent/sessions", nil)
-	request = request.WithContext(identitysdk.WithRequestIdentity(request.Context(), identitysdk.RequestIdentity{Principal: identitysdk.Principal{Known: true, WorkspaceID: "workspace-1", UserID: "user-1", RoleKey: "operator"}}))
+	request = request.WithContext(identitysdk.WithRequestIdentity(request.Context(), identitysdk.RequestIdentity{Principal: identitysdk.Principal{Known: true, TenantID: "tenant-1", UserID: "user-1", RoleKey: "operator"}}))
 	var observed telemetry.HTTPServerObservation
 	handler := telemetry.HTTPServerMiddleware(telemetry.HTTPServerConfig{
 		ListenerGroup: "public",
@@ -171,7 +171,7 @@ func TestSurfaceOwnsDialogStateRoutesAndUsesAuthenticatedIdentity(t *testing.T) 
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "session-1") {
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
-	if state.authority != (agentsdk.AgentAuthority{WorkspaceID: "workspace-1", UserID: "user-1", RoleKey: "operator"}) {
+	if state.authority != (agentsdk.AgentAuthority{TenantID: "tenant-1", UserID: "user-1", RoleKey: "operator"}) {
 		t.Fatalf("authority=%+v", state.authority)
 	}
 	if observed.Route != "/agent/sessions" {
@@ -221,7 +221,7 @@ func TestSurfaceRejectsAmbientAuthorityAndInvalidJSON(t *testing.T) {
 		t.Fatalf("anonymous status=%d body=%s", response.Code, response.Body.String())
 	}
 	request := httptest.NewRequest(http.MethodPost, "/agent/sessions", strings.NewReader("{"))
-	request = request.WithContext(identitysdk.WithRequestIdentity(request.Context(), identitysdk.RequestIdentity{Principal: identitysdk.Principal{Known: true, WorkspaceID: "workspace-1", UserID: "user-1"}}))
+	request = request.WithContext(identitysdk.WithRequestIdentity(request.Context(), identitysdk.RequestIdentity{Principal: identitysdk.Principal{Known: true, TenantID: "tenant-1", UserID: "user-1"}}))
 	response = httptest.NewRecorder()
 	adapter.Handler().ServeHTTP(response, request)
 	if response.Code != http.StatusBadRequest {
@@ -232,16 +232,16 @@ func TestSurfaceRejectsAmbientAuthorityAndInvalidJSON(t *testing.T) {
 func TestSurfaceOwnsInteractiveAndPrincipalTaskReads(t *testing.T) {
 	now := time.Date(2026, 8, 31, 12, 0, 0, 0, time.UTC)
 	tasks := &taskStateSurfaceStub{run: agentmodel.AgentTaskRun{
-		ID: "task-1", WorkspaceID: "workspace-1", TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunSucceeded,
+		ID: "task-1", TenantID: "tenant-1", TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunSucceeded,
 		Input: map[string]any{"secret": "hidden"}, Output: map[string]any{"result": "visible"}, CreatedAt: now, UpdatedAt: now,
-		Identity: agentsdk.ExecutionIdentity{Initiator: agentsdk.PrincipalReference{WorkspaceID: "workspace-1", UserID: "user-1", RoleKey: "operator", AuthorizationRevision: "auth-1"}},
+		Identity: agentsdk.ExecutionIdentity{Initiator: agentsdk.PrincipalReference{TenantID: "tenant-1", UserID: "user-1", RoleKey: "operator", AuthorizationRevision: "auth-1"}},
 	}, found: true}
-	interactive := &interactiveStateSurfaceStub{run: agentmodel.AgentInteractiveRun{ID: "interactive-1", WorkspaceID: "workspace-1", UserID: "user-1", RoleKey: "operator"}, found: true}
+	interactive := &interactiveStateSurfaceStub{run: agentmodel.AgentInteractiveRun{ID: "interactive-1", TenantID: "tenant-1", UserID: "user-1", RoleKey: "operator"}, found: true}
 	adapter, err := NewAdapter(surfaceBindingStub{state: &dialogStateStub{}, tasks: tasks, interactive: interactive})
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := identitysdk.RequestIdentity{Principal: identitysdk.Principal{Known: true, WorkspaceID: "workspace-1", UserID: "user-1", RoleKey: "operator", AuthorizationRevision: "auth-1"}}
+	identity := identitysdk.RequestIdentity{Principal: identitysdk.Principal{Known: true, TenantID: "tenant-1", UserID: "user-1", RoleKey: "operator", AuthorizationRevision: "auth-1"}}
 
 	request := httptest.NewRequest(http.MethodGet, "/agent/runs/interactive-1", nil)
 	request = request.WithContext(identitysdk.WithRequestIdentity(request.Context(), identity))
@@ -250,7 +250,7 @@ func TestSurfaceOwnsInteractiveAndPrincipalTaskReads(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "interactive-1") {
 		t.Fatalf("interactive status=%d body=%s", response.Code, response.Body.String())
 	}
-	if interactive.authority.WorkspaceID != "workspace-1" || interactive.authority.AuthorizationRevision != "auth-1" {
+	if interactive.authority.TenantID != "tenant-1" || interactive.authority.AuthorizationRevision != "auth-1" {
 		t.Fatalf("interactive authority=%+v", interactive.authority)
 	}
 
@@ -261,8 +261,8 @@ func TestSurfaceOwnsInteractiveAndPrincipalTaskReads(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"result":"visible"`) || strings.Contains(response.Body.String(), "hidden") {
 		t.Fatalf("task status=%d body=%s", response.Code, response.Body.String())
 	}
-	if tasks.workspaceID != "workspace-1" {
-		t.Fatalf("task workspace=%q", tasks.workspaceID)
+	if tasks.tenantID != "tenant-1" {
+		t.Fatalf("task tenant=%q", tasks.tenantID)
 	}
 
 	stale := identity
@@ -277,7 +277,7 @@ func TestSurfaceOwnsInteractiveAndPrincipalTaskReads(t *testing.T) {
 }
 
 func TestSurfaceOwnsOperatorTaskQueries(t *testing.T) {
-	tasks := &taskStateSurfaceStub{runs: []agentmodel.AgentTaskRun{{ID: "task-1", WorkspaceID: "workspace-1", TaskKey: "review", Status: agentmodel.AgentTaskRunRunning}}, run: agentmodel.AgentTaskRun{ID: "task-1", WorkspaceID: "workspace-1", TaskKey: "review", Status: agentmodel.AgentTaskRunRunning}, found: true}
+	tasks := &taskStateSurfaceStub{runs: []agentmodel.AgentTaskRun{{ID: "task-1", TenantID: "tenant-1", TaskKey: "review", Status: agentmodel.AgentTaskRunRunning}}, run: agentmodel.AgentTaskRun{ID: "task-1", TenantID: "tenant-1", TaskKey: "review", Status: agentmodel.AgentTaskRunRunning}, found: true}
 	adapter, err := NewOwnedAdapter(surfaceBindingStub{state: &dialogStateStub{}, tasks: tasks}, AdapterApplications{TaskOperations: agentapplication.NewTaskOperationsService(tasks, nil, nil)})
 	if err != nil {
 		t.Fatal(err)
@@ -295,8 +295,8 @@ func TestSurfaceOwnsOperatorTaskQueries(t *testing.T) {
 	if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"count":1`) {
 		t.Fatalf("list status=%d body=%s", response.Code, response.Body.String())
 	}
-	if tasks.workspaceID != "workspace-1" || len(tasks.filter.Statuses) != 1 || tasks.filter.Statuses[0] != agentmodel.AgentTaskRunRunning || tasks.filter.ProcessID != "process-1" || tasks.filter.TaskKey != "review" || tasks.filter.Limit != 7 {
-		t.Fatalf("filter=%+v workspace=%q", tasks.filter, tasks.workspaceID)
+	if tasks.tenantID != "tenant-1" || len(tasks.filter.Statuses) != 1 || tasks.filter.Statuses[0] != agentmodel.AgentTaskRunRunning || tasks.filter.ProcessID != "process-1" || tasks.filter.TaskKey != "review" || tasks.filter.Limit != 7 {
+		t.Fatalf("filter=%+v tenant=%q", tasks.filter, tasks.tenantID)
 	}
 
 	request = httptest.NewRequest(http.MethodGet, "/agent/tasks/task-1", nil)
@@ -325,7 +325,7 @@ func actionRequestIdentity(actionKey string) identitysdk.RequestIdentity {
 		Resource: identitysdk.ResourceType(actionKey[:separator]), Action: identitysdk.Action(actionKey[separator+1:]), Effect: identitysdk.EffectAllow,
 	}}}
 	return identitysdk.RequestIdentity{Principal: identitysdk.Principal{
-		Known: true, WorkspaceID: "workspace-1", UserID: "operator", RoleKey: "admin", AccessBundle: &bundle,
+		Known: true, TenantID: "tenant-1", UserID: "operator", RoleKey: "admin", AccessBundle: &bundle,
 	}}
 }
 
@@ -354,11 +354,11 @@ func TestConversationProvenanceRouteUsesAuthenticatedOwnerAndTypedBody(t *testin
 		"user_message":"Allow cancellation.","assistant_message":"The requirement is ready."
 	}`))
 	request = request.WithContext(identitysdk.WithRequestIdentity(request.Context(), identitysdk.RequestIdentity{Principal: identitysdk.Principal{
-		Known: true, WorkspaceID: "workspace-a", UserID: "pm-a", RoleKey: "pm",
+		Known: true, TenantID: "tenant-a", UserID: "pm-a", RoleKey: "pm",
 	}}))
 	response := httptest.NewRecorder()
 	adapter.Handler().ServeHTTP(response, request)
-	if response.Code != http.StatusOK || service.publication.ClientID != "deck-turn:1" || service.authority != (agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime-owner", WorkspaceID: "workspace-a", UserID: "pm-a", RoleKey: "pm"}) {
+	if response.Code != http.StatusOK || service.publication.ClientID != "deck-turn:1" || service.authority != (agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime-owner", TenantID: "tenant-a", UserID: "pm-a", RoleKey: "pm"}) {
 		t.Fatalf("status=%d body=%s publication=%#v authority=%#v", response.Code, response.Body.String(), service.publication, service.authority)
 	}
 }
@@ -401,7 +401,7 @@ func TestConversationSkillHTTPRoutesPreserveExactPathsBodiesAndIdentity(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := identitysdk.RequestIdentity{Principal: identitysdk.Principal{Known: true, WorkspaceID: "workspace-one", UserID: "user-one", RoleKey: "admin"}}
+	identity := identitysdk.RequestIdentity{Principal: identitysdk.Principal{Known: true, TenantID: "tenant-one", UserID: "user-one", RoleKey: "admin"}}
 	serve := func(method, path, body string) *httptest.ResponseRecorder {
 		request := httptest.NewRequest(method, path, strings.NewReader(body))
 		request = request.WithContext(identitysdk.WithRequestIdentity(request.Context(), identity))
@@ -422,7 +422,7 @@ func TestConversationSkillHTTPRoutesPreserveExactPathsBodiesAndIdentity(t *testi
 		t.Fatalf("candidate response=%d body=%s input=%+v", response.Code, response.Body.String(), service.candidate)
 	}
 	response = serve(http.MethodPost, "/agent/improvement-candidates/candidate-one/evaluation", `{"client_id":"evaluate-one","expected_revision":1,"suite_version":"v01-skill","scenario_ids":["scenario-one"],"baseline_completed":0,"candidate_completed":1,"baseline_omissions":1,"candidate_omissions":0,"passed":true}`)
-	if response.Code != http.StatusOK || service.candidateID != "candidate-one" || service.evaluation.SuiteVersion != "v01-skill" || service.authority.RuntimeID != "runtime-one" || service.authority.WorkspaceID != "workspace-one" || service.authority.UserID != "user-one" {
+	if response.Code != http.StatusOK || service.candidateID != "candidate-one" || service.evaluation.SuiteVersion != "v01-skill" || service.authority.RuntimeID != "runtime-one" || service.authority.TenantID != "tenant-one" || service.authority.UserID != "user-one" {
 		t.Fatalf("evaluation response=%d body=%s candidate=%q input=%+v authority=%+v", response.Code, response.Body.String(), service.candidateID, service.evaluation, service.authority)
 	}
 }
@@ -444,7 +444,7 @@ func TestConversationStreamPreservesFlusherThroughHostWriterWrappers(t *testing.
 	}
 	request := httptest.NewRequest(http.MethodGet, "/agent/conversations/conversation-1/runs/run-1/events/stream", nil)
 	request = request.WithContext(identitysdk.WithRequestIdentity(request.Context(), identitysdk.RequestIdentity{Principal: identitysdk.Principal{
-		Known: true, WorkspaceID: "workspace-1", UserID: "operator", RoleKey: "admin",
+		Known: true, TenantID: "tenant-1", UserID: "operator", RoleKey: "admin",
 	}}))
 	response := httptest.NewRecorder()
 	adapter.Handler().ServeHTTP(&unwrappingResponseWriter{ResponseWriter: response}, request)

@@ -35,7 +35,7 @@ func TestParticipantManagementPreservesOriginalTaskAndRejectsWithdrawnGrantRepla
 	if err != nil || resumed.Status != "accepted" {
 		t.Fatal("participant could not resume the original worker", resumed, err)
 	}
-	launch, found, err := repo.LaunchConversationTask(t.Context(), owner.RuntimeID)
+	launch, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), owner.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || launch.Authority != owner || launch.Run.ConversationID != d.ConversationID {
 		t.Fatal("manager became the execution subject", launch, err)
 	}
@@ -133,7 +133,7 @@ func TestParticipantManagementRoutesMappedAndUnmappedOriginalExecutionRoles(t *t
 			if err != nil {
 				t.Fatal(err)
 			}
-			launch, found, err := repo.LaunchConversationTask(t.Context(), source.RuntimeID)
+			launch, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), source.RuntimeID, backgroundHarnessCompiler{t: t})
 			if err != nil || !found || launch.Authority != executor || launch.Run.ConversationID != d.ConversationID {
 				t.Fatal("participant resume changed execution authority", launch, err)
 			}

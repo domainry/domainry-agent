@@ -14,6 +14,7 @@ import (
 )
 
 type separatePlanningModel struct {
+	integrationTokenEstimator
 	calls atomic.Int32
 	delay time.Duration
 	input chan agentsdk.ConversationModelRequest
@@ -47,6 +48,7 @@ func (*separatePlanningModel) ConversationModelCapabilities() agentsdk.Conversat
 	return agentsdk.ConversationModelCapabilities{ContextTokenLimit: 16000}
 }
 func (*separatePlanningModel) ConversationModelDefaultReasoningEffort() string { return "" }
+func (*separatePlanningModel) ConversationModelMaxOutputTokens() int           { return 2048 }
 
 type executionOnlyModel struct{ *executionModel }
 
@@ -68,7 +70,7 @@ func TestIndependentPlanningModelRunsOnceAndLeavesExecutionSelectionUntouched(t 
 		}
 		return base.answerResult(in), nil
 	}
-	service, err := conversationassembly.NewService(repo, &executionOnlyModel{base}, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, RunPlanningEnabled: true, RunPlanningModel: planner})
+	service, err := conversationassembly.NewService(t.Context(), repo, &executionOnlyModel{base}, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), RunPlanningEnabled: true, RunPlanningModel: planner})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +119,7 @@ func TestPlanningTimeoutFailsBeforeAnyExecutionOrBusinessEffect(t *testing.T) {
 	base := &executionModel{step: func(int, agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
 		return agentsdk.ConversationStepResult{}, fmt.Errorf("execution must not start after planning timeout")
 	}}
-	service, err := conversationassembly.NewService(repo, &executionOnlyModel{base}, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, RunPlanningEnabled: true, RunPlanningModel: planner, RunPlanningTimeout: 50 * time.Millisecond})
+	service, err := conversationassembly.NewService(t.Context(), repo, &executionOnlyModel{base}, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), RunPlanningEnabled: true, RunPlanningModel: planner, RunPlanningTimeout: 50 * time.Millisecond})
 	if err != nil {
 		t.Fatal(err)
 	}

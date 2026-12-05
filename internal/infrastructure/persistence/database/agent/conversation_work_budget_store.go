@@ -3,9 +3,10 @@ package agent
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"strconv"
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
@@ -19,6 +20,9 @@ type conversationWorkReservation struct {
 	DelegationID   string    `json:"delegation_id,omitempty"`
 	ConversationID string    `json:"conversation_id"`
 	RunID          string    `json:"run_id"`
+	EffectID       string    `json:"effect_id"`
+	Step           int       `json:"step"`
+	ModelAttempt   int       `json:"model_attempt"`
 	Fence          int64     `json:"fence"`
 	Counted        bool      `json:"counted,omitempty"`
 	StartedAt      time.Time `json:"started_at"`
@@ -30,6 +34,7 @@ type conversationWorkAllocation struct {
 }
 
 type conversationWorkLedger struct {
+	Revision     int64
 	Budget       sdk.ConversationWorkBudget             `json:"budget"`
 	Usage        sdk.ConversationWorkUsage              `json:"usage"`
 	Delegations  int                                    `json:"delegations"`
@@ -53,43 +58,135 @@ func validConversationWorkBudget(value sdk.ConversationWorkBudget) bool {
 }
 
 func workLedgerScope(a sdk.ConversationAuthority, root string) query.Predicate {
-	return query.And(query.Equal("runtime_id", a.RuntimeID), query.Equal("workspace_id", a.WorkspaceID), query.Equal("root_conversation_id", root))
+	return query.And(query.Equal("runtime_id", a.RuntimeID), query.Equal("tenant_id", a.TenantID), query.Equal("root_conversation_id", root))
 }
 
-func (s *ConversationStore) readConversationWorkLedger(ctx context.Context, db conversationDB, root string, a sdk.ConversationAuthority) (conversationWorkLedger, bool, error) {
-	var out conversationWorkLedger
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationWorkBudgetTable).Columns("payload_json").Where(workLedgerScope(a, root)).Build()
-	if err != nil {
-		return out, false, err
+func (s *ConversationStore) readConversationWorkLedgerHeader(ctx context.Context, db conversationDB, root string, a sdk.ConversationAuthority) (conversationWorkLedger, bool, error) {
+	out := conversationWorkLedger{
+		Reservations: map[string]conversationWorkReservation{},
+		Allocations:  map[string]conversationWorkAllocation{},
 	}
-	var raw []byte
-	err = db.QueryRowContext(ctx, q, args...).Scan(&raw)
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationWorkBudgetTable).Columns(
+		"revision", "max_input_tokens", "max_output_tokens", "max_duration_milliseconds", "max_model_cost", "currency",
+		"usage_input_tokens", "usage_output_tokens", "usage_duration_milliseconds", "usage_model_calls", "usage_tool_calls",
+		"usage_model_cost", "usage_currency", "usage_cost_known", "usage_started_at", "delegation_count", "updated_at",
+	).Where(workLedgerScope(a, root)).Build()
+	if err != nil {
+		return out, false, fmt.Errorf("build Conversation work budget read: %w", err)
+	}
+	var maxCost sql.NullFloat64
+	var startedAt, updatedAt int64
+	err = db.QueryRowContext(ctx, q, args...).Scan(
+		&out.Revision,
+		&out.Budget.MaxInputTokens,
+		&out.Budget.MaxOutputTokens,
+		&out.Budget.MaxDurationSeconds,
+		&maxCost,
+		&out.Budget.Currency,
+		&out.Usage.InputTokens,
+		&out.Usage.OutputTokens,
+		&out.Usage.DurationMilliseconds,
+		&out.Usage.ModelCalls,
+		&out.Usage.ToolCalls,
+		&out.Usage.ModelCost,
+		&out.Usage.Currency,
+		&out.Usage.CostKnown,
+		&startedAt,
+		&out.Delegations,
+		&updatedAt,
+	)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, false, nil
 	}
 	if err != nil {
-		return out, false, err
+		return out, false, fmt.Errorf("read Conversation work budget: %w", err)
 	}
-	if err = unmarshalDurableJSON(raw, &out); err != nil {
-		return out, false, err
+	if out.Revision < 1 || out.Budget.MaxDurationSeconds < 1 || out.Budget.MaxDurationSeconds%1000 != 0 {
+		return out, false, fmt.Errorf("Conversation work budget physical projection is invalid")
 	}
-	if out.Reservations == nil {
-		out.Reservations = map[string]conversationWorkReservation{}
+	out.Budget.MaxDurationSeconds /= 1000
+	if maxCost.Valid {
+		out.Budget.MaxModelCost = &maxCost.Float64
 	}
-	if out.Allocations == nil {
-		out.Allocations = map[string]conversationWorkAllocation{}
+	out.Usage.StartedAt = time.UnixMilli(startedAt).UTC()
+	out.UpdatedAt = time.UnixMilli(updatedAt).UTC()
+	return out, true, nil
+}
+
+func (s *ConversationStore) readConversationWorkLedger(ctx context.Context, db conversationDB, root string, a sdk.ConversationAuthority) (conversationWorkLedger, bool, error) {
+	out, found, err := s.readConversationWorkLedgerHeader(ctx, db, root, a)
+	if err != nil || !found {
+		return out, found, err
+	}
+	if err = s.readConversationWorkReservations(ctx, db, root, a, &out); err != nil {
+		return conversationWorkLedger{}, false, err
+	}
+	if err = s.readConversationWorkAllocations(ctx, db, root, a, &out); err != nil {
+		return conversationWorkLedger{}, false, err
 	}
 	return out, true, nil
 }
 
 func (s *ConversationStore) saveConversationWorkLedger(ctx context.Context, tx *sql.Tx, root string, a sdk.ConversationAuthority, ledger conversationWorkLedger, insert bool) error {
-	ledger.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
-	if insert {
-		q, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationWorkBudgetTable).Columns("runtime_id", "workspace_id", "root_conversation_id", "updated_at", "payload_json").Values(a.RuntimeID, a.WorkspaceID, root, ledger.UpdatedAt.UnixMilli(), conversationJSON(ledger)).Build()
-		return conversationExec(ctx, tx, q, args, err)
+	next, err := s.saveConversationWorkLedgerHeader(ctx, tx, root, a, ledger, insert)
+	if err != nil {
+		return err
 	}
-	q, args, err := query.NewUpdateBuilder(s.store.Renderer(), conversationWorkBudgetTable).Set("updated_at", ledger.UpdatedAt.UnixMilli()).Set("payload_json", conversationJSON(ledger)).Where(workLedgerScope(a, root)).Build()
-	return conversationCAS(ctx, tx, q, args, err)
+	return s.replaceConversationWorkChildren(ctx, tx, root, a, next)
+}
+
+func (s *ConversationStore) saveConversationWorkLedgerHeader(ctx context.Context, tx *sql.Tx, root string, a sdk.ConversationAuthority, ledger conversationWorkLedger, insert bool) (conversationWorkLedger, error) {
+	ledger.UpdatedAt = time.Now().UTC().Truncate(time.Millisecond)
+	var maxCost any
+	if ledger.Budget.MaxModelCost != nil {
+		maxCost = *ledger.Budget.MaxModelCost
+	}
+	if insert {
+		ledger.Revision = 1
+		q, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationWorkBudgetTable).Columns(
+			"runtime_id", "tenant_id", "root_conversation_id", "revision",
+			"max_input_tokens", "max_output_tokens", "max_duration_milliseconds", "max_model_cost", "currency",
+			"usage_input_tokens", "usage_output_tokens", "usage_duration_milliseconds", "usage_model_calls", "usage_tool_calls",
+			"usage_model_cost", "usage_currency", "usage_cost_known", "usage_started_at", "delegation_count", "updated_at",
+		).Values(
+			a.RuntimeID, a.TenantID, root, ledger.Revision,
+			ledger.Budget.MaxInputTokens, ledger.Budget.MaxOutputTokens, ledger.Budget.MaxDurationSeconds*1000, maxCost, ledger.Budget.Currency,
+			ledger.Usage.InputTokens, ledger.Usage.OutputTokens, ledger.Usage.DurationMilliseconds, ledger.Usage.ModelCalls, ledger.Usage.ToolCalls,
+			ledger.Usage.ModelCost, ledger.Usage.Currency, ledger.Usage.CostKnown, ledger.Usage.StartedAt.UnixMilli(), ledger.Delegations, ledger.UpdatedAt.UnixMilli(),
+		).Build()
+		if err = conversationExec(ctx, tx, q, args, err); err != nil {
+			return conversationWorkLedger{}, fmt.Errorf("insert Conversation work budget: %w", err)
+		}
+		return ledger, nil
+	}
+	expectedRevision := ledger.Revision
+	if expectedRevision < 1 || expectedRevision == math.MaxInt64 {
+		return conversationWorkLedger{}, fmt.Errorf("Conversation work budget revision %d is invalid", expectedRevision)
+	}
+	q, args, err := query.NewUpdateBuilder(s.store.Renderer(), conversationWorkBudgetTable).
+		Set("revision", expectedRevision+1).
+		Set("max_input_tokens", ledger.Budget.MaxInputTokens).
+		Set("max_output_tokens", ledger.Budget.MaxOutputTokens).
+		Set("max_duration_milliseconds", ledger.Budget.MaxDurationSeconds*1000).
+		Set("max_model_cost", maxCost).
+		Set("currency", ledger.Budget.Currency).
+		Set("usage_input_tokens", ledger.Usage.InputTokens).
+		Set("usage_output_tokens", ledger.Usage.OutputTokens).
+		Set("usage_duration_milliseconds", ledger.Usage.DurationMilliseconds).
+		Set("usage_model_calls", ledger.Usage.ModelCalls).
+		Set("usage_tool_calls", ledger.Usage.ToolCalls).
+		Set("usage_model_cost", ledger.Usage.ModelCost).
+		Set("usage_currency", ledger.Usage.Currency).
+		Set("usage_cost_known", ledger.Usage.CostKnown).
+		Set("usage_started_at", ledger.Usage.StartedAt.UnixMilli()).
+		Set("delegation_count", ledger.Delegations).
+		Set("updated_at", ledger.UpdatedAt.UnixMilli()).
+		Where(query.And(workLedgerScope(a, root), query.Equal("revision", expectedRevision))).Build()
+	if err = conversationCAS(ctx, tx, q, args, err); err != nil {
+		return conversationWorkLedger{}, fmt.Errorf("CAS Conversation work budget revision %d: %w", expectedRevision, err)
+	}
+	ledger.Revision = expectedRevision + 1
+	return ledger, nil
 }
 
 func (s *ConversationStore) conversationWorkDelegationCount(ctx context.Context, db conversationDB, root string) (int, error) {
@@ -103,16 +200,22 @@ func (s *ConversationStore) conversationWorkDelegationCount(ctx context.Context,
 }
 
 func (s *ConversationStore) admitConversationWorkBudget(ctx context.Context, tx *sql.Tx, root string, requested *sdk.ConversationWorkBudget, a sdk.ConversationAuthority) (sdk.ConversationWorkBudget, sdk.ConversationWorkUsage, error) {
-	ledger, found, err := s.readConversationWorkLedger(ctx, tx, root, a)
+	ledger, found, err := s.readConversationWorkLedgerHeader(ctx, tx, root, a)
 	if err != nil {
 		return sdk.ConversationWorkBudget{}, sdk.ConversationWorkUsage{}, err
 	}
 	if found {
-		if requested != nil && conversationHash(*requested) != conversationHash(ledger.Budget) {
-			return ledger.Budget, ledger.Usage, conversationError("conflict", "work_budget_changed")
+		if requested != nil {
+			equal, compareErr := conversationValuesEqual(*requested, ledger.Budget)
+			if compareErr != nil {
+				return ledger.Budget, ledger.Usage, fmt.Errorf("compare Conversation work budget: %w", compareErr)
+			}
+			if !equal {
+				return ledger.Budget, ledger.Usage, conversationError("conflict", "work_budget_changed")
+			}
 		}
 		if ledger.Usage.InputTokens >= ledger.Budget.MaxInputTokens || ledger.Usage.OutputTokens >= ledger.Budget.MaxOutputTokens || ledger.Usage.DurationMilliseconds >= ledger.Budget.MaxDurationSeconds*1000 || ledger.Budget.MaxModelCost != nil && ledger.Usage.ModelCost >= *ledger.Budget.MaxModelCost {
-			return ledger.Budget, ledger.Usage, conversationError("rate_limited", "work_budget_exhausted")
+			return ledger.Budget, ledger.Usage, conversationError("conflict", "work_budget_exhausted")
 		}
 		if ledger.Delegations == 0 {
 			ledger.Delegations, err = s.conversationWorkDelegationCount(ctx, tx, root)
@@ -124,7 +227,8 @@ func (s *ConversationStore) admitConversationWorkBudget(ctx context.Context, tx 
 			return ledger.Budget, ledger.Usage, conversationError("rate_limited", "delegation_limit")
 		}
 		ledger.Delegations++
-		return ledger.Budget, ledger.Usage, s.saveConversationWorkLedger(ctx, tx, root, a, ledger, false)
+		_, err = s.saveConversationWorkLedgerHeader(ctx, tx, root, a, ledger, false)
+		return ledger.Budget, ledger.Usage, err
 	}
 	budget := defaultConversationWorkBudget()
 	if requested != nil {
@@ -144,7 +248,7 @@ func (s *ConversationStore) ConversationWorkBudget(ctx context.Context, id strin
 	if err != nil {
 		return sdk.ConversationWorkBudget{}, sdk.ConversationWorkUsage{}, err
 	}
-	ledger, found, err := s.readConversationWorkLedger(ctx, s.store.Database(), d.RootConversationID, a)
+	ledger, found, err := s.readConversationWorkLedgerHeader(ctx, s.store.Database(), d.RootConversationID, a)
 	if err != nil {
 		return sdk.ConversationWorkBudget{}, sdk.ConversationWorkUsage{}, err
 	}
@@ -159,14 +263,17 @@ func (s *ConversationStore) ConversationWorkAllocation(ctx context.Context, id s
 	if err != nil {
 		return sdk.ConversationWorkAllocation{}, err
 	}
-	ledger, found, err := s.readConversationWorkLedger(ctx, s.store.Database(), d.RootConversationID, a)
+	ledger, found, err := s.readConversationWorkLedgerHeader(ctx, s.store.Database(), d.RootConversationID, a)
 	if err != nil {
 		return sdk.ConversationWorkAllocation{}, err
 	}
 	if !found {
 		return sdk.ConversationWorkAllocation{}, conversationError("not_found", "work_budget_unavailable")
 	}
-	allocation := ledger.Allocations[d.ID].ConversationWorkAllocation
+	allocation, err := s.readConversationWorkAllocation(ctx, s.store.Database(), d.RootConversationID, d.ID, a)
+	if err != nil {
+		return sdk.ConversationWorkAllocation{}, err
+	}
 	if allocation.Usage.StartedAt.IsZero() {
 		allocation.Usage.StartedAt = ledger.Usage.StartedAt
 		allocation.Usage.Currency = ledger.Budget.Currency
@@ -176,26 +283,69 @@ func (s *ConversationStore) ConversationWorkAllocation(ctx context.Context, id s
 }
 
 func workReservationKey(claim persistence.ConversationClaim, step int) string {
-	return conversationHash([]any{claim.Run.ConversationID, claim.Run.ID, step})
+	return conversationStringsHash(claim.Run.ConversationID, claim.Run.ID, strconv.Itoa(step))
 }
 
 func (s *ConversationStore) pruneConversationWorkReservations(ctx context.Context, tx *sql.Tx, ledger *conversationWorkLedger) error {
-	now := time.Now().UnixMilli()
-	for key, item := range ledger.Reservations {
-		q, args, err := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Columns("status", "fencing_token", "lease_expires_at").Where(query.And(agentRunKindPredicate(agentRunKindConversation), query.Equal("owner_key", item.OwnerKey), query.Equal("conversation_id", item.ConversationID), query.Equal("run_id", item.RunID))).Build()
-		if err != nil {
-			return err
-		}
-		var status string
-		var fence, expires int64
-		err = tx.QueryRowContext(ctx, q, args...).Scan(&status, &fence, &expires)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && (status != "running" || fence != item.Fence || expires <= now) {
-			settleAbandonedConversationWork(ledger, item, time.UnixMilli(now).UTC())
-			delete(ledger.Reservations, key)
+	if len(ledger.Reservations) == 0 {
+		return nil
+	}
+	type runIdentity struct {
+		ownerKey, conversationID, runID string
+	}
+	type runState struct {
+		status         string
+		fence, expires int64
+	}
+	predicates := make([]query.Predicate, 0, len(ledger.Reservations))
+	seen := make(map[runIdentity]struct{}, len(ledger.Reservations))
+	for _, item := range ledger.Reservations {
+		identity := runIdentity{ownerKey: item.OwnerKey, conversationID: item.ConversationID, runID: item.RunID}
+		if _, exists := seen[identity]; exists {
 			continue
 		}
-		if err != nil {
-			return err
+		seen[identity] = struct{}{}
+		predicates = append(predicates, query.And(
+			query.Equal("owner_key", identity.ownerKey),
+			query.Equal("conversation_id", identity.conversationID),
+			query.Equal("run_id", identity.runID),
+		))
+	}
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).
+		Columns("owner_key", "conversation_id", "run_id", "status", "fencing_token", "lease_expires_at").
+		Where(query.And(agentRunKindPredicate(agentRunKindConversation), query.Or(predicates...))).
+		Limit(len(predicates) + 1).Build()
+	if err != nil {
+		return fmt.Errorf("build active Conversation work reservation Run set: %w", err)
+	}
+	rows, err := tx.QueryContext(ctx, statement, args...)
+	if err != nil {
+		return fmt.Errorf("read active Conversation work reservation Run set: %w", err)
+	}
+	states := make(map[runIdentity]runState, len(predicates))
+	for rows.Next() {
+		var identity runIdentity
+		var state runState
+		if err = rows.Scan(&identity.ownerKey, &identity.conversationID, &identity.runID, &state.status, &state.fence, &state.expires); err != nil {
+			return errorsJoinClose(fmt.Errorf("scan active Conversation work reservation Run: %w", err), rows)
+		}
+		if _, duplicate := states[identity]; duplicate {
+			return errorsJoinClose(fmt.Errorf("active Conversation work reservation Run projection is duplicated"), rows)
+		}
+		states[identity] = state
+	}
+	if err = rows.Err(); err != nil {
+		return errorsJoinClose(fmt.Errorf("iterate active Conversation work reservation Run set: %w", err), rows)
+	}
+	if err = rows.Close(); err != nil {
+		return fmt.Errorf("close active Conversation work reservation Run set: %w", err)
+	}
+	now := time.Now().UnixMilli()
+	for key, item := range ledger.Reservations {
+		state, found := states[runIdentity{ownerKey: item.OwnerKey, conversationID: item.ConversationID, runID: item.RunID}]
+		if !found || state.status != "running" || state.fence != item.Fence || state.expires <= now {
+			settleAbandonedConversationWork(ledger, item, time.UnixMilli(now).UTC())
+			delete(ledger.Reservations, key)
 		}
 	}
 	return nil
@@ -244,73 +394,9 @@ func (s *ConversationStore) workLedgerForClaim(ctx context.Context, tx *sql.Tx, 
 		return d, ledger, err
 	}
 	if !found {
-		budget := defaultConversationWorkBudget()
-		if d.WorkBudget != nil {
-			budget = *d.WorkBudget
-		}
-		count, countErr := s.conversationWorkDelegationCount(ctx, tx, d.RootConversationID)
-		if countErr != nil {
-			return d, ledger, countErr
-		}
-		now := time.Now().UTC().Truncate(time.Millisecond)
-		ledger = conversationWorkLedger{Budget: budget, Usage: sdk.ConversationWorkUsage{Currency: budget.Currency, CostKnown: true, StartedAt: now}, Delegations: max(1, count), Reservations: map[string]conversationWorkReservation{}, Allocations: map[string]conversationWorkAllocation{}, UpdatedAt: now}
-		err = s.saveConversationWorkLedger(ctx, tx, d.RootConversationID, claim.Authority, ledger, true)
+		return d, ledger, conversationError("conflict", "work_budget_unavailable")
 	}
-	return d, ledger, err
-}
-
-func (s *ConversationStore) ReserveConversationWorkStep(ctx context.Context, claim persistence.ConversationClaim, step int, requested persistence.ConversationWorkStepReservation) (persistence.ConversationWorkStepReservation, error) {
-	if step < 0 || requested.InputTokenUpperBound < 1 || requested.MaxOutputTokens < 1 || requested.MaxDurationMilliseconds < 1 {
-		return requested, conversationError("bad_request", "work_budget_reservation_invalid")
-	}
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		if _, err := s.claimed(ctx, tx, claim); err != nil {
-			return err
-		}
-		if err := s.lockConversationWorkspaceCapacity(ctx, tx, claim.Authority); err != nil {
-			return err
-		}
-		d, ledger, err := s.workLedgerForClaim(ctx, tx, claim)
-		if err != nil {
-			return err
-		}
-		if err = s.pruneConversationWorkReservations(ctx, tx, &ledger); err != nil {
-			return err
-		}
-		key := workReservationKey(claim, step)
-		if existing, ok := ledger.Reservations[key]; ok && existing.Fence == claim.Fence {
-			requested = existing.ConversationWorkStepReservation
-			return nil
-		}
-		reservedInput, reservedOutput, reservedDuration, reservedCost := int64(0), int64(0), int64(0), float64(0)
-		for otherKey, item := range ledger.Reservations {
-			if otherKey == key {
-				continue
-			}
-			reservedInput += item.InputTokenUpperBound
-			reservedOutput += item.MaxOutputTokens
-			reservedDuration += item.MaxDurationMilliseconds
-			reservedCost += workReservationCost(item.ConversationWorkStepReservation, item.InputTokenUpperBound, item.MaxOutputTokens)
-		}
-		budget := ledger.Budget
-		if budget.MaxModelCost != nil && !ledger.Usage.CostKnown {
-			return conversationError("conflict", "work_budget_price_unavailable")
-		}
-		if ledger.Usage.InputTokens+reservedInput+requested.InputTokenUpperBound > budget.MaxInputTokens || ledger.Usage.OutputTokens+reservedOutput+requested.MaxOutputTokens > budget.MaxOutputTokens || ledger.Usage.DurationMilliseconds+reservedDuration+requested.MaxDurationMilliseconds > budget.MaxDurationSeconds*1000 {
-			return conversationError("rate_limited", "work_budget_exhausted")
-		}
-		if budget.MaxModelCost != nil {
-			if requested.Price == nil || requested.Price.Currency != budget.Currency {
-				return conversationError("conflict", "work_budget_price_unavailable")
-			}
-			if ledger.Usage.ModelCost+reservedCost+workReservationCost(requested, requested.InputTokenUpperBound, requested.MaxOutputTokens) > *budget.MaxModelCost+1e-12 {
-				return conversationError("rate_limited", "work_budget_exhausted")
-			}
-		}
-		ledger.Reservations[key] = conversationWorkReservation{ConversationWorkStepReservation: requested, OwnerKey: conversationOwner(claim.Authority), DelegationID: d.ID, ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID, Fence: claim.Fence, StartedAt: time.Now().UTC()}
-		return s.saveConversationWorkLedger(ctx, tx, d.RootConversationID, claim.Authority, ledger, false)
-	})
-	return requested, err
+	return d, ledger, nil
 }
 
 func workAllocation(ledger *conversationWorkLedger, delegationID string, now time.Time) conversationWorkAllocation {
@@ -326,192 +412,14 @@ func workAllocation(ledger *conversationWorkLedger, delegationID string, now tim
 	return allocation
 }
 
-func (s *ConversationStore) StartConversationWorkStep(ctx context.Context, claim persistence.ConversationClaim, step int) error {
-	return s.transaction(ctx, func(tx *sql.Tx) error {
-		if _, err := s.claimed(ctx, tx, claim); err != nil {
-			return err
-		}
-		if err := s.lockConversationWorkspaceCapacity(ctx, tx, claim.Authority); err != nil {
-			return err
-		}
-		d, ledger, err := s.workLedgerForClaim(ctx, tx, claim)
-		if err != nil {
-			return err
-		}
-		key := workReservationKey(claim, step)
-		item, ok := ledger.Reservations[key]
-		if !ok || item.Fence != claim.Fence {
-			return conversationError("conflict", "work_budget_reservation_lost")
-		}
-		if item.Counted {
-			return nil
-		}
-		now := time.Now().UTC()
-		item.Counted, item.StartedAt = true, now
-		ledger.Reservations[key] = item
-		ledger.Usage.ModelCalls++
-		allocation := workAllocation(&ledger, d.ID, now)
-		allocation.Usage.ModelCalls++
-		allocation.UpdatedAt = now
-		ledger.Allocations[d.ID] = allocation
-		return s.saveConversationWorkLedger(ctx, tx, d.RootConversationID, claim.Authority, ledger, false)
-	})
-}
-
-func conversationWorkCallFingerprint(call sdk.ConversationToolCall) string {
+func conversationWorkCallFingerprint(call sdk.ConversationToolCall) (string, error) {
 	var arguments any
-	if unmarshalDurableJSON([]byte(call.Arguments), &arguments) != nil {
-		arguments = call.Arguments
+	if err := unmarshalDurableJSON([]byte(call.Arguments), &arguments); err != nil {
+		return "", fmt.Errorf("decode Conversation work Tool arguments: %w", err)
 	}
-	return conversationHash([]any{call.Name, arguments})
-}
-
-func usageTokenValue(usage map[string]any, keys ...string) (int64, bool) {
-	for _, key := range keys {
-		value, ok := usage[key]
-		if !ok {
-			continue
-		}
-		switch n := value.(type) {
-		case int:
-			return int64(n), n >= 0
-		case int64:
-			return n, n >= 0
-		case float64:
-			return int64(n), n >= 0 && n == math.Trunc(n) && n <= math.MaxInt64
-		case json.Number:
-			v, err := n.Int64()
-			return v, err == nil && v >= 0
-		}
-		return 0, false
-	}
-	return 0, false
-}
-
-func (s *ConversationStore) completeConversationWorkStep(ctx context.Context, tx *sql.Tx, claim persistence.ConversationClaim, step int, result sdk.ConversationStepResult) error {
-	d, ledger, err := s.workLedgerForClaim(ctx, tx, claim)
+	fingerprint, err := conversationValueHash([]any{call.Name, arguments})
 	if err != nil {
-		return err
+		return "", fmt.Errorf("hash Conversation work Tool call: %w", err)
 	}
-	key := workReservationKey(claim, step)
-	reservation, ok := ledger.Reservations[key]
-	if ok && reservation.Fence != claim.Fence {
-		return conversationError("conflict", "work_budget_reservation_lost")
-	}
-	input, inputKnown := usageTokenValue(result.Usage, "input_tokens", "prompt_tokens")
-	output, outputKnown := usageTokenValue(result.Usage, "output_tokens", "completion_tokens")
-	if !ok {
-		// Compatibility for repository callers that predate the reservation
-		// port. Production execution always reserves before the provider call.
-		reservation = conversationWorkReservation{ConversationWorkStepReservation: persistence.ConversationWorkStepReservation{InputTokenUpperBound: input, MaxOutputTokens: output, MaxDurationMilliseconds: 1}, Fence: claim.Fence, StartedAt: time.Now().UTC()}
-		if !inputKnown || !outputKnown {
-			reservation.InputTokenUpperBound, reservation.MaxOutputTokens = 0, 0
-			ledger.Usage.CostKnown = false
-		}
-	}
-	now := time.Now().UTC()
-	allocation := workAllocation(&ledger, d.ID, now)
-	if !reservation.Counted {
-		ledger.Usage.ModelCalls++
-		allocation.Usage.ModelCalls++
-	}
-	if !inputKnown || !outputKnown {
-		input, output = reservation.InputTokenUpperBound, reservation.MaxOutputTokens
-		ledger.Usage.CostKnown = false
-		allocation.Usage.CostKnown = false
-	}
-	for _, cacheKey := range []string{"cache_creation_input_tokens", "cache_read_input_tokens"} {
-		if value, exists := result.Usage[cacheKey]; exists {
-			cache, known := usageTokenValue(map[string]any{cacheKey: value}, cacheKey)
-			if !known {
-				input, output = reservation.InputTokenUpperBound, reservation.MaxOutputTokens
-				ledger.Usage.CostKnown = false
-				allocation.Usage.CostKnown = false
-				break
-			}
-			input += cache
-		}
-	}
-	if input > reservation.InputTokenUpperBound || output > reservation.MaxOutputTokens {
-		return conversationError("conflict", "work_budget_provider_usage_exceeded")
-	}
-	duration := time.Since(reservation.StartedAt).Milliseconds()
-	if duration < 1 {
-		duration = 1
-	}
-	if duration > reservation.MaxDurationMilliseconds {
-		return conversationError("rate_limited", "work_budget_exhausted")
-	}
-	ledger.Usage.InputTokens += input
-	ledger.Usage.OutputTokens += output
-	ledger.Usage.DurationMilliseconds += duration
-	ledger.Usage.ToolCalls += int64(len(result.Message.ToolCalls))
-	allocation.Usage.InputTokens += input
-	allocation.Usage.OutputTokens += output
-	allocation.Usage.DurationMilliseconds += duration
-	allocation.Usage.ToolCalls += int64(len(result.Message.ToolCalls))
-	for _, call := range result.Message.ToolCalls {
-		fingerprint := conversationWorkCallFingerprint(call)
-		if allocation.ToolFingerprints[fingerprint] > 0 {
-			allocation.RepeatedToolCalls++
-		}
-		allocation.ToolFingerprints[fingerprint]++
-	}
-	if reservation.Price == nil {
-		ledger.Usage.CostKnown = false
-		allocation.Usage.CostKnown = false
-	} else {
-		cost := workReservationCost(reservation.ConversationWorkStepReservation, input, output)
-		addCost := func(usage *sdk.ConversationWorkUsage) {
-			if usage.Currency == "" {
-				usage.Currency = reservation.Price.Currency
-			}
-			if usage.Currency != reservation.Price.Currency {
-				usage.CostKnown = false
-				return
-			}
-			usage.ModelCost += cost
-		}
-		addCost(&ledger.Usage)
-		addCost(&allocation.Usage)
-	}
-	if ledger.Usage.InputTokens > ledger.Budget.MaxInputTokens || ledger.Usage.OutputTokens > ledger.Budget.MaxOutputTokens || ledger.Usage.DurationMilliseconds > ledger.Budget.MaxDurationSeconds*1000 || ledger.Budget.MaxModelCost != nil && ledger.Usage.ModelCost > *ledger.Budget.MaxModelCost+1e-12 {
-		return conversationError("rate_limited", "work_budget_exhausted")
-	}
-	allocation.UpdatedAt = now
-	ledger.Allocations[d.ID] = allocation
-	delete(ledger.Reservations, key)
-	return s.saveConversationWorkLedger(ctx, tx, d.RootConversationID, claim.Authority, ledger, false)
+	return fingerprint, nil
 }
-
-func (s *ConversationStore) ReleaseConversationWorkStep(ctx context.Context, claim persistence.ConversationClaim, step int) error {
-	return s.transaction(ctx, func(tx *sql.Tx) error {
-		if _, err := s.claimed(ctx, tx, claim); err != nil {
-			return err
-		}
-		if err := s.lockConversationWorkspaceCapacity(ctx, tx, claim.Authority); err != nil {
-			return err
-		}
-		d, ledger, err := s.workLedgerForClaim(ctx, tx, claim)
-		if err != nil {
-			return err
-		}
-		key := workReservationKey(claim, step)
-		item, ok := ledger.Reservations[key]
-		if !ok {
-			return nil
-		}
-		if item.Fence != claim.Fence {
-			return conversationError("conflict", "work_budget_reservation_lost")
-		}
-		if item.DelegationID == "" {
-			item.DelegationID = d.ID
-		}
-		settleAbandonedConversationWork(&ledger, item, time.Now().UTC())
-		delete(ledger.Reservations, key)
-		return s.saveConversationWorkLedger(ctx, tx, d.RootConversationID, claim.Authority, ledger, false)
-	})
-}
-
-var _ persistence.ConversationWorkBudgetRepository = (*ConversationStore)(nil)
-var _ persistence.ConversationWorkAccountingRepository = (*ConversationStore)(nil)

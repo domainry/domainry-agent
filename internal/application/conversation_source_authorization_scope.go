@@ -12,16 +12,17 @@ type conversationSourceEvaluation struct {
 }
 
 var conversationSourceEvaluationSequence atomic.Uint64
+var conversationInputAdmissionSequence atomic.Uint64
 
-func (s *ConversationService) sourceEvaluationID(ctx context.Context) uint64 {
-	if boundary, _ := ctx.Value(conversationSourceEvaluationKey{s}).(*conversationSourceEvaluation); boundary != nil {
+func (s *conversationContextUseCases) sourceEvaluationID(ctx context.Context) uint64 {
+	if boundary, _ := ctx.Value(conversationSourceEvaluationKey{s.ConversationService}).(*conversationSourceEvaluation); boundary != nil {
 		return boundary.id
 	}
 	return 0
 }
 
-func (s *ConversationService) beginSourceAuthorizationEvaluation(ctx context.Context) (context.Context, func() error) {
-	if current, _ := ctx.Value(conversationSourceEvaluationKey{s}).(*conversationSourceEvaluation); current != nil && !current.closed.Load() {
+func (s *conversationContextUseCases) beginSourceAuthorizationEvaluation(ctx context.Context) (context.Context, func() error) {
+	if current, _ := ctx.Value(conversationSourceEvaluationKey{s.ConversationService}).(*conversationSourceEvaluation); current != nil && !current.closed.Load() {
 		return ctx, func() error { return nil }
 	}
 	if s.options.BeginSourceAuthorizationScope == nil {
@@ -29,7 +30,7 @@ func (s *ConversationService) beginSourceAuthorizationEvaluation(ctx context.Con
 	}
 	ctx, finish := s.options.BeginSourceAuthorizationScope(ctx)
 	boundary := &conversationSourceEvaluation{id: conversationSourceEvaluationSequence.Add(1)}
-	return context.WithValue(ctx, conversationSourceEvaluationKey{s}, boundary), func() error {
+	return context.WithValue(ctx, conversationSourceEvaluationKey{s.ConversationService}, boundary), func() error {
 		if !boundary.closed.CompareAndSwap(false, true) {
 			return nil
 		}

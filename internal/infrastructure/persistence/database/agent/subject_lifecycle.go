@@ -29,8 +29,8 @@ func NewSubjectLifecycle(store *Store, runtimeID string) SubjectLifecycle {
 
 func (SubjectLifecycle) Owner(context.Context) string { return "agent" }
 
-func (s SubjectLifecycle) authority(workspaceID, subjectID string) (agentsdk.ConversationAuthority, error) {
-	a := agentsdk.ConversationAuthority{Known: true, RuntimeID: s.runtimeID, WorkspaceID: strings.TrimSpace(workspaceID), UserID: strings.TrimSpace(subjectID)}
+func (s SubjectLifecycle) authority(tenantID, subjectID string) (agentsdk.ConversationAuthority, error) {
+	a := agentsdk.ConversationAuthority{Known: true, RuntimeID: s.runtimeID, TenantID: strings.TrimSpace(tenantID), UserID: strings.TrimSpace(subjectID)}
 	if s.store == nil || s.runtimeID == "" || conversationAuthority(a) != nil {
 		return agentsdk.ConversationAuthority{}, fmt.Errorf("Agent subject scope is required")
 	}
@@ -41,7 +41,7 @@ var agentSubjectOwnerTables = []string{
 	conversationContractPublicationTable, conversationSourceReleaseTable, conversationAgentMessageTable, conversationPeerLinkTable,
 	"_agent_conversation_interactions", conversationRunStepTable,
 	conversationStepInputTable, conversationToolCallTable, conversationToolCatalogTable,
-	conversationItemTable, agentRunTable, conversationTaskTable, "_agent_conversations", conversationForkTable,
+	conversationItemTable, agentRunTable, conversationTaskTable, conversationForkTable,
 	conversationCapabilityFeedbackTable, conversationImprovementCandidateTable, conversationCapabilityConfigTable,
 	conversationMemoryChangeTable, "_agent_user_memories", "_agent_artifact_mutations", "_agent_artifact_versions",
 	"_agent_artifacts",
@@ -69,20 +69,30 @@ func agentSubjectOwnerPredicate(table, owner string) query.Predicate {
 
 func agentSubjectIndexedTables() map[string][]string {
 	return map[string][]string{
-		conversationDelegationSubjectTable: {"owner_key", "delegation_id", "execution_owner_key", "source_authority_json", "execution_authority_json", "created_at"},
-		conversationStepSourceTable:        {"owner_key", "conversation_id", "run_id", "step_no", "source_no", "source_conversation_id", "source_run_id", "before_step"},
+		"_agent_conversations": append([]string{"id"}, conversationInsertColumns...),
+		conversationDelegationSubjectTable: {
+			"owner_key", "delegation_id", "execution_owner_key", "revision", "runtime_id", "tenant_id",
+			"source_user_id", "source_role_key", "execution_user_id", "execution_role_key", "created_at",
+		},
+		conversationStepSourceTable: {"owner_key", "conversation_id", "run_id", "step_no", "source_no", "source_conversation_id", "source_run_id", "before_step"},
+		conversationContextFragmentTable: {
+			"owner_key", "conversation_id", "run_id", "step_no", "input_revision", "fragment_no", "message_no", "provider_visible", "fragment_id",
+			"fragment_kind", "trust_class", "origin_class", "origin_locator", "origin_locator_digest", "source_revision", "source_digest",
+			"scope_digest", "expires_at", "payload_digest", "lineage_digest", "fragment_digest", "fragment_json",
+		},
+		conversationContextParentTable: {"owner_key", "conversation_id", "run_id", "step_no", "input_revision", "fragment_no", "parent_no", "parent_id", "parent_digest", "parent_trust"},
 	}
 }
 
 func agentSubjectIndexPredicate(table, owner string) query.Predicate {
-	if table == conversationStepSourceTable {
+	if table != conversationDelegationSubjectTable {
 		return query.Equal("owner_key", owner)
 	}
 	return query.Or(query.Equal("owner_key", owner), query.Equal("execution_owner_key", owner))
 }
 
-func (s SubjectLifecycle) PreviewSubject(ctx context.Context, workspaceID, subjectID string) (json.RawMessage, error) {
-	a, err := s.authority(workspaceID, subjectID)
+func (s SubjectLifecycle) PreviewSubject(ctx context.Context, tenantID, subjectID string) (json.RawMessage, error) {
+	a, err := s.authority(tenantID, subjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +124,7 @@ func (s SubjectLifecycle) PreviewSubject(ctx context.Context, workspaceID, subje
 		if table == agentRunTable {
 			predicate = query.And(agentRunKindPredicate(agentRunKindInteractive), predicate)
 		}
-		statement, args, buildErr := query.NewWorkspaceSelectBuilder(s.store.Renderer(), table, a.WorkspaceID).Projections(query.Project(query.CountAll())).Where(predicate).Build()
+		statement, args, buildErr := query.NewTenantSelectBuilder(s.store.Renderer(), table, a.TenantID).Projections(query.Project(query.CountAll())).Where(predicate).Build()
 		if buildErr != nil {
 			return nil, buildErr
 		}
@@ -127,8 +137,8 @@ func (s SubjectLifecycle) PreviewSubject(ctx context.Context, workspaceID, subje
 	return marshalDurableJSON(counts)
 }
 
-func (s SubjectLifecycle) ExportSubjectForRequest(ctx context.Context, _ string, workspaceID, subjectID string) (json.RawMessage, error) {
-	a, err := s.authority(workspaceID, subjectID)
+func (s SubjectLifecycle) ExportSubjectForRequest(ctx context.Context, _ string, tenantID, subjectID string) (json.RawMessage, error) {
+	a, err := s.authority(tenantID, subjectID)
 	if err != nil {
 		return nil, err
 	}
@@ -143,7 +153,7 @@ func (s SubjectLifecycle) ExportSubjectForRequest(ctx context.Context, _ string,
 			return nil, err
 		}
 		items, readErr := subjectIndexRecords(rows, columns)
-		rows.Close()
+		readErr = errorsJoinClose(readErr, rows)
 		if readErr != nil {
 			return nil, readErr
 		}
@@ -161,7 +171,7 @@ func (s SubjectLifecycle) ExportSubjectForRequest(ctx context.Context, _ string,
 		}
 	}
 	for key, table := range map[string]string{"runtime_states": "_agent_runtime_states", "interactive_runs": agentRunTable} {
-		predicate := query.And(query.Equal("workspace_id", a.WorkspaceID), query.Equal("user_id", a.UserID))
+		predicate := query.And(query.Equal("tenant_id", a.TenantID), query.Equal("user_id", a.UserID))
 		if table == agentRunTable {
 			predicate = query.And(agentRunKindPredicate(agentRunKindInteractive), predicate)
 		}
@@ -185,23 +195,22 @@ func (s SubjectLifecycle) payloads(ctx context.Context, table string, predicate 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	items := []json.RawMessage{}
 	for rows.Next() {
 		var raw []byte
 		if err := rows.Scan(&raw); err != nil {
-			return nil, err
+			return nil, errorsJoinClose(err, rows)
 		}
 		items = append(items, append(json.RawMessage(nil), raw...))
 	}
-	return items, rows.Err()
+	return items, errorsJoinClose(rows.Err(), rows)
 }
 
-func (s SubjectLifecycle) EraseSubjectForRequest(ctx context.Context, requestID, workspaceID, subjectID string, holds []lifecyclemodel.LegalHold) (json.RawMessage, error) {
+func (s SubjectLifecycle) EraseSubjectForRequest(ctx context.Context, requestID, tenantID, subjectID string, holds []lifecyclemodel.LegalHold) (json.RawMessage, error) {
 	if len(holds) > 0 {
 		return nil, fmt.Errorf("Agent subject erasure blocked by legal hold")
 	}
-	a, err := s.authority(workspaceID, subjectID)
+	a, err := s.authority(tenantID, subjectID)
 	requestID = strings.TrimSpace(requestID)
 	if err != nil || requestID == "" || len(requestID) > 96 {
 		return nil, fmt.Errorf("Agent subject erasure request is required")
@@ -210,10 +219,10 @@ func (s SubjectLifecycle) EraseSubjectForRequest(ctx context.Context, requestID,
 	var receipt json.RawMessage
 	err = (&ConversationStore{store: s.store}).transaction(ctx, func(tx *sql.Tx) error {
 		collaboration := &ConversationStore{store: s.store}
-		if err := collaboration.lockConversationWorkspaceCapacity(ctx, tx, a); err != nil {
+		if err := collaboration.lockConversationTenantCapacity(ctx, tx, a); err != nil {
 			return err
 		}
-		lookup, args, buildErr := query.NewWorkspaceSelectBuilder(s.store.Renderer(), sharedSubjectStepsTable, a.WorkspaceID).
+		lookup, args, buildErr := query.NewTenantSelectBuilder(s.store.Renderer(), sharedSubjectStepsTable, a.TenantID).
 			Columns("payload_json").
 			Where(query.And(query.Equal("request_id", requestID), query.Equal("owner", "agent"), query.Equal("operation", "erase"))).Build()
 		if buildErr != nil {
@@ -222,7 +231,7 @@ func (s SubjectLifecycle) EraseSubjectForRequest(ctx context.Context, requestID,
 		var stored string
 		if scanErr := tx.QueryRowContext(ctx, lookup, args...).Scan(&stored); scanErr == nil {
 			var step lifecyclemodel.SubjectExecutionStep
-			if unmarshalDurableJSON([]byte(stored), &step) != nil || step.WorkspaceID != a.WorkspaceID || step.RequestID != requestID || step.Owner != "agent" || step.Operation != "erase" || !json.Valid(step.Payload) {
+			if unmarshalDurableJSON([]byte(stored), &step) != nil || step.TenantID != a.TenantID || step.RequestID != requestID || step.Owner != "agent" || step.Operation != "erase" || !json.Valid(step.Payload) {
 				return fmt.Errorf("Agent shared subject execution step is invalid")
 			}
 			receipt = append(json.RawMessage(nil), step.Payload...)
@@ -247,23 +256,26 @@ func (s SubjectLifecycle) EraseSubjectForRequest(ctx context.Context, requestID,
 			if err != nil {
 				return err
 			}
-			changed[table], _ = result.RowsAffected()
+			changed[table], err = result.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("read %s subject-erasure row count: %w", table, err)
+			}
 		}
 		if len(conversationIDs) > 0 {
 			values := make([]any, len(conversationIDs))
 			for index, id := range conversationIDs {
 				values[index] = id
 			}
-			statement, deleteArgs, deleteErr := query.NewWorkspaceDeleteBuilder(s.store.Renderer(), conversationWorkBudgetTable, a.WorkspaceID).
-				Where(query.In("root_conversation_id", values...)).Build()
+			counts, deleteErr := (&ConversationStore{store: s.store}).deleteConversationWorkRows(ctx, tx, query.And(
+				query.Equal("tenant_id", a.TenantID),
+				query.In("root_conversation_id", values...),
+			))
 			if deleteErr != nil {
 				return deleteErr
 			}
-			result, deleteErr := tx.ExecContext(ctx, statement, deleteArgs...)
-			if deleteErr != nil {
-				return deleteErr
+			for table, count := range counts {
+				changed[table] = count
 			}
-			changed[conversationWorkBudgetTable], _ = result.RowsAffected()
 		}
 		for _, table := range agentSubjectOwnerTables {
 			statement, deleteArgs, deleteErr := query.NewDeleteBuilder(s.store.Renderer(), table).Where(agentSubjectOwnerPredicate(table, owner)).Build()
@@ -274,14 +286,17 @@ func (s SubjectLifecycle) EraseSubjectForRequest(ctx context.Context, requestID,
 			if deleteErr != nil {
 				return deleteErr
 			}
-			changed[table], _ = result.RowsAffected()
+			changed[table], err = result.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("read %s subject-owner row count: %w", table, err)
+			}
 		}
 		for key, table := range map[string]string{"runtime_states": "_agent_runtime_states", "interactive_runs": agentRunTable} {
 			predicate := query.Equal("user_id", a.UserID)
 			if table == agentRunTable {
 				predicate = query.And(agentRunKindPredicate(agentRunKindInteractive), predicate)
 			}
-			statement, deleteArgs, deleteErr := query.NewWorkspaceDeleteBuilder(s.store.Renderer(), table, a.WorkspaceID).Where(predicate).Build()
+			statement, deleteArgs, deleteErr := query.NewTenantDeleteBuilder(s.store.Renderer(), table, a.TenantID).Where(predicate).Build()
 			if deleteErr != nil {
 				return deleteErr
 			}
@@ -289,19 +304,25 @@ func (s SubjectLifecycle) EraseSubjectForRequest(ctx context.Context, requestID,
 			if deleteErr != nil {
 				return deleteErr
 			}
-			changed[key], _ = result.RowsAffected()
+			changed[key], err = result.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("read %s subject-runtime row count: %w", key, err)
+			}
 		}
-		changed["operation_receipts"], err = s.store.operations.DeleteRecords(sharedoperation.WithExecutor(ctx, tx), sharedoperation.RecordFilter{WorkspaceID: a.WorkspaceID, Owner: "agent", RequestedBy: a.UserID})
+		changed["operation_receipts"], err = s.store.operations.DeleteRecords(sharedoperation.WithExecutor(ctx, tx), sharedoperation.RecordFilter{TenantID: a.TenantID, Owner: "agent", RequestedBy: a.UserID})
 		if err != nil {
 			return err
 		}
 		completedAt := time.Now().UTC()
-		receipt, _ = marshalDurableJSON(map[string]any{"request_id": requestID, "changed": changed, "completed_at": completedAt})
-		step, marshalErr := marshalDurableJSON(lifecyclemodel.SubjectExecutionStep{WorkspaceID: a.WorkspaceID, RequestID: requestID, Owner: "agent", Operation: "erase", Payload: append(json.RawMessage(nil), receipt...), CompletedAt: completedAt})
+		receipt, err = marshalDurableJSON(map[string]any{"request_id": requestID, "changed": changed, "completed_at": completedAt})
+		if err != nil {
+			return fmt.Errorf("encode subject erasure receipt: %w", err)
+		}
+		step, marshalErr := marshalDurableJSON(lifecyclemodel.SubjectExecutionStep{TenantID: a.TenantID, RequestID: requestID, Owner: "agent", Operation: "erase", Payload: append(json.RawMessage(nil), receipt...), CompletedAt: completedAt})
 		if marshalErr != nil {
 			return marshalErr
 		}
-		statement, insertArgs, buildErr := query.NewWorkspaceInsertBuilder(s.store.Renderer(), sharedSubjectStepsTable, a.WorkspaceID).
+		statement, insertArgs, buildErr := query.NewTenantInsertBuilder(s.store.Renderer(), sharedSubjectStepsTable, a.TenantID).
 			Columns("request_id", "owner", "operation", "payload_json", "completed_at").
 			Values(requestID, "agent", "erase", string(step), completedAt.UnixMilli()).Build()
 		if buildErr != nil {
@@ -322,16 +343,15 @@ func (s SubjectLifecycle) subjectConversationIDs(ctx context.Context, tx *sql.Tx
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	ids := []string{}
 	for rows.Next() {
 		var id string
 		if err := rows.Scan(&id); err != nil {
-			return nil, err
+			return nil, errorsJoinClose(err, rows)
 		}
 		ids = append(ids, id)
 	}
-	return ids, rows.Err()
+	return ids, errorsJoinClose(rows.Err(), rows)
 }
 
 var _ lifecyclecontract.SubjectExecutionHandler = SubjectLifecycle{}

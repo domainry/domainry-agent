@@ -2,6 +2,8 @@ package integration_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
 	"sync"
@@ -19,16 +21,21 @@ type cancelledEffectHost struct {
 	started, stopped, release chan struct{}
 	cause                     chan error
 	unknown                   bool
+	batchInvokes              int
 }
 
 type delayedCancellationStore struct {
 	*agentstore.ConversationStore
 	committed, release chan struct{}
+	committedOnce      sync.Once
 }
 
 func (s *delayedCancellationStore) Cancel(ctx context.Context, id, run string, a agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error) {
 	out, err := s.ConversationStore.Cancel(ctx, id, run, a)
-	close(s.committed)
+	if err != nil {
+		return out, err
+	}
+	s.committedOnce.Do(func() { close(s.committed) })
 	select {
 	case <-s.release:
 	case <-ctx.Done():
@@ -37,9 +44,9 @@ func (s *delayedCancellationStore) Cancel(ctx context.Context, id, run string, a
 	return out, err
 }
 
-func TestConversationCancellationDoesNotStopAConcurrentlyResumedAttempt(t *testing.T) {
+func TestConversationCancellationCannotBeResumedWhileTheCancelResponseIsDelayed(t *testing.T) {
 	repo := &delayedCancellationStore{ConversationStore: conversationRepository(t), committed: make(chan struct{}), release: make(chan struct{})}
-	first, resumed, allow := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	first := make(chan struct{})
 	var calls atomic.Int32
 	model := conversationModelFunc(func(ctx context.Context, in agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
 		if calls.Add(1) == 1 {
@@ -47,17 +54,11 @@ func TestConversationCancellationDoesNotStopAConcurrentlyResumedAttempt(t *testi
 			<-ctx.Done()
 			return agentsdk.ConversationModelResult{}, ctx.Err()
 		}
-		close(resumed)
-		select {
-		case <-allow:
-			return agentsdk.ConversationModelResult{Content: "new attempt completed"}, nil
-		case <-ctx.Done():
-			return agentsdk.ConversationModelResult{}, ctx.Err()
-		}
+		return agentsdk.ConversationModelResult{Content: "unexpected restarted attempt"}, nil
 	})
 	options := conversationOptions()
 	options.Workers = 2
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -76,10 +77,14 @@ func TestConversationCancellationDoesNotStopAConcurrentlyResumedAttempt(t *testi
 	response := make(chan error, 1)
 	go func() { _, err := service.Cancel(t.Context(), c.ID, run.ID, a); response <- err }()
 	awaitCancellationSignal(t, repo.committed, "cancellation committed before API returns")
-	if _, err = service.Resume(t.Context(), c.ID, run.ID, a); err != nil {
-		t.Fatal(err)
+	if _, err = service.Resume(t.Context(), c.ID, run.ID, a); err == nil {
+		t.Fatal("cancelled Run resumed while the Cancel response was delayed")
+	} else {
+		var coded *agentsdk.Error
+		if !errors.As(err, &coded) || coded.Code != "agent.conversation.terminal_run_immutable" {
+			t.Fatalf("unexpected resume error: %v", err)
+		}
 	}
-	awaitCancellationSignal(t, resumed, "resumed model attempt")
 	release.Do(func() { close(repo.release) })
 	select {
 	case err = <-response:
@@ -89,10 +94,9 @@ func TestConversationCancellationDoesNotStopAConcurrentlyResumedAttempt(t *testi
 	case <-time.After(5 * time.Second):
 		t.Fatal("cancel API did not return")
 	}
-	close(allow)
 	final := waitConversation(t, service, c.ID, run.ID)
-	if final.Status != "completed" || final.Attempt != 2 {
-		t.Fatal("old cancellation stopped new attempt", final)
+	if final.Status != "cancelled" || final.Attempt != 1 || calls.Load() != 1 {
+		t.Fatal("cancelled Run was restarted", final, calls.Load())
 	}
 }
 
@@ -110,6 +114,39 @@ func (h *cancelledEffectHost) InvokeConversationTool(ctx context.Context, in age
 		return agentsdk.ConversationToolResult{}, ctx.Err()
 	}
 	return result, nil
+}
+
+func (h *cancelledEffectHost) AuthorizeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	authorizations := make([]agentsdk.ConversationToolAuthorization, len(requests))
+	itemErrors := make([]error, len(requests))
+	for index, request := range requests {
+		h.authorizes++
+		authorizations[index] = agentsdk.ConversationToolAuthorization{Granted: h.allowed && request.Authority.UserID == conversationAuthority().UserID, Revision: "authorization-1"}
+	}
+	return authorizations, itemErrors, nil
+}
+
+func (h *cancelledEffectHost) InvokeConversationTools(ctx context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, []error, error) {
+	results := make([]agentsdk.ConversationToolResult, len(requests))
+	h.mu.Lock()
+	h.batchInvokes++
+	for index, request := range requests {
+		h.invokes++
+		h.keys = append(h.keys, request.IdempotencyKey)
+		results[index] = agentsdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"id":"created-id"}`), ResourceID: "created-id"}
+	}
+	h.mu.Unlock()
+	close(h.started) // The collection request crossed its external commit point.
+	<-ctx.Done()
+	h.cause <- context.Cause(ctx)
+	close(h.stopped)
+	<-h.release // Simulate a definitive collection response racing cancellation.
+	if h.unknown {
+		return nil, nil, ctx.Err()
+	}
+	return results, make([]error, len(requests)), nil
 }
 
 func awaitCancellationSignal(t *testing.T, signal <-chan struct{}, name string) {
@@ -139,8 +176,8 @@ func TestConversationCancellationPreservesLateEffectsAndReconcilesUnknown(t *tes
 				}
 				return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: calls}, FinishReason: "tool_calls"}, nil
 			}}
-			options := application.ConversationOptions{ToolHost: host, Poll: 5 * time.Millisecond, Lease: 300 * time.Millisecond}
-			service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+			options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Poll: 5 * time.Millisecond, Lease: 300 * time.Millisecond}
+			service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -154,73 +191,71 @@ func TestConversationCancellationPreservesLateEffectsAndReconcilesUnknown(t *tes
 			if err != nil {
 				t.Fatal(err)
 			}
-			awaitCancellationSignal(t, host.started, "second external commit")
-			stopped, err := service.Cancel(t.Context(), c.ID, run.ID, a)
-			if err != nil || stopped.Status != "cancelled" {
-				t.Fatal(stopped, err)
+			awaitCancellationSignal(t, host.started, "batched external commit")
+			type cancellationResponse struct {
+				run agentsdk.ConversationRun
+				err error
 			}
+			cancelled := make(chan cancellationResponse, 1)
+			go func() {
+				stopped, cancelErr := service.Cancel(t.Context(), c.ID, run.ID, a)
+				cancelled <- cancellationResponse{run: stopped, err: cancelErr}
+			}()
 			awaitCancellationSignal(t, host.stopped, "tool request cancellation")
 			if cause := <-host.cause; cause == nil || cause.Error() != "conversation run cancelled" {
 				t.Fatalf("tool cancellation cause=%v", cause)
 			}
-			if stopped.Steps[0].Calls[0].Status != "completed" || stopped.Steps[0].Calls[1].Status != "uncertain" || stopped.Steps[0].Calls[2].Status != "not_started" {
-				t.Fatal("false cancellation outcomes", stopped.Steps)
-			}
 			release.Do(func() { close(host.release) })
-			deadline := time.Now().Add(5 * time.Second)
-			for time.Now().Before(deadline) {
-				run, err = service.Run(t.Context(), c.ID, run.ID, a)
-				if err != nil {
-					t.Fatal(err)
+			select {
+			case response := <-cancelled:
+				if response.err != nil || response.run.Status != "cancelled" {
+					t.Fatal(response.run, response.err)
 				}
-				if run.LastEventSeq > stopped.LastEventSeq {
-					break
-				}
-				time.Sleep(5 * time.Millisecond)
-			}
-			if run.LastEventSeq <= stopped.LastEventSeq || run.Status != "cancelled" {
-				t.Fatal("late receipt lost", run)
+				run = response.run
+			case <-time.After(5 * time.Second):
+				t.Fatal("cancellation did not settle the late collection receipt")
 			}
 			want := "completed"
 			if unknown {
 				want = "uncertain"
 			}
-			if run.Steps[0].Calls[1].Status != want || run.Steps[0].Calls[2].Status != "not_started" || modelCalls.Load() != 1 {
+			if run.Steps[0].Calls[0].Status != want || run.Steps[0].Calls[1].Status != want || run.Steps[0].Calls[2].Status != want || modelCalls.Load() != 1 {
 				t.Fatalf("late status=%+v models=%d", run.Steps, modelCalls.Load())
 			}
 			host.mu.Lock()
-			invokes := host.invokes
+			invokes, batchInvokes := host.invokes, host.batchInvokes
 			host.mu.Unlock()
-			if invokes != 2 {
-				t.Fatalf("cancel failed to stop third action: %d", invokes)
+			if invokes != 3 || batchInvokes != 1 {
+				t.Fatalf("collection call count changed: logical=%d batch=%d", invokes, batchInvokes)
 			}
 			messages, err := service.Messages(t.Context(), c.ID, agentsdk.ConversationMessageQuery{}, a)
 			if err != nil || len(messages.Items) != 1 {
 				t.Fatal("cancelled assistant reply saved", messages, err)
 			}
 			service.Close()
-			service, err = conversationassembly.NewService(repo, model, a.RuntimeID, options)
+			service, err = conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, options)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = service.Resume(t.Context(), c.ID, run.ID, a); err != nil {
-				t.Fatal(err)
+			if _, err = service.Resume(t.Context(), c.ID, run.ID, a); err == nil {
+				t.Fatal("cancelled Run resumed")
+			} else {
+				var coded *agentsdk.Error
+				if !errors.As(err, &coded) || coded.Code != "agent.conversation.terminal_run_immutable" {
+					t.Fatalf("unexpected resume error: %v", err)
+				}
 			}
-			final := waitConversation(t, service, c.ID, run.ID)
-			if final.Status != "completed" {
-				t.Fatal("resume failed", final)
+			final, readErr := service.Run(t.Context(), c.ID, run.ID, a)
+			if readErr != nil || final.Status != "cancelled" {
+				t.Fatal("cancelled Run changed after restart", final, readErr)
 			}
 			host.mu.Lock()
-			invokes, reconciles := host.invokes, host.reconciles
+			invokes, reconciles, batchInvokes := host.invokes, host.reconciles, host.batchInvokes
 			host.mu.Unlock()
-			wantReconcile := 0
-			if unknown {
-				wantReconcile = 1
+			if invokes != 3 || batchInvokes != 1 || reconciles != 0 || modelCalls.Load() != 1 {
+				t.Fatalf("cancelled Run executed more work: invokes=%d batches=%d reconciles=%d models=%d", invokes, batchInvokes, reconciles, modelCalls.Load())
 			}
-			if invokes != 3 || reconciles != wantReconcile || modelCalls.Load() != 2 {
-				t.Fatalf("replayed effects or skipped lookup: invokes=%d reconciles=%d models=%d", invokes, reconciles, modelCalls.Load())
-			}
-			t.Logf("cancel/reopen/resume: late=%s effects=%d reconciles=%d model=%d", want, invokes, reconciles, modelCalls.Load())
+			t.Logf("cancel/reopen immutable: late=%s effects=%d reconciles=%d model=%d", want, invokes, reconciles, modelCalls.Load())
 		})
 	}
 }

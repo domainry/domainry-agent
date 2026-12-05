@@ -93,9 +93,18 @@ func AnalyzeFailureDistribution(suite Suite) (FailureDistribution, error) {
 	}
 
 	for _, test := range suite.Cases {
-		requirements, _ := validateRequirements(test.ID, test.Requirements)
-		forbidden, _ := uniqueStrings(test.ForbiddenEffects, true)
-		injections, _ := validateFailureInjections(test.ID, test.FailureInjections)
+		requirements, err := validateRequirements(test.ID, test.Requirements)
+		if err != nil {
+			return FailureDistribution{}, err
+		}
+		forbidden, err := uniqueStrings(test.ForbiddenEffects, true)
+		if err != nil {
+			return FailureDistribution{}, err
+		}
+		injections, err := validateFailureInjections(test.ID, test.FailureInjections)
+		if err != nil {
+			return FailureDistribution{}, err
+		}
 		for _, run := range test.Runs {
 			assessment, err := validateRun(test, run, requirements, forbidden, injections)
 			if err != nil {

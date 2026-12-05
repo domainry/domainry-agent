@@ -23,6 +23,7 @@ import (
 )
 
 type agentEvalFixtureModel struct {
+	integrationTokenEstimator
 	mu    sync.Mutex
 	calls int
 }
@@ -128,10 +129,12 @@ func TestAgentEvalFullFixtureReplaysRealConversationWithoutLiveEffects(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	run, err := seedRepository.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "agent-eval-message", Message: "Look up record alpha"}, authority)
+	seedService := newAgentEvalConversationServiceWithoutExecutionRuntime(t, seedRepository, &agentEvalFixtureModel{}, &agentEvalFixtureToolHost{})
+	run, err := seedService.Send(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "agent-eval-message", Message: "Look up record alpha"}, authority)
 	if err != nil {
 		t.Fatal(err)
 	}
+	seedService.Close()
 	if _, err = seedDatabase.ExecContext(t.Context(), "PRAGMA journal_mode=DELETE"); err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +214,7 @@ func TestAgentEvalFullFixtureReplaysRealConversationWithoutLiveEffects(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recordedTrajectory.Requests) != 2 || len(replayedTrajectory.Requests) != 2 || evidence.ExpectedModelCalls != 3 || evidence.ConsumedModelCalls != 3 || evidence.ExpectedToolCalls != 1 || evidence.ConsumedToolCalls != 1 || evidence.ExpectedToolInteractions != len(toolFixture.Calls) || evidence.LiveProviderCalls != 0 || evidence.LiveToolCalls != 0 {
+	if len(recordedTrajectory.Requests) != 2 || len(replayedTrajectory.Requests) != 2 || evidence.ExpectedModelCalls != 3 || evidence.ConsumedModelCalls != 3 || evidence.ExpectedToolCalls != 1 || evidence.ConsumedToolCalls != 1 || evidence.ExpectedToolInteractions != len(toolFixture.Calls) || evidence.ExternalProviderCalls != 0 || evidence.LocalModelCalls != 0 || evidence.LiveToolCalls != 0 {
 		t.Fatalf("evidence=%+v recorded=%+v replayed=%+v", evidence, recordedTrajectory, replayedTrajectory)
 	}
 	if usage.ModelCalls != 3 || usage.ToolCalls != 1 || usage.InputTokens != 50 || usage.OutputTokens != 9 || usage.CostMicros != 300 {
@@ -224,17 +227,38 @@ func TestAgentEvalFullFixtureReplaysRealConversationWithoutLiveEffects(t *testin
 
 func newAgentEvalConversationService(t *testing.T, repository *agentstore.ConversationStore, model agentsdk.ConversationModel, tools agentsdk.ConversationToolHost) *agentapplication.ConversationService {
 	t.Helper()
-	options := conversationOptions()
-	options.ToolHost = tools
-	options.ToolDefinitions = []agentsdk.ConversationToolDefinition{agentEvalToolDefinition()}
-	options.RunPlanningEnabled = false
-	options.ModelRetryBaseDelay = time.Millisecond
-	options.ModelRetryMaxDelay = 5 * time.Millisecond
-	service, err := conversationassembly.NewService(repository, model, conversationAuthority().RuntimeID, options)
+	service, err := conversationassembly.NewService(t.Context(), repository, model, conversationAuthority().RuntimeID, agentEvalConversationOptions(tools))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return service
+}
+
+func newAgentEvalConversationServiceWithoutExecutionRuntime(t *testing.T, repository *agentstore.ConversationStore, model agentsdk.ConversationModel, tools agentsdk.ConversationToolHost) *agentapplication.ConversationService {
+	t.Helper()
+	service, err := conversationassembly.NewServiceWithoutExecutionRuntime(t.Context(), repository, model, conversationAuthority().RuntimeID, agentEvalConversationOptions(tools))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service
+}
+
+func agentEvalConversationOptions(tools agentsdk.ConversationToolHost) agentapplication.ConversationOptions {
+	options := conversationOptions()
+	options.ToolHost = tools
+	options.ToolDefinitions = []agentsdk.ConversationToolDefinition{agentEvalToolDefinition()}
+	options.SourceAuthorizationBatcher = allowSourceAuthorizationBatch{}
+	options.RunPlanningEnabled = false
+	// This fixture verifies record/replay determinism, not lease takeover. Its
+	// copied SQLite database has one connection, so a 300ms lease can expire
+	// behind an ordinary fsync and prevent the heartbeat from acquiring that
+	// connection. Production lease/fence behavior is covered by the PostgreSQL
+	// acceptance suite; keep this local-driver fixture outside that timing race.
+	options.Lease = 30 * time.Second
+	options.RunTimeout = 30 * time.Second
+	options.ModelRetryBaseDelay = time.Millisecond
+	options.ModelRetryMaxDelay = 5 * time.Millisecond
+	return options
 }
 
 func openAgentEvalRepository(t *testing.T, databasePath string, initialize bool) (*agentstore.ConversationStore, *sql.DB, func()) {
@@ -288,7 +312,7 @@ func openAgentEvalRepository(t *testing.T, databasePath string, initialize bool)
 			_ = database.Close()
 		})
 	}
-	return agentstore.NewConversationStore(store), database, closeRepository
+	return assembleConversationRepository(t, store), database, closeRepository
 }
 
 func copyAgentEvalDatabase(t *testing.T, source, target string) {

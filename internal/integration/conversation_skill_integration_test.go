@@ -130,7 +130,7 @@ func TestDynamicSkillLoadsOnDemandAndPublishedUpdateInvalidatesActiveRun(t *test
 	options.Agent = &agentsdk.AgentSchema{Key: "default", Version: "1", Name: "Default", Instructions: "Complete the request", SkillKeys: []string{"report"}}
 	skillV1 := integrationSkill("1", "BODY ONE", "RESOURCE ONE")
 	options.Skills = []agentsdk.SkillSchema{skillV1}
-	service, err := conversationassembly.NewService(repo, model, a.RuntimeID, options)
+	service, err := conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}

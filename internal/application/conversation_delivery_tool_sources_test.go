@@ -25,10 +25,10 @@ type deliveryReadAvailabilityProbe struct {
 func TestDeliveryToolReadKeepsReaderAuthoritySeparateFromProducerProof(t *testing.T) {
 	definition := sdk.ConversationToolDefinition{Key: "specialist_read", Version: "1", ActionKey: "specialist.execute", TimeoutMillis: 1000}
 	host := &deliveryReadTestHost{}
-	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader", RoleKey: "read-role"}
+	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader", RoleKey: "read-role"}
 	producer := reader
 	producer.UserID, producer.RoleKey = "producer", "professional-role"
-	s := &ConversationService{runtimeID: "runtime", repo: privatePeerSources{}, options: ConversationOptions{ToolDefinitions: []sdk.ConversationToolDefinition{definition}, ToolHost: host, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", repo: privatePeerSources{}, options: ConversationOptions{ToolDefinitions: []sdk.ConversationToolDefinition{definition}, ToolHost: host, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}})
 	audit := s.sourceAudit(reader)
 	audit.evidenceOwner = &producer
 	record := persistence.ConversationToolExecution{Definition: definition, Step: 2, Call: sdk.ConversationToolCall{ID: "original-call", Name: definition.Key, Arguments: `{}`}, Result: &sdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"value":"9007199254740993"}`)}, IdempotencyKey: "original-key", LeaseOwner: "original-worker", Fence: 4}
@@ -71,8 +71,8 @@ func TestDeliveryToolReadPreservesScopeAndCurrentSourceDenial(t *testing.T) {
 	definition := sdk.ConversationToolDefinition{Key: "specialist_read", Version: "1", ActionKey: "specialist.execute", TimeoutMillis: 1000}
 	base := &deliveryReadTestHost{}
 	wrapped := &profileToolHost{base: &extensionInteractionHost{ConversationToolHost: &assemblyConfirmationHost{ConversationToolHost: base}}, allowed: map[string]bool{}}
-	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader"}
-	s := &ConversationService{runtimeID: "runtime", repo: privatePeerSources{}, options: ConversationOptions{ToolDefinitions: []sdk.ConversationToolDefinition{definition}, ToolHost: wrapped, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}}
+	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
+	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", repo: privatePeerSources{}, options: ConversationOptions{ToolDefinitions: []sdk.ConversationToolDefinition{definition}, ToolHost: wrapped, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}})
 	audit := s.sourceAudit(a)
 	owner := sdk.ConversationRunReference{ConversationID: "producer", RunID: "run"}
 	record := persistence.ConversationToolExecution{Definition: definition, Call: sdk.ConversationToolCall{ID: "read", Name: definition.Key, Arguments: `{}`}, Result: &sdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{}`)}}

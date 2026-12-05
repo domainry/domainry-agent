@@ -2,6 +2,7 @@
 package saas
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
@@ -20,15 +21,15 @@ import (
 const maxRequestBytes = 2 << 20
 
 type Config struct {
-	APIKey                  string
-	Conversations           agentsdk.ConversationService
-	ConversationRuntimeID   string
-	ConversationWorkspaceID string // optional fixed scope of a standalone deployment
-	Runner                  agentsdk.TaskRunner
-	Interactive             agentsdk.InteractiveRunner
-	DialogState             agentsdk.AgentDialogStateService
-	Repositories            agentpersistence.Binding
-	Lifecycle               agentpersistence.AgentLifecycleRepository
+	APIKey                string
+	Conversations         agentsdk.ConversationService
+	ConversationRuntimeID string
+	ConversationTenantID  string // optional fixed scope of a standalone deployment
+	Runner                agentsdk.TaskRunner
+	Interactive           agentsdk.InteractiveRunner
+	DialogState           agentsdk.AgentDialogStateService
+	Repositories          agentpersistence.Binding
+	Lifecycle             agentpersistence.AgentLifecycleRepository
 }
 type Server struct {
 	config  Config
@@ -112,6 +113,20 @@ func agentExecutionRepositoriesReady(repository agentpersistence.AgentTaskRunRep
 }
 func (s *Server) Handler() http.Handler {
 	return s.handler
+}
+
+// Drain keeps operations/metrics transport alive while the assembled Runtime
+// closes its claim gate and settles in-flight work. Legacy provider-only mode
+// has no locally owned Harness Runtime.
+func (s *Server) Drain(ctx context.Context) error {
+	if s == nil || s.config.Conversations == nil {
+		return nil
+	}
+	drainer, ok := s.config.Conversations.(interface{ Drain(context.Context) error })
+	if !ok {
+		return fmt.Errorf("Conversation service does not expose Deploy Drain")
+	}
+	return drainer.Drain(ctx)
 }
 
 // Conversations exposes only the already assembled service capability so the

@@ -5,17 +5,19 @@ import (
 	"fmt"
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent/internal/definition"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	"slices"
 	"time"
 )
 
-func (s *ConversationService) configureProfile() error {
+func (s *conversationAgentUseCases) configureProfile() error {
 	if s.options.AssembleTools != nil && s.options.ToolHost != nil {
-		h, err := s.options.AssembleTools(&assemblyConfirmationHost{ConversationToolHost: s.options.ToolHost, service: s})
+		original := s.options.ToolHost
+		h, err := s.options.AssembleTools(newAssemblyConfirmationHost(original, s.ConversationService))
 		if err != nil {
 			return err
 		}
-		s.options.ToolHost = &extensionInteractionHost{ConversationToolHost: h, original: s.options.ToolHost}
+		s.options.ToolHost = newExtensionInteractionHost(h, original)
 	}
 	if s.options.Agent == nil {
 		return nil
@@ -42,7 +44,7 @@ func (s *ConversationService) configureProfile() error {
 		for _, k := range p.Tools {
 			allowed[k] = true
 		}
-		s.options.ToolHost = &profileToolHost{base: s.options.ToolHost, allowed: allowed}
+		s.options.ToolHost = newProfileToolHost(s.options.ToolHost, allowed)
 	}
 	l := p.Limits
 	if l.TimeoutSeconds > 0 {
@@ -66,6 +68,67 @@ func (s *ConversationService) configureProfile() error {
 type profileToolHost struct {
 	base    sdk.ConversationToolHost
 	allowed map[string]bool
+}
+
+type profileBatchAuthorizingHost struct {
+	*profileToolHost
+	authorizer enterpriseconversation.ToolBatchAuthorizer
+}
+
+func (h *profileBatchAuthorizingHost) AuthorizeConversationTools(ctx context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolAuthorization, []error, error) {
+	for _, request := range requests {
+		if !conversationProfileAllows(ctx, request.Definition.Key, h.allowed) {
+			return make([]sdk.ConversationToolAuthorization, len(requests)), make([]error, len(requests)), nil
+		}
+	}
+	return h.authorizer.AuthorizeConversationTools(ctx, requests)
+}
+
+type profileBatchInvokingHost struct {
+	*profileBatchAuthorizingHost
+	invoker enterpriseconversation.ToolBatchInvoker
+}
+
+func (h *profileBatchInvokingHost) InvokeConversationTools(ctx context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolResult, []error, error) {
+	for _, request := range requests {
+		if !conversationProfileAllows(ctx, request.Definition.Key, h.allowed) {
+			return nil, nil, fmt.Errorf("tool is not loaded by this Agent")
+		}
+	}
+	return h.invoker.InvokeConversationTools(ctx, requests)
+}
+
+type profileFullBatchHost struct {
+	*profileBatchInvokingHost
+	reconciler enterpriseconversation.ToolBatchReconciler
+}
+
+func (h *profileFullBatchHost) ReconcileConversationTools(ctx context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolResult, []error, error) {
+	for _, request := range requests {
+		if !conversationProfileAllows(ctx, request.Definition.Key, h.allowed) {
+			return nil, nil, fmt.Errorf("tool is not loaded by this Agent")
+		}
+	}
+	return h.reconciler.ReconcileConversationTools(ctx, requests)
+}
+
+func newProfileToolHost(base sdk.ConversationToolHost, allowed map[string]bool) sdk.ConversationToolHost {
+	profile := &profileToolHost{base: base, allowed: allowed}
+	authorizer, authorizesBatch := base.(enterpriseconversation.ToolBatchAuthorizer)
+	if !authorizesBatch {
+		return profile
+	}
+	authorizing := &profileBatchAuthorizingHost{profileToolHost: profile, authorizer: authorizer}
+	invoker, invokesBatch := base.(enterpriseconversation.ToolBatchInvoker)
+	if !invokesBatch {
+		return authorizing
+	}
+	invoking := &profileBatchInvokingHost{profileBatchAuthorizingHost: authorizing, invoker: invoker}
+	reconciler, reconcilesBatch := base.(enterpriseconversation.ToolBatchReconciler)
+	if !reconcilesBatch {
+		return invoking
+	}
+	return &profileFullBatchHost{profileBatchInvokingHost: invoking, reconciler: reconciler}
 }
 
 func (h *profileToolHost) ConversationTools(ctx context.Context, a sdk.ConversationAuthority) ([]sdk.ConversationToolDefinition, error) {
@@ -115,6 +178,52 @@ func (h *profileToolHost) AuthorizeConversationInteraction(ctx context.Context, 
 type extensionInteractionHost struct {
 	sdk.ConversationToolHost
 	original sdk.ConversationToolHost
+}
+
+type extensionInteractionBatchAuthorizingHost struct {
+	*extensionInteractionHost
+	authorizer enterpriseconversation.ToolBatchAuthorizer
+}
+
+func (h *extensionInteractionBatchAuthorizingHost) AuthorizeConversationTools(ctx context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolAuthorization, []error, error) {
+	return h.authorizer.AuthorizeConversationTools(ctx, requests)
+}
+
+type extensionInteractionBatchInvokingHost struct {
+	*extensionInteractionBatchAuthorizingHost
+	invoker enterpriseconversation.ToolBatchInvoker
+}
+
+func (h *extensionInteractionBatchInvokingHost) InvokeConversationTools(ctx context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolResult, []error, error) {
+	return h.invoker.InvokeConversationTools(ctx, requests)
+}
+
+type extensionInteractionFullBatchHost struct {
+	*extensionInteractionBatchInvokingHost
+	reconciler enterpriseconversation.ToolBatchReconciler
+}
+
+func (h *extensionInteractionFullBatchHost) ReconcileConversationTools(ctx context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolResult, []error, error) {
+	return h.reconciler.ReconcileConversationTools(ctx, requests)
+}
+
+func newExtensionInteractionHost(host, original sdk.ConversationToolHost) sdk.ConversationToolHost {
+	base := &extensionInteractionHost{ConversationToolHost: host, original: original}
+	authorizer, authorizesBatch := host.(enterpriseconversation.ToolBatchAuthorizer)
+	if !authorizesBatch {
+		return base
+	}
+	authorizing := &extensionInteractionBatchAuthorizingHost{extensionInteractionHost: base, authorizer: authorizer}
+	invoker, invokesBatch := host.(enterpriseconversation.ToolBatchInvoker)
+	if !invokesBatch {
+		return authorizing
+	}
+	invoking := &extensionInteractionBatchInvokingHost{extensionInteractionBatchAuthorizingHost: authorizing, invoker: invoker}
+	reconciler, reconcilesBatch := host.(enterpriseconversation.ToolBatchReconciler)
+	if !reconcilesBatch {
+		return invoking
+	}
+	return &extensionInteractionFullBatchHost{extensionInteractionBatchInvokingHost: invoking, reconciler: reconciler}
 }
 
 func (h *extensionInteractionHost) AuthorizeConversationInteraction(ctx context.Context, a sdk.ConversationAuthority, in sdk.ConversationInteraction) (sdk.ConversationToolAuthorization, error) {

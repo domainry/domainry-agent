@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
 	"net/http/httptest"
 	"path/filepath"
 	"reflect"
@@ -16,6 +15,8 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentapplication "github.com/domainry/domainry-agent/internal/application"
+	conversationassembly "github.com/domainry/domainry-agent/internal/composition/conversation"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 	agentinfra "github.com/domainry/domainry-agent/internal/infrastructure/persistence"
 	agentstore "github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/agent"
 	"github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/artifactkernel"
@@ -67,7 +68,7 @@ func (r *conversationRecallRanker) count() int {
 	return r.calls
 }
 func conversationAuthority() agentsdk.ConversationAuthority {
-	return agentsdk.ConversationAuthority{Known: true, RuntimeID: "conversation-runtime", WorkspaceID: "workspace", UserID: "user"}
+	return agentsdk.ConversationAuthority{Known: true, RuntimeID: "conversation-runtime", TenantID: "tenant", UserID: "user"}
 }
 func conversationOptions() agentapplication.ConversationOptions {
 	return agentapplication.ConversationOptions{ContextBytes: 8192, MaxInputBytes: 512, MaxOutputBytes: 512, SummaryBytes: 512, Workers: 1, Lease: 300 * time.Millisecond, Poll: 10 * time.Millisecond, RunTimeout: 5 * time.Second}
@@ -110,12 +111,41 @@ func conversationRepositoryWithArtifactContent(t *testing.T, wrap func(sharedart
 	if err = store.BindArtifactPersistence(sharedartifact.NewSQLStore(db, renderer), contentStore, content); err != nil {
 		t.Fatal(err)
 	}
+	return assembleConversationRepository(t, store)
+}
+
+func assembleConversationRepository(t *testing.T, store *agentstore.Store) *agentstore.ConversationStore {
+	t.Helper()
 	repository := agentstore.NewConversationStore(store)
+	projectors, err := agentstore.ConversationHarnessProjectionHandlers(repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repository.BindHarnessProjectionHandlers(projectors...); err != nil {
+		t.Fatal(err)
+	}
 	return repository
+}
+
+func assembleTaskRepositories(t *testing.T, store *agentstore.Store) *agentstore.Repositories {
+	t.Helper()
+	repositories := agentstore.NewRepositories(store)
+	projectors, err := agentstore.TaskHarnessProjectionHandlers(repositories.TaskRunStore())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repositories.TaskRunStore().BindHarnessProjectionHandlers(projectors...); err != nil {
+		t.Fatal(err)
+	}
+	return repositories
 }
 func waitConversation(t *testing.T, s agentsdk.ConversationService, id, run string) agentsdk.ConversationRun {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	// Multi-step recovery runs can cross several model, tool, compaction, and
+	// durable projection boundaries. Race instrumentation makes each boundary
+	// materially slower, so keep the test wait bounded without confusing a
+	// still-progressing run with a product timeout.
+	deadline := time.Now().Add(15 * time.Second)
 	var last agentsdk.ConversationRun
 	for time.Now().Before(deadline) {
 		r, err := s.Run(t.Context(), id, run, conversationAuthority())
@@ -137,17 +167,17 @@ func TestAutomaticMemorySourceIsTrustedAndCorrectionsRemainAuditable(t *testing.
 	authority := conversationAuthority()
 	created, err := repo.WriteMemory(t.Context(), agentsdk.ConversationMemoryWrite{
 		ID: "automatic-preference", Kind: agentsdk.ConversationMemoryKindUserPreference, Title: "Response style", Content: "Be concise",
-		Status: agentsdk.AgentMemoryStatusCandidate, Scope: agentsdk.ConversationMemoryScope{Kind: agentsdk.ConversationMemoryScopeWorkspace}, Confidence: 0.9,
+		Status: agentsdk.AgentMemoryStatusCandidate, Scope: agentsdk.ConversationMemoryScope{Kind: agentsdk.ConversationMemoryScopeTenant}, Confidence: 0.9,
 		Source: &agentsdk.ConversationMemorySource{Kind: "automatic_candidate", ProviderKey: "conversation", SourceID: "run-source", SourceRevision: "1", URI: "conversation://source", CapturedAt: time.Now().UTC()},
 	}, authority)
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := agentapplication.NewConversationService(repo, nil, authority.RuntimeID, conversationOptions())
+	service, err := agentapplication.NewConversationService(t.Context(), repo, nil, authority.RuntimeID, conversationOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(service.Close)
+	t.Cleanup(func() { _ = service.Close() })
 
 	suppressed, err := service.WriteMemory(t.Context(), agentsdk.ConversationMemoryWrite{
 		ID: created.ID, Kind: created.Kind, Title: created.Title, Content: created.Content, Enabled: created.Enabled, Status: created.Status, DoNotMention: true,
@@ -185,7 +215,7 @@ func TestConversationCompactionMemoryAndOriginalHistory(t *testing.T) {
 		}
 		return agentsdk.ConversationModelResult{Content: strings.Repeat("r", 280), Model: "fake"}, nil
 	})
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, conversationOptions())
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, conversationOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +311,7 @@ func TestConversationCompactionAutomaticallyRecallsRelevantOriginalMessage(t *te
 	})
 	options := conversationOptions()
 	options.MemoryRanker = ranker
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,9 +348,29 @@ func TestConversationCompactionAutomaticallyRecallsRelevantOriginalMessage(t *te
 	}
 	last := replies[len(replies)-1]
 	mu.Unlock()
-	joined, _ := json.Marshal(last.Messages)
-	if !strings.Contains(string(joined), "Automatically retrieved original messages") || !strings.Contains(string(joined), "RETRIEVE-77") {
-		t.Fatalf("relevant compacted source was not recalled: %s", joined)
+	recalled := false
+	for _, message := range last.Messages {
+		if message.Role != agentharness.ContextDataRole {
+			continue
+		}
+		var payload struct {
+			Items []struct {
+				Excerpt string `json:"content_excerpt"`
+			} `json:"items"`
+		}
+		fragment, ok := conversationContextPayload(message.Content, "conversation_recall", &payload)
+		if !ok || fragment.Kind() != agentharness.ContextKindDerived || fragment.Trust() != agentharness.ContextTrustUntrustedData || fragment.Origin().Class != agentharness.ContextOriginDerivedData {
+			continue
+		}
+		for _, item := range payload.Items {
+			if strings.Contains(item.Excerpt, "RETRIEVE-77") {
+				recalled = true
+			}
+		}
+	}
+	if !recalled {
+		joined, _ := json.Marshal(last.Messages)
+		t.Fatalf("relevant compacted source was not recalled as typed derived data: %s", joined)
 	}
 	if ranker.count() == 0 {
 		t.Fatal("semantic recall ranker was not used for the backward-looking request")
@@ -377,7 +427,7 @@ func TestConversationAuxiliaryTaskProjectionPersistsSourcesAndSupersedes(t *test
 		raw, _ := json.Marshal(map[string]any{"handoff": "Continue the Granite reporting-service work.", "retain_ids": retainIDs, "updates": updates})
 		return agentsdk.ConversationModelResult{Content: string(raw), Model: "state-fixture"}, nil
 	})
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, conversationOptions())
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, conversationOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -417,9 +467,30 @@ func TestConversationAuxiliaryTaskProjectionPersistsSourcesAndSupersedes(t *test
 	mu.Lock()
 	defer mu.Unlock()
 	last := requests[len(requests)-1]
-	joined, _ := json.Marshal(last.Messages)
-	if !strings.Contains(string(joined), "Source-linked current conversation state projection") || !strings.Contains(string(joined), "supersedes=") || !strings.Contains(string(joined), "Blocked by SEC-2") {
-		t.Fatalf("reply context did not assemble current projection: %s", joined)
+	projected := false
+	for _, message := range last.Messages {
+		if message.Role != agentharness.ContextDataRole {
+			continue
+		}
+		var payload struct {
+			State []struct {
+				Value        string `json:"value"`
+				SupersedesID string `json:"supersedes_id"`
+			} `json:"source_linked_state"`
+		}
+		fragment, ok := conversationContextPayload(message.Content, "conversation_summary", &payload)
+		if !ok || fragment.Kind() != agentharness.ContextKindDerived || fragment.Trust() != agentharness.ContextTrustUntrustedData || fragment.Origin().Class != agentharness.ContextOriginDerivedData {
+			continue
+		}
+		for _, item := range payload.State {
+			if strings.Contains(item.Value, "Blocked by SEC-2") && item.SupersedesID != "" {
+				projected = true
+			}
+		}
+	}
+	if !projected {
+		joined, _ := json.Marshal(last.Messages)
+		t.Fatalf("reply context did not assemble the typed current projection: %s", joined)
 	}
 }
 
@@ -439,7 +510,7 @@ func TestConversationInvalidSummaryIsRecoverableWithoutLosingMessages(t *testing
 		}
 		return agentsdk.ConversationModelResult{Content: strings.Repeat("r", 280)}, nil
 	})
-	s, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, conversationOptions())
+	s, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, conversationOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -497,7 +568,7 @@ func TestConversationModelRetryStopsAtConfiguredBound(t *testing.T) {
 	options.MaxModelAttempts = 3
 	options.ModelRetryBaseDelay = time.Millisecond
 	options.ModelRetryMaxDelay = 2 * time.Millisecond
-	service, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -531,7 +602,7 @@ func TestConversationWorkerRestartReusesFrozenInput(t *testing.T) {
 		<-ctx.Done()
 		return agentsdk.ConversationModelResult{}, ctx.Err()
 	})
-	s, err := conversationassembly.NewService(repo, blocking, conversationAuthority().RuntimeID, conversationOptions())
+	s, err := conversationassembly.NewService(t.Context(), repo, blocking, conversationAuthority().RuntimeID, conversationOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -559,21 +630,35 @@ func TestConversationWorkerRestartReusesFrozenInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	recovered := make(chan agentsdk.ConversationModelRequest, 1)
-	model := conversationModelFunc(func(_ context.Context, r agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+	model := conversationStreamingModelFunc(func(_ context.Context, r agentsdk.ConversationModelRequest, emit func(string) error) (agentsdk.ConversationModelResult, error) {
 		if r.Purpose == "memory" {
 			return agentsdk.ConversationModelResult{Content: `{"candidates":[]}`}, nil
 		}
 		recovered <- r
-		return agentsdk.ConversationModelResult{Content: "done"}, nil
+		// Reconciliation replays the same idempotent Provider request. The
+		// Provider must replay the already-committed prefix before returning the
+		// unseen suffix; the stream projection verifies and de-duplicates it.
+		if err := emit("unfinished draft"); err != nil {
+			return agentsdk.ConversationModelResult{}, err
+		}
+		if err := emit("done"); err != nil {
+			return agentsdk.ConversationModelResult{}, err
+		}
+		return agentsdk.ConversationModelResult{Content: "unfinished draftdone"}, nil
 	})
-	second, err := conversationassembly.NewService(repo, model, a.RuntimeID, conversationOptions())
+	second, err := conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, conversationOptions())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer second.Close()
 	done := waitConversation(t, second, c.ID, run.ID)
-	after := <-recovered
-	if done.Status != "completed" || done.Attempt != 2 || done.DraftText != "" || !reflect.DeepEqual(before, after) {
+	var after agentsdk.ConversationModelRequest
+	select {
+	case after = <-recovered:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("recovered worker did not invoke the frozen Model adapter: run=%+v", done)
+	}
+	if done.Status != "completed" || done.Attempt != 1 || done.DraftText != "" || !reflect.DeepEqual(before, after) {
 		t.Fatalf("restart input changed: before=%+v after=%+v run=%+v", before, after, done)
 	}
 }
@@ -590,7 +675,7 @@ func TestConversationModuleSaaSAndBrowserSurface(t *testing.T) {
 			if mode == "module" {
 				binding, err = newAgentModuleFactory(agentmodule.Options{ConversationProvider: model}).OpenModule(t.Context(), agentsdk.ApplicationRef{RuntimeID: a.RuntimeID}, newSQLiteModuleHost(t, a.RuntimeID))
 			} else {
-				svc, e := conversationassembly.NewService(conversationRepository(t), model, a.RuntimeID, conversationOptions())
+				svc, e := conversationassembly.NewService(t.Context(), conversationRepository(t), model, a.RuntimeID, conversationOptions())
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -602,7 +687,7 @@ func TestConversationModuleSaaSAndBrowserSurface(t *testing.T) {
 				httpServer := httptest.NewServer(server.Handler())
 				defer httpServer.Close()
 				binding, err = agentmodule.NewSaaSFactory(agentmodule.SaaSOptions{BaseURL: httpServer.URL, APIKey: "secret", Client: httpServer.Client()}).OpenSaaS(t.Context(), agentsdk.ApplicationRef{RuntimeID: a.RuntimeID}, saasRuntimeHost(a.RuntimeID))
-				forged := httptest.NewRequest("POST", "/agent/v1/conversations/list", strings.NewReader(`{"authority":{"known":true,"runtime_id":"another","workspace_id":"workspace","user_id":"user"}}`))
+				forged := httptest.NewRequest("POST", "/agent/v1/conversations/list", strings.NewReader(`{"authority":{"known":true,"runtime_id":"another","tenant_id":"tenant","user_id":"user"}}`))
 				forged.Header.Set("Authorization", "Bearer secret")
 				response := httptest.NewRecorder()
 				server.Handler().ServeHTTP(response, forged)
@@ -629,7 +714,7 @@ func TestConversationModuleSaaSAndBrowserSurface(t *testing.T) {
 			call := func(method, path, body, user string) *httptest.ResponseRecorder {
 				request := httptest.NewRequest(method, path, strings.NewReader(body))
 				if user != "" {
-					request = request.WithContext(identitysdk.WithRequestIdentity(request.Context(), identitysdk.RequestIdentity{Principal: identitysdk.Principal{Known: true, WorkspaceID: a.WorkspaceID, UserID: user}}))
+					request = request.WithContext(identitysdk.WithRequestIdentity(request.Context(), identitysdk.RequestIdentity{Principal: identitysdk.Principal{Known: true, TenantID: a.TenantID, UserID: user}}))
 				}
 				response := httptest.NewRecorder()
 				adapter.Handler().ServeHTTP(response, request)
@@ -704,7 +789,7 @@ func TestConversationPersistsSafeProviderFailureCategories(t *testing.T) {
 			model := conversationModelFunc(func(context.Context, agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
 				return agentsdk.ConversationModelResult{}, &agentsdk.Error{Class: "unavailable", Code: tc.code, Message: "private provider detail"}
 			})
-			service, err := conversationassembly.NewService(conversationRepository(t), model, conversationAuthority().RuntimeID, conversationOptions())
+			service, err := conversationassembly.NewService(t.Context(), conversationRepository(t), model, conversationAuthority().RuntimeID, conversationOptions())
 			if err != nil {
 				t.Fatal(err)
 			}

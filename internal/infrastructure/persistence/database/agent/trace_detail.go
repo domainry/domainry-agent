@@ -27,10 +27,13 @@ const (
 type agentTraceRunRecord struct {
 	Kind, OwnerKey, ConversationID string
 	Payload                        []byte
+	Task                           *agentmodel.AgentTaskRun
+	Conversation                   *agentsdk.ConversationRun
+	Authority                      agentsdk.ConversationAuthority
 }
 
 // AgentTraceDetail is the Agent Owner's authoritative sensitive-detail port.
-// The first query is always workspace-scoped; subsequent execution rows are
+// The first query is always tenant-scoped; subsequent execution rows are
 // reachable only through the owner key obtained from that row. Monitor never
 // receives a database handle or an unrestricted Agent repository.
 func (s *ConversationStore) AgentTraceDetail(ctx context.Context, request monitoringcontract.TraceDetailRequest, principal monitoringcontract.TraceDetailPrincipal) (monitoringcontract.TraceDetail, error) {
@@ -43,7 +46,7 @@ func (s *ConversationStore) AgentTraceDetail(ctx context.Context, request monito
 	if err := principal.Validate(); err != nil {
 		return monitoringcontract.TraceDetail{}, monitoringcontract.NewTraceDetailError(monitoringcontract.TraceDetailErrorDenied, err)
 	}
-	record, found, err := s.agentTraceRun(ctx, principal.WorkspaceID, request.OwnerExecutionID)
+	record, found, err := s.agentTraceRun(ctx, principal.TenantID, request.OwnerExecutionID)
 	if err != nil {
 		return monitoringcontract.TraceDetail{}, monitoringcontract.NewTraceDetailError(monitoringcontract.TraceDetailErrorUnavailable, err)
 	}
@@ -71,28 +74,50 @@ func (s *ConversationStore) AgentTraceDetail(ctx context.Context, request monito
 	}, nil
 }
 
-func (s *ConversationStore) agentTraceRun(ctx context.Context, workspaceID, runID string) (agentTraceRunRecord, bool, error) {
-	statement, args, err := query.NewWorkspaceSelectBuilder(s.store.Renderer(), agentRunTable, strings.TrimSpace(workspaceID)).
-		Columns("run_kind", "owner_key", "conversation_id", "payload_json").
+func (s *ConversationStore) agentTraceRun(ctx context.Context, tenantID, runID string) (agentTraceRunRecord, bool, error) {
+	statement, args, err := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, strings.TrimSpace(tenantID)).
+		Columns("run_kind", "owner_key", "conversation_id", "payload_json", "runtime_id", "authority_tenant_id", "user_id", "role_key").
 		Where(query.And(query.In("run_kind", agentRunKindConversation, agentRunKindTask), query.Equal("run_id", strings.TrimSpace(runID)))).Limit(1).Build()
 	if err != nil {
 		return agentTraceRunRecord{}, false, err
 	}
 	var record agentTraceRunRecord
 	var ownerKey, conversationID sql.NullString
-	err = s.store.Database().QueryRowContext(ctx, statement, args...).Scan(&record.Kind, &ownerKey, &conversationID, &record.Payload)
+	var runtimeID, authorityTenantID, userID, roleKey sql.NullString
+	err = s.store.Database().QueryRowContext(ctx, statement, args...).Scan(
+		&record.Kind, &ownerKey, &conversationID, &record.Payload,
+		&runtimeID, &authorityTenantID, &userID, &roleKey,
+	)
 	if err == sql.ErrNoRows {
 		return agentTraceRunRecord{}, false, nil
 	}
 	record.OwnerKey, record.ConversationID = ownerKey.String, conversationID.String
+	record.Authority = agentsdk.ConversationAuthority{Known: true, RuntimeID: runtimeID.String, TenantID: authorityTenantID.String, UserID: userID.String, RoleKey: roleKey.String}
+	if err == nil && record.Kind == agentRunKindConversation {
+		run, conversationErr := s.Run(ctx, record.ConversationID, runID, record.Authority)
+		if conversationErr != nil {
+			return agentTraceRunRecord{}, false, conversationErr
+		}
+		record.Conversation = &run
+	}
+	if err == nil && record.Kind == agentRunKindTask {
+		run, found, taskErr := NewAgentTaskRunStore(s.store).Get(ctx, tenantID, runID)
+		if taskErr != nil {
+			return agentTraceRunRecord{}, false, taskErr
+		}
+		if !found {
+			return agentTraceRunRecord{}, false, nil
+		}
+		record.Task = &run
+	}
 	return record, err == nil, err
 }
 
 func (s *ConversationStore) conversationTraceDetail(ctx context.Context, request monitoringcontract.TraceDetailRequest, record agentTraceRunRecord) (string, []monitoringcontract.TraceDetailSection, error) {
-	var run agentsdk.ConversationRun
-	if err := unmarshalDurableJSON(record.Payload, &run); err != nil || run.ID != request.OwnerExecutionID {
-		return "", nil, monitoringcontract.NewTraceDetailError(monitoringcontract.TraceDetailErrorUnavailable, err)
+	if record.Conversation == nil || record.Conversation.ID != request.OwnerExecutionID {
+		return "", nil, monitoringcontract.NewTraceDetailError(monitoringcontract.TraceDetailErrorUnavailable, fmt.Errorf("Conversation trace projection is unavailable"))
 	}
+	run := *record.Conversation
 	switch request.SpanKind {
 	case "agent":
 		if !traceReferenceMatches(request.ContentReference, monitoringmodel.ContentReference("run", run.ID)) {
@@ -194,10 +219,10 @@ func (s *ConversationStore) conversationTraceDetail(ctx context.Context, request
 }
 
 func taskTraceDetail(request monitoringcontract.TraceDetailRequest, record agentTraceRunRecord) (string, []monitoringcontract.TraceDetailSection, error) {
-	var run agentmodel.AgentTaskRun
-	if err := unmarshalDurableJSON(record.Payload, &run); err != nil || run.ID != request.OwnerExecutionID {
-		return "", nil, monitoringcontract.NewTraceDetailError(monitoringcontract.TraceDetailErrorUnavailable, err)
+	if record.Task == nil || record.Task.ID != request.OwnerExecutionID {
+		return "", nil, monitoringcontract.NewTraceDetailError(monitoringcontract.TraceDetailErrorUnavailable, fmt.Errorf("Task trace projection is unavailable"))
 	}
+	run := *record.Task
 	switch request.SpanKind {
 	case "agent":
 		if !traceReferenceMatches(request.ContentReference, monitoringmodel.ContentReference("run", run.ID)) {
@@ -244,7 +269,11 @@ func taskTraceDetail(request monitoringcontract.TraceDetailRequest, record agent
 }
 
 func (s *ConversationStore) conversationInputPayload(ctx context.Context, record agentTraceRunRecord, step int) ([]byte, bool, error) {
-	predicate := query.And(query.Equal("owner_key", record.OwnerKey), query.Equal("conversation_id", record.ConversationID), query.Equal("run_id", recordID(record.Payload)), query.Equal("step_no", step))
+	runID, err := recordID(record.Payload)
+	if err != nil {
+		return nil, false, err
+	}
+	predicate := query.And(query.Equal("owner_key", record.OwnerKey), query.Equal("conversation_id", record.ConversationID), query.Equal("run_id", runID), query.Equal("step_no", step))
 	return s.traceDetailPayload(ctx, conversationStepInputTable, predicate)
 }
 
@@ -256,20 +285,16 @@ func (s *ConversationStore) conversationModelOutput(ctx context.Context, record 
 		return map[string]any{"content": run.DraftText, "model": run.Model, "usage": run.Usage}, true, nil
 	}
 	predicate := query.And(query.Equal("owner_key", record.OwnerKey), query.Equal("conversation_id", record.ConversationID), query.Equal("run_id", run.ID), query.Equal("step_no", step))
-	raw, found, err := s.traceDetailPayload(ctx, conversationRunStepTable, predicate)
+	_, header, found, err := s.readConversationStepHeader(ctx, s.store.Database(), predicate)
 	if err != nil || !found {
 		return nil, found, err
-	}
-	var header executionStepHeader
-	if err := unmarshalDurableJSON(raw, &header); err != nil {
-		return nil, false, err
 	}
 	return header.Result, header.Result != nil, nil
 }
 
 func (s *ConversationStore) conversationToolDetail(ctx context.Context, record agentTraceRunRecord, runID string, step int, reference string) (agentpersistence.ConversationToolExecution, bool, error) {
 	predicate := query.And(query.Equal("owner_key", record.OwnerKey), query.Equal("conversation_id", record.ConversationID), query.Equal("run_id", runID), query.Equal("step_no", step))
-	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).Columns("payload_json").Where(predicate).Limit(agentTraceDetailToolScanLimit + 1).Build()
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).Columns(conversationToolRecordColumns...).Where(predicate).Limit(agentTraceDetailToolScanLimit + 1).Build()
 	if err != nil {
 		return agentpersistence.ConversationToolExecution{}, false, err
 	}
@@ -277,26 +302,21 @@ func (s *ConversationStore) conversationToolDetail(ctx context.Context, record a
 	if err != nil {
 		return agentpersistence.ConversationToolExecution{}, false, err
 	}
-	defer rows.Close()
 	count := 0
 	for rows.Next() {
 		count++
 		if count > agentTraceDetailToolScanLimit {
-			return agentpersistence.ConversationToolExecution{}, false, fmt.Errorf("Agent trace detail tool scan exceeds bound")
+			return agentpersistence.ConversationToolExecution{}, false, errorsJoinClose(fmt.Errorf("Agent trace detail tool scan exceeds bound"), rows)
 		}
-		var raw []byte
-		var execution agentpersistence.ConversationToolExecution
-		if err := rows.Scan(&raw); err != nil {
-			return execution, false, err
-		}
-		if err := unmarshalDurableJSON(raw, &execution); err != nil {
-			return execution, false, err
+		execution, scanErr := scanConversationToolRecord(rows)
+		if scanErr != nil {
+			return execution, false, errorsJoinClose(scanErr, rows)
 		}
 		if reference == monitoringmodel.ContentReference("tool", runID, step, execution.Call.ID) {
-			return execution, true, nil
+			return execution, true, rows.Close()
 		}
 	}
-	return agentpersistence.ConversationToolExecution{}, false, rows.Err()
+	return agentpersistence.ConversationToolExecution{}, false, errorsJoinClose(rows.Err(), rows)
 }
 
 func (s *ConversationStore) traceDetailPayload(ctx context.Context, table string, predicate query.Predicate) ([]byte, bool, error) {
@@ -313,12 +333,17 @@ func (s *ConversationStore) traceDetailPayload(ctx context.Context, table string
 	return raw, true, nil
 }
 
-func recordID(raw []byte) string {
+func recordID(raw []byte) (string, error) {
 	var identity struct {
 		ID string `json:"id"`
 	}
-	_ = unmarshalDurableJSON(raw, &identity)
-	return identity.ID
+	if err := unmarshalDurableJSON(raw, &identity); err != nil {
+		return "", fmt.Errorf("decode Agent trace Run identity: %w", err)
+	}
+	if strings.TrimSpace(identity.ID) == "" {
+		return "", fmt.Errorf("Agent trace Run identity is empty")
+	}
+	return identity.ID, nil
 }
 
 func traceReferenceMatches(actual, expected string) bool { return actual == "" || actual == expected }

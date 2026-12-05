@@ -34,7 +34,7 @@ func delegationSubjectFixture(t *testing.T, sameUser ...bool) (*ConversationStor
 	input := persistence.ConversationDelegationAdmission{
 		ExecutionAuthority: &executor, Request: sdk.ConversationDelegationCreate{ClientID: "cross-subject", ConversationID: c.ID, AgentID: agent.ID, Purpose: "Professional review", Brief: brief, Budget: budget},
 		FromAgentID: "default", SourceAgent: sdk.ConversationAgentSnapshot{ID: "default"},
-		Agent: sdk.ConversationAgentSnapshot{ID: agent.ID, Revision: agent.Revision, OwnerUserID: executor.UserID, ExecutionSubject: &sdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, WorkspaceID: executor.WorkspaceID, UserID: executor.UserID}},
+		Agent: sdk.ConversationAgentSnapshot{ID: agent.ID, Revision: agent.Revision, OwnerUserID: executor.UserID, ExecutionSubject: &sdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, TenantID: executor.TenantID, UserID: executor.UserID}},
 		Task:  sdk.ConversationTask{Goal: brief.Goal, SourceConversationID: c.ID, Budget: budget},
 	}
 	return repo, source, executor, input
@@ -93,7 +93,7 @@ func TestDelegationSubjectsSeparateExecutionAndReturnMessagesToIssuer(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch, ok, err := repo.LaunchConversationTask(t.Context(), source.RuntimeID)
+	launch, ok, err := repo.LaunchConversationTaskWithHarness(t.Context(), source.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !ok || launch.Authority != executor || launch.Run.ConversationID != d.ConversationID {
 		t.Fatal("launch changed execution user or role", launch, err)
 	}
@@ -151,7 +151,7 @@ func TestDelegationSubjectsSeparateExecutionAndReturnMessagesToIssuer(t *testing
 	if err != nil || len(notices) != 2 {
 		t.Fatal("reply and completion did not return to issuer", notices, err)
 	}
-	callback, found, err := repo.LaunchConversationPeerMessage(t.Context(), source.RuntimeID)
+	callback, found, err := repo.LaunchConversationPeerMessageWithHarness(t.Context(), source.RuntimeID, nil, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || callback.ConversationID != d.SourceConversationID {
 		t.Fatal("issuer callback did not launch", callback, err)
 	}
@@ -163,13 +163,13 @@ func TestDelegationSubjectsSeparateExecutionAndReturnMessagesToIssuer(t *testing
 
 func TestDelegationSubjectsRejectUnrelatedPrincipalsAndIdentityChangingRetries(t *testing.T) {
 	repo, source, executor, input := delegationSubjectFixture(t)
-	for _, field := range []string{"user", "workspace", "runtime"} {
+	for _, field := range []string{"user", "tenant", "runtime"} {
 		invalid := executor
 		switch field {
 		case "user":
 			invalid.UserID = "unrelated"
-		case "workspace":
-			invalid.WorkspaceID = "foreign"
+		case "tenant":
+			invalid.TenantID = "foreign"
 		case "runtime":
 			invalid.RuntimeID = "foreign"
 		}
@@ -206,7 +206,7 @@ func TestDelegationSubjectsIssuerControlPreservesExecutorAcrossResume(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, found, err := repo.LaunchConversationTask(t.Context(), source.RuntimeID); err != nil || !found {
+	if _, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), source.RuntimeID, backgroundHarnessCompiler{t: t}); err != nil || !found {
 		t.Fatal("launch", err)
 	}
 	claim, found, err := repo.Claim(t.Context(), source.RuntimeID, "worker", time.Minute)
@@ -237,7 +237,7 @@ func TestDelegationSubjectsIssuerControlPreservesExecutorAcrossResume(t *testing
 	if err != nil {
 		t.Fatal("resume", err)
 	}
-	launch, found, err := repo.LaunchConversationTask(t.Context(), source.RuntimeID)
+	launch, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), source.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || launch.Authority != executor || launch.Run.ConversationID != d.ConversationID {
 		t.Fatal("issuer control replaced execution authority", launch, err)
 	}
@@ -277,12 +277,12 @@ func TestDelegationSubjectsKeepDifferentRolesForTheSameUser(t *testing.T) {
 	}
 	input.ExecutionAuthority = &executor
 	input.Request.AgentID = agent.ID
-	input.Agent = sdk.ConversationAgentSnapshot{ID: agent.ID, Revision: agent.Revision, OwnerUserID: executor.UserID, ExecutionSubject: &sdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, WorkspaceID: executor.WorkspaceID, UserID: executor.UserID}}
+	input.Agent = sdk.ConversationAgentSnapshot{ID: agent.ID, Revision: agent.Revision, OwnerUserID: executor.UserID, ExecutionSubject: &sdk.ConversationExecutionSubject{RuntimeID: executor.RuntimeID, TenantID: executor.TenantID, UserID: executor.UserID}}
 	d, err := repo.CreateConversationDelegation(t.Context(), input, source)
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch, found, err := repo.LaunchConversationTask(t.Context(), source.RuntimeID)
+	launch, found, err := repo.LaunchConversationTaskWithHarness(t.Context(), source.RuntimeID, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || launch.Authority != executor {
 		t.Fatal("same user lost selected execution role", launch, err)
 	}
@@ -293,7 +293,7 @@ func TestDelegationSubjectsKeepDifferentRolesForTheSameUser(t *testing.T) {
 	if err := repo.Finish(t.Context(), claim, sdk.ConversationModelResult{Content: "Reviewed"}, ""); err != nil {
 		t.Fatal(err)
 	}
-	run, found, err := repo.LaunchConversationPeerMessage(t.Context(), source.RuntimeID)
+	run, found, err := repo.LaunchConversationPeerMessageWithHarness(t.Context(), source.RuntimeID, nil, backgroundHarnessCompiler{t: t})
 	if err != nil || !found || run.ConversationID != d.SourceConversationID {
 		t.Fatal("completion callback", run, err)
 	}

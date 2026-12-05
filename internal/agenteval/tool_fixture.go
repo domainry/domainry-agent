@@ -133,7 +133,11 @@ func (host *RecordingToolHost) Fixture(id string) (ToolFixture, error) {
 	if len(host.calls) == 0 {
 		return ToolFixture{}, fmt.Errorf("cannot freeze an empty tool fixture")
 	}
-	fixture := ToolFixture{Version: ToolFixtureVersion, ID: strings.TrimSpace(id), Calls: cloneToolFixture(host.calls)}
+	calls, err := cloneToolFixture(host.calls)
+	if err != nil {
+		return ToolFixture{}, err
+	}
+	fixture := ToolFixture{Version: ToolFixtureVersion, ID: strings.TrimSpace(id), Calls: calls}
 	fixture.SHA256 = ""
 	if fixture.ID == "" {
 		return ToolFixture{}, fmt.Errorf("tool fixture ID is required")
@@ -159,7 +163,10 @@ func NewReplayToolHost(fixture ToolFixture) (*ReplayToolHost, error) {
 	if err := validateToolFixture(fixture); err != nil {
 		return nil, err
 	}
-	fixture = cloneToolFixture(fixture)
+	fixture, err := cloneToolFixture(fixture)
+	if err != nil {
+		return nil, err
+	}
 	return &ReplayToolHost{fixture: fixture, consumed: make([]bool, len(fixture.Calls))}, nil
 }
 
@@ -175,7 +182,7 @@ func (host *ReplayToolHost) ConversationTools(_ context.Context, authority agent
 	if call.Failure != nil {
 		return nil, replayToolError(call.Failure)
 	}
-	return cloneToolFixture(call.Definitions), nil
+	return cloneToolFixture(call.Definitions)
 }
 
 func (host *ReplayToolHost) AuthorizeConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
@@ -190,7 +197,7 @@ func (host *ReplayToolHost) AuthorizeConversationTool(_ context.Context, request
 	if call.Failure != nil {
 		return agentsdk.ConversationToolAuthorization{}, replayToolError(call.Failure)
 	}
-	return cloneToolFixture(*call.Authorization), nil
+	return cloneToolFixture(*call.Authorization)
 }
 
 func (host *ReplayToolHost) InvokeConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
@@ -213,7 +220,7 @@ func (host *ReplayToolHost) result(operation string, request agentsdk.Conversati
 	if call.Failure != nil {
 		return agentsdk.ConversationToolResult{}, replayToolError(call.Failure)
 	}
-	return cloneToolFixture(*call.Result), nil
+	return cloneToolFixture(*call.Result)
 }
 
 // take matches by operation and request hash instead of global order. The
@@ -296,9 +303,14 @@ func replayToolError(failure *ToolFixtureFailure) error {
 	return &agentsdk.Error{Class: agentsdk.ErrorClass(failure.Class), Code: failure.Code, Message: "recorded tool failure: " + failure.Code, Retryable: failure.Retryable}
 }
 
-func cloneToolFixture[T any](value T) T {
-	raw, _ := json.Marshal(value)
+func cloneToolFixture[T any](value T) (T, error) {
 	var out T
-	_ = json.Unmarshal(raw, &out)
-	return out
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return out, fmt.Errorf("clone Tool fixture: %w", err)
+	}
+	if err = json.Unmarshal(raw, &out); err != nil {
+		return out, fmt.Errorf("clone Tool fixture: %w", err)
+	}
+	return out, nil
 }

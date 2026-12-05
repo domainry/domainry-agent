@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strconv"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
@@ -41,7 +42,15 @@ func frozenConfirmationOperations(step persistence.ConversationExecutionStep, wa
 		if definition.Effect != "write" || definition.Version == "" || definition.ActionKey == "" {
 			return invalid()
 		}
-		operations = append(operations, agentsdk.ConversationInteractionOperation{CallID: call.ID, Tool: call.Name, ToolVersion: definition.Version, ActionKey: definition.ActionKey, Arguments: call.Arguments, ArgumentsHash: conversationHash(call.Arguments), DefinitionHash: conversationHash(definition)})
+		definitionHash := conversationToolDefinitionHash(definition)
+		if definitionHash == "" {
+			return invalid()
+		}
+		argumentsHash, hashErr := conversationJSONStringHash(call.Arguments)
+		if hashErr != nil {
+			return nil, fmt.Errorf("hash frozen confirmation operation arguments: %w", hashErr)
+		}
+		operations = append(operations, agentsdk.ConversationInteractionOperation{CallID: call.ID, Tool: call.Name, ToolVersion: definition.Version, ActionKey: definition.ActionKey, Arguments: call.Arguments, ArgumentsHash: argumentsHash, DefinitionHash: definitionHash})
 	}
 	if len(operations) != len(ids) {
 		return invalid()
@@ -67,7 +76,11 @@ func (s *ConversationStore) approveListedOperations(ctx context.Context, tx *sql
 	if err != nil {
 		return err
 	}
-	if len(derived) < 2 || conversationHash(derived) != conversationHash(root.Operations) {
+	equal, compareErr := conversationValuesEqual(derived, root.Operations)
+	if compareErr != nil {
+		return fmt.Errorf("compare frozen Conversation confirmation operations: %w", compareErr)
+	}
+	if len(derived) < 2 || !equal {
 		return conversationError("conflict", "interaction_scope_invalid")
 	}
 	for _, operation := range derived {
@@ -94,7 +107,7 @@ func (s *ConversationStore) approveListedOperations(ctx context.Context, tx *sql
 		// parent identifies the single authenticated user response that granted
 		// them; the ordinary call/idempotency ledger prevents repeated effects.
 		child := agentsdk.ConversationInteraction{ID: conversationID("cint_"), ConversationID: root.ConversationID, RunID: root.RunID, Step: root.Step, CallID: operation.CallID, Kind: "confirmation", Status: "approved", Question: "已包含在本次明确授权的操作范围内。", Tool: operation.Tool, ToolVersion: operation.ToolVersion, ActionKey: operation.ActionKey, Arguments: operation.Arguments, ArgumentsHash: operation.ArgumentsHash, DefinitionHash: operation.DefinitionHash, Revision: 1, RespondedBy: root.RespondedBy, CreatedAt: root.CreatedAt, ExpiresAt: root.ExpiresAt, RespondedAt: root.RespondedAt, AuthorizationID: root.ID}
-		if err := s.writeInteraction(ctx, tx, row.Authority, persistence.ConversationInteractionRecord{Interaction: child}, true); err != nil {
+		if err := s.writeInteraction(ctx, tx, row.Authority, persistence.ConversationInteractionRecord{Interaction: child}, true, 0); err != nil {
 			return err
 		}
 	}

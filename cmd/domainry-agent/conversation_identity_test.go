@@ -50,7 +50,7 @@ func TestSaaSConversationExecutableRejectsMissingIdentityBeforeRecovery(t *testi
 	}
 	store := executableConversationStore(t)
 	repo := agentstore.NewConversationStore(store)
-	a := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user"}
+	a := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	c, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "queued-before-upgrade"}, a)
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestSaaSConversationExecutableRejectsMissingIdentityBeforeRecovery(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	server, closeService, err := openService(store)
+	server, closeService, err := openService(t.Context(), store)
 	defer closeService()
 	if err == nil || server != nil {
 		t.Fatal("missing current Identity policy started a worker")
@@ -89,7 +89,7 @@ func TestSaaSConversationExecutableRevalidatesCurrentIdentity(t *testing.T) {
 			for name, value := range map[string]string{"AGENT_SAAS_API_KEY": "agent-service-key", "AGENT_SAAS_RUNTIME_ID": "runtime", "AGENT_CONVERSATION_PROVIDER": "gateway", "AGENT_CONVERSATION_PROTOCOL": "chat_completions", "AGENT_CONVERSATION_MODEL": "fixture", "AGENT_PROVIDER_API_KEY": "model-key", "AGENT_CONVERSATION_BASE_URL": model.URL} {
 				t.Setenv(name, value)
 			}
-			server, closeService, err := openService(executableConversationStore(t))
+			server, closeService, err := openService(t.Context(), executableConversationStore(t))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,11 +102,11 @@ func TestSaaSConversationExecutableRevalidatesCurrentIdentity(t *testing.T) {
 			}
 			defer binding.Close(context.Background())
 			service := binding.(agentsdk.ConversationBinding).Conversations()
-			a := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "user", RoleKey: "current-role"}
-			for _, kind := range []string{"workspace", "runtime"} {
+			a := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "current-role"}
+			for _, kind := range []string{"tenant", "runtime"} {
 				forged := a
-				if kind == "workspace" {
-					forged.WorkspaceID = "another-workspace"
+				if kind == "tenant" {
+					forged.TenantID = "another-tenant"
 				} else {
 					forged.RuntimeID = "another-runtime"
 				}

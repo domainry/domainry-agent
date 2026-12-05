@@ -22,8 +22,8 @@ func NewLifecycleExecutor(repository agentpersistence.AgentLifecycleRepository, 
 
 func (LifecycleExecutor) Owner(context.Context) string { return "agent" }
 
-func (e LifecycleExecutor) Preview(ctx context.Context, workspaceID string, policy lifecyclemodel.PolicyVersion, now time.Time) (lifecyclecontract.CleanupPreview, error) {
-	candidates, err := e.candidates(ctx, workspaceID, policy.Policy, now, 0)
+func (e LifecycleExecutor) Preview(ctx context.Context, tenantID string, policy lifecyclemodel.PolicyVersion, now time.Time) (lifecyclecontract.CleanupPreview, error) {
+	candidates, err := e.candidates(ctx, tenantID, policy.Policy, now, 0)
 	if err != nil {
 		return lifecyclecontract.CleanupPreview{}, err
 	}
@@ -42,7 +42,7 @@ func (e LifecycleExecutor) ProcessBatch(ctx context.Context, job lifecyclemodel.
 	if batchSize <= 0 {
 		batchSize = 100
 	}
-	candidates, err := e.candidates(ctx, job.WorkspaceID, policy.Policy, job.UpdatedAt, batchSize)
+	candidates, err := e.candidates(ctx, job.TenantID, policy.Policy, job.UpdatedAt, batchSize)
 	if err != nil {
 		return lifecyclemodel.CleanupBatchResult{}, err
 	}
@@ -68,7 +68,7 @@ func (e LifecycleExecutor) ProcessBatch(ctx context.Context, job lifecyclemodel.
 		}
 		raw := candidate.Payload
 		if len(raw) == 0 {
-			raw, err = json.Marshal(map[string]any{"workspace_id": job.WorkspaceID, "kind": candidate.State.Kind, "state_key": candidate.State.Key, "user_id": candidate.State.UserID, "role_key": candidate.State.RoleKey, "payload_json": json.RawMessage(candidate.State.Payload), "updated_at": candidate.State.UpdatedAt})
+			raw, err = json.Marshal(map[string]any{"tenant_id": job.TenantID, "kind": candidate.State.Kind, "state_key": candidate.State.Key, "user_id": candidate.State.UserID, "role_key": candidate.State.RoleKey, "payload_json": json.RawMessage(candidate.State.Payload), "updated_at": candidate.State.UpdatedAt})
 			if err != nil {
 				result.Failed++
 				return result, err
@@ -85,7 +85,7 @@ func (e LifecycleExecutor) ProcessBatch(ctx context.Context, job lifecyclemodel.
 		if job.Operation == lifecyclemodel.OperationArchive {
 			continue
 		}
-		deleted, deleteErr := e.repository.DeleteLifecycleCandidate(ctx, job.WorkspaceID, candidate)
+		deleted, deleteErr := e.repository.DeleteLifecycleCandidate(ctx, job.TenantID, candidate)
 		if deleteErr != nil {
 			result.Failed++
 			return result, deleteErr
@@ -104,11 +104,11 @@ func lifecycleCandidateUpdatedAt(candidate agentpersistence.LifecycleCandidate) 
 	return time.Unix(0, candidate.State.UpdatedAt).UTC()
 }
 
-func (e LifecycleExecutor) candidates(ctx context.Context, workspaceID string, policy lifecyclemodel.RetentionPolicy, now time.Time, limit int) ([]agentpersistence.LifecycleCandidate, error) {
+func (e LifecycleExecutor) candidates(ctx context.Context, tenantID string, policy lifecyclemodel.RetentionPolicy, now time.Time, limit int) ([]agentpersistence.LifecycleCandidate, error) {
 	if e.repository == nil {
 		return nil, fmt.Errorf("Agent lifecycle repository is unavailable")
 	}
-	return e.repository.ListLifecycleCandidates(ctx, workspaceID, agentpersistence.LifecycleQuery{
+	return e.repository.ListLifecycleCandidates(ctx, tenantID, agentpersistence.LifecycleQuery{
 		PolicyKey: policy.Key, Now: now, Retention: policy.DefaultRetention, StatusRetention: policy.StatusRetention, Limit: limit,
 	})
 }

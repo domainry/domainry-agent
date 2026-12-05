@@ -7,14 +7,13 @@ import (
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
-func (s *ConversationService) ConversationCollaborationAccess(ctx context.Context, a sdk.ConversationAuthority) (sdk.ConversationCollaborationAuthorization, error) {
+func (s *conversationCollaborationUseCases) ConversationCollaborationAccess(ctx context.Context, a sdk.ConversationAuthority) (sdk.ConversationCollaborationAuthorization, error) {
 	return s.collaborationAuthorization(ctx, sdk.ConversationCollaborationOperations(), nil, a)
 }
 
-func (s *ConversationService) collaborationAuthorization(ctx context.Context, operations []string, d *sdk.ConversationDelegation, a sdk.ConversationAuthority) (sdk.ConversationCollaborationAuthorization, error) {
+func (s *conversationCollaborationUseCases) collaborationAuthorization(ctx context.Context, operations []string, d *sdk.ConversationDelegation, a sdk.ConversationAuthority) (sdk.ConversationCollaborationAuthorization, error) {
 	var denied sdk.ConversationCollaborationAuthorization
 	if err := s.authorize(a); err != nil {
 		return denied, err
@@ -99,8 +98,8 @@ func delegationExecutorOperations() []string {
 	return []string{"view", "receive", "communicate", "execution_read", "delivery_read"}
 }
 
-func (s *ConversationService) authorizeCollaborationConversation(ctx context.Context, id, operation string, a sdk.ConversationAuthority) error {
-	if _, ok := s.repo.(persistence.ConversationCollaborationRepository); !ok {
+func (s *conversationCollaborationUseCases) authorizeCollaborationConversation(ctx context.Context, id, operation string, a sdk.ConversationAuthority) error {
+	if s.repositoryCapabilities().collaboration.collaboration == nil {
 		return nil
 	}
 	if err := s.authorize(a); err != nil {
@@ -130,7 +129,7 @@ func (audit *conversationSourceAudit) collaborationResult(ctx context.Context, d
 		// Resolve current policy facts from the canonical record, never from
 		// that projection. Check its exact shape so the flag cannot release
 		// other fields, and do not cache rights across later grant changes.
-		if d.ID == "" || d.Revision < 1 || conversationDigest(d) != conversationDigest(delegationManagementReceipt(d.ConversationDelegation)) {
+		if d.ID == "" || d.Revision < 1 || mustConversationDigest(d) != mustConversationDigest(delegationManagementReceipt(d.ConversationDelegation)) {
 			return conversationFailure("unavailable", "source_reference_invalid")
 		}
 		repo, err := audit.s.collaborationRepository()
@@ -199,7 +198,7 @@ func (audit *conversationSourceAudit) collaborationResult(ctx context.Context, d
 	return nil
 }
 
-func (s *ConversationService) authorizeCollaboration(ctx context.Context, operation string, d *sdk.ConversationDelegation, a sdk.ConversationAuthority) error {
+func (s *conversationCollaborationUseCases) authorizeCollaboration(ctx context.Context, operation string, d *sdk.ConversationDelegation, a sdk.ConversationAuthority) error {
 	decision, err := s.collaborationAuthorization(ctx, []string{operation}, d, a)
 	if err != nil {
 		return err
@@ -230,7 +229,7 @@ func collaborationUpdateOperation(in sdk.ConversationDelegationUpdate) string {
 	}
 }
 
-func (s *ConversationService) collaborationAccess(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) (sdk.ConversationCollaborationAccess, error) {
+func (s *conversationCollaborationUseCases) collaborationAccess(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) (sdk.ConversationCollaborationAccess, error) {
 	var out sdk.ConversationCollaborationAccess
 	fields := map[string]*bool{"view": &out.View, "receive": &out.Receive, "manage": &out.Manage, "communicate": &out.Communicate, "execution_read": &out.ExecutionRead, "delivery_read": &out.DeliveryRead, "share": &out.Share}
 	operations := []string{"view", "receive", "manage", "communicate", "execution_read", "delivery_read", "share"}
@@ -247,7 +246,7 @@ func (s *ConversationService) collaborationAccess(ctx context.Context, d sdk.Con
 }
 
 // The actual delegation supplies policy facts, including historical assignments.
-func (s *ConversationService) authorizeCollaborationTask(ctx context.Context, task sdk.ConversationTask, operation string, a sdk.ConversationAuthority) error {
+func (s *conversationCollaborationUseCases) authorizeCollaborationTask(ctx context.Context, task sdk.ConversationTask, operation string, a sdk.ConversationAuthority) error {
 	if task.DelegationID == "" {
 		return nil
 	}
@@ -332,7 +331,7 @@ func (audit *conversationSourceAudit) deliveryAudit(ctx context.Context, id stri
 	return deliverySourceContext(ctx, id), child
 }
 
-func (s *ConversationService) authorizeCollaborationID(ctx context.Context, id, operation string, a sdk.ConversationAuthority) error {
+func (s *conversationCollaborationUseCases) authorizeCollaborationID(ctx context.Context, id, operation string, a sdk.ConversationAuthority) error {
 	if err := s.authorize(a); err != nil {
 		return err
 	}

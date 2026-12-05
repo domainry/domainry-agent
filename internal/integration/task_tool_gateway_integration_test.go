@@ -32,7 +32,7 @@ func (h *callbackTaskHost) AuthorizeTask(ctx context.Context, in modulehost.Task
 	return out, err
 }
 func (h *callbackTaskHost) InvokeTaskTool(_ context.Context, in modulehost.TaskToolRequest) (modulehost.TaskToolResult, error) {
-	if in.Credential != "scope-only-test" || in.WorkspaceID != "workspace-a" || in.Tool != agentsdk.AgentToolQueryRecords {
+	if in.Credential != "scope-only-test" || in.TenantID != "tenant-a" || in.Tool != agentsdk.AgentToolQueryRecords {
 		return modulehost.TaskToolResult{}, &agentsdk.Error{Class: "forbidden", Code: "host.credential_scope_denied"}
 	}
 	if in.Identity.Execution.AuthorizationRevision != "host-auth-revision" || len(in.PreviousEvidence) == 0 || in.PreviousEvidence[len(in.PreviousEvidence)-1].AuthorizationRevision != "host-auth-revision" {
@@ -60,12 +60,12 @@ func verifyTaskCallbackHTTP(t *testing.T, mode agentsdk.DeploymentMode) {
 	harness := newBindingHarness(t, mode)
 	binding := harness.open(t)
 	defer binding.Close(context.Background())
-	request := taskRequest("callback-run", "workspace-a", 1)
+	request := taskRequest("callback-run", "tenant-a", 1)
 	if _, err := binding.TaskRunner().Start(serviceContext(t.Context(), agentsdk.ActionAgentTaskExecutionStart), request); err != nil {
 		t.Fatal(err)
 	}
 	state := binding.(persistence.ExecutionStateBinding).AgentTaskState()
-	claim, found, err := state.ClaimTask(t.Context(), "workspace-a", request.TaskRunID, "callback-worker", time.Minute)
+	claim, found, err := state.ClaimTask(t.Context(), "tenant-a", request.TaskRunID, "callback-worker", time.Minute)
 	if err != nil || !found {
 		t.Fatal("claim", err)
 	}
@@ -89,7 +89,7 @@ func verifyTaskCallbackHTTP(t *testing.T, mode agentsdk.DeploymentMode) {
 	defer server.Close()
 	invoke := func(key string, want int, wantCode string) {
 		t.Helper()
-		raw, _ := json.Marshal(map[string]any{"credential": "scope-only-test", "workspace_id": "workspace-a", "task_run_id": request.TaskRunID, "tool": "query_records", "input": map[string]any{"object_key": "customer"}, "idempotency_key": key})
+		raw, _ := json.Marshal(map[string]any{"credential": "scope-only-test", "tenant_id": "tenant-a", "task_run_id": request.TaskRunID, "tool": "query_records", "input": map[string]any{"object_key": "customer"}, "idempotency_key": key})
 		response, err := server.Client().Post(server.URL+"/agent/task-tools/invoke", "application/json", bytes.NewReader(raw))
 		if err != nil {
 			t.Fatal(err)
@@ -113,7 +113,7 @@ func verifyTaskCallbackHTTP(t *testing.T, mode agentsdk.DeploymentMode) {
 	invoke("first", 200, "")
 	host.revoked.Store(true)
 	invoke("revoked", 403, "agent.tool.tool_scope_denied")
-	stored, found, err := state.Get(t.Context(), "workspace-a", request.TaskRunID)
+	stored, found, err := state.Get(t.Context(), "tenant-a", request.TaskRunID)
 	if err != nil || !found || stored.ToolCallCount != 1 || len(stored.Evidence.ToolInvocations) != 1 || host.invokes.Load() != 1 {
 		t.Fatal("revoked callback charged or invoked the tool", err)
 	}
@@ -122,23 +122,23 @@ func verifyTaskCallbackHTTP(t *testing.T, mode agentsdk.DeploymentMode) {
 	}
 	host.revoked.Store(false)
 	invoke("second", 200, "")
-	invoke("over-budget", 429, "agent.task.tool_call_limit")
+	invoke("over-budget", 409, "agent.task.tool_call_limit")
 	ledger := binding.(interface {
 		AgentTaskRunRepository() persistence.AgentTaskRunRepository
 	}).AgentTaskRunRepository().(persistence.AgentToolCallLedger)
-	_, _, budgetErr := ledger.BeginAgentToolCall(t.Context(), persistence.AgentToolCallStart{WorkspaceID: "workspace-a", TaskRunID: request.TaskRunID, Owner: claim.Lease.Owner, FencingToken: claim.Lease.FencingToken, Tool: "query_records", MaxToolCalls: 2, MaxCostUnits: 5, CostUnits: 2})
+	_, _, budgetErr := ledger.BeginAgentToolCall(t.Context(), persistence.AgentToolCallStart{TenantID: "tenant-a", TaskRunID: request.TaskRunID, Owner: claim.Lease.Owner, FencingToken: claim.Lease.FencingToken, Tool: "query_records", InputHash: "gateway-budget-input", MaxToolCalls: 2, MaxCostUnits: 5, CostUnits: 2})
 	var coded *agentsdk.Error
-	if !errors.As(budgetErr, &coded) || coded.Class != "rate_limited" || coded.Code != "agent.task.tool_call_limit" || coded.Retryable {
+	if !errors.As(budgetErr, &coded) || coded.Class != "conflict" || coded.Code != "agent.task.tool_call_limit" || coded.Retryable {
 		t.Fatalf("repository RPC lost budget semantics: %v", budgetErr)
 	}
 	if host.invokes.Load() != 2 {
 		t.Fatal("host invoked after shared budget rejection")
 	}
-	if _, _, err = state.RequestCancel(t.Context(), "workspace-a", request.TaskRunID, "stop"); err != nil {
+	if _, _, err = state.RequestCancel(t.Context(), "tenant-a", request.TaskRunID, "stop"); err != nil {
 		t.Fatal(err)
 	}
 	invoke("after-cancel", 403, "agent.tool.task_scope_denied")
-	stored, found, err = state.Get(t.Context(), "workspace-a", request.TaskRunID)
+	stored, found, err = state.Get(t.Context(), "tenant-a", request.TaskRunID)
 	if err != nil || !found || stored.ToolCallCount != 2 || stored.Lease.FencingToken != claim.Lease.FencingToken {
 		t.Fatal("callback changed unrelated run state", err)
 	}

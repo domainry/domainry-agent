@@ -49,8 +49,8 @@ func TestConversationCatalogConnectionChangesAndFrozenResume(t *testing.T) {
 		}
 		return model.answerResult(), nil
 	}
-	options := application.ConversationOptions{ToolHost: host}
-	s, err := conversationassembly.NewService(repo, model, conversationAuthority().RuntimeID, options)
+	options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)}
+	s, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestConversationCatalogConnectionChangesAndFrozenResume(t *testing.T) {
 	}
 	s.Close()
 	host.ready.Store(false)
-	s, err = conversationassembly.NewService(repo, model, a.RuntimeID, options)
+	s, err = conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestConversationCatalogRechecksConnectionAfterConcreteAuthorization(t *test
 		}
 		return model.callResult(`{"title":"must not write"}`), nil
 	}
-	s, err := conversationassembly.NewService(conversationRepository(t), model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host})
+	s, err := conversationassembly.NewService(t.Context(), conversationRepository(t), model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 	if err != nil {
 		t.Fatal(err)
 	}

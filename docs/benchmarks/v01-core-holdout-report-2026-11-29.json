@@ -1,7 +1,7 @@
 {
   "suite_id": "v01-core-holdout",
   "split": "holdout",
-  "suite_sha256": "3897e682dbf1774a2b0313c68afc8763880603d07e7efe870826ad13b9dbcb6c",
+  "suite_sha256": "f4cf50a3728d4518e2adc0d6fa9e610207253ad87ca11d77a9d52e4ee7c801aa",
   "case_count": 7,
   "category_counts": {
     "delegation_selection": 1,
@@ -31,13 +31,17 @@
       "failure_recovery_rate": 0.5,
       "human_interventions": 3,
       "mean_human_interventions": 0.42857142857142855,
-      "total_duration_millis": 263,
-      "mean_duration_millis": 37.57142857142857,
-      "p95_duration_millis": 92,
+      "total_duration_millis": 848,
+      "mean_duration_millis": 121.14285714285714,
+      "p95_duration_millis": 223,
+      "p99_duration_millis": 223,
       "model_calls": 14,
       "tool_calls": 8,
       "input_tokens": 368,
       "output_tokens": 64,
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 0,
+      "cached_input_token_ratio": 0,
       "cost_micros": 152
     },
     "domainry": {
@@ -58,13 +62,17 @@
       "failure_recovery_rate": 1,
       "human_interventions": 1,
       "mean_human_interventions": 0.14285714285714285,
-      "total_duration_millis": 243,
-      "mean_duration_millis": 34.714285714285715,
-      "p95_duration_millis": 81,
+      "total_duration_millis": 827,
+      "mean_duration_millis": 118.14285714285714,
+      "p95_duration_millis": 260,
+      "p99_duration_millis": 260,
       "model_calls": 13,
       "tool_calls": 7,
       "input_tokens": 328,
       "output_tokens": 62,
+      "cache_read_tokens": 0,
+      "cache_write_tokens": 0,
+      "cached_input_token_ratio": 0,
       "cost_micros": 147
     }
   },
@@ -73,7 +81,9 @@
     "requirement_pass_rate_delta": 0.5238095238095238,
     "human_intervention_delta": -0.2857142857142857,
     "input_token_ratio": 0.8913043478260869,
-    "p95_duration_ratio": 0.8804347826086957,
+    "cost_ratio": 0.9671052631578947,
+    "p95_duration_ratio": 1.1659192825112108,
+    "p99_duration_ratio": 1.1659192825112108,
     "has_normalized_effectiveness": false
   },
   "passed": true

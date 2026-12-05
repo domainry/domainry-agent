@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -45,8 +47,12 @@ func (s *ConversationStore) evaluateTaskCompletion(ctx context.Context, db conve
 		return sdk.ConversationDeliveryVerification{}, conversationError("conflict", "task_completion_missing")
 	}
 	delivery := taskCompletionDelivery(submission, task.Brief.Version)
+	deliveryDigest, err := conversationValueHash(delivery)
+	if err != nil {
+		return sdk.ConversationDeliveryVerification{}, fmt.Errorf("hash Conversation Task completion delivery: %w", err)
+	}
 	out := sdk.ConversationDeliveryVerification{
-		DeliveryDigest: conversationHash(delivery), BriefVersion: task.Brief.Version, AgreementRevision: max(1, task.AgreementRevision),
+		DeliveryDigest: deliveryDigest, BriefVersion: task.Brief.Version, AgreementRevision: max(1, task.AgreementRevision),
 		ActorID: actor.UserID, Blockers: []string{}, Source: source, CheckedAt: time.Now().UTC().Truncate(time.Millisecond),
 	}
 	lookup := func(ref sdk.ConversationResultReference) (persistence.ConversationToolExecution, error) {
@@ -56,12 +62,18 @@ func (s *ConversationStore) evaluateTaskCompletion(ctx context.Context, db conve
 		if err != nil {
 			return record, err
 		}
-		if !found || record.State != "completed" || record.Result == nil || conversationHash(record.Result) != ref.SHA256 {
+		if !found || record.State != "completed" || record.Result == nil {
+			return record, conversationError("conflict", "completion_evidence_changed")
+		}
+		resultHash, err := conversationValueHash(record.Result)
+		if err != nil {
+			return record, fmt.Errorf("hash Conversation Task completion evidence: %w", err)
+		}
+		if resultHash != ref.SHA256 {
 			return record, conversationError("conflict", "completion_evidence_changed")
 		}
 		return record, nil
 	}
-	var err error
 	out.Checks, out.Ready, err = execution.EvaluateCompletion(*task.Brief, delivery, review, method, lookup)
 	if err != nil {
 		var coded *sdk.Error
@@ -83,11 +95,20 @@ func (s *ConversationStore) evaluateTaskCompletion(ctx context.Context, db conve
 	return out, nil
 }
 
-func taskCompletionMatchesSubmit(record sdk.ConversationTaskCompletionRecord, submit sdk.ConversationTaskCompletionSubmit, run sdk.ConversationRun) bool {
-	if record.Revision != submit.ExpectedRevision+1 || record.Kind != "agent_assessment" || record.Submission.AgreementRevision != submit.AgreementRevision || record.Submission.Summary != strings.TrimSpace(submit.Summary) || conversationHash(record.Submission.Data) != conversationHash(submit.Data) || conversationHash(record.Submission.Conditions) != conversationHash(submit.Conditions) || conversationHash(record.Submission.Artifacts) != conversationHash(submit.Artifacts) || record.Submission.Source == nil {
-		return false
+func taskCompletionMatchesSubmit(record sdk.ConversationTaskCompletionRecord, submit sdk.ConversationTaskCompletionSubmit, run sdk.ConversationRun) (bool, error) {
+	if record.Revision != submit.ExpectedRevision+1 || record.Kind != "agent_assessment" || record.Submission.AgreementRevision != submit.AgreementRevision || record.Submission.Summary != strings.TrimSpace(submit.Summary) || record.Submission.Source == nil {
+		return false, nil
 	}
-	return record.Submission.Source.ConversationID == run.ConversationID && record.Submission.Source.RunID == run.ID
+	for _, values := range [][2]any{{record.Submission.Data, submit.Data}, {record.Submission.Conditions, submit.Conditions}, {record.Submission.Artifacts, submit.Artifacts}} {
+		equal, err := conversationValuesEqual(values[0], values[1])
+		if err != nil {
+			return false, fmt.Errorf("compare Conversation Task completion submission: %w", err)
+		}
+		if !equal {
+			return false, nil
+		}
+	}
+	return record.Submission.Source.ConversationID == run.ConversationID && record.Submission.Source.RunID == run.ID, nil
 }
 
 func (s *ConversationStore) insertTaskCompletion(ctx context.Context, tx *sql.Tx, owner, taskID, clientID string, value storedConversationTaskCompletion) error {
@@ -102,7 +123,7 @@ func (s *ConversationStore) insertTaskCompletion(ctx context.Context, tx *sql.Tx
 	}
 	itemKey := conversationTaskCompletionItemKey(taskID, value.Completion.Revision)
 	reference := conversationTaskItemReference(taskID, clientID)
-	statement, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationItemTable).Columns("owner_key", "conversation_id", "item_kind", "item_key", "reference_id", "subject_id", "run_id", "seq", "payload_json").Values(owner, conversationID, conversationItemCompletion, itemKey, reference, taskID, runID, value.Completion.Revision, conversationJSON(value)).Build()
+	statement, args, err := query.NewInsertBuilder(s.store.Renderer(), conversationItemTable).Columns("owner_key", "conversation_id", "item_kind", "item_key", "reference_id", "subject_id", "run_id", "seq", "payload_json").Values(owner, conversationID, conversationItemCompletion, itemKey, reference, taskID, runID, value.Completion.Revision, conversationJSONParam(value)).Build()
 	return conversationExec(ctx, tx, statement, args, err)
 }
 
@@ -119,7 +140,13 @@ func (s *ConversationStore) ApplyConversationTaskCompletionTool(ctx context.Cont
 		return []sdk.ConversationToolDefinition{expected}, nil
 	}, func(tx *sql.Tx, claim persistence.ConversationClaim, call persistence.ConversationToolExecution) (sdk.ConversationToolResult, error) {
 		var submit sdk.ConversationTaskCompletionSubmit
-		if call.Call.Name != definition.Key || unmarshalDurableJSON([]byte(call.Call.Arguments), &submit) != nil || !personalMemoryKey(submit.ClientID) {
+		if call.Call.Name != definition.Key {
+			return sdk.ConversationToolResult{}, conversationError("bad_request", "task_completion_invalid")
+		}
+		if err := unmarshalDurableJSON([]byte(call.Call.Arguments), &submit); err != nil {
+			return sdk.ConversationToolResult{}, errors.Join(conversationError("bad_request", "task_completion_invalid"), fmt.Errorf("decode Conversation Task completion submission: %w", err))
+		}
+		if !personalMemoryKey(submit.ClientID) {
 			return sdk.ConversationToolResult{}, conversationError("bad_request", "task_completion_invalid")
 		}
 		run, err := s.runRow(ctx, tx, claim.Run.ConversationID, claim.Run.ID, claim.Authority)
@@ -149,10 +176,18 @@ func (s *ConversationStore) ApplyConversationTaskCompletionTool(ctx context.Cont
 		if row.task.Completion != nil {
 			currentRevision = row.task.Completion.Revision
 		}
-		if row.task.Status != sdk.ConversationTaskStatusRunning || row.task.ExecutionRunID != run.Run.ID || row.task.CompletionMode != sdk.ConversationTaskCompletionModeAssessed || run.Run.BackgroundTask.CompletionMode != sdk.ConversationTaskCompletionModeAssessed || row.task.DelegationID != "" || row.task.FollowUp != nil || currentRevision != submit.ExpectedRevision || max(1, row.task.AgreementRevision) != submit.AgreementRevision || !taskCompletionMatchesSubmit(prepared, submit, run.Run) || !validStoredTaskCompletion(prepared) {
+		matches, compareErr := taskCompletionMatchesSubmit(prepared, submit, run.Run)
+		if compareErr != nil {
+			return sdk.ConversationToolResult{}, compareErr
+		}
+		if row.task.Status != sdk.ConversationTaskStatusRunning || row.task.ExecutionRunID != run.Run.ID || row.task.CompletionMode != sdk.ConversationTaskCompletionModeAssessed || run.Run.BackgroundTask.CompletionMode != sdk.ConversationTaskCompletionModeAssessed || row.task.DelegationID != "" || row.task.FollowUp != nil || currentRevision != submit.ExpectedRevision || max(1, row.task.AgreementRevision) != submit.AgreementRevision || !matches || !validStoredTaskCompletion(prepared) {
 			return sdk.ConversationToolResult{}, conversationError("conflict", "task_completion_changed")
 		}
-		actorReview := &sdk.ConversationDeliveryReview{DeliveryDigest: conversationHash(taskCompletionDelivery(prepared.Submission, row.task.Brief.Version)), Conditions: prepared.Submission.Conditions}
+		deliveryDigest, hashErr := conversationValueHash(taskCompletionDelivery(prepared.Submission, row.task.Brief.Version))
+		if hashErr != nil {
+			return sdk.ConversationToolResult{}, fmt.Errorf("hash Conversation Task completion review delivery: %w", hashErr)
+		}
+		actorReview := &sdk.ConversationDeliveryReview{DeliveryDigest: deliveryDigest, Conditions: prepared.Submission.Conditions}
 		verification, err := s.evaluateTaskCompletion(ctx, tx, row.task, prepared.Submission, actorReview, "agent", claim.Authority, prepared.Submission.Source)
 		if err != nil {
 			return sdk.ConversationToolResult{}, err
@@ -164,15 +199,22 @@ func (s *ConversationStore) ApplyConversationTaskCompletionTool(ctx context.Cont
 		prepared.Verification, prepared.RecordedAt, prepared.Submission.SubmittedAt = verification, now, now
 		previousUpdated := row.task.UpdatedAt
 		row.task.Completion, row.task.UpdatedAt = &prepared, now
-		statement, args, err = query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationJSON(row.task)).Where(query.And(conversationTaskPredicate(owner, taskID), query.Equal("status", sdk.ConversationTaskStatusRunning), query.Equal("updated_at", previousUpdated.UnixMilli()))).Build()
+		statement, args, err = setConversationTaskPhysical(query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable), row.task).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationTaskPayloadParam(row.task)).Where(query.And(conversationTaskPredicate(owner, taskID), query.Equal("status", sdk.ConversationTaskStatusRunning), query.Equal("updated_at", previousUpdated.UnixMilli()))).Build()
 		if err = conversationCAS(ctx, tx, statement, args, err); err != nil {
 			return sdk.ConversationToolResult{}, err
 		}
-		requestHash := conversationHash(submit)
+		requestHash, hashErr := conversationValueHash(submit)
+		if hashErr != nil {
+			return sdk.ConversationToolResult{}, fmt.Errorf("hash Conversation Task completion submission: %w", hashErr)
+		}
 		if err = s.insertTaskCompletion(ctx, tx, owner, taskID, submit.ClientID, storedConversationTaskCompletion{RequestHash: requestHash, Completion: prepared, Task: row.task}); err != nil {
 			return sdk.ConversationToolResult{}, err
 		}
-		return sdk.ConversationToolResult{Status: "completed", ResourceID: taskID, Content: conversationAPIJSON(map[string]any{"completion": prepared})}, nil
+		content, err := conversationAPIJSON(map[string]any{"completion": prepared})
+		if err != nil {
+			return sdk.ConversationToolResult{}, err
+		}
+		return sdk.ConversationToolResult{Status: "completed", ResourceID: taskID, Content: content}, nil
 	})
 }
 
@@ -183,7 +225,11 @@ func (s *ConversationStore) ReviewConversationTaskCompletion(ctx context.Context
 		if err := conversationAuthority(a); err != nil {
 			return err
 		}
-		owner, requestHash := conversationOwner(a), conversationHash(in)
+		requestHash, err := conversationValueHash(in)
+		if err != nil {
+			return fmt.Errorf("hash Conversation Task completion review: %w", err)
+		}
+		owner := conversationOwner(a)
 		statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns("payload_json").Where(query.And(query.Equal("owner_key", owner), query.Equal("item_kind", conversationItemCompletion), query.Equal("subject_id", taskID), query.Equal("reference_id", conversationTaskItemReference(taskID, in.ClientID)))).Build()
 		if err != nil {
 			return err
@@ -191,7 +237,10 @@ func (s *ConversationStore) ReviewConversationTaskCompletion(ctx context.Context
 		var raw []byte
 		if err = tx.QueryRowContext(ctx, statement, args...).Scan(&raw); err == nil {
 			var saved storedConversationTaskCompletion
-			if unmarshalDurableJSON(raw, &saved) != nil || saved.RequestHash != requestHash {
+			if err := unmarshalDurableJSON(raw, &saved); err != nil {
+				return errors.Join(conversationError("unavailable", "task_completion_record_invalid"), fmt.Errorf("decode Conversation Task completion replay: %w", err))
+			}
+			if saved.RequestHash != requestHash {
 				return conversationError("conflict", "task_completion_idempotency_conflict")
 			}
 			out, replayed = saved.Task, true
@@ -213,7 +262,7 @@ func (s *ConversationStore) ReviewConversationTaskCompletion(ctx context.Context
 		method := "user"
 		var source *sdk.ConversationRunReference
 		if in.ToolRequest != nil {
-			if in.ToolRequest.Authority.UserID != a.UserID || in.ToolRequest.Authority.WorkspaceID != a.WorkspaceID || in.ToolRequest.Call.Name != "task_review" {
+			if in.ToolRequest.Authority.UserID != a.UserID || in.ToolRequest.Authority.TenantID != a.TenantID || in.ToolRequest.Call.Name != "task_review" {
 				return conversationError("forbidden", "task_completion_actor_invalid")
 			}
 			method = "agent"
@@ -239,11 +288,11 @@ func (s *ConversationStore) ReviewConversationTaskCompletion(ctx context.Context
 		row.task.Completion, row.task.UpdatedAt = &completion, now
 		if verification.Ready {
 			row.task.Status, row.task.ErrorCode, row.task.CompletedAt = sdk.ConversationTaskStatusCompleted, "", &now
-			row.task.CompletionEventID = "task_completion_" + conversationHash([]any{taskID, completion.Revision, verification.DeliveryDigest})[:32]
+			row.task.CompletionEventID = "task_completion_" + conversationStringsHash(taskID, strconv.FormatInt(completion.Revision, 10), verification.DeliveryDigest)[:32]
 			row.task.CompletionEventSeq = 0
 		}
 		setConversationTaskGoalPhase(&row.task, now)
-		statement, args, err = query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable).Set("status", row.task.Status).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationJSON(row.task)).Where(query.And(conversationTaskPredicate(owner, taskID), query.Equal("status", previousStatus), query.Equal("updated_at", previousUpdated.UnixMilli()))).Build()
+		statement, args, err = setConversationTaskPhysical(query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable), row.task).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationTaskPayloadParam(row.task)).Where(query.And(conversationTaskPredicate(owner, taskID), query.Equal("status", previousStatus), query.Equal("updated_at", previousUpdated.UnixMilli()))).Build()
 		if err = conversationCAS(ctx, tx, statement, args, err); err != nil {
 			return err
 		}
@@ -276,7 +325,6 @@ func (s *ConversationStore) ConversationTaskCompletionHistory(ctx context.Contex
 	if err != nil {
 		return out, err
 	}
-	defer rows.Close()
 	for rows.Next() {
 		var raw []byte
 		var saved storedConversationTaskCompletion
@@ -284,7 +332,7 @@ func (s *ConversationStore) ConversationTaskCompletionHistory(ctx context.Contex
 			err = unmarshalDurableJSON(raw, &saved)
 		}
 		if err != nil {
-			return out, err
+			return out, errorsJoinClose(err, rows)
 		}
 		out.Items = append(out.Items, saved.Completion)
 	}
@@ -293,7 +341,7 @@ func (s *ConversationStore) ConversationTaskCompletionHistory(ctx context.Contex
 		out.Items = out.Items[:20]
 		out.NextBefore = out.Items[len(out.Items)-1].Revision
 	}
-	return out, rows.Err()
+	return out, errorsJoinClose(rows.Err(), rows)
 }
 
 // finishConversationTaskCompletion records the execution-end boundary even
@@ -335,13 +383,18 @@ func (s *ConversationStore) finishConversationTaskCompletion(ctx context.Context
 			blockers = append(blockers, "completion_conditions_pending")
 		}
 	}
-	verification := sdk.ConversationDeliveryVerification{DeliveryDigest: conversationHash(delivery), BriefVersion: task.Brief.Version, AgreementRevision: max(1, task.AgreementRevision), Checks: checks, Ready: legacyReady, Blockers: blockers, ActorID: authority.UserID, Source: &source, CheckedAt: now}
+	deliveryDigest, err := conversationValueHash(delivery)
+	if err != nil {
+		return fmt.Errorf("hash terminal Conversation Task completion delivery: %w", err)
+	}
+	verification := sdk.ConversationDeliveryVerification{DeliveryDigest: deliveryDigest, BriefVersion: task.Brief.Version, AgreementRevision: max(1, task.AgreementRevision), Checks: checks, Ready: legacyReady, Blockers: blockers, ActorID: authority.UserID, Source: &source, CheckedAt: now}
 	record := sdk.ConversationTaskCompletionRecord{Revision: 1, Kind: kind, Submission: submission, Verification: verification, Reason: "Recorded when the execution run ended", RecordedAt: now}
 	if task.Completion != nil {
 		record.Revision = task.Completion.Revision + 1
 	}
 	task.Completion = &record
-	clientID, requestHash := "system-finish-"+run.ID, conversationHash([]any{task.ID, run.ID, run.LastEventSeq, resultContent})
+	clientID := "system-finish-" + run.ID
+	requestHash := conversationStringsHash(task.ID, run.ID, strconv.FormatInt(run.LastEventSeq, 10), resultContent)
 	return s.insertTaskCompletion(ctx, tx, conversationOwner(authority), task.ID, clientID, storedConversationTaskCompletion{RequestHash: requestHash, Completion: record, Task: *task})
 }
 

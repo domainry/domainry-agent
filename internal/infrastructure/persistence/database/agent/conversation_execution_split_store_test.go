@@ -89,6 +89,15 @@ func TestSplitExecutionStorageKeepsExactRecoveryAndReusesCatalogByContent(t *tes
 	if _, err = repo.readExecutionStepPolicy(t.Context(), store.Database(), executionScope(claim, 0), &policy); err != nil || len(policy.Input.Messages) != 0 || len(policy.Input.Tools) != 1 || policy.Input.MaxToolCalls != in.MaxToolCalls {
 		t.Fatal("hot completion still reads transcript or lost frozen execution limits", err)
 	}
+	if _, err = store.Database().ExecContext(t.Context(), `UPDATE _agent_run_steps SET finish_reason='tampered' WHERE run_id=? AND step_no=0`, claim.Run.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.readExecutionStepPolicy(t.Context(), store.Database(), executionScope(claim, 0), &policy); err == nil {
+		t.Fatal("step physical projection drift was accepted")
+	}
+	if _, err = store.Database().ExecContext(t.Context(), `UPDATE _agent_run_steps SET finish_reason='tool_calls' WHERE run_id=? AND step_no=0`, claim.Run.ID); err != nil {
+		t.Fatal(err)
+	}
 	snapshot, err := repo.ConversationSourceSnapshot(t.Context(), sdk.ConversationRunReference{ConversationID: c.ID, RunID: claim.Run.ID}, a)
 	if err != nil || len(snapshot.StepSources) != 3 || len(snapshot.Steps) != 3 || len(snapshot.Steps[0].Input.Tools) != 0 || len(snapshot.Steps[0].Input.Messages) != 0 {
 		t.Fatal("source auditor loaded unrelated transcripts/catalogs or lost edges", err)
@@ -116,7 +125,7 @@ func TestSplitSourceProjectionKeepsRegisteredHashesImagesAndModelRoots(t *testin
 		t.Fatal(err)
 	}
 	message := sdk.ConversationStepMessage{Role: "system", Content: "registered current customer", ContextSourceKey: "customer"}
-	manifest := &sdk.ConversationContextManifest{Version: 1, RefreshedAt: time.Now().UTC().Truncate(time.Millisecond), StablePrefixHash: strings.Repeat("a", 64), DynamicHash: strings.Repeat("b", 64), Sources: []sdk.ConversationContextSourceReference{{Key: "customer", MessageIndex: 1, MessageHash: conversationHash(message.Content), ContentHash: strings.Repeat("c", 64), DefinitionHash: strings.Repeat("d", 64), Version: "1", UpdatedAt: time.Now().UTC().Truncate(time.Millisecond)}}}
+	manifest := &sdk.ConversationContextManifest{Version: 1, RefreshedAt: time.Now().UTC().Truncate(time.Millisecond), StablePrefixHash: strings.Repeat("a", 64), DynamicHash: strings.Repeat("b", 64), Sources: []sdk.ConversationContextSourceReference{{Key: "customer", MessageIndex: 1, MessageHash: conversationStringHash(message.Content), ContentHash: strings.Repeat("c", 64), DefinitionHash: strings.Repeat("d", 64), Version: "1", UpdatedAt: time.Now().UTC().Truncate(time.Millisecond)}}}
 	model := sdk.ConversationModelRequest{Messages: []sdk.ConversationModelMessage{{Role: "user", Content: strings.Repeat("unrelated-model-history", 1000)}, {Role: "system", Content: message.Content}}, Context: manifest, Sources: &sdk.ConversationSources{Version: 1, Runs: []sdk.ConversationRunReference{{ConversationID: "earlier", RunID: "earlier-run", BeforeStep: 2}}}, Purpose: "reply"}
 	if _, _, err = repo.ModelInput(t.Context(), claim, &model); err != nil {
 		t.Fatal(err)

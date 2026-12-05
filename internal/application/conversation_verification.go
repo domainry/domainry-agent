@@ -4,16 +4,15 @@ import (
 	"context"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/execution"
 )
 
-func (s *ConversationService) checkCompletionReceipts(ctx context.Context, refs []sdk.ConversationResultReference, a sdk.ConversationAuthority, consumer string) error {
+func (s *conversationContentUseCases) checkCompletionReceipts(ctx context.Context, refs []sdk.ConversationResultReference, a sdk.ConversationAuthority, consumer string) error {
 	if len(refs) == 0 {
 		return nil
 	}
-	repo, ok := s.repo.(persistence.ConversationExecutionReadRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().execution.read
+	if repo == nil {
 		return conversationFailure("unavailable", "execution_read_unavailable")
 	}
 	audit := s.sourceAudit(a, consumer)
@@ -49,14 +48,14 @@ func (s *ConversationService) checkCompletionReceipts(ctx context.Context, refs 
 		if err != nil {
 			return err
 		}
-		if record.State != "completed" || record.Result == nil || conversationDigest(record.Result) != ref.SHA256 {
+		if record.State != "completed" || record.Result == nil || mustConversationDigest(record.Result) != ref.SHA256 {
 			return conversationFailure("conflict", "completion_evidence_changed")
 		}
 	}
 	return nil
 }
 
-func (s *ConversationService) checkCompletionAssessments(ctx context.Context, brief sdk.ConversationTaskBrief, entries []sdk.ConversationConditionAssessment, a sdk.ConversationAuthority, consumer string) error {
+func (s *conversationContentUseCases) checkCompletionAssessments(ctx context.Context, brief sdk.ConversationTaskBrief, entries []sdk.ConversationConditionAssessment, a sdk.ConversationAuthority, consumer string) error {
 	if err := execution.ValidateConditionAssessments(brief, entries); err != nil {
 		return conversationFailure("bad_request", "completion_assessment_invalid")
 	}
@@ -79,7 +78,7 @@ func completionCheckReceipts(checks []sdk.ConversationCompletionCheck) []sdk.Con
 	return refs
 }
 
-func (s *ConversationService) checkVerificationSources(ctx context.Context, report *sdk.ConversationDeliveryVerification, a sdk.ConversationAuthority, consumer string) error {
+func (s *conversationContentUseCases) checkVerificationSources(ctx context.Context, report *sdk.ConversationDeliveryVerification, a sdk.ConversationAuthority, consumer string) error {
 	if report == nil {
 		return nil
 	}
@@ -94,13 +93,13 @@ func (s *ConversationService) checkVerificationSources(ctx context.Context, repo
 	return nil
 }
 
-func (s *ConversationService) ConversationDeliveryHistory(ctx context.Context, id string, before int64, a sdk.ConversationAuthority) (sdk.ConversationDeliveryHistory, error) {
+func (s *conversationContentUseCases) ConversationDeliveryHistory(ctx context.Context, id string, before int64, a sdk.ConversationAuthority) (sdk.ConversationDeliveryHistory, error) {
 	var out sdk.ConversationDeliveryHistory
 	if err := s.authorizeCollaborationID(ctx, id, "delivery_read", a); err != nil {
 		return out, err
 	}
-	repo, ok := s.repo.(persistence.ConversationDeliveryVerificationRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().collaboration.deliveryVerification
+	if repo == nil {
 		return out, conversationFailure("unavailable", "collaboration_unavailable")
 	}
 	value, err := repo.ConversationDeliveryHistory(ctx, id, before, a)

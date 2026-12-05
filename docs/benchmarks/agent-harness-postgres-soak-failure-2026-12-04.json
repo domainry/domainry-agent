@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "status": "failed",
+  "qualified_30_minutes": false,
+  "configured_duration": "30m",
+  "test_elapsed_milliseconds": 1442940,
+  "failure_at": "2026-12-04T08:56:20.673Z",
+  "workload": {
+    "workers": 8,
+    "batch_size": 16,
+    "commit_interval": "1s",
+    "sample_interval": "1m",
+    "runs": 128,
+    "journal_rows_after_recovery": 179712,
+    "initial_journal_rows": 128,
+    "derived_steady_state_transitions": 179584,
+    "derived_batch_commits": 11224
+  },
+  "storage_after_recovery": {
+    "test_schema_bytes": 349085696,
+    "test_schema_pretty": "333 MB",
+    "pg_wal_bytes": 469770240,
+    "database_base_bytes": 315619344
+  },
+  "database": {
+    "image": "postgres:16.4",
+    "version": "PostgreSQL 16.4 (Debian 16.4-1.pgdg120+2)",
+    "max_wal_size": "1 GB",
+    "shared_buffers": "128 MB",
+    "checkpoint_timeout": "5m",
+    "checkpoint_completion_target": 0.9,
+    "fsync": true,
+    "synchronous_commit": true,
+    "full_page_writes": true,
+    "wal_compression": false
+  },
+  "container": {
+    "oom_killed": false,
+    "restart_count": 0,
+    "memory_limit_bytes": 0,
+    "docker_events_during_failure_window": 0
+  },
+  "checkpoint_evidence": [
+    {
+      "completed_at": "2026-12-04T08:40:07.115Z",
+      "total_seconds": 269.856,
+      "buffers_written": 5354,
+      "buffer_percent": 32.7,
+      "wal_distance_kilobytes": 146395
+    },
+    {
+      "completed_at": "2026-12-04T08:45:07.163Z",
+      "total_seconds": 269.844,
+      "buffers_written": 6946,
+      "buffer_percent": 42.4,
+      "wal_distance_kilobytes": 218751
+    },
+    {
+      "completed_at": "2026-12-04T08:50:07.063Z",
+      "total_seconds": 269.865,
+      "buffers_written": 8275,
+      "buffer_percent": 50.5,
+      "wal_distance_kilobytes": 225679
+    },
+    {
+      "completed_at": "2026-12-04T08:55:07.274Z",
+      "total_seconds": 270.178,
+      "buffers_written": 9885,
+      "buffer_percent": 60.3,
+      "wal_distance_kilobytes": 231308
+    }
+  ],
+  "failure": {
+    "test_error": "update Harness state batch: unexpected EOF; rollback failed to deallocate cached statements because the connection was closed",
+    "postgres_log": "server process (PID 33542) exited with exit code 2; terminating any other active server processes",
+    "recovery": "PostgreSQL replayed WAL and became ready again at 2026-12-04T08:56:53.188Z",
+    "confirmed_root_cause": "a PostgreSQL backend exited abnormally and the postmaster initiated crash recovery",
+    "unresolved_root_cause": "the available PostgreSQL log does not identify why PID 33542 exited with code 2; no core dump was produced",
+    "checkpoint_interpretation": "the roughly 270-second write phases match checkpoint_completion_target=0.9 over checkpoint_timeout=300s, while pre-failure sync times remained at or below 90ms; this is evidence of paced checkpoints, not proof that checkpoint pressure caused the backend exit",
+    "excluded_by_evidence": [
+      "container restart",
+      "container OOM kill",
+      "Docker stop, restart, or kill event during the failure window",
+      "host disk exhaustion"
+    ]
+  }
+}

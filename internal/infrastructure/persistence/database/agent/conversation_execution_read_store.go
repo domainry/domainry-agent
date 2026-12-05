@@ -3,6 +3,8 @@ package agent
 import (
 	"context"
 	"encoding/base64"
+	"errors"
+	"fmt"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
@@ -48,12 +50,22 @@ func (s *ConversationStore) ReadExecutionCalls(ctx context.Context, in agentsdk.
 	}
 	keyInput := in
 	keyInput.Cursor = ""
-	cursor := executionReadCursor{Owner: conversationOwner(a), Query: conversationHash(keyInput), EventSeq: run.LastEventSeq}
+	queryHash, err := conversationValueHash(keyInput)
+	if err != nil {
+		return out, fmt.Errorf("hash Conversation execution query: %w", err)
+	}
+	cursor := executionReadCursor{Owner: conversationOwner(a), Query: queryHash, EventSeq: run.LastEventSeq}
 	predicate := query.And(conversationScope(a, in.ConversationID), query.Equal("run_id", in.RunID))
 	if in.Cursor != "" {
 		var previous executionReadCursor
-		raw, err := base64.RawURLEncoding.DecodeString(in.Cursor)
-		if err != nil || unmarshalDurableJSON(raw, &previous) != nil || previous.Owner != cursor.Owner || previous.Query != cursor.Query || previous.Step < 0 || previous.Step >= 256 || len(previous.CallKey) != 64 {
+		raw, decodeErr := base64.RawURLEncoding.DecodeString(in.Cursor)
+		if decodeErr != nil {
+			return out, errors.Join(conversationError("bad_request", "execution_cursor_invalid"), fmt.Errorf("decode Conversation execution cursor base64: %w", decodeErr))
+		}
+		if decodeErr = unmarshalDurableJSON(raw, &previous); decodeErr != nil {
+			return out, errors.Join(conversationError("bad_request", "execution_cursor_invalid"), fmt.Errorf("decode Conversation execution cursor: %w", decodeErr))
+		}
+		if previous.Owner != cursor.Owner || previous.Query != cursor.Query || previous.Step < 0 || previous.Step >= 256 || len(previous.CallKey) != 64 {
 			return out, conversationError("bad_request", "execution_cursor_invalid")
 		}
 		if previous.EventSeq != cursor.EventSeq {
@@ -61,7 +73,7 @@ func (s *ConversationStore) ReadExecutionCalls(ctx context.Context, in agentsdk.
 		}
 		predicate = query.And(predicate, query.Or(query.GreaterThan("step_no", previous.Step), query.And(query.Equal("step_no", previous.Step), query.GreaterThan("call_key", previous.CallKey))))
 	}
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).Columns("payload_json", "call_key").Where(predicate).OrderBy(query.Ascending("step_no"), query.Ascending("call_key")).Limit(in.Limit + 1).Build()
+	q, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationToolCallTable).Columns(conversationToolRecordColumns...).Where(predicate).OrderBy(query.Ascending("step_no"), query.Ascending("call_key")).Limit(in.Limit + 1).Build()
 	if err != nil {
 		return out, err
 	}
@@ -75,21 +87,21 @@ func (s *ConversationStore) ReadExecutionCalls(ctx context.Context, in agentsdk.
 			out.Complete = false
 			break
 		}
-		var raw []byte
+		var physical conversationToolRecord
 		var call persistence.ConversationToolExecution
-		if err = rows.Scan(&raw, &cursor.CallKey); err != nil {
+		physical, call, err = scanConversationToolRecordWithPhysical(rows)
+		if err != nil {
 			break
 		}
-		if err = unmarshalDurableJSON(raw, &call); err != nil {
-			break
-		}
-		cursor.Step = call.Step
+		cursor.Step, cursor.CallKey = physical.step, physical.callKey
 		out.Items = append(out.Items, call)
 	}
 	if err == nil {
 		err = rows.Err()
 	}
-	rows.Close() // Release the connection before checking the snapshot again.
+	if closeErr := rows.Close(); closeErr != nil { // Release the connection before checking the snapshot again.
+		return out, fmt.Errorf("close Conversation execution rows: %w", closeErr)
+	}
 	if err != nil {
 		return out, err
 	}
@@ -101,7 +113,11 @@ func (s *ConversationStore) ReadExecutionCalls(ctx context.Context, in agentsdk.
 		return out, conversationError("conflict", "execution_cursor_changed")
 	}
 	if !out.Complete {
-		out.NextCursor = base64.RawURLEncoding.EncodeToString(conversationJSON(cursor))
+		payload, encodeErr := marshalDurableJSON(cursor)
+		if encodeErr != nil {
+			return out, fmt.Errorf("encode execution cursor: %w", encodeErr)
+		}
+		out.NextCursor = base64.RawURLEncoding.EncodeToString(payload)
 	}
 	return out, nil
 }

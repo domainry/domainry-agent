@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -41,7 +42,7 @@ func TestRunLongMemEvalUsesProductionSelectorAndSkipsAbstention(t *testing.T) {
 		t.Fatalf("report metadata=%+v", report)
 	}
 	for _, mode := range report.Modes {
-		if mode.Metrics["@1"].RecallAny != 1 || mode.ByQuestionType["single-session-user"].RecallAny != 1 {
+		if mode.NonEmptySelectionRate != 1 || mode.Metrics["@1"].RecallAny != 1 || mode.ByQuestionType["single-session-user"].RecallAny != 1 {
 			t.Fatalf("mode did not retrieve the answer: %+v", mode)
 		}
 	}
@@ -85,7 +86,7 @@ func TestLongMemEvalDefaultUsesProductionLiteralHistoryBeforeRecentFallback(t *t
 			content = "The launch codename is Zanzibar."
 		}
 		sessions[index] = []map[string]any{{"role": "user", "content": content}}
-		ids[index] = "session-" + string(rune('a'+index))
+		ids[index] = "session-" + strconv.Itoa(index)
 		dates[index] = "2023/05/20 (Sat) 02:21"
 	}
 	dataset := []map[string]any{{

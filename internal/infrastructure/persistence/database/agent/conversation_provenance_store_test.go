@@ -10,7 +10,7 @@ import (
 func TestCompletedConversationProvenanceImportIsAtomicAndIdempotent(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repository := newTestConversationStore(t, store)
-	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "pm", RoleKey: "pm"}
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "pm", RoleKey: "pm"}
 	conversation, err := repository.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "deck-thread:1", Title: "Cancellation"}, authority)
 	if err != nil {
 		t.Fatal(err)

@@ -26,7 +26,7 @@ func (r *personalReceiptRepository) Get(_ context.Context, id string, a sdk.Conv
 	if a != r.a || id != "producer" || r.missingConversation {
 		return sdk.Conversation{}, conversationFailure("not_found", "conversation_not_found")
 	}
-	return sdk.Conversation{ID: id, UserID: a.UserID, WorkspaceID: a.WorkspaceID, RuntimeID: a.RuntimeID}, nil
+	return sdk.Conversation{ID: id, UserID: a.UserID, TenantID: a.TenantID, RuntimeID: a.RuntimeID}, nil
 }
 func (r *personalReceiptRepository) ReadExecutionCall(_ context.Context, conversation, run string, step int, call string, a sdk.ConversationAuthority) (persistence.ConversationToolExecution, error) {
 	r.reads++
@@ -43,7 +43,7 @@ func (r *personalReceiptRepository) Memories(_ context.Context, a sdk.Conversati
 }
 func TestPersonalDeliveryReceiptsUseOriginalOwnerAndCurrentDataWithoutWriteTools(t *testing.T) {
 	now := time.Date(2026, 9, 13, 1, 2, 3, 0, time.UTC)
-	mem := sdk.ConversationMemory{ID: "memory", Kind: sdk.ConversationMemoryKindUserPreference, Title: "Preference", Content: "Use exact source dates", Enabled: true, Status: sdk.AgentMemoryStatusActive, Scope: sdk.ConversationMemoryScope{Kind: sdk.ConversationMemoryScopeWorkspace}, AppliesTo: []string{}, Revision: 1, CreatedAt: now, UpdatedAt: now}
+	mem := sdk.ConversationMemory{ID: "memory", Kind: sdk.ConversationMemoryKindUserPreference, Title: "Preference", Content: "Use exact source dates", Enabled: true, Status: sdk.AgentMemoryStatusActive, Scope: sdk.ConversationMemoryScope{Kind: sdk.ConversationMemoryScopeTenant}, AppliesTo: []string{}, Revision: 1, CreatedAt: now, UpdatedAt: now}
 	calc, _ := calculateConversation(calculationInput{Operation: "expression", Expression: "0.1 + 0.2"})
 	clock, _ := timeutil.Resolve(timeutil.Input{Relative: "tomorrow"}, now, time.UTC, "Asia/Shanghai")
 	for _, tc := range []struct {
@@ -54,11 +54,11 @@ func TestPersonalDeliveryReceiptsUseOriginalOwnerAndCurrentDataWithoutWriteTools
 		{"time_now", `{"relative_date":"tomorrow"}`, "", clock},
 		{"ask_user", `{"question":"Which quarter?"}`, "", map[string]string{"answer": "Second quarter", "interaction_id": "answered"}},
 		{"memory_search", `{}`, "", map[string]any{"items": []sdk.ConversationMemory{mem}, "complete": true, "next_cursor": ""}},
-		{"memory_save", `{"kind":"user_preference","title":"Preference","content":"Use exact source dates","enabled":true,"status":"active","scope":"workspace","expected_revision":0}`, mem.ID, map[string]any{"memory": mem}},
+		{"memory_save", `{"kind":"user_preference","title":"Preference","content":"Use exact source dates","enabled":true,"status":"active","scope":"tenant","expected_revision":0}`, mem.ID, map[string]any{"memory": mem}},
 		{"memory_forget", `{"id":"memory","expected_revision":1}`, mem.ID, map[string]any{"id": mem.ID, "deleted": true}},
 	} {
 		t.Run(tc.key, func(t *testing.T) {
-			a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: "reader"}
+			a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
 			definition, _ := personalResultReadDefinition(tc.key)
 			if strings.HasPrefix(tc.key, "memory_") {
 				definition, _ = sdk.PersonalConversationToolDefinition(tc.key, "3")
@@ -71,7 +71,7 @@ func TestPersonalDeliveryReceiptsUseOriginalOwnerAndCurrentDataWithoutWriteTools
 				policy.denied[d.Key] = true
 			}
 			executor := &deliveryReadTestHost{}
-			s := &ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolHost: &profileToolHost{base: executor, allowed: map[string]bool{}}, PersonalAuthorizer: policy, ToolAvailability: policy, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}}
+			s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolHost: &profileToolHost{base: executor, allowed: map[string]bool{}}, PersonalAuthorizer: policy, ToolAvailability: policy, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}})
 			owner := sdk.ConversationRunReference{ConversationID: "producer", RunID: "run"}
 			base := context.WithValue(t.Context(), conversationAgentContextKey{}, &sdk.ConversationAgentSnapshot{})
 			ctx := deliverySourceContext(base, "released")
@@ -90,7 +90,7 @@ func TestPersonalDeliveryReceiptsUseOriginalOwnerAndCurrentDataWithoutWriteTools
 				t.Fatal("disabled result readable")
 			}
 			delete(policy.disabled, tc.key)
-			for _, change := range []string{"foreign-user", "foreign-workspace", "missing-conversation", "changed-arguments", "changed-result", "extra-content", "changed-definition", "changed-key"} {
+			for _, change := range []string{"foreign-user", "foreign-tenant", "missing-conversation", "changed-arguments", "changed-result", "extra-content", "changed-definition", "changed-key"} {
 				bad := record
 				p := a
 				copyResult := *record.Result
@@ -98,8 +98,8 @@ func TestPersonalDeliveryReceiptsUseOriginalOwnerAndCurrentDataWithoutWriteTools
 				switch change {
 				case "foreign-user":
 					p.UserID = "foreign"
-				case "foreign-workspace":
-					p.WorkspaceID = "foreign"
+				case "foreign-tenant":
+					p.TenantID = "foreign"
 				case "missing-conversation":
 					repo.missingConversation = true
 				case "changed-arguments":

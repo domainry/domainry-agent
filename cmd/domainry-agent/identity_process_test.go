@@ -72,7 +72,7 @@ func TestSaaSConversationAgainstRealIdentityProcess(t *testing.T) {
 	process.Dir = identityRoot
 	// Only test-specific configuration enters this child; unrelated service
 	// credentials from the developer environment are not inherited.
-	environment := map[string]string{"PATH": os.Getenv("PATH"), "HOME": os.Getenv("HOME"), "TMPDIR": os.Getenv("TMPDIR"), "APP_ENV": "development", "DATABASE_DRIVER": "sqlite", "APP_DB_PATH": filepath.Join(t.TempDir(), "identity.db"), "TEMPLATE_MANIFEST": filepath.Join(identityRoot, "domainry.template.json"), "HTTP_BIND_HOST": "127.0.0.1", "PORT": port, "AUTH_ISSUER": issuer, "AUTH_AUDIENCE": "agent-runtime", "AUTH_DEFAULT_PASSWORD": initial, "AUTH_JWT_SECRET": "c03-isolated-signing-key-at-least-32-bytes", "IDENTITY_DATA_SECRET_KEY": "c03-isolated-data-encryption-key-32-bytes", "IDENTITY_WORKSPACE_ID": "workspace", "IDENTITY_APPLICATION_SERVICE_CREDENTIALS": "workspace/agent-runtime=" + credential}
+	environment := map[string]string{"PATH": os.Getenv("PATH"), "HOME": os.Getenv("HOME"), "TMPDIR": os.Getenv("TMPDIR"), "APP_ENV": "development", "DATABASE_DRIVER": "sqlite", "APP_DB_PATH": filepath.Join(t.TempDir(), "identity.db"), "TEMPLATE_MANIFEST": filepath.Join(identityRoot, "domainry.template.json"), "HTTP_BIND_HOST": "127.0.0.1", "PORT": port, "AUTH_ISSUER": issuer, "AUTH_AUDIENCE": "agent-runtime", "AUTH_DEFAULT_PASSWORD": initial, "AUTH_JWT_SECRET": "c03-isolated-signing-key-at-least-32-bytes", "IDENTITY_DATA_SECRET_KEY": "c03-isolated-data-encryption-key-32-bytes", "IDENTITY_TENANT_ID": "tenant", "IDENTITY_APPLICATION_SERVICE_CREDENTIALS": "tenant/agent-runtime=" + credential}
 	for key, value := range environment {
 		process.Env = append(process.Env, key+"="+value)
 	}
@@ -113,18 +113,18 @@ func TestSaaSConversationAgainstRealIdentityProcess(t *testing.T) {
 	if !ready {
 		t.Fatal("Identity process did not become ready")
 	}
-	config := identityremote.Config{Endpoint: issuer, WorkspaceID: "workspace", Audience: "agent-runtime", Issuer: issuer, ServiceAccessToken: credential}
-	identity, err := identityremote.NewFactory(config).Open(t.Context(), identitysdk.ApplicationRef{WorkspaceID: "workspace", ApplicationKey: "agent-runtime"})
+	config := identityremote.Config{Endpoint: issuer, TenantID: "tenant", Audience: "agent-runtime", Issuer: issuer, ServiceAccessToken: credential}
+	identity, err := identityremote.NewFactory(config).Open(t.Context(), identitysdk.ApplicationRef{TenantID: "tenant", ApplicationKey: "agent-runtime"})
 	if err != nil {
 		t.Fatal("open real Identity SDK", err)
 	}
 	defer identity.Close(context.Background())
-	scope := identitysdk.ApplicationRef{WorkspaceID: "workspace", ApplicationKey: "agent-runtime"}
+	scope := identitysdk.ApplicationRef{TenantID: "tenant", ApplicationKey: "agent-runtime"}
 	if _, err = identity.Applications().Register(t.Context(), identitysdk.ApplicationRegistration{Application: scope}); err != nil {
 		t.Fatal("register test application", err)
 	}
 	login := func(account string) identitysdk.AuthSession {
-		session, err := identity.Authentication().LoginWithPassword(t.Context(), identitysdk.PasswordLoginRequest{WorkspaceID: "workspace", ApplicationKey: "agent-runtime", Login: account, Password: initial})
+		session, err := identity.Authentication().LoginWithPassword(t.Context(), identitysdk.PasswordLoginRequest{TenantID: "tenant", ApplicationKey: "agent-runtime", Login: account, Password: initial})
 		if err != nil {
 			t.Fatal("login test account", err)
 		}
@@ -145,7 +145,7 @@ func TestSaaSConversationAgainstRealIdentityProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 		request.Header.Set("Authorization", "Bearer "+admin.AccessToken)
-		request.Header.Set("X-Workspace-ID", "workspace")
+		request.Header.Set("X-Tenant-ID", "tenant")
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set("Idempotency-Key", fmt.Sprintf("%s-%d", action, time.Now().UnixNano()))
 		response, err := client.Do(request)
@@ -183,12 +183,12 @@ func TestSaaSConversationAgainstRealIdentityProcess(t *testing.T) {
 		fmt.Fprint(w, "data: {\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Current owner verified.\"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer model.Close()
-	for key, value := range map[string]string{"IDENTITY_ENDPOINT": proxyServer.URL, "IDENTITY_WORKSPACE_ID": "workspace", "IDENTITY_AUDIENCE": "agent-runtime", "IDENTITY_ISSUER": issuer, "IDENTITY_SERVICE_ACCESS_TOKEN": credential, "AGENT_SAAS_API_KEY": "agent-service-key", "AGENT_SAAS_RUNTIME_ID": "runtime", "AGENT_CONVERSATION_PROVIDER": "gateway", "AGENT_CONVERSATION_PROTOCOL": "chat_completions", "AGENT_CONVERSATION_MODEL": "fixture", "AGENT_PROVIDER_API_KEY": "model-key", "AGENT_CONVERSATION_BASE_URL": model.URL} {
+	for key, value := range map[string]string{"IDENTITY_ENDPOINT": proxyServer.URL, "IDENTITY_TENANT_ID": "tenant", "IDENTITY_AUDIENCE": "agent-runtime", "IDENTITY_ISSUER": issuer, "IDENTITY_SERVICE_ACCESS_TOKEN": credential, "AGENT_SAAS_API_KEY": "agent-service-key", "AGENT_SAAS_RUNTIME_ID": "runtime", "AGENT_CONVERSATION_PROVIDER": "gateway", "AGENT_CONVERSATION_PROTOCOL": "chat_completions", "AGENT_CONVERSATION_MODEL": "fixture", "AGENT_PROVIDER_API_KEY": "model-key", "AGENT_CONVERSATION_BASE_URL": model.URL} {
 		t.Setenv(key, value)
 	}
 	store := executableConversationStore(t)
 	var current atomic.Pointer[agentserver.Server]
-	server, closeService, err := openService(store)
+	server, closeService, err := openService(t.Context(), store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,7 +202,7 @@ func TestSaaSConversationAgainstRealIdentityProcess(t *testing.T) {
 	}
 	defer remote.Close(context.Background())
 	service := remote.(agentsdk.ConversationBinding).Conversations()
-	a := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", WorkspaceID: "workspace", UserID: owner.User.UserID, RoleKey: owner.DefaultRole}
+	a := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: owner.User.UserID, RoleKey: owner.DefaultRole}
 	c, err := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "real-identity"}, a)
 	if err != nil {
 		t.Fatal(err)
@@ -256,7 +256,7 @@ func TestSaaSConversationAgainstRealIdentityProcess(t *testing.T) {
 	if _, _, err = repo.ModelInput(t.Context(), claim, &input); err != nil {
 		t.Fatal(err)
 	}
-	server, closeService, err = openService(store)
+	server, closeService, err = openService(t.Context(), store)
 	if err != nil {
 		t.Fatal(err)
 	}

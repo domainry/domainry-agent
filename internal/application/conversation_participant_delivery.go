@@ -5,15 +5,14 @@ import (
 	"errors"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
-func (s *ConversationService) authorizeParticipantDeliverySharing(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) error {
+func (s *conversationCollaborationUseCases) authorizeParticipantDeliverySharing(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) error {
 	if err := s.authorizeCollaboration(ctx, "delivery_read", &d, a); err != nil {
 		return err
 	}
-	repo, ok := s.repo.(persistence.ConversationDeliveryVerificationRepository)
-	if !ok {
+	repo := s.repositoryCapabilities().collaboration.deliveryVerification
+	if repo == nil {
 		return conversationFailure("unavailable", "collaboration_unavailable")
 	}
 	roots := map[sdk.ConversationRunReference]bool{}
@@ -57,7 +56,7 @@ func (s *ConversationService) authorizeParticipantDeliverySharing(ctx context.Co
 		rootCtx := context.WithValue(deliverySourceContext(ctx, d.ID), conversationPublishedSourceKey{}, conversationPublishedSource{purpose: "delivery", delegationID: d.ID, roots: []sdk.ConversationRunReference{ref}})
 		// Own roots can be explicitly published by this granting role. A
 		// different user's root retains its existing actual publication.
-		if source, ok := s.repo.(persistence.ConversationSourceAuthorityRepository); ok {
+		if source := s.repositoryCapabilities().sources.authorities; source != nil {
 			if _, err := source.ConversationSourceAuthority(ctx, ref, a); err == nil {
 				rootCtx, err = s.sourceReleaseContext(rootCtx, "delivery", d.ID, a, a, []sdk.ConversationRunReference{ref})
 				if err != nil {
@@ -77,7 +76,7 @@ func (s *ConversationService) authorizeParticipantDeliverySharing(ctx context.Co
 	return nil
 }
 
-func (s *ConversationService) projectParticipantDelivery(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority, out *sdk.ConversationDelegationDetail) error {
+func (s *conversationCollaborationUseCases) projectParticipantDelivery(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority, out *sdk.ConversationDelegationDetail) error {
 	if d.Delivery == nil || !out.Access.DeliveryRead {
 		return nil
 	}
@@ -94,7 +93,7 @@ func (s *ConversationService) projectParticipantDelivery(ctx context.Context, d 
 		}
 	}
 	if d.Verification == nil {
-		if verifier, ok := s.repo.(persistence.ConversationDeliveryVerificationRepository); ok {
+		if verifier := s.repositoryCapabilities().collaboration.deliveryVerification; verifier != nil {
 			report, err := verifier.PreviewConversationDeliveryVerification(deliveryCtx, d.ID, a)
 			if err != nil {
 				out.DeliveryOmitted = true

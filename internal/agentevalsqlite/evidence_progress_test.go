@@ -4,7 +4,31 @@ import (
 	"testing"
 
 	"github.com/domainry/domainry-agent/internal/agenteval"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 )
+
+func TestEvidenceProgressFailureDecoratorKeepsTrueBatchExecution(t *testing.T) {
+	t.Parallel()
+
+	injector, err := agenteval.NewFailureInjector([]agenteval.FailureSpec{{
+		ID: "progress-tool-transient", Stage: agenteval.FailureStageToolInvoke, Target: "read_record", Occurrence: 1, ErrorCode: "read_unavailable", Retryable: true,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	host, err := agenteval.NewFailureInjectingToolHost(&evidenceProgressTools{}, injector)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := enterpriseconversation.NewToolEffectHandler(evidenceProgressToolDefinitions()[0], host, host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor := handler.Describe()
+	if !descriptor.SupportsBatchPrepare() || !descriptor.SupportsBatchExecute() {
+		t.Fatalf("failure decorator dropped true batch capability: %+v", descriptor)
+	}
+}
 
 func TestEvidenceProgressWorkflowComparesTheSameRunWithAndWithoutDurablePlanning(t *testing.T) {
 	adapter, err := NewEvidenceProgressAdapter(driverAuthority())

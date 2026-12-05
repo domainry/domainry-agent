@@ -44,10 +44,13 @@ func storageError(class agentsdk.ErrorClass, code string) error {
 }
 
 func ownerKey(authority agentsdk.ConversationAuthority) (string, error) {
-	if !authority.Known || authority.RuntimeID == "" || authority.WorkspaceID == "" || authority.UserID == "" {
+	if !authority.Known || authority.RuntimeID == "" || authority.TenantID == "" || authority.UserID == "" {
 		return "", storageError("forbidden", "artifact_storage_denied")
 	}
-	raw, _ := json.Marshal([]string{authority.RuntimeID, authority.WorkspaceID, authority.UserID})
+	raw, err := json.Marshal([]string{authority.RuntimeID, authority.TenantID, authority.UserID})
+	if err != nil {
+		return "", fmt.Errorf("encode artifact storage owner identity: %w", err)
+	}
 	return artifact.Hash(raw), nil
 }
 
@@ -87,22 +90,29 @@ func referenceHash(reference string) (string, error) {
 	return hash, nil
 }
 
-func read(root *os.Root, hash string) ([]byte, error) {
+func read(root *os.Root, hash string) (_ []byte, returnErr error) {
 	file, err := root.Open(hash + ".json")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, storageError("not_found", "artifact_content_not_found")
 	}
 	if err != nil {
-		return nil, storageError("unavailable", "artifact_storage_unavailable")
+		return nil, errors.Join(storageError("unavailable", "artifact_storage_unavailable"), fmt.Errorf("open artifact content: %w", err))
 	}
-	defer file.Close()
+	defer func() {
+		if closeErr := file.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("close artifact content file: %w", closeErr))
+		}
+	}()
 	info, err := file.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
+	if err != nil {
+		return nil, errors.Join(storageError("unavailable", "artifact_storage_unavailable"), fmt.Errorf("stat artifact content: %w", err))
+	}
+	if !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
 		return nil, storageError("unavailable", "artifact_storage_unavailable")
 	}
 	raw, err := io.ReadAll(io.LimitReader(file, artifact.MaxBytes+1))
 	if err != nil {
-		return nil, storageError("unavailable", "artifact_storage_unavailable")
+		return nil, errors.Join(storageError("unavailable", "artifact_storage_unavailable"), fmt.Errorf("read artifact content: %w", err))
 	}
 	if len(raw) > artifact.MaxBytes || artifact.Hash(raw) != hash {
 		return nil, storageError("unavailable", "artifact_content_mismatch")
@@ -110,7 +120,7 @@ func read(root *os.Root, hash string) ([]byte, error) {
 	return raw, nil
 }
 
-func (f *Files) ReadArtifactContent(ctx context.Context, reference string, authority agentsdk.ConversationAuthority) ([]byte, error) {
+func (f *Files) ReadArtifactContent(ctx context.Context, reference string, authority agentsdk.ConversationAuthority) (_ []byte, returnErr error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -122,7 +132,11 @@ func (f *Files) ReadArtifactContent(ctx context.Context, reference string, autho
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("close artifact owner directory: %w", closeErr))
+		}
+	}()
 	raw, err := read(root, hash)
 	if err != nil {
 		return nil, err
@@ -133,7 +147,7 @@ func (f *Files) ReadArtifactContent(ctx context.Context, reference string, autho
 	return raw, nil
 }
 
-func (f *Files) PutArtifactContent(ctx context.Context, hash string, raw []byte, authority agentsdk.ConversationAuthority) (string, error) {
+func (f *Files) PutArtifactContent(ctx context.Context, hash string, raw []byte, authority agentsdk.ConversationAuthority) (_ string, returnErr error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -148,7 +162,11 @@ func (f *Files) PutArtifactContent(ctx context.Context, hash string, raw []byte,
 	if err != nil {
 		return "", err
 	}
-	defer root.Close()
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("close artifact owner directory: %w", closeErr))
+		}
+	}()
 	if _, err = read(root, hash); err == nil {
 		return reference, nil
 	}
@@ -163,35 +181,57 @@ func (f *Files) PutArtifactContent(ctx context.Context, hash string, raw []byte,
 	name := ".pending_" + hex.EncodeToString(nonce[:])
 	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
-		return "", storageError("unavailable", "artifact_storage_unavailable")
+		return "", errors.Join(storageError("unavailable", "artifact_storage_unavailable"), fmt.Errorf("create pending artifact content: %w", err))
 	}
-	defer file.Close()
-	defer root.Remove(name)
-	if n, writeErr := file.Write(raw); writeErr != nil || n != len(raw) {
-		return "", storageError("unavailable", "artifact_storage_unavailable")
+	fileClosed := false
+	defer func() {
+		if !fileClosed {
+			if closeErr := file.Close(); closeErr != nil {
+				returnErr = errors.Join(returnErr, fmt.Errorf("close pending artifact content: %w", closeErr))
+			}
+		}
+		if removeErr := root.Remove(name); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			returnErr = errors.Join(returnErr, fmt.Errorf("remove pending artifact content: %w", removeErr))
+		}
+	}()
+	if n, writeErr := file.Write(raw); writeErr != nil {
+		return "", errors.Join(storageError("unavailable", "artifact_storage_unavailable"), fmt.Errorf("write pending artifact content: %w", writeErr))
+	} else if n != len(raw) {
+		return "", errors.Join(storageError("unavailable", "artifact_storage_unavailable"), io.ErrShortWrite)
 	}
 	if err = file.Sync(); err != nil {
-		return "", storageError("unavailable", "artifact_storage_unavailable")
+		return "", errors.Join(storageError("unavailable", "artifact_storage_unavailable"), fmt.Errorf("sync pending artifact content: %w", err))
 	}
 	if err = file.Close(); err != nil {
-		return "", storageError("unavailable", "artifact_storage_unavailable")
+		return "", errors.Join(storageError("unavailable", "artifact_storage_unavailable"), fmt.Errorf("close pending artifact content: %w", err))
 	}
+	fileClosed = true
 	if err = ctx.Err(); err != nil {
 		return "", err
 	}
 	if err = root.Rename(name, hash+".json"); err != nil {
-		return "", storageError("unavailable", "artifact_storage_unavailable")
+		return "", errors.Join(storageError("unavailable", "artifact_storage_unavailable"), fmt.Errorf("commit artifact content: %w", err))
 	}
 	directory, err := root.Open(".")
 	if err != nil {
-		return "", storageError("unavailable", "artifact_storage_unavailable")
+		return "", errors.Join(storageError("unavailable", "artifact_storage_unavailable"), fmt.Errorf("open artifact directory for sync: %w", err))
 	}
-	err = directory.Sync()
-	_ = directory.Close()
-	if err != nil {
-		return "", storageError("unavailable", "artifact_storage_unavailable")
+	syncErr := directory.Sync()
+	closeErr := directory.Close()
+	if syncErr != nil || closeErr != nil {
+		return "", errors.Join(storageError("unavailable", "artifact_storage_unavailable"),
+			wrapStorageError("sync artifact directory", syncErr),
+			wrapStorageError("close artifact directory", closeErr),
+		)
 	}
 	return reference, nil
+}
+
+func wrapStorageError(operation string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", operation, err)
 }
 
 var _ agentsdk.ConversationArtifactStorage = (*Files)(nil)
