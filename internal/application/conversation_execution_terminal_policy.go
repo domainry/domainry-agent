@@ -53,6 +53,52 @@ func (conversationTerminalResultPolicy) Validate(input agentsdk.ConversationStep
 	return kind, nil
 }
 
+// conversationTaskCompletionTerminalPolicy turns a verified, durable
+// completion_submit receipt into the background Run's terminal answer. The
+// completion protocol already persisted and program-verified the assessment;
+// asking the model for another turn after that receipt only invites duplicate
+// submissions and grows the prompt with an already-settled result.
+type conversationTaskCompletionTerminalPolicy struct{}
+
+func (conversationTaskCompletionTerminalPolicy) Select(
+	claim persistence.ConversationClaim,
+	step persistence.ConversationExecutionStep,
+	calls []agentsdk.ConversationToolCall,
+	results []agentsdk.ConversationToolResult,
+) (string, bool, error) {
+	task := claim.Run.BackgroundTask
+	if task == nil || task.CompletionMode != agentsdk.ConversationTaskCompletionModeAssessed || task.DelegationID != "" || task.FollowUp != nil || len(calls) != 1 || calls[0].Name != "completion_submit" {
+		return "", false, nil
+	}
+	if len(results) != 1 {
+		return "", false, conversationFailure("conflict", "tool_result_invalid")
+	}
+	result := results[0]
+	if result.Status != "completed" {
+		return "", false, nil
+	}
+	var receipt struct {
+		Completion agentsdk.ConversationTaskCompletionRecord `json:"completion"`
+	}
+	if decodePersonalReceipt(result.Content, &receipt) != nil || result.ResourceID != task.TaskID {
+		return "", false, conversationFailure("conflict", "tool_result_invalid")
+	}
+	completion := receipt.Completion
+	if !completion.Verification.Ready {
+		return "", false, nil
+	}
+	source := completion.Submission.Source
+	if completion.Submission.AgreementRevision != max(1, task.AgreementRevision) || completion.Verification.AgreementRevision != max(1, task.AgreementRevision) ||
+		source == nil || source.ConversationID != claim.Run.ConversationID || source.RunID != claim.Run.ID || source.BeforeStep != step.Number+1 {
+		return "", false, conversationFailure("conflict", "tool_result_invalid")
+	}
+	content := completion.Submission.Summary
+	if _, err := (plainConversationTerminalProtocol{background: true}).Validate(agentsdk.ConversationModelResult{Content: content}); err != nil {
+		return "", false, conversationFailure("conflict", "tool_result_invalid")
+	}
+	return content, true, nil
+}
+
 // conversationTerminalCorrectionPolicy owns the one-shot format recovery
 // rule. It can only add a server-authored correction instruction; it cannot
 // add Tools or change the route bindings frozen in the step input.
@@ -149,20 +195,40 @@ type conversationExecutionTerminalPolicy struct {
 	service    *ConversationService
 	claim      persistence.ConversationClaim
 	result     conversationTerminalResultPolicy
+	completion conversationTaskCompletionTerminalPolicy
 	correction conversationTerminalCorrectionPolicy
 	plan       conversationRunPlanTerminalPolicy
 }
 
 func newConversationExecutionTerminalPolicy(service *ConversationService, session *execution.RunSession, claim persistence.ConversationClaim, maxSteps int) conversationExecutionTerminalPolicy {
 	return conversationExecutionTerminalPolicy{
-		service: service,
-		claim:   claim,
-		result:  conversationTerminalResultPolicy{},
+		service:    service,
+		claim:      claim,
+		result:     conversationTerminalResultPolicy{},
+		completion: conversationTaskCompletionTerminalPolicy{},
 		correction: conversationTerminalCorrectionPolicy{
 			claim: claim, maxSteps: maxSteps, session: session,
 		},
 		plan: conversationRunPlanTerminalPolicy{service: service, claim: claim},
 	}
+}
+
+func (policy conversationExecutionTerminalPolicy) ToolResults(ctx context.Context, step persistence.ConversationExecutionStep, calls []agentsdk.ConversationToolCall, results []agentsdk.ConversationToolResult) (conversationTerminalDecision, error) {
+	content, selected, err := policy.completion.Select(policy.claim, step, calls, results)
+	if err != nil || !selected {
+		return conversationTerminalDecision{kind: conversationTerminalNotSelected}, err
+	}
+	run, err := policy.service.repo.Run(ctx, policy.claim.Run.ConversationID, policy.claim.Run.ID, policy.claim.Authority)
+	if err != nil {
+		return conversationTerminalDecision{}, err
+	}
+	if err = policy.plan.Complete(ctx); err != nil {
+		return conversationTerminalDecision{}, err
+	}
+	if _, err = policy.result.Validate(step.Input, run, content); err != nil {
+		return conversationTerminalDecision{}, err
+	}
+	return conversationTerminalDecision{kind: conversationTerminalComplete, content: content, tool: "completion_submit"}, nil
 }
 
 func (policy conversationExecutionTerminalPolicy) ModelStop(ctx context.Context, step persistence.ConversationExecutionStep, result agentsdk.ConversationStepResult) (conversationTerminalDecision, error) {

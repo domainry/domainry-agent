@@ -1,10 +1,12 @@
 package application
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
 )
 
 func TestConversationTerminalProtocolsValidatePlainBackgroundStructuredAndRoute(t *testing.T) {
@@ -44,6 +46,43 @@ func TestConversationTerminalProtocolsValidatePlainBackgroundStructuredAndRoute(
 	}
 	if _, err := plain.Validate(agentsdk.ConversationModelResult{}); err == nil {
 		t.Fatal("empty plain terminal was accepted")
+	}
+}
+
+func TestTaskCompletionTerminalPolicyStopsOnVerifiedDurableReceipt(t *testing.T) {
+	source := agentsdk.ConversationRunReference{ConversationID: "conversation", RunID: "run", BeforeStep: 3}
+	completion := agentsdk.ConversationTaskCompletionRecord{
+		Revision: 1,
+		Submission: agentsdk.ConversationTaskCompletionSubmission{
+			AgreementRevision: 3, Summary: "Verified current agreement", Source: &source,
+		},
+		Verification: agentsdk.ConversationDeliveryVerification{AgreementRevision: 3, Ready: true},
+	}
+	raw, err := json.Marshal(map[string]any{"completion": completion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{
+		ID: "run", ConversationID: "conversation",
+		BackgroundTask: &agentsdk.ConversationTaskExecution{TaskID: "task", CompletionMode: agentsdk.ConversationTaskCompletionModeAssessed, AgreementRevision: 3},
+	}}
+	step := persistence.ConversationExecutionStep{Number: 2}
+	call := agentsdk.ConversationToolCall{ID: "submit", Name: "completion_submit"}
+	result := agentsdk.ConversationToolResult{Status: "completed", ResourceID: "task", Content: raw}
+
+	content, selected, err := (conversationTaskCompletionTerminalPolicy{}).Select(claim, step, []agentsdk.ConversationToolCall{call}, []agentsdk.ConversationToolResult{result})
+	if err != nil || !selected || content != completion.Submission.Summary {
+		t.Fatalf("content=%q selected=%t err=%v", content, selected, err)
+	}
+
+	completion.Verification.Ready = false
+	raw, err = json.Marshal(map[string]any{"completion": completion})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result.Content = raw
+	if _, selected, err = (conversationTaskCompletionTerminalPolicy{}).Select(claim, step, []agentsdk.ConversationToolCall{call}, []agentsdk.ConversationToolResult{result}); err != nil || selected {
+		t.Fatalf("unverified completion selected=%t err=%v", selected, err)
 	}
 }
 

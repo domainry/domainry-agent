@@ -856,6 +856,21 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 		if err != nil {
 			return agentsdk.ConversationModelResult{}, err
 		}
+		decision, terminalErr = terminalPolicy.ToolResults(ctx, step, result.Message.ToolCalls, outputs)
+		if terminalErr != nil {
+			return agentsdk.ConversationModelResult{}, terminalErr
+		}
+		if decision.kind == conversationTerminalComplete {
+			if err = s.repo.AppendEvent(ctx, claim, "background.terminal.selected", map[string]any{
+				"step": number, "attempt": claim.Run.Attempt, "tool": decision.tool,
+			}); err != nil {
+				return agentsdk.ConversationModelResult{}, err
+			}
+			if err = s.repo.AppendDelta(ctx, claim, 0, decision.content); err != nil {
+				return agentsdk.ConversationModelResult{}, err
+			}
+			return agentsdk.ConversationModelResult{Content: decision.content, Model: result.Model, Usage: usage}, nil
+		}
 		if nestedRepository := s.repositoryCapabilities().execution.code; nestedRepository != nil {
 			nested, countErr := nestedRepository.ExecutionSubtoolCount(ctx, claim)
 			if countErr != nil {

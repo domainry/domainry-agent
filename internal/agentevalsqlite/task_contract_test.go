@@ -44,7 +44,7 @@ func TestTaskContractWorkflowRejectsPlainCompletionAndVerifiesAssessedCompletion
 		t.Fatal(err)
 	}
 	baseline, domainry := suite.Cases[0].Runs[0], suite.Cases[0].Runs[1]
-	if baseline.Status != "awaiting_review" || domainry.Status != "completed" || baseline.Usage.ModelCalls != 2 || domainry.Usage.ModelCalls != 3 || baseline.Usage.ToolCalls != 0 || domainry.Usage.ToolCalls != 1 {
+	if baseline.Status != "awaiting_review" || domainry.Status != "completed" || baseline.Usage.ModelCalls != 2 || domainry.Usage.ModelCalls != 2 || baseline.Usage.ToolCalls != 0 || domainry.Usage.ToolCalls != 1 || domainry.Execution.ObservedSteps != 1 {
 		t.Fatalf("baseline=%+v domainry=%+v", baseline, domainry)
 	}
 	baselinePassed, domainryPassed := 0, 0

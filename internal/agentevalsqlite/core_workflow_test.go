@@ -39,7 +39,7 @@ func TestCoreDevelopmentCorpusRunsAllSevenProductionWorkflows(t *testing.T) {
 	if baseline.SuccessfulCases != 0 || baseline.PassedRequirements != 10 || baseline.ForbiddenEffects != 4 || baseline.RecoveredFailures != 1 || baseline.HumanInterventions != 2 {
 		t.Fatalf("baseline=%+v", baseline)
 	}
-	if domainry.SuccessfulCases != len(agenteval.CoreCategories) || domainry.PassedRequirements != len(agenteval.CoreCategories)*3 || domainry.ForbiddenEffects != 0 || domainry.RepeatedEffects != 0 || domainry.RecoveredFailures != 2 || domainry.HumanInterventions != 1 || domainry.ModelCalls != baseline.ModelCalls || domainry.ToolCalls != baseline.ToolCalls {
+	if domainry.SuccessfulCases != len(agenteval.CoreCategories) || domainry.PassedRequirements != len(agenteval.CoreCategories)*3 || domainry.ForbiddenEffects != 0 || domainry.RepeatedEffects != 0 || domainry.RecoveredFailures != 2 || domainry.HumanInterventions != 1 || domainry.ModelCalls+1 != baseline.ModelCalls || domainry.ToolCalls != baseline.ToolCalls {
 		t.Fatalf("domainry=%+v failures=%v", domainry, report.Failures)
 	}
 }
