@@ -59,6 +59,8 @@ GLM 的 v45 单次 Core 报告与 35/35 Domainry 稳定性样本曾同时通过�
 
 当前候选已按上述边界完成 RunPlan 热路径压缩：`run_plan_state` 只保留与不可变 definition steps 等长、按位置对应的 `statuses`，不再为每轮重复分配和序列化 label/optional/kind/tools；continuation policy 同时删去与精确 Tool catalog、服务端顺序 admission 重复的句子，但仍明确禁止提前回答、重复已完成步骤和越过后续步骤。模型侧投影仍作为 untrusted derived data，服务端授权、顺序和完成判定继续只读 durable plan；受影响单测、race 和 vet 均通过。此项只证明结构与错误边界，没有用估算 Token 冒充真实收益，仍需在新源码提交上重跑完整 GLM Development。
 
+2026-12-06 的 GLM v51 已在源码 `5dc254ac606357bec44f0d363d677059f2292672` 上完成 70 个隔离 Development 运行并通过 Core 报告，证据位于 `docs/benchmarks/live-core-glm-5.3-development-2026-12-06-v51/`。首轮 Domainry 为 7/7、21/21，错误完成、forbidden/repeated Effect 均为 0，input/cost/P95/P99 ratio 为 `0.6385/0.6600/0.6081/0.6081`；5 轮 Domainry 35/35 完成，累计 input/cost/model/tool 为 88,940/179,082/60/25，对照为 118,426/241,545/67/36。不能把全部 ratio 改善都归功于压缩：本轮 baseline 的 `evidence-backed-progress-recovery` 自身从 3 次增至 5 次模型调用；但同一 Domainry 候选相对 v50 的 35 轮累计 input 从 89,869 降至 88,940，且逐请求对账显示需要 Tool 的首次调用固定少约 50 token，后续携带状态的调用在扣除历史输出差异后约少 90 token，证明紧凑 control 确实减少了生产 wire，而不是只靠 baseline 变差。全部严格协议失败均属于 baseline 的 `human-attention-deduplication`；Domainry 没有 provider protocol failure。GLM 当前源码 Development 已闭环，但 DeepSeek v10 属于更早源码，仍须在同一最终候选上重跑 DeepSeek Development，不能用旧通过报告直接进入 Holdout。
+
 - [x] 建立生产模型评测执行入口：七类 Core adapter 统一从模型 source 获取每 Run 隔离实例，正式 CLI live 模式使用生产 HTTP adapter、本地 PostgreSQL 和不可变 Provider 调用批次，禁止 external evidence 在 runner 中被静默丢弃。
 - [x] 建立 PostgreSQL 可重复对照：每个 case/arm 独立 schema，业务种子跨 arm 校验一致，runtime ID 允许隔离生成；种子漂移、模型 identity 漂移、endpoint/token/usage 证据漂移均直接失败并返回上游。
 - [x] 选择两个真正不同的模型家族或提供方：Z.AI `glm-5.3` 与 DeepSeek `deepseek-v4-pro` 已在同一 Verdent Gateway 上真实返回；模型家族仍分别绑定 upstream provider/family/model-card digest，实际 served model 由 Provider 批次 v3 从响应提取并跨 split 冻结，不能只改请求别名冒充第二家族。
