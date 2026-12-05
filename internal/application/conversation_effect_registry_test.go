@@ -95,6 +95,13 @@ func TestConversationCompletionSubmitUsesDedicatedProtocol(t *testing.T) {
 		}
 		definitions = append(definitions, definition)
 	}
+	direct, err := conversationTaskCompletionSubmitContract(agentsdk.ConversationRun{ID: "run", BackgroundTask: &agentsdk.ConversationTaskExecution{
+		TaskID: "task", CompletionMode: agentsdk.ConversationTaskCompletionModeAssessed,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	definitions = append(definitions, direct.Definition())
 	for _, definition := range definitions {
 		if !conversationToolUsesDedicatedTerminalProtocol(protocols, definition) || !conversationToolUsesDedicatedProtocol(protocols, definition) {
 			t.Fatal("completion_submit was routed into the generic Effect Registry")

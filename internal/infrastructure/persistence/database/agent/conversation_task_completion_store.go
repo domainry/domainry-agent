@@ -133,20 +133,13 @@ func (s *ConversationStore) ApplyConversationTaskCompletionTool(ctx context.Cont
 		if run.BackgroundTask == nil {
 			return nil, conversationError("conflict", "task_completion_run_invalid")
 		}
-		expected, err := sdk.ConversationTaskCompletionSubmitToolForData(run.BackgroundTask.CompletionDataSchema)
+		contract, err := execution.NewTaskCompletionSubmitContract(run)
 		if err != nil {
-			return nil, conversationError("conflict", "task_completion_schema_invalid")
+			return nil, errors.Join(conversationError("conflict", "task_completion_schema_invalid"), fmt.Errorf("compile persisted completion_submit contract: %w", err))
 		}
-		return []sdk.ConversationToolDefinition{expected}, nil
+		return []sdk.ConversationToolDefinition{contract.Definition()}, nil
 	}, func(tx *sql.Tx, claim persistence.ConversationClaim, call persistence.ConversationToolExecution) (sdk.ConversationToolResult, error) {
-		var submit sdk.ConversationTaskCompletionSubmit
 		if call.Call.Name != definition.Key {
-			return sdk.ConversationToolResult{}, conversationError("bad_request", "task_completion_invalid")
-		}
-		if err := unmarshalDurableJSON([]byte(call.Call.Arguments), &submit); err != nil {
-			return sdk.ConversationToolResult{}, errors.Join(conversationError("bad_request", "task_completion_invalid"), fmt.Errorf("decode Conversation Task completion submission: %w", err))
-		}
-		if !personalMemoryKey(submit.ClientID) {
 			return sdk.ConversationToolResult{}, conversationError("bad_request", "task_completion_invalid")
 		}
 		run, err := s.runRow(ctx, tx, claim.Run.ConversationID, claim.Run.ID, claim.Authority)
@@ -154,17 +147,7 @@ func (s *ConversationStore) ApplyConversationTaskCompletionTool(ctx context.Cont
 			return sdk.ConversationToolResult{}, conversationError("conflict", "task_completion_run_invalid")
 		}
 		owner, taskID := conversationOwner(claim.Authority), run.Run.BackgroundTask.TaskID
-		statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns("payload_json").Where(query.And(query.Equal("owner_key", owner), query.Equal("item_kind", conversationItemCompletion), query.Equal("subject_id", taskID), query.Equal("reference_id", conversationTaskItemReference(taskID, submit.ClientID)))).Build()
-		if err != nil {
-			return sdk.ConversationToolResult{}, err
-		}
-		var prior []byte
-		if err = tx.QueryRowContext(ctx, statement, args...).Scan(&prior); err == nil {
-			return sdk.ConversationToolResult{}, conversationError("conflict", "task_completion_idempotency_conflict")
-		} else if !errors.Is(err, sql.ErrNoRows) {
-			return sdk.ConversationToolResult{}, err
-		}
-		statement, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationTaskTable).Columns(conversationTaskColumns...).Where(conversationTaskPredicate(owner, taskID)).Build()
+		statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationTaskTable).Columns(conversationTaskColumns...).Where(conversationTaskPredicate(owner, taskID)).Build()
 		if err != nil {
 			return sdk.ConversationToolResult{}, err
 		}
@@ -175,6 +158,27 @@ func (s *ConversationStore) ApplyConversationTaskCompletionTool(ctx context.Cont
 		currentRevision := int64(0)
 		if row.task.Completion != nil {
 			currentRevision = row.task.Completion.Revision
+		}
+		contract, err := execution.NewTaskCompletionSubmitContract(run.Run)
+		if err != nil {
+			return sdk.ConversationToolResult{}, errors.Join(conversationError("conflict", "task_completion_schema_invalid"), fmt.Errorf("compile transaction completion_submit contract: %w", err))
+		}
+		submit, err := contract.Bind([]byte(call.Call.Arguments), call.Call.ID, currentRevision, max(1, row.task.AgreementRevision))
+		if err != nil {
+			return sdk.ConversationToolResult{}, errors.Join(conversationError("bad_request", "task_completion_invalid"), fmt.Errorf("decode Conversation Task completion submission: %w", err))
+		}
+		if !personalMemoryKey(submit.ClientID) {
+			return sdk.ConversationToolResult{}, conversationError("bad_request", "task_completion_invalid")
+		}
+		statement, args, err = query.NewSelectBuilder(s.store.Renderer(), conversationItemTable).Columns("payload_json").Where(query.And(query.Equal("owner_key", owner), query.Equal("item_kind", conversationItemCompletion), query.Equal("subject_id", taskID), query.Equal("reference_id", conversationTaskItemReference(taskID, submit.ClientID)))).Build()
+		if err != nil {
+			return sdk.ConversationToolResult{}, err
+		}
+		var prior []byte
+		if err = tx.QueryRowContext(ctx, statement, args...).Scan(&prior); err == nil {
+			return sdk.ConversationToolResult{}, conversationError("conflict", "task_completion_idempotency_conflict")
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return sdk.ConversationToolResult{}, err
 		}
 		matches, compareErr := taskCompletionMatchesSubmit(prepared, submit, run.Run)
 		if compareErr != nil {

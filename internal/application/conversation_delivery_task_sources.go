@@ -55,8 +55,12 @@ func (audit *conversationSourceAudit) taskCompletionToolRecord(ctx context.Conte
 	if run.BackgroundTask == nil || run.BackgroundTask.TaskID == "" {
 		return nil, fmt.Errorf("task completion run: %w", invalidPersonalReceipt())
 	}
-	definition, err := conversationTaskCompletionSubmitDefinition(run.BackgroundTask.CompletionDataSchema)
-	if err != nil || record.Call.Name != definition.Key || !sameConversationToolDefinition(definition, record.Definition) || record.Result == nil || record.Result.Status != "completed" {
+	contract, err := conversationTaskCompletionSubmitContract(run)
+	if err != nil {
+		return nil, fmt.Errorf("task completion source definition: %w", invalidPersonalReceipt())
+	}
+	definition := contract.Definition()
+	if record.Call.Name != definition.Key || !sameConversationToolDefinition(definition, record.Definition) || record.Result == nil || record.Result.Status != "completed" {
 		return nil, fmt.Errorf("task completion source definition: %w", invalidPersonalReceipt())
 	}
 	var out struct {

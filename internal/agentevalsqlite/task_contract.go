@@ -322,7 +322,6 @@ type taskContractModel struct {
 	identity     agentsdk.ConversationModelIdentity
 	effort       string
 	maxOutput    int
-	revision     int64
 	requirements []string
 	mu           sync.Mutex
 	calls        int
@@ -334,7 +333,7 @@ func newTaskContractModel(model agenteval.Model, budget agenteval.Budget, input 
 	}
 	return &taskContractModel{
 		identity: agentsdk.ConversationModelIdentity{Provider: model.Provider, Protocol: model.Protocol, Model: model.Model, Fingerprint: model.Fingerprint},
-		effort:   model.ReasoningEffort, maxOutput: evaluationConversationOutputTokens(budget), revision: input.Revision,
+		effort:   model.ReasoningEffort, maxOutput: evaluationConversationOutputTokens(budget),
 		requirements: append([]string(nil), input.Requirements...),
 	}, nil
 }
@@ -375,13 +374,12 @@ func (model *taskContractModel) StreamConversationStep(_ context.Context, reques
 	if hasCompletionTool && call == 1 {
 		data := map[string]bool{}
 		conditions := make([]map[string]any, 0, len(model.requirements))
-		for index, requirement := range model.requirements {
+		for _, requirement := range model.requirements {
 			data[requirement] = true
-			conditions = append(conditions, map[string]any{"condition": index, "verdict": "met", "basis": "Program data check", "receipts": []any{}})
+			conditions = append(conditions, map[string]any{"verdict": "met", "basis": "Program data check"})
 		}
 		argumentsJSON, err := json.Marshal(map[string]any{
-			"client_id": "task-contract-completion", "expected_revision": 0, "agreement_revision": model.revision,
-			"summary": "Frozen requirements verified", "data": data, "conditions": conditions, "artifacts": []any{},
+			"summary": "Frozen requirements verified", "data": data, "conditions": conditions,
 		})
 		if err != nil {
 			return agentsdk.ConversationStepResult{}, err

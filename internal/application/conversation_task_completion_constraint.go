@@ -3,6 +3,7 @@ package application
 import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/execution"
 )
 
 // conversationTaskDirectCompletionConstraint recognizes assessed background
@@ -17,9 +18,7 @@ type conversationTaskDirectCompletionConstraint struct {
 }
 
 func newConversationTaskDirectCompletionConstraint(claim persistence.ConversationClaim, definitions []agentsdk.ConversationToolDefinition) (conversationTaskDirectCompletionConstraint, error) {
-	task := claim.Run.BackgroundTask
-	if task == nil || task.CompletionMode != agentsdk.ConversationTaskCompletionModeAssessed || task.DelegationID != "" || task.FollowUp != nil ||
-		task.Handoff != nil || task.PlanVersion != 0 || len(task.ToolScope) != 0 || len(task.Dependencies) != 0 || len(task.Requirements.Sources) != 0 || claim.Run.Plan != nil {
+	if !execution.DirectTaskCompletionRun(claim.Run) {
 		return conversationTaskDirectCompletionConstraint{}, nil
 	}
 	completionFound := false

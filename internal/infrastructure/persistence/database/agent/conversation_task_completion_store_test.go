@@ -8,6 +8,7 @@ import (
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/execution"
 	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
@@ -46,11 +47,25 @@ func applyTaskCompletion(t *testing.T, repo *ConversationStore, claim persistenc
 	if claim.Run.BackgroundTask == nil {
 		t.Fatal("assessed completion test run has no task scope")
 	}
-	definition, err := sdk.ConversationTaskCompletionSubmitToolForData(claim.Run.BackgroundTask.CompletionDataSchema)
+	contract, err := execution.NewTaskCompletionSubmitContract(claim.Run)
 	if err != nil {
 		t.Fatal(err)
 	}
-	arguments, _ := marshalDurableJSON(submit)
+	definition := contract.Definition()
+	var arguments []byte
+	if contract.Direct() {
+		conditions := make([]map[string]any, len(submit.Conditions))
+		for index := range submit.Conditions {
+			conditions[index] = map[string]any{"verdict": submit.Conditions[index].Verdict, "basis": submit.Conditions[index].Basis}
+		}
+		input := map[string]any{"summary": submit.Summary, "conditions": conditions}
+		if len(submit.Data) > 0 {
+			input["data"] = submit.Data
+		}
+		arguments, _ = marshalDurableJSON(input)
+	} else {
+		arguments, _ = marshalDurableJSON(submit)
+	}
 	input := executionStoreInput()
 	input.IdempotencyKey = fmt.Sprintf("completion-step-%d", step)
 	input.MaxArgumentBytes = 256 * 1024

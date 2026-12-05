@@ -123,8 +123,11 @@ func (h *PersonalConversationHost) AuthorizeConversationTool(ctx context.Context
 		}
 		runLoaded = true
 		if run.BackgroundTask != nil {
-			expected, definitionErr := conversationTaskCompletionSubmitDefinition(run.BackgroundTask.CompletionDataSchema)
-			known = definitionErr == nil && sameConversationToolDefinition(in.Definition, expected)
+			contract, definitionErr := conversationTaskCompletionSubmitContract(run)
+			if definitionErr != nil {
+				return agentsdk.ConversationToolAuthorization{}, fmt.Errorf("compile run-bound completion_submit authorization: %w", definitionErr)
+			}
+			known = sameConversationToolDefinition(in.Definition, contract.Definition())
 		}
 	}
 	if !known {

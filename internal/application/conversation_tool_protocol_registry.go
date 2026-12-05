@@ -100,11 +100,13 @@ func (registry *conversationToolProtocolRegistry) Dedicated(definition agentsdk.
 	}
 	if registration.bindTaskCompletionInput {
 		// completion_submit is specialized from the task's frozen data contract.
-		// Only its input schema may vary; every other executable property must
-		// still match the startup registration exactly. Runtime preparation then
-		// validates the submitted data against the frozen task schema again.
+		// Its code-owned input schema and matching model instruction may vary;
+		// every executable property still matches startup registration exactly.
+		// Runtime preparation validates submitted data against the frozen task
+		// schema again.
 		normalized := cloneRegisteredConversationTool(definition)
 		normalized.InputSchema = append(json.RawMessage(nil), registration.definition.InputSchema...)
+		normalized.Description = registration.definition.Description
 		return sameConversationToolDefinition(normalized, registration.definition)
 	}
 	return sameRegisteredConversationToolDefinition(registry, definition, registration.definition)

@@ -1054,10 +1054,11 @@ func (s *conversationTaskUseCases) executionCatalogForRun(ctx context.Context, c
 			if mustConversationDigest(tool.definition) != mustConversationDigest(agentsdk.ConversationTaskCompletionSubmitTool()) {
 				return nil, nil, errors.Join(conversationFailure("conflict", "tool_changed"), fmt.Errorf("registered completion_submit definition changed before task specialization"))
 			}
-			definition, definitionErr := conversationTaskCompletionSubmitDefinition(claim.Run.BackgroundTask.CompletionDataSchema)
+			contract, definitionErr := conversationTaskCompletionSubmitContract(claim.Run)
 			if definitionErr != nil {
-				return nil, nil, conversationFailure("conflict", "task_completion_schema_invalid")
+				return nil, nil, errors.Join(conversationFailure("conflict", "task_completion_schema_invalid"), fmt.Errorf("compile run-bound completion_submit catalog: %w", definitionErr))
 			}
+			definition := contract.Definition()
 			compiled, compileErr := compileConversationTools(s.toolProtocols, []agentsdk.ConversationToolDefinition{definition})
 			if compileErr != nil {
 				return nil, nil, conversationFailure("conflict", "task_completion_schema_invalid")

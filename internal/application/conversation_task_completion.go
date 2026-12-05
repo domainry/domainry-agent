@@ -3,11 +3,13 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent/internal/execution"
 )
 
 // conversationTaskCompletionSubmitDefinition binds the generic internal tool
@@ -24,9 +26,19 @@ func conversationTaskCompletionSubmitDefinition(schema json.RawMessage) (agentsd
 	return definition, nil
 }
 
+func conversationTaskCompletionSubmitContract(run agentsdk.ConversationRun) (execution.TaskCompletionSubmitContract, error) {
+	contract, err := execution.NewTaskCompletionSubmitContract(run)
+	if err != nil {
+		return execution.TaskCompletionSubmitContract{}, err
+	}
+	if _, err = compileConversationSchema(contract.Definition().InputSchema); err != nil {
+		return execution.TaskCompletionSubmitContract{}, fmt.Errorf("completion_submit data schema is invalid: %w", err)
+	}
+	return contract, nil
+}
+
 func (s *conversationTaskUseCases) prepareConversationTaskCompletion(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationTaskCompletionRecord, error) {
-	var submit agentsdk.ConversationTaskCompletionSubmit
-	if in.Call.Name != "completion_submit" || json.Unmarshal([]byte(in.Call.Arguments), &submit) != nil || !conversationKey(submit.ClientID) || submit.ExpectedRevision < 0 || submit.AgreementRevision < 1 || !conversationText(submit.Summary, 8192, true) || len(submit.Data) > 65536 || len(submit.Data) > 0 && !json.Valid(submit.Data) || len(submit.Artifacts) > 32 {
+	if in.Call.Name != "completion_submit" {
 		return agentsdk.ConversationTaskCompletionRecord{}, conversationFailure("bad_request", "task_completion_invalid")
 	}
 	if s.repositoryCapabilities().tasks.completions == nil {
@@ -35,6 +47,25 @@ func (s *conversationTaskUseCases) prepareConversationTaskCompletion(ctx context
 	run, err := s.repo.Run(ctx, in.ConversationID, in.RunID, in.Authority)
 	if err != nil || run.BackgroundTask == nil || run.BackgroundTask.TaskID == "" {
 		return agentsdk.ConversationTaskCompletionRecord{}, conversationFailure("conflict", "task_completion_run_invalid")
+	}
+	task, err := s.conversationTaskRecord(ctx, run.BackgroundTask.TaskID, in.Authority)
+	if err != nil {
+		return agentsdk.ConversationTaskCompletionRecord{}, err
+	}
+	currentRevision := int64(0)
+	if task.Completion != nil {
+		currentRevision = task.Completion.Revision
+	}
+	contract, err := conversationTaskCompletionSubmitContract(run)
+	if err != nil {
+		return agentsdk.ConversationTaskCompletionRecord{}, errors.Join(conversationFailure("conflict", "task_completion_schema_invalid"), fmt.Errorf("compile run-bound completion_submit contract: %w", err))
+	}
+	submit, err := contract.Bind([]byte(in.Call.Arguments), in.Call.ID, currentRevision, max(1, task.AgreementRevision))
+	if err != nil {
+		return agentsdk.ConversationTaskCompletionRecord{}, errors.Join(conversationFailure("bad_request", "task_completion_invalid"), fmt.Errorf("bind run-bound completion_submit arguments: %w", err))
+	}
+	if !conversationKey(submit.ClientID) || submit.ExpectedRevision < 0 || submit.AgreementRevision < 1 || !conversationText(submit.Summary, 8192, true) || len(submit.Data) > 65536 || len(submit.Data) > 0 && !json.Valid(submit.Data) || len(submit.Artifacts) > 32 {
+		return agentsdk.ConversationTaskCompletionRecord{}, conversationFailure("bad_request", "task_completion_invalid")
 	}
 	if len(run.BackgroundTask.CompletionDataSchema) == 0 {
 		if len(submit.Data) != 0 {
@@ -48,14 +79,6 @@ func (s *conversationTaskUseCases) prepareConversationTaskCompletion(ctx context
 		if len(submit.Data) == 0 || validateToolJSON(dataSchema, submit.Data) != nil {
 			return agentsdk.ConversationTaskCompletionRecord{}, conversationFailure("bad_request", "task_completion_data_invalid")
 		}
-	}
-	task, err := s.conversationTaskRecord(ctx, run.BackgroundTask.TaskID, in.Authority)
-	if err != nil {
-		return agentsdk.ConversationTaskCompletionRecord{}, err
-	}
-	currentRevision := int64(0)
-	if task.Completion != nil {
-		currentRevision = task.Completion.Revision
 	}
 	executionConversationID := conversationTaskExecutionConversation(task)
 	if task.CompletionMode != agentsdk.ConversationTaskCompletionModeAssessed || run.BackgroundTask.CompletionMode != agentsdk.ConversationTaskCompletionModeAssessed || task.DelegationID != "" || task.FollowUp != nil || task.Status != agentsdk.ConversationTaskStatusRunning || task.ExecutionRunID != in.RunID || executionConversationID != in.ConversationID || submit.ExpectedRevision != currentRevision || submit.AgreementRevision != max(1, task.AgreementRevision) || max(1, run.BackgroundTask.AgreementRevision) != submit.AgreementRevision || task.Brief == nil || len(submit.Conditions) != len(task.Brief.CompletionConditions) {
