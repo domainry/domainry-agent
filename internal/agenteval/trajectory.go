@@ -59,6 +59,9 @@ func ModelFixtureObservation(trajectory agentsdk.ConversationTrajectory, replay 
 	if err := validateTrajectory(trajectory); err != nil {
 		return ExecutionEvidence{}, Usage{}, err
 	}
+	if trajectory.RunStatus != "completed" {
+		return ExecutionEvidence{}, Usage{}, fmt.Errorf("model fixture requires a completed trajectory")
+	}
 	fixtureID = strings.TrimSpace(fixtureID)
 	if fixtureID == "" || replay.Mode != agentsdk.ConversationReplayModelFixture || replay.EffectsExecuted || replay.TrajectorySHA256 != trajectory.SHA256 || replay.Source.ConversationID != trajectory.Source.ConversationID || replay.Source.RunID != trajectory.Source.RunID {
 		return ExecutionEvidence{}, Usage{}, fmt.Errorf("model fixture replay does not match the trajectory")
@@ -105,7 +108,7 @@ func IsolatedEffectObservation(trajectory agentsdk.ConversationTrajectory, run a
 	if err := validateTrajectory(trajectory); err != nil {
 		return ExecutionEvidence{}, Usage{}, err
 	}
-	if run.ID != trajectory.Source.RunID || run.ConversationID != trajectory.Source.ConversationID || len(run.ModelAttempts) == 0 {
+	if run.ID != trajectory.Source.RunID || run.ConversationID != trajectory.Source.ConversationID || run.Status != trajectory.RunStatus || run.ErrorCode != trajectory.ErrorCode || len(run.ModelAttempts) == 0 {
 		return ExecutionEvidence{}, Usage{}, fmt.Errorf("conversation run does not match the isolated trajectory")
 	}
 	trajectoryUsage, err := trajectoryUsage(trajectory)
@@ -180,12 +183,31 @@ func modelAttemptUsage(attempts []agentsdk.ConversationModelAttempt) (Usage, Usa
 }
 
 func validateTrajectory(trajectory agentsdk.ConversationTrajectory) error {
-	if trajectory.Version != agentsdk.ConversationTrajectoryVersion || !validSHA256(trajectory.SHA256) || strings.TrimSpace(trajectory.Source.ConversationID) == "" || strings.TrimSpace(trajectory.Source.RunID) == "" || trajectory.RunStatus == "" || len(trajectory.Requests) == 0 || len(trajectory.Requests) != len(trajectory.Responses) {
+	if trajectory.Version != agentsdk.ConversationTrajectoryVersion || !validSHA256(trajectory.SHA256) || strings.TrimSpace(trajectory.Source.ConversationID) == "" || strings.TrimSpace(trajectory.Source.RunID) == "" || len(trajectory.Requests) == 0 || len(trajectory.Responses) > len(trajectory.Requests) {
 		return fmt.Errorf("conversation trajectory is incomplete")
+	}
+	switch trajectory.RunStatus {
+	case "completed":
+		if trajectory.ErrorCode != "" || len(trajectory.Requests) != len(trajectory.Responses) {
+			return fmt.Errorf("completed conversation trajectory is incomplete")
+		}
+	case "failed":
+		if strings.TrimSpace(trajectory.ErrorCode) == "" || len(trajectory.Requests)-len(trajectory.Responses) > 1 {
+			return fmt.Errorf("failed conversation trajectory is incomplete")
+		}
+	case "cancelled":
+		if len(trajectory.Requests)-len(trajectory.Responses) > 1 {
+			return fmt.Errorf("cancelled conversation trajectory is incomplete")
+		}
+	default:
+		return fmt.Errorf("conversation trajectory is not terminal")
 	}
 	for index, request := range trajectory.Requests {
 		if request.Index != index || request.SHA256 == "" || !validSHA256(request.SHA256) {
 			return fmt.Errorf("conversation trajectory request %d is invalid", index)
+		}
+		if index >= len(trajectory.Responses) {
+			continue
 		}
 		response := trajectory.Responses[index]
 		if response.RequestIndex != index || !validSHA256(response.SHA256) {

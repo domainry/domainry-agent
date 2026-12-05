@@ -56,6 +56,138 @@ type conversationExecutionSnapshotRepository interface {
 	ConversationExecutionSnapshot(context.Context, agentsdk.ConversationRunReference, agentsdk.ConversationAuthority) (persistence.ConversationSourceSnapshot, error)
 }
 
+// conversationTrajectoryBuilder converts one already-consistent persistence
+// snapshot into a detached trajectory. It deliberately models a terminal
+// failed/cancelled request without inventing a Provider response: in that case
+// Requests may contain exactly one final item without a matching Response.
+type conversationTrajectoryBuilder struct {
+	snapshot    persistence.ConversationSourceSnapshot
+	out         agentsdk.ConversationTrajectory
+	callRecords map[string]persistence.ConversationToolExecution
+	children    map[string][]persistence.ConversationToolExecution
+}
+
+func newConversationTrajectoryBuilder(snapshot persistence.ConversationSourceSnapshot, ref agentsdk.ConversationRunReference) (*conversationTrajectoryBuilder, error) {
+	run := snapshot.Run
+	if run.ID != ref.RunID || run.ConversationID != ref.ConversationID || !run.Terminal() || run.CompletedAt == nil {
+		return nil, conversationFailure("conflict", "trajectory_boundary_unstable")
+	}
+	if run.Status == "completed" {
+		if run.ErrorCode != "" || run.AssistantMessageID == "" || snapshot.FinalMessage == nil || snapshot.FinalMessage.ID != run.AssistantMessageID || snapshot.FinalMessage.RunID != ref.RunID {
+			return nil, conversationFailure("conflict", "trajectory_boundary_unstable")
+		}
+	} else {
+		if run.Status == "failed" && run.ErrorCode == "" || run.AssistantMessageID != "" || snapshot.FinalMessage != nil {
+			return nil, conversationFailure("conflict", "trajectory_boundary_unstable")
+		}
+	}
+	return &conversationTrajectoryBuilder{
+		snapshot: snapshot,
+		out: agentsdk.ConversationTrajectory{
+			Version: agentsdk.ConversationTrajectoryVersion, Mode: agentsdk.ConversationReplayDisplay, Source: ref,
+			BoundaryEventSeq: run.LastEventSeq, RunStatus: run.Status, ErrorCode: run.ErrorCode,
+			Requests: []agentsdk.ConversationTrajectoryRequest{}, Responses: []agentsdk.ConversationTrajectoryResponse{},
+			Tools: []agentsdk.ConversationTrajectoryTool{}, RecordedAt: *run.CompletedAt,
+		},
+	}, nil
+}
+
+func (builder *conversationTrajectoryBuilder) Build() (agentsdk.ConversationTrajectory, error) {
+	if len(builder.snapshot.Steps) == 0 {
+		if err := builder.appendInitialRequest(); err != nil {
+			return builder.out, err
+		}
+	} else {
+		if err := builder.indexToolRecords(); err != nil {
+			return builder.out, err
+		}
+		for index, step := range builder.snapshot.Steps {
+			if err := builder.appendStep(index, step); err != nil {
+				return builder.out, err
+			}
+		}
+	}
+	if len(builder.out.Responses) > len(builder.out.Requests) || len(builder.out.Requests)-len(builder.out.Responses) > 1 || builder.out.RunStatus == "completed" && len(builder.out.Requests) != len(builder.out.Responses) {
+		return builder.out, conversationFailure("conflict", "trajectory_response_missing")
+	}
+	builder.out.SHA256 = mustConversationDigest([]any{builder.out.Version, builder.out.Source, builder.out.BoundaryEventSeq, builder.out.RunStatus, builder.out.ErrorCode, builder.out.Requests, builder.out.Responses, builder.out.Tools})
+	return builder.out, nil
+}
+
+func (builder *conversationTrajectoryBuilder) appendInitialRequest() error {
+	input := builder.snapshot.Input
+	if input == nil {
+		return conversationFailure("conflict", "trajectory_request_missing")
+	}
+	messages, err := conversationStepMessages(*input)
+	if err != nil {
+		return err
+	}
+	builder.out.Requests = append(builder.out.Requests, trajectoryRequest(0, -1, input.Purpose, input.ModelIdentity, input.ReasoningEffort, messages, nil, trajectoryContext(input.ContextWindow, input.Context, nil)))
+	if builder.out.RunStatus != "completed" {
+		return nil
+	}
+	result := agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: builder.snapshot.FinalMessage.Content}, FinishReason: "stop", Model: builder.snapshot.Run.Model, Usage: builder.snapshot.Run.Usage}
+	builder.out.Responses = append(builder.out.Responses, trajectoryResponse(0, -1, result))
+	return nil
+}
+
+func (builder *conversationTrajectoryBuilder) indexToolRecords() error {
+	builder.callRecords = make(map[string]persistence.ConversationToolExecution, len(builder.snapshot.Calls))
+	builder.children = make(map[string][]persistence.ConversationToolExecution)
+	for _, call := range builder.snapshot.Calls {
+		key := fmt.Sprintf("%d:%s", call.Step, call.Call.ID)
+		if _, exists := builder.callRecords[key]; exists {
+			return conversationFailure("conflict", "trajectory_tool_missing")
+		}
+		builder.callRecords[key] = call
+		if call.ParentCallID != "" {
+			parentKey := fmt.Sprintf("%d:%s", call.Step, call.ParentCallID)
+			builder.children[parentKey] = append(builder.children[parentKey], call)
+		}
+	}
+	for key := range builder.children {
+		sort.Slice(builder.children[key], func(i, j int) bool {
+			return builder.children[key][i].DispatchIndex < builder.children[key][j].DispatchIndex
+		})
+	}
+	return nil
+}
+
+func (builder *conversationTrajectoryBuilder) appendStep(stepIndex int, step persistence.ConversationExecutionStep) error {
+	requestIndex := len(builder.out.Requests)
+	builder.out.Requests = append(builder.out.Requests, trajectoryRequest(requestIndex, step.Number, "step", step.Input.ModelIdentity, step.Input.ReasoningEffort, step.Input.Messages, step.Input.Tools, trajectoryContext(step.Input.ContextWindow, step.Input.Context, step.Input.Compaction)))
+	if step.Result == nil {
+		if builder.out.RunStatus == "completed" || stepIndex != len(builder.snapshot.Steps)-1 {
+			return conversationFailure("conflict", "trajectory_response_missing")
+		}
+		return nil
+	}
+	if requestIndex != len(builder.out.Responses) {
+		return conversationFailure("conflict", "trajectory_response_missing")
+	}
+	builder.out.Responses = append(builder.out.Responses, trajectoryResponse(requestIndex, step.Number, *step.Result))
+	for _, call := range step.Result.Message.ToolCalls {
+		key := fmt.Sprintf("%d:%s", step.Number, call.ID)
+		record, exists := builder.callRecords[key]
+		if !exists || record.Call != call {
+			return conversationFailure("conflict", "trajectory_tool_missing")
+		}
+		tool := agentsdk.ConversationTrajectoryTool{Step: step.Number, Call: call, Definition: trajectoryToolDefinition(record.Definition), State: record.State, Result: record.Result}
+		tool.SHA256 = mustConversationDigest([]any{tool.Step, tool.Call, tool.Definition, tool.State, tool.Result})
+		builder.out.Tools = append(builder.out.Tools, tool)
+		for index, child := range builder.children[key] {
+			if child.DispatchIndex != index {
+				return conversationFailure("conflict", "trajectory_tool_missing")
+			}
+			nested := agentsdk.ConversationTrajectoryTool{ParentCallID: child.ParentCallID, DispatchIndex: child.DispatchIndex, Step: child.Step, Call: child.Call, Definition: trajectoryToolDefinition(child.Definition), State: child.State, Result: child.Result}
+			nested.SHA256 = mustConversationDigest([]any{nested.ParentCallID, nested.DispatchIndex, nested.Step, nested.Call, nested.Definition, nested.State, nested.Result})
+			builder.out.Tools = append(builder.out.Tools, nested)
+		}
+	}
+	return nil
+}
+
 func (s *conversationContentUseCases) conversationTrajectorySnapshot(ctx context.Context, conversationID, runID, consumer string, a agentsdk.ConversationAuthority) (agentsdk.ConversationTrajectory, persistence.ConversationSourceSnapshot, error) {
 	var empty persistence.ConversationSourceSnapshot
 	if err := s.authorizeCollaborationConversation(ctx, conversationID, "execution_read", a); err != nil {
@@ -78,61 +210,14 @@ func (s *conversationContentUseCases) conversationTrajectorySnapshot(ctx context
 	if err != nil {
 		return agentsdk.ConversationTrajectory{}, empty, err
 	}
-	if snapshot.Run.Status != "completed" || snapshot.Run.AssistantMessageID == "" || snapshot.Run.CompletedAt == nil || snapshot.FinalMessage == nil || snapshot.FinalMessage.ID != snapshot.Run.AssistantMessageID || snapshot.FinalMessage.RunID != runID {
-		return agentsdk.ConversationTrajectory{}, empty, conversationFailure("conflict", "trajectory_boundary_unstable")
+	builder, err := newConversationTrajectoryBuilder(snapshot, ref)
+	if err != nil {
+		return agentsdk.ConversationTrajectory{}, empty, err
 	}
-	out := agentsdk.ConversationTrajectory{Version: agentsdk.ConversationTrajectoryVersion, Mode: agentsdk.ConversationReplayDisplay, Source: ref, BoundaryEventSeq: snapshot.Run.LastEventSeq, RunStatus: snapshot.Run.Status, Requests: []agentsdk.ConversationTrajectoryRequest{}, Responses: []agentsdk.ConversationTrajectoryResponse{}, Tools: []agentsdk.ConversationTrajectoryTool{}, RecordedAt: *snapshot.Run.CompletedAt}
-	if len(snapshot.Steps) == 0 {
-		if snapshot.Input == nil {
-			return out, empty, conversationFailure("conflict", "trajectory_request_missing")
-		}
-		messages, err := conversationStepMessages(*snapshot.Input)
-		if err != nil {
-			return out, empty, err
-		}
-		out.Requests = append(out.Requests, trajectoryRequest(0, -1, snapshot.Input.Purpose, snapshot.Input.ModelIdentity, snapshot.Input.ReasoningEffort, messages, nil, trajectoryContext(snapshot.Input.ContextWindow, snapshot.Input.Context, nil)))
-		result := agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: snapshot.FinalMessage.Content}, FinishReason: "stop", Model: snapshot.Run.Model, Usage: snapshot.Run.Usage}
-		out.Responses = append(out.Responses, trajectoryResponse(0, -1, result))
-	} else {
-		callRecords := make(map[string]persistence.ConversationToolExecution, len(snapshot.Calls))
-		children := map[string][]persistence.ConversationToolExecution{}
-		for _, call := range snapshot.Calls {
-			callRecords[fmt.Sprintf("%d:%s", call.Step, call.Call.ID)] = call
-			if call.ParentCallID != "" {
-				key := fmt.Sprintf("%d:%s", call.Step, call.ParentCallID)
-				children[key] = append(children[key], call)
-			}
-		}
-		for key := range children {
-			sort.Slice(children[key], func(i, j int) bool { return children[key][i].DispatchIndex < children[key][j].DispatchIndex })
-		}
-		for _, step := range snapshot.Steps {
-			requestIndex := len(out.Requests)
-			out.Requests = append(out.Requests, trajectoryRequest(requestIndex, step.Number, "step", step.Input.ModelIdentity, step.Input.ReasoningEffort, step.Input.Messages, step.Input.Tools, trajectoryContext(step.Input.ContextWindow, step.Input.Context, step.Input.Compaction)))
-			if step.Result == nil {
-				return out, empty, conversationFailure("conflict", "trajectory_response_missing")
-			}
-			out.Responses = append(out.Responses, trajectoryResponse(requestIndex, step.Number, *step.Result))
-			for _, call := range step.Result.Message.ToolCalls {
-				record, exists := callRecords[fmt.Sprintf("%d:%s", step.Number, call.ID)]
-				if !exists || record.Call != call {
-					return out, empty, conversationFailure("conflict", "trajectory_tool_missing")
-				}
-				tool := agentsdk.ConversationTrajectoryTool{Step: step.Number, Call: call, Definition: trajectoryToolDefinition(record.Definition), State: record.State, Result: record.Result}
-				tool.SHA256 = mustConversationDigest([]any{tool.Step, tool.Call, tool.Definition, tool.State, tool.Result})
-				out.Tools = append(out.Tools, tool)
-				for index, child := range children[fmt.Sprintf("%d:%s", step.Number, call.ID)] {
-					if child.DispatchIndex != index {
-						return out, empty, conversationFailure("conflict", "trajectory_tool_missing")
-					}
-					nested := agentsdk.ConversationTrajectoryTool{ParentCallID: child.ParentCallID, DispatchIndex: child.DispatchIndex, Step: child.Step, Call: child.Call, Definition: trajectoryToolDefinition(child.Definition), State: child.State, Result: child.Result}
-					nested.SHA256 = mustConversationDigest([]any{nested.ParentCallID, nested.DispatchIndex, nested.Step, nested.Call, nested.Definition, nested.State, nested.Result})
-					out.Tools = append(out.Tools, nested)
-				}
-			}
-		}
+	out, err := builder.Build()
+	if err != nil {
+		return out, empty, err
 	}
-	out.SHA256 = mustConversationDigest([]any{out.Version, out.Source, out.BoundaryEventSeq, out.RunStatus, out.Requests, out.Responses, out.Tools})
 	return out, snapshot, nil
 }
 

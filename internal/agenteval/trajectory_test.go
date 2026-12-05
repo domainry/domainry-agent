@@ -71,6 +71,34 @@ func TestIsolatedEffectObservationDistinguishesSimulatedProviderCalls(t *testing
 	}
 }
 
+func TestIsolatedEffectObservationPreservesTerminalFailedRequest(t *testing.T) {
+	digest := validDigest()
+	trajectory := agentsdk.ConversationTrajectory{
+		Version: agentsdk.ConversationTrajectoryVersion, Mode: agentsdk.ConversationReplayDisplay,
+		Source:    agentsdk.ConversationRunReference{ConversationID: "conversation-failed", RunID: "run-failed"},
+		RunStatus: "failed", ErrorCode: "model_output_truncated", SHA256: digest,
+		Requests: []agentsdk.ConversationTrajectoryRequest{{Index: 0, SHA256: digest}}, Responses: []agentsdk.ConversationTrajectoryResponse{}, Tools: []agentsdk.ConversationTrajectoryTool{},
+	}
+	run := agentsdk.ConversationRun{
+		ID: trajectory.Source.RunID, ConversationID: trajectory.Source.ConversationID, Status: trajectory.RunStatus, ErrorCode: trajectory.ErrorCode,
+		ModelAttempts: []agentsdk.ConversationModelAttempt{{Status: "failed", ErrorCode: trajectory.ErrorCode, Usage: map[string]any{"input_tokens": 41, "output_tokens": 8, "cost_micros": 17}}},
+	}
+	evidence, usage, err := IsolatedEffectObservation(trajectory, run, SimulatedProviderCallSource())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evidence.ObservedSteps != 0 || evidence.LocalModelCalls != 1 || usage.ModelCalls != 1 || usage.InputTokens != 41 || usage.OutputTokens != 8 || usage.CostMicros != 17 {
+		t.Fatalf("evidence=%+v usage=%+v", evidence, usage)
+	}
+	if _, _, err = ModelFixtureObservation(trajectory, agentsdk.ConversationTrajectoryReplay{}, "failed-fixture"); err == nil || !strings.Contains(err.Error(), "completed trajectory") {
+		t.Fatalf("failed trajectory was accepted as a replay fixture: %v", err)
+	}
+	run.ErrorCode = "provider_failed"
+	if _, _, err = IsolatedEffectObservation(trajectory, run, SimulatedProviderCallSource()); err == nil || !strings.Contains(err.Error(), "does not match") {
+		t.Fatalf("mismatched failure code was accepted: %v", err)
+	}
+}
+
 func TestTrajectoryUsageRejectsFractionalOrNegativeProviderUsage(t *testing.T) {
 	trajectory := testTrajectory()
 	trajectory.Responses[0].Usage["input_tokens"] = 1.5
@@ -117,7 +145,7 @@ func testTrajectory() agentsdk.ConversationTrajectory {
 
 func testTrajectoryRun(trajectory agentsdk.ConversationTrajectory) agentsdk.ConversationRun {
 	return agentsdk.ConversationRun{
-		ID: trajectory.Source.RunID, ConversationID: trajectory.Source.ConversationID,
+		ID: trajectory.Source.RunID, ConversationID: trajectory.Source.ConversationID, Status: trajectory.RunStatus, ErrorCode: trajectory.ErrorCode,
 		ModelAttempts: []agentsdk.ConversationModelAttempt{
 			{Status: "completed", Usage: map[string]any{"input_tokens": float64(10), "output_tokens": float64(4), "cost_micros": float64(3), "prompt_tokens_details": map[string]any{"cached_tokens": float64(4)}}},
 			{Status: "completed", Usage: map[string]any{"prompt_tokens": 7, "completion_tokens": 2, "cost_micros": 1, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 2}},
