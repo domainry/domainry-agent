@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -499,14 +500,25 @@ func TestConversationRunPlanStateMessageCarriesCurrentGenericProgress(t *testing
 	}
 	var envelope agentharness.ContextObjectEnvelope
 	var payload struct {
-		ContextType string `json:"context_type"`
-		Steps       []struct {
-			Label  string `json:"label"`
-			Status string `json:"status"`
-		} `json:"steps"`
+		ContextType string   `json:"context_type"`
+		Statuses    []string `json:"statuses"`
 	}
-	if !ok || message.Role != agentharness.ContextDataRole || message.ContextSourceKey != "" || json.Unmarshal([]byte(message.Content), &envelope) != nil || json.Unmarshal([]byte(message.Content), &payload) != nil || payload.ContextType != conversationRunPlanStateContextType || len(payload.Steps) != 2 || payload.Steps[0].Status != "completed" || payload.Steps[1].Status != "planned" || envelope.Fragment().Trust() != agentharness.ContextTrustUntrustedData || envelope.Fragment().Origin().Class != agentharness.ContextOriginDerivedData || strings.Contains(message.Content, "Never repeat") {
+	if !ok || message.Role != agentharness.ContextDataRole || message.ContextSourceKey != "" || json.Unmarshal([]byte(message.Content), &envelope) != nil || json.Unmarshal([]byte(message.Content), &payload) != nil || payload.ContextType != conversationRunPlanStateContextType || !slices.Equal(payload.Statuses, []string{"completed", "planned"}) || envelope.Fragment().Trust() != agentharness.ContextTrustUntrustedData || envelope.Fragment().Origin().Class != agentharness.ContextOriginDerivedData || strings.Contains(message.Content, "Never repeat") {
 		t.Fatalf("plan state data mismatch: ok=%v message=%+v payload=%+v", ok, message, payload)
+	}
+	for _, duplicate := range []string{"读取目录", "读取记录", "catalog", "query"} {
+		if strings.Contains(message.Content, duplicate) {
+			t.Fatalf("dynamic state repeated immutable plan field %q: %s", duplicate, message.Content)
+		}
+	}
+	var fields map[string]json.RawMessage
+	if err = json.Unmarshal([]byte(message.Content), &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, duplicate := range []string{"steps", "label", "kind", "tools"} {
+		if _, exists := fields[duplicate]; exists {
+			t.Fatalf("dynamic state repeated immutable top-level field %q: %s", duplicate, message.Content)
+		}
 	}
 }
 

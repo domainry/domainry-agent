@@ -24,7 +24,7 @@ type conversationRunPlanningModelContextKey struct{}
 const (
 	conversationRunPlanDefinitionContextType = "run_plan_definition"
 	conversationRunPlanStateContextType      = "run_plan_state"
-	conversationRunPlanContinuationPolicy    = "The persisted execution plan still has a required step. Do not answer the user yet. Execute exactly the next required step once, in order, using only the authorized tool catalog. Never repeat a completed step or issue calls for later steps in the same turn."
+	conversationRunPlanContinuationPolicy    = "A required plan Tool step is pending. Do not answer the user. Call exactly one authorized next Tool with no prose; never repeat completed or later steps."
 )
 
 const conversationRunPlanningSystem = `You are the planning phase of a tool-using Agent. Return exactly one JSON object and no Markdown.
@@ -606,7 +606,7 @@ func (constraint conversationRunPlanExecutionConstraint) continuationPolicy() st
 	if !constraint.requiresTool() || len(constraint.binding.Tools) == 0 {
 		return conversationRunPlanContinuationPolicy
 	}
-	return conversationRunPlanContinuationPolicy + " Call exactly one of these required Tool keys now and return no prose: " + strings.Join(constraint.binding.Tools, ", ") + ". Derive its arguments only from principal input and completed Tool results."
+	return conversationRunPlanContinuationPolicy + " Required Tool: " + strings.Join(constraint.binding.Tools, ", ") + ". Derive arguments only from principal input and completed Tool results."
 }
 
 func conversationRunPlanAllowsToolCalls(plan *agentsdk.ConversationRunPlan, calls []agentsdk.ConversationToolCall) bool {
@@ -652,22 +652,17 @@ func conversationRunPlanStateMessage(claim persistence.ConversationClaim, plan *
 	if plan == nil {
 		return agentsdk.ConversationStepMessage{}, false, nil
 	}
-	type visibleState struct {
-		Label    string   `json:"label"`
-		Status   string   `json:"status"`
-		Optional bool     `json:"optional,omitempty"`
-		Kind     string   `json:"kind"`
-		Tools    []string `json:"tools,omitempty"`
-	}
+	// Step order is immutable for one Run. The definition already carries the
+	// labels, bindings and optional flags, so repeating those fields after every
+	// Tool result only inflates every later Provider request. This vector is
+	// positionally aligned with definition.steps; authoritative admission still
+	// reads the durable plan rather than trusting this model-facing projection.
 	payload := struct {
-		ContextType string         `json:"context_type"`
-		Steps       []visibleState `json:"steps"`
-	}{ContextType: conversationRunPlanStateContextType, Steps: make([]visibleState, 0, len(plan.Steps))}
-	for _, step := range plan.Steps {
-		payload.Steps = append(payload.Steps, visibleState{
-			Label: step.Label, Status: step.Status, Optional: step.Optional,
-			Kind: step.Binding.Kind, Tools: append([]string(nil), step.Binding.Tools...),
-		})
+		ContextType string   `json:"context_type"`
+		Statuses    []string `json:"statuses"`
+	}{ContextType: conversationRunPlanStateContextType, Statuses: make([]string, len(plan.Steps))}
+	for index := range plan.Steps {
+		payload.Statuses[index] = plan.Steps[index].Status
 	}
 	message, err := conversationContextObjectStepMessage(conversationContextObjectSpec{
 		Authority:      claim.Authority,

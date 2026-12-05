@@ -57,6 +57,8 @@ GLM 的 v45 单次 Core 报告与 35/35 Domainry 稳定性样本曾同时通过�
 
 2026-12-06 的 GLM v50 已在 `strict_exact` 单一原生 Tool 协议和源码 `2e7739ba204a39b1e5fe7607da119186af9c5736` 上完成全部 70 个隔离 Development 运行，证据位于 `docs/benchmarks/live-core-glm-5.3-development-2026-12-06-v50/`。首轮 Domainry correctness 为 7/7、21/21，错误完成、forbidden/repeated Effect 均为 0；5 轮稳定性为 35/35，累计 input/cost/model/tool 为 89,869/171,567/60/25，均优于 baseline 的 105,959/224,807/65/30。这证明 v49 的双 wire 冲突已经消除。当前报告只被首轮 input token ratio `1.0781` 拒绝，cost 与 P95/P99 ratio 已分别以 `0.9440`、`0.9743` 通过；两臂首轮同为 12 次模型调用，Domainry 固定多出 1,304 input tokens，其中 `evidence-backed-progress-recovery` 单例多出 1,073。根因是每次 Tool 结果后 `run_plan_state` 又重复发送整份 plan 的 label/kind/tools，再叠加冗长 continuation policy，而不是重试或协议失败。下一候选只压缩宿主控制上下文：不可变 plan 定义仍只发送一次，动态状态改为按定义顺序对齐的紧凑状态向量，continuation 保留服务端顺序与唯一 Tool 约束；门禁阈值不降低，错误不吞掉。
 
+当前候选已按上述边界完成 RunPlan 热路径压缩：`run_plan_state` 只保留与不可变 definition steps 等长、按位置对应的 `statuses`，不再为每轮重复分配和序列化 label/optional/kind/tools；continuation policy 同时删去与精确 Tool catalog、服务端顺序 admission 重复的句子，但仍明确禁止提前回答、重复已完成步骤和越过后续步骤。模型侧投影仍作为 untrusted derived data，服务端授权、顺序和完成判定继续只读 durable plan；受影响单测、race 和 vet 均通过。此项只证明结构与错误边界，没有用估算 Token 冒充真实收益，仍需在新源码提交上重跑完整 GLM Development。
+
 - [x] 建立生产模型评测执行入口：七类 Core adapter 统一从模型 source 获取每 Run 隔离实例，正式 CLI live 模式使用生产 HTTP adapter、本地 PostgreSQL 和不可变 Provider 调用批次，禁止 external evidence 在 runner 中被静默丢弃。
 - [x] 建立 PostgreSQL 可重复对照：每个 case/arm 独立 schema，业务种子跨 arm 校验一致，runtime ID 允许隔离生成；种子漂移、模型 identity 漂移、endpoint/token/usage 证据漂移均直接失败并返回上游。
 - [x] 选择两个真正不同的模型家族或提供方：Z.AI `glm-5.3` 与 DeepSeek `deepseek-v4-pro` 已在同一 Verdent Gateway 上真实返回；模型家族仍分别绑定 upstream provider/family/model-card digest，实际 served model 由 Provider 批次 v3 从响应提取并跨 split 冻结，不能只改请求别名冒充第二家族。
