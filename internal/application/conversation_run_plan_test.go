@@ -393,17 +393,41 @@ func TestConversationRunPlanContinuationRequiresOnlyNonOptionalToolWork(t *testi
 	}
 }
 
-func TestConversationRunPlanConstraintDoesNotLookPastRequiredModelBoundary(t *testing.T) {
+func TestConversationRunPlanConstraintFusesRequiredModelWithFollowingTool(t *testing.T) {
 	plan := &agentsdk.ConversationRunPlan{Steps: []agentsdk.ConversationRunPlanStep{
 		{Key: "reason", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingModel}},
 		{Key: "publish", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"publish_report"}}},
 	}}
 	constraint, pending := nextConversationRunPlanExecutionConstraint(plan)
-	if !pending || constraint.requiresTool() {
-		t.Fatalf("model boundary was skipped: pending=%t constraint=%+v", pending, constraint)
+	if !pending || !constraint.requiresTool() {
+		t.Fatalf("model and Tool boundary was not fused: pending=%t constraint=%+v", pending, constraint)
 	}
-	if _, continuation := conversationRunPlanContinuationMessage(plan); continuation {
-		t.Fatal("tool continuation looked past a required model boundary")
+	definitions, err := constraint.filterTools([]agentsdk.ConversationToolDefinition{{Key: "read_record"}, {Key: "publish_report"}})
+	if err != nil || len(definitions) != 1 || definitions[0].Key != "publish_report" {
+		t.Fatalf("fused definitions=%+v err=%v", definitions, err)
+	}
+	message, continuation := conversationRunPlanContinuationMessage(plan)
+	if !continuation || !strings.Contains(message.Content, "publish_report") {
+		t.Fatalf("fused continuation=%t message=%+v", continuation, message)
+	}
+}
+
+func TestConversationRunPlanConstraintDoesNotFuseAcrossOptionalOrModelStep(t *testing.T) {
+	for _, steps := range [][]agentsdk.ConversationRunPlanStep{
+		{
+			{Key: "reason", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingModel}},
+			{Key: "optional", Status: "planned", Optional: true, Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"optional_tool"}}},
+			{Key: "publish", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"publish_report"}}},
+		},
+		{
+			{Key: "reason", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingModel}},
+			{Key: "summarize", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingModel}},
+		},
+	} {
+		constraint, pending := nextConversationRunPlanExecutionConstraint(&agentsdk.ConversationRunPlan{Steps: steps})
+		if !pending || constraint.requiresTool() {
+			t.Fatalf("unsafe boundary was fused: steps=%+v constraint=%+v", steps, constraint)
+		}
 	}
 }
 

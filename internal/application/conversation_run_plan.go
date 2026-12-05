@@ -539,9 +539,22 @@ func nextConversationRunPlanExecutionConstraint(plan *agentsdk.ConversationRunPl
 	if plan == nil {
 		return conversationRunPlanExecutionConstraint{}, false
 	}
-	for _, step := range plan.Steps {
+	for index, step := range plan.Steps {
 		if step.Optional || runPlanTerminalStatus(step.Status) {
 			continue
+		}
+		// A model response that selects the immediately following required Tool
+		// has already performed the local reasoning step. Fuse that boundary into
+		// one Provider turn: the normal model-progress transition completes the
+		// model step before Tool admission, while the frozen Tool catalog and Host
+		// still authorize and execute the following step. Never look past an
+		// optional, non-planned, or non-Tool step.
+		if step.Binding.Kind == agentsdk.ConversationRunPlanBindingModel && index+1 < len(plan.Steps) {
+			next := plan.Steps[index+1]
+			if !next.Optional && next.Status == agentsdk.ConversationRunProgressPlanned &&
+				(next.Binding.Kind == agentsdk.ConversationRunPlanBindingTool || next.Binding.Kind == agentsdk.ConversationRunPlanBindingToolProgress) {
+				return conversationRunPlanExecutionConstraint{binding: next.Binding}, true
+			}
 		}
 		return conversationRunPlanExecutionConstraint{binding: step.Binding}, true
 	}
