@@ -264,12 +264,35 @@ type conversationStructuredToolBridge struct {
 	contract   *execution.JSONContract
 }
 
+func (bridge *conversationStructuredToolBridge) chatInstruction() string {
+	if bridge == nil {
+		return ""
+	}
+	return "Domainry required host-control bridge. Call host Tool " + bridge.definition.Key +
+		" directly. If the provider cannot represent a native Tool call and returns assistant content instead, that content must be only the exact JSON arguments selected by response_format. Keep every property name and nesting exactly as the schema defines; do not return a business report, alternate object, prose, Markdown, or a wrapper. Tool purpose: " + bridge.definition.Description
+}
+
+func (bridge *conversationStructuredToolBridge) injectChatInstruction(items []any) []any {
+	if bridge == nil {
+		return items
+	}
+	index := 0
+	for index < len(items) {
+		item, ok := items[index].(map[string]any)
+		if !ok || item["role"] != "system" {
+			break
+		}
+		index++
+	}
+	return slices.Insert(items, index, any(map[string]any{"role": "system", "content": bridge.chatInstruction()}))
+}
+
 func (m *ConversationModel) structuredToolBridge(in agentsdk.ConversationStepRequest) (*conversationStructuredToolBridge, error) {
-	if m == nil || m.config.ToolChoiceMode != ConversationToolChoiceJSONSchema || !in.RequireToolCall {
+	if m == nil || m.config.ToolChoiceMode != ConversationToolChoiceExactOrJSONSchema || !in.RequireToolCall {
 		return nil, nil
 	}
 	if m.config.Protocol != ConversationProtocolChat || !m.config.StructuredOutput {
-		return nil, fmt.Errorf("JSON Schema Tool choice is unavailable")
+		return nil, fmt.Errorf("exact-or-JSON-Schema Tool choice is unavailable")
 	}
 	if len(in.Tools) != 1 {
 		return nil, fmt.Errorf("JSON Schema Tool choice requires exactly one Tool: got=%d", len(in.Tools))
@@ -290,7 +313,10 @@ func (bridge *conversationStructuredToolBridge) normalize(
 		return result, fmt.Errorf("structured Tool response validator is unavailable")
 	}
 	if len(result.Message.ToolCalls) != 0 {
-		return result, fmt.Errorf("JSON Schema Tool response unexpectedly used a native Tool call")
+		if result.FinishReason != "tool_calls" || len(result.Message.ToolCalls) != 1 || result.Message.ToolCalls[0].Name != bridge.definition.Key || strings.TrimSpace(result.Message.Content) != "" {
+			return result, fmt.Errorf("hybrid Tool response contains an invalid native Tool call")
+		}
+		return result, nil
 	}
 	if result.FinishReason != "stop" {
 		return result, fmt.Errorf("JSON Schema Tool response finished as %q", result.FinishReason)
@@ -362,7 +388,7 @@ func (m *ConversationModel) prepareStepPayload(in agentsdk.ConversationStepReque
 			tools = append(tools, fn)
 		}
 	}
-	if len(tools) > 0 && structuredTool == nil {
+	if len(tools) > 0 {
 		if m.config.Protocol == ConversationProtocolMessages {
 			tools[len(tools)-1].(map[string]any)["cache_control"] = map[string]any{"type": "ephemeral"}
 		}
@@ -377,7 +403,8 @@ func (m *ConversationModel) prepareStepPayload(in agentsdk.ConversationStepReque
 					"strict": true, "schema": structuredTool.contract.CanonicalSchema(),
 				},
 			}
-		} else if m.config.ToolChoiceMode == ConversationToolChoiceAuto {
+		}
+		if m.config.ToolChoiceMode == ConversationToolChoiceAuto {
 			payload["tool_choice"] = "auto"
 		} else if len(in.Tools) == 1 {
 			// A code-owned plan narrows the catalog to one next Tool. Bind the
@@ -534,6 +561,9 @@ func (m *ConversationModel) prepareStepPayload(in agentsdk.ConversationStepReque
 				}
 			}
 		}
+	}
+	if m.config.Protocol == ConversationProtocolChat && structuredTool != nil {
+		items = structuredTool.injectChatInstruction(items)
 	}
 	switch m.config.Protocol {
 	case ConversationProtocolChat:

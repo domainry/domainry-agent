@@ -66,3 +66,69 @@ func TestGatewayLiveConversation(t *testing.T) {
 	}
 	t.Logf("Gateway live acceptance passed: protocol=%s, model=%s; streaming, supplied history and structured summary", model.config.Protocol, model.config.Model)
 }
+
+// Opt-in only: this is a focused production-wire acceptance for providers
+// that implement a required host Tool through chat JSON Schema output.
+func TestGatewayLiveRequiredJSONSchemaTool(t *testing.T) {
+	if os.Getenv("AGENT_CONVERSATION_LIVE") != "1" {
+		t.Skip("set AGENT_CONVERSATION_LIVE=1 and configure AGENT_PROVIDER_API_KEY for real model acceptance")
+	}
+	config := ConversationModelConfigFromEnvironment()
+	config.Provider = ConversationProviderGateway
+	if config.APIKey == "" {
+		config.APIKey = os.Getenv("AGENT_PROVIDER_API_KEY")
+	}
+	config.Protocol = ConversationProtocolChat
+	config.StructuredOutput = true
+	config.ToolChoiceMode = ConversationToolChoiceExactOrJSONSchema
+	config.MaxOutputTokens = 2048
+	model, err := NewConversationModel(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	schema := json.RawMessage(`{
+		"type":"object",
+		"properties":{
+			"summary":{"type":"string","minLength":1},
+			"data":{"type":"object","properties":{"current_contract":{"type":"string"},"decision":{"type":"string"},"deliverable":{"type":"string"},"evidence":{"type":"string"}},"required":["current_contract","decision","deliverable","evidence"],"additionalProperties":false},
+			"conditions":{"type":"array","minItems":1,"items":{"type":"object","properties":{"verdict":{"enum":["met","unmet","unknown"]},"basis":{"type":"string","minLength":1}},"required":["verdict","basis"],"additionalProperties":false}}
+		},
+		"required":["summary","data","conditions"],
+		"additionalProperties":false
+	}`)
+	request := agentsdk.ConversationStepRequest{
+		ModelIdentity: model.ConversationModelIdentity(), ModelCapabilities: model.ConversationModelCapabilities(),
+		ReasoningEffort: config.DefaultReasoningEffort, IdempotencyKey: "live-json-schema-terminal-v1",
+		MaxOutputBytes: 16 << 10, MaxOutputTokens: 2048, MaxArgumentBytes: 16 << 10, MaxToolCalls: 1,
+		Messages: []agentsdk.ConversationStepMessage{
+			{Role: "system", Content: "Finish the current assessed task only through the required completion_submit host control."},
+			{Role: "user", Content: providerPrincipalContext("Submit a concise completion for contract v3. The decision is ship, the deliverable is release report, the evidence is test receipt, and the single completion condition is met.")},
+		},
+		Tools:           []agentsdk.ConversationToolDefinition{{Key: "completion_submit", Version: "1", Description: "Submit the current direct task result. Put contract, decision, deliverable and evidence inside data, plus one verdict/basis item in conditions.", InputSchema: schema}},
+		RequireToolCall: true,
+	}
+	events := []agentsdk.ConversationModelEvent{}
+	result, err := model.StreamConversationStep(t.Context(), request, func(event agentsdk.ConversationModelEvent) error {
+		events = append(events, event)
+		return nil
+	})
+	if err != nil || result.FinishReason != "tool_calls" || result.Message.Content != "" || len(result.Message.ToolCalls) != 1 || len(events) != 2 {
+		t.Fatalf("live JSON Schema Tool protocol failed: finish=%s calls=%d events=%d err=%v", result.FinishReason, len(result.Message.ToolCalls), len(events), err)
+	}
+	var arguments struct {
+		Summary string `json:"summary"`
+		Data    struct {
+			CurrentContract string `json:"current_contract"`
+			Decision        string `json:"decision"`
+			Deliverable     string `json:"deliverable"`
+			Evidence        string `json:"evidence"`
+		} `json:"data"`
+		Conditions []struct {
+			Verdict, Basis string
+		} `json:"conditions"`
+	}
+	if err = json.Unmarshal([]byte(result.Message.ToolCalls[0].Arguments), &arguments); err != nil || arguments.Summary == "" || arguments.Data.CurrentContract == "" || arguments.Data.Decision == "" || len(arguments.Conditions) != 1 || arguments.Conditions[0].Basis == "" {
+		t.Fatalf("live JSON Schema Tool arguments were incomplete: err=%v", err)
+	}
+	t.Logf("Gateway required JSON Schema Tool acceptance passed: model=%s", model.config.Model)
+}

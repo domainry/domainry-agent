@@ -348,8 +348,11 @@ func TestConversationExecutionJSONSchemaToolChoiceNormalizesValidatedContent(t *
 			t.Error(err)
 			return
 		}
-		if len(payload["tools"]) != 0 || len(payload["tool_choice"]) != 0 {
-			t.Errorf("native Tool choice leaked into JSON Schema request: tools=%s choice=%s", payload["tools"], payload["tool_choice"])
+		if !strings.Contains(string(payload["tools"]), `"name":"calculate"`) || !strings.Contains(string(payload["tool_choice"]), `"name":"calculate"`) {
+			t.Errorf("hybrid Tool choice omitted native exact selection: tools=%s choice=%s", payload["tools"], payload["tool_choice"])
+		}
+		if !strings.Contains(string(payload["messages"]), "Call host Tool calculate directly") || !strings.Contains(string(payload["messages"]), "Tool purpose: Calculate exactly") {
+			t.Errorf("structured Tool bridge instruction is missing: %s", payload["messages"])
 		}
 		var format struct {
 			Type       string `json:"type"`
@@ -377,7 +380,7 @@ func TestConversationExecutionJSONSchemaToolChoiceNormalizesValidatedContent(t *
 	defer upstream.Close()
 	model, err := NewConversationModel(ConversationModelConfig{
 		Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "json-schema",
-		StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceJSONSchema,
+		StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceExactOrJSONSchema,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -409,6 +412,36 @@ func TestConversationExecutionJSONSchemaToolChoiceNormalizesValidatedContent(t *
 	}
 }
 
+func TestConversationExecutionHybridToolChoiceAcceptsNativeCall(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		var payload map[string]json.RawMessage
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(payload["tools"]) == 0 || len(payload["tool_choice"]) == 0 || len(payload["response_format"]) == 0 {
+			t.Errorf("hybrid Tool request is incomplete: tools=%s choice=%s format=%s", payload["tools"], payload["tool_choice"], payload["response_format"])
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprint(w, executionFrames(ConversationProtocolChat, true))
+	}))
+	defer upstream.Close()
+	model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "hybrid", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceExactOrJSONSchema})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := executionTestRequest(model)
+	request.RequireToolCall = true
+	events := []agentsdk.ConversationModelEvent{}
+	result, err := model.StreamConversationStep(t.Context(), request, func(event agentsdk.ConversationModelEvent) error {
+		events = append(events, event)
+		return nil
+	})
+	if err != nil || result.FinishReason != "tool_calls" || len(result.Message.ToolCalls) != 1 || result.Message.ToolCalls[0].ID != "call_1" || len(events) != 3 || events[0].Type != "tool.started" {
+		t.Fatalf("native hybrid result=%+v events=%+v err=%v", result, events, err)
+	}
+}
+
 func TestConversationExecutionJSONSchemaToolChoiceRejectsInvalidOutputBeforePreview(t *testing.T) {
 	for name, content := range map[string]string{
 		"schema_mismatch":  `{"expression":3}`,
@@ -422,7 +455,7 @@ func TestConversationExecutionJSONSchemaToolChoiceRejectsInvalidOutputBeforePrev
 				fmt.Fprint(w, "data: [DONE]\n\n")
 			}))
 			defer upstream.Close()
-			model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "json-schema", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceJSONSchema})
+			model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "json-schema", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceExactOrJSONSchema})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -445,7 +478,7 @@ func TestConversationExecutionJSONSchemaToolChoiceFailsBeforeNetworkWhenCatalogI
 	var requests atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
 	defer upstream.Close()
-	model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "json-schema", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceJSONSchema})
+	model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "json-schema", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceExactOrJSONSchema})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -465,7 +498,7 @@ func TestConversationExecutionJSONSchemaToolChoiceReturnsPreviewFailure(t *testi
 		fmt.Fprint(w, "data: [DONE]\n\n")
 	}))
 	defer upstream.Close()
-	model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "json-schema", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceJSONSchema})
+	model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "json-schema", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceExactOrJSONSchema})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -478,7 +511,7 @@ func TestConversationExecutionJSONSchemaToolChoiceReturnsPreviewFailure(t *testi
 }
 
 func TestConversationModelRejectsInvalidJSONSchemaToolChoiceConfiguration(t *testing.T) {
-	base := ConversationModelConfig{Protocol: ConversationProtocolChat, URL: "https://models.example.test/v1/chat/completions", Model: "json-schema", ToolChoiceMode: ConversationToolChoiceJSONSchema}
+	base := ConversationModelConfig{Protocol: ConversationProtocolChat, URL: "https://models.example.test/v1/chat/completions", Model: "json-schema", ToolChoiceMode: ConversationToolChoiceExactOrJSONSchema}
 	if _, err := NewConversationModel(base); err == nil {
 		t.Fatal("JSON Schema Tool choice accepted without structured-output capability")
 	}

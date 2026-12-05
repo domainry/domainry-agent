@@ -20,15 +20,15 @@ import (
 )
 
 const (
-	ConversationProviderCompatible   = "compatible"
-	ConversationProviderGateway      = "gateway"
-	ConversationProtocolChat         = "chat_completions"
-	ConversationProtocolMessages     = "messages"
-	ConversationProtocolResponses    = "responses"
-	ConversationToolChoiceExact      = "exact"
-	ConversationToolChoiceAuto       = "auto"
-	ConversationToolChoiceJSONSchema = "json_schema"
-	conversationIDHeader             = "x-conversation-id"
+	ConversationProviderCompatible          = "compatible"
+	ConversationProviderGateway             = "gateway"
+	ConversationProtocolChat                = "chat_completions"
+	ConversationProtocolMessages            = "messages"
+	ConversationProtocolResponses           = "responses"
+	ConversationToolChoiceExact             = "exact"
+	ConversationToolChoiceAuto              = "auto"
+	ConversationToolChoiceExactOrJSONSchema = "exact_or_json_schema"
+	conversationIDHeader                    = "x-conversation-id"
 )
 
 // URL is a complete endpoint override. BaseURL supplies a configured service
@@ -96,7 +96,7 @@ type ConversationModel struct{ config ConversationModelConfig }
 // plane at startup. It versions adapter code/protocol semantics independently
 // from ConversationModelIdentity, which versions one concrete configuration.
 func (*ConversationModel) ConversationModelFactoryVersion() string {
-	return "domainry-http-conversation-model.v2"
+	return "domainry-http-conversation-model.v3"
 }
 
 func (*ConversationModel) ConversationModelTokenEstimatorName() string {
@@ -129,11 +129,11 @@ func NewConversationModel(c ConversationModelConfig) (*ConversationModel, error)
 	if c.ToolChoiceMode == "" {
 		c.ToolChoiceMode = ConversationToolChoiceExact
 	}
-	if c.ToolChoiceMode != ConversationToolChoiceExact && c.ToolChoiceMode != ConversationToolChoiceAuto && c.ToolChoiceMode != ConversationToolChoiceJSONSchema {
+	if c.ToolChoiceMode != ConversationToolChoiceExact && c.ToolChoiceMode != ConversationToolChoiceAuto && c.ToolChoiceMode != ConversationToolChoiceExactOrJSONSchema {
 		return nil, fmt.Errorf("unknown conversation Tool choice mode")
 	}
-	if c.ToolChoiceMode == ConversationToolChoiceJSONSchema && (c.Protocol != ConversationProtocolChat || !c.StructuredOutput) {
-		return nil, fmt.Errorf("JSON Schema Tool choice requires chat protocol structured output")
+	if c.ToolChoiceMode == ConversationToolChoiceExactOrJSONSchema && (c.Protocol != ConversationProtocolChat || !c.StructuredOutput) {
+		return nil, fmt.Errorf("exact-or-JSON-Schema Tool choice requires chat protocol structured output")
 	}
 	if c.Provider != ConversationProviderCompatible && c.Provider != ConversationProviderGateway {
 		return nil, fmt.Errorf("unknown conversation provider")
