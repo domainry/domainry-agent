@@ -212,6 +212,53 @@ func TestConversationPlanRejectionUsesThePreExecutionBatchContract(t *testing.T)
 	}
 }
 
+func TestConversationExecutionLimitRejectionPersistsWholeCollectionWithoutAuthorization(t *testing.T) {
+	store, _ := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	ctx := t.Context()
+	a := conversationTestAuthority()
+	conversation, err := repo.Create(ctx, agentsdk.ConversationCreate{ClientID: "execution-limit-rejection", Title: "Execution limit rejection"}, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repo.Enqueue(ctx, conversation.ID, agentsdk.ConversationSend{ClientMessageID: "one", Message: "Read things"}, a); err != nil {
+		t.Fatal(err)
+	}
+	claim, found, err := repo.Claim(ctx, a.RuntimeID, "worker", time.Minute)
+	if err != nil || !found {
+		t.Fatal(err)
+	}
+	input := executionStoreInput()
+	if _, _, err = repo.ExecutionStep(ctx, claim, 0, &input); err != nil {
+		t.Fatal(err)
+	}
+	calls := []agentsdk.ConversationToolCall{
+		{ID: "limited-one", Name: "create_thing", Arguments: `{"name":"one"}`},
+		{ID: "limited-two", Name: "create_thing", Arguments: `{"name":"two"}`},
+	}
+	if err = repo.CompleteExecutionStep(ctx, claim, 0, agentsdk.ConversationStepResult{FinishReason: "tool_calls", Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: calls}}); err != nil {
+		t.Fatal(err)
+	}
+	failure, err := agentharness.NewSanitizedError(agentharness.SanitizedErrorSpec{Code: "execution_limit", Disposition: agentharness.ErrorDispositionFailed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err := json.Marshal(failure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := agentsdk.ConversationToolResult{Status: "failed", ErrorCode: "execution_limit", Content: content}
+	rejected, replayed, err := repo.RejectExecutionTools(ctx, claim, 0, []string{calls[0].ID, calls[1].ID}, []agentsdk.ConversationToolResult{result, result})
+	if err != nil || len(rejected) != 2 || len(replayed) != 2 || replayed[0] || replayed[1] {
+		t.Fatalf("rejections=%+v replayed=%v err=%v", rejected, replayed, err)
+	}
+	for index, record := range rejected {
+		if record.State != "completed" || record.Result == nil || record.Result.ErrorCode != "execution_limit" || record.Authorization.Granted {
+			t.Fatalf("rejection %d=%+v", index, record)
+		}
+	}
+}
+
 func TestConversationExecutionPersistsExactlyOneTerminalOnlyOutputCorrection(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)

@@ -819,6 +819,8 @@ func validExecutionToolRejection(result agentsdk.ConversationToolResult) bool {
 		return failure.Recovery() == agentharness.ErrorRecoveryCorrectArguments
 	case "run_plan_step_unexpected":
 		return failure.Recovery() == agentharness.ErrorRecoveryFollowPlan
+	case "execution_limit":
+		return failure.Recovery() == ""
 	default:
 		return false
 	}

@@ -398,6 +398,36 @@ func TestConversationPlannedMultiCallIsRejectedBeforeExternalExecution(t *testin
 	}
 }
 
+func TestConversationExecutionLimitRejectsCollectionWithOnePersistenceCall(t *testing.T) {
+	t.Parallel()
+
+	definition := conversationEffectDefinition()
+	repository := &conversationPlanRejectionRepository{}
+	service := bindConversationServiceForTest(&ConversationService{repo: repository})
+	claim := persistence.ConversationClaim{
+		Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"},
+		Run:       agentsdk.ConversationRun{ID: "execution-limit", ConversationID: "conversation", Attempt: 1},
+	}
+	step := persistence.ConversationExecutionStep{Number: 2, Input: agentsdk.ConversationStepRequest{Tools: []agentsdk.ConversationToolDefinition{definition}}}
+	calls := []agentsdk.ConversationToolCall{
+		{ID: "call-one", Name: definition.Key, Arguments: `{}`},
+		{ID: "call-two", Name: definition.Key, Arguments: `{}`},
+	}
+	results, err := service.rejectConversationToolExecutionLimitBatch(t.Context(), claim, step, calls)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repository.calls != 1 || len(results) != len(calls) {
+		t.Fatalf("batch rejection calls=%d results=%d", repository.calls, len(results))
+	}
+	for index, result := range results {
+		failure, decodeErr := conversationToolErrorPayload(result)
+		if decodeErr != nil || failure.Code() != "execution_limit" || failure.Recovery() != "" {
+			t.Fatalf("result %d=%+v failure=%+v err=%v", index, result, failure, decodeErr)
+		}
+	}
+}
+
 func TestConversationPlannedUnexpectedSingleCallIsRejectedBeforeExternalExecution(t *testing.T) {
 	definition := conversationEffectDefinition()
 	host := &conversationEffectBatchHost{definition: definition}

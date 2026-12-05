@@ -1,7 +1,6 @@
 package application
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -217,7 +216,21 @@ func conversationRunPlanToolFailure() (agentsdk.ConversationToolResult, error) {
 	return agentsdk.ConversationToolResult{Status: string(failure.Disposition()), ErrorCode: failure.Code(), Content: raw}, nil
 }
 
-func (s *conversationExecutionUseCases) rejectConversationToolPlanBatch(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, calls []agentsdk.ConversationToolCall) ([]agentsdk.ConversationToolResult, error) {
+func conversationExecutionLimitToolFailure() (agentsdk.ConversationToolResult, error) {
+	failure, err := agentharness.NewSanitizedError(agentharness.SanitizedErrorSpec{
+		Code: "execution_limit", Disposition: agentharness.ErrorDispositionFailed,
+	})
+	if err != nil {
+		return agentsdk.ConversationToolResult{}, fmt.Errorf("freeze execution-limit Tool failure: %w", err)
+	}
+	raw, err := json.Marshal(failure)
+	if err != nil {
+		return agentsdk.ConversationToolResult{}, fmt.Errorf("encode execution-limit Tool failure: %w", err)
+	}
+	return agentsdk.ConversationToolResult{Status: string(failure.Disposition()), ErrorCode: failure.Code(), Content: raw}, nil
+}
+
+func (s *conversationExecutionUseCases) rejectConversationToolBatch(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, calls []agentsdk.ConversationToolCall, result agentsdk.ConversationToolResult) ([]agentsdk.ConversationToolResult, error) {
 	if len(calls) == 0 {
 		return nil, conversationFailure("bad_request", "tool_rejection_invalid")
 	}
@@ -228,10 +241,6 @@ func (s *conversationExecutionUseCases) rejectConversationToolPlanBatch(ctx cont
 	definitions := make([]agentsdk.ConversationToolDefinition, len(calls))
 	callIDs := make([]string, len(calls))
 	results := make([]agentsdk.ConversationToolResult, len(calls))
-	result, err := conversationRunPlanToolFailure()
-	if err != nil {
-		return nil, err
-	}
 	for index, call := range calls {
 		definition, found := definitionsByKey[call.Name]
 		if !found {
@@ -240,6 +249,22 @@ func (s *conversationExecutionUseCases) rejectConversationToolPlanBatch(ctx cont
 		definitions[index], callIDs[index], results[index] = definition, call.ID, result
 	}
 	return s.persistConversationToolRejections(ctx, claim, step, calls, definitions, callIDs, results)
+}
+
+func (s *conversationExecutionUseCases) rejectConversationToolPlanBatch(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, calls []agentsdk.ConversationToolCall) ([]agentsdk.ConversationToolResult, error) {
+	result, err := conversationRunPlanToolFailure()
+	if err != nil {
+		return nil, err
+	}
+	return s.rejectConversationToolBatch(ctx, claim, step, calls, result)
+}
+
+func (s *conversationExecutionUseCases) rejectConversationToolExecutionLimitBatch(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, calls []agentsdk.ConversationToolCall) ([]agentsdk.ConversationToolResult, error) {
+	result, err := conversationExecutionLimitToolFailure()
+	if err != nil {
+		return nil, err
+	}
+	return s.rejectConversationToolBatch(ctx, claim, step, calls, result)
 }
 
 func (s *conversationExecutionUseCases) persistConversationToolRejections(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, calls []agentsdk.ConversationToolCall, definitions []agentsdk.ConversationToolDefinition, callIDs []string, results []agentsdk.ConversationToolResult) ([]agentsdk.ConversationToolResult, error) {
@@ -611,13 +636,10 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 	usage := map[string]any{}
 	maxSteps, maxToolCalls, maxOutputBytes, _ := s.conversationRunLimits(claim)
 	terminalPolicy := newConversationExecutionTerminalPolicy(s.ConversationService, kernelSession, claim, maxSteps)
-	budget, err := agentharness.NewToolBudgetPolicy(int64(maxToolCalls), agentharness.UnlimitedBudget)
+	toolAdmission, err := newConversationToolAdmissionPolicy(maxToolCalls)
 	if err != nil {
-		return agentsdk.ConversationModelResult{}, fmt.Errorf("compile Conversation tool budget: %w", err)
+		return agentsdk.ConversationModelResult{}, err
 	}
-	used := agentharness.BudgetUsage{}
-	topLevelUsed := 0
-	seenCalls := map[string]int{}
 	currentContext := base.Context
 	for number := 0; number < maxSteps; number++ {
 		if err := ctx.Err(); err != nil {
@@ -834,23 +856,15 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 			}
 			return agentsdk.ConversationModelResult{Content: decision.content, Model: result.Model, Usage: usage}, nil
 		}
-		for _, call := range result.Message.ToolCalls {
-			canonical, decodeErr := jsonschema.UnmarshalJSON(bytes.NewReader([]byte(call.Arguments)))
-			if decodeErr != nil {
-				return agentsdk.ConversationModelResult{}, conversationFailure("bad_request", "tool_result_invalid")
+		if admissionErr := toolAdmission.AdmitBatch(result.Message.ToolCalls); admissionErr != nil {
+			if !errors.Is(admissionErr, errConversationToolExecutionLimit) {
+				return agentsdk.ConversationModelResult{}, admissionErr
 			}
-			fingerprint := mustConversationDigest([]any{call.Name, canonical})
-			seenCalls[fingerprint]++
-			charge, chargeErr := agentharness.NewToolBudgetUsage(1, 0)
-			if chargeErr != nil {
-				return agentsdk.ConversationModelResult{}, fmt.Errorf("compile Conversation tool charge: %w", chargeErr)
+			limitErr := conversationFailure("rate_limited", "execution_limit")
+			if _, rejectErr := s.rejectConversationToolExecutionLimitBatch(ctx, claim, step, result.Message.ToolCalls); rejectErr != nil {
+				return agentsdk.ConversationModelResult{}, errors.Join(limitErr, fmt.Errorf("persist Conversation execution-limit Tool rejection: %w", rejectErr))
 			}
-			next, budgetErr := budget.Reserve(used, charge)
-			if budgetErr != nil || seenCalls[fingerprint] > 3 {
-				return agentsdk.ConversationModelResult{}, conversationFailure("rate_limited", "execution_limit")
-			}
-			used = next
-			topLevelUsed++
+			return agentsdk.ConversationModelResult{}, limitErr
 		}
 		outputs, err := s.executeConversationTools(ctx, kernelSession, claim, step, result.Message.ToolCalls)
 		if err != nil {
@@ -876,12 +890,11 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 			if countErr != nil {
 				return agentsdk.ConversationModelResult{}, countErr
 			}
-			if topLevelUsed+nested > maxToolCalls {
-				return agentsdk.ConversationModelResult{}, conversationFailure("rate_limited", "execution_limit")
-			}
-			used, err = agentharness.NewToolBudgetUsage(int64(topLevelUsed+nested), 0)
-			if err != nil {
-				return agentsdk.ConversationModelResult{}, fmt.Errorf("record Conversation nested tool usage: %w", err)
+			if admissionErr := toolAdmission.ObserveTotal(toolAdmission.TopLevelUsed() + nested); admissionErr != nil {
+				if errors.Is(admissionErr, errConversationToolExecutionLimit) {
+					return agentsdk.ConversationModelResult{}, conversationFailure("rate_limited", "execution_limit")
+				}
+				return agentsdk.ConversationModelResult{}, admissionErr
 			}
 		}
 		for index, call := range result.Message.ToolCalls {
