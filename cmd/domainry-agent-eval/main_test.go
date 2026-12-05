@@ -95,8 +95,20 @@ func TestPersistFailedCoreRunWritesFailureMarkerBeforePrimaryEvidence(t *testing
 	directory := t.TempDir()
 	stabilityPath := filepath.Join(directory, "model-stability.json")
 	suitePath := filepath.Join(directory, "suite.json")
-	err := persistFailedCoreRun(
-		agenteval.ModelStabilityExecution{}, 5,
+	plan, err := agenteval.NewCoreDevelopmentPlan(agenteval.CorePlanOptions{
+		SourceCommit: "failure-source-commit", BaselineConfigVersion: "baseline-v1", DomainryConfigVersion: "domainry-v1",
+		Model:  agenteval.Model{Provider: "gateway", Protocol: "chat_completions", Model: "failure-model", Fingerprint: "failure-model-v1", ReasoningEffort: "high"},
+		Budget: agenteval.Budget{MaxSteps: 12, MaxToolCalls: 8, MaxInputTokens: 128_000, MaxOutputTokens: 32_000, TimeoutMillis: 180_000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity, err := agenteval.NewModelStabilityPlanIdentity(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = persistFailedCoreRun(
+		agenteval.ModelStabilityExecution{PlanIdentity: identity}, 5,
 		suitePath, filepath.Join(directory, "report.json"), filepath.Join(directory, "provider.json"), stabilityPath, filepath.Join(directory, "failure-distribution.json"),
 		&agenteval.ModelStabilityRunError{Repeat: 1, Stage: "execution", Err: errors.New("injected failure")},
 	)
@@ -110,7 +122,7 @@ func TestPersistFailedCoreRunWritesFailureMarkerBeforePrimaryEvidence(t *testing
 	if err = decodeStrictJSONFile(stabilityPath, &failure); err != nil {
 		t.Fatal(err)
 	}
-	if failure.Version != agenteval.ModelStabilityFailureVersion || failure.Status != "failed" || failure.Stage != "execution" || failure.FailedRepeat != 1 || failure.CompletedRepeats != 0 || failure.RequiredRepeats != 5 {
+	if failure.Version != agenteval.ModelStabilityFailureVersion || failure.Status != "failed" || failure.Stage != "execution" || failure.FailedRepeat != 1 || failure.CompletedRepeats != 0 || failure.RequiredRepeats != 5 || failure.Plan != identity {
 		t.Fatalf("failure marker=%+v", failure)
 	}
 }

@@ -1,0 +1,9 @@
+{
+  "version": "agenteval-model-stability-failure-1",
+  "status": "failed",
+  "failure_code": "model_stability_execution_failed",
+  "stage": "execution",
+  "failed_repeat": 1,
+  "completed_repeats": 0,
+  "required_repeats": 5
+}

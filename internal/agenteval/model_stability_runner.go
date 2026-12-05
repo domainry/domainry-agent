@@ -29,6 +29,7 @@ func (fn StabilityDriverFactoryFunc) NewStabilityDriver(ctx context.Context, rep
 // quality/cost evidence; ModelStability binds every independently isolated
 // repeat, including the first one.
 type ModelStabilityExecution struct {
+	PlanIdentity     ModelStabilityPlanIdentity
 	Suite            Suite
 	ProviderCalls    []ExternalProviderCallBatch
 	ModelStability   ModelStabilityEvidence
@@ -90,11 +91,12 @@ func (runner *ModelStabilityRunner) Run(ctx context.Context, plan Plan, repeats 
 	if repeats < 1 {
 		return ModelStabilityExecution{}, fmt.Errorf("model stability repeats must be positive")
 	}
-	if err := ValidatePlan(plan); err != nil {
-		return ModelStabilityExecution{}, fmt.Errorf("validate model stability plan: %w", err)
+	planIdentity, err := NewModelStabilityPlanIdentity(plan)
+	if err != nil {
+		return ModelStabilityExecution{}, err
 	}
 
-	execution := ModelStabilityExecution{}
+	execution := ModelStabilityExecution{PlanIdentity: planIdentity}
 	var contractSHA256 string
 	var endpointSHA256 string
 	repeatedRuns := make([]ModelStabilityRun, 0, len(plan.Cases)*len(plan.Arms)*repeats)

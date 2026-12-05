@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -90,6 +91,9 @@ func TestModelStabilityRunnerExecutesFreshSequentialRepeats(t *testing.T) {
 	if execution.CompletedRepeats != 3 || len(execution.ProviderCalls) != wantPrimary || len(execution.ModelStability.Runs) != wantRepeated {
 		t.Fatalf("primary Provider batches=%d repeated Runs=%d", len(execution.ProviderCalls), len(execution.ModelStability.Runs))
 	}
+	if err = execution.PlanIdentity.Validate(); err != nil || execution.PlanIdentity.SourceCommit != plan.SourceCommit || execution.PlanIdentity.Model != plan.Cases[0].Model {
+		t.Fatalf("Plan identity=%+v err=%v", execution.PlanIdentity, err)
+	}
 	for _, batch := range execution.ProviderCalls {
 		if batch.Scope.Repeat != 1 {
 			t.Fatalf("primary Provider repeat=%d", batch.Scope.Repeat)
@@ -136,7 +140,7 @@ func TestModelStabilityRunnerReturnsFactoryAndEndpointErrors(t *testing.T) {
 	if failureErr != nil {
 		t.Fatal(failureErr)
 	}
-	if failure.Status != "failed" || failure.Stage != "driver_creation" || failure.FailedRepeat != 2 || failure.CompletedRepeats != 1 || failure.RequiredRepeats != 3 || failure.PrimarySuiteSHA256 != report.SuiteSHA256 {
+	if failure.Status != "failed" || failure.Stage != "driver_creation" || failure.FailedRepeat != 2 || failure.CompletedRepeats != 1 || failure.RequiredRepeats != 3 || failure.PrimarySuiteSHA256 != report.SuiteSHA256 || failure.Plan != partial.PlanIdentity {
 		t.Fatalf("failure evidence=%+v", failure)
 	}
 
@@ -147,6 +151,55 @@ func TestModelStabilityRunnerReturnsFactoryAndEndpointErrors(t *testing.T) {
 	}
 	if _, err = runner.Run(t.Context(), plan, 2); err == nil || !strings.Contains(err.Error(), "changed Provider endpoint") {
 		t.Fatalf("endpoint drift was not rejected: %v", err)
+	}
+}
+
+func TestModelStabilityFailureBindsPlanBeforeFirstDriverAndOmitsInputs(t *testing.T) {
+	plan := passingPlan()
+	plan.Cases[0].Input = json.RawMessage(`{"private":"never-persist-this-input"}`)
+	factory := &recordingStabilityDriverFactory{failRepeat: 1}
+	runner, err := NewModelStabilityRunner(factory, fixtureChecker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution, runErr := runner.Run(t.Context(), plan, 5)
+	if runErr == nil || execution.CompletedRepeats != 0 {
+		t.Fatalf("execution=%+v err=%v", execution, runErr)
+	}
+	failure, err := NewModelStabilityFailureEvidence(execution, 5, "", runErr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if failure.Plan.SuiteID != plan.ID || failure.Plan.SourceCommit != plan.SourceCommit || failure.Plan.Model != plan.Cases[0].Model || !validSHA256(failure.Plan.PlanSHA256) {
+		t.Fatalf("failure Plan identity=%+v", failure.Plan)
+	}
+	raw, err := json.Marshal(failure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "never-persist-this-input") {
+		t.Fatal("failure evidence leaked a scenario input")
+	}
+	tampered := execution
+	tampered.PlanIdentity.SourceCommit = ""
+	if _, err = NewModelStabilityFailureEvidence(tampered, 5, "", runErr); err == nil || !strings.Contains(err.Error(), "Plan identity") {
+		t.Fatalf("incomplete Plan identity was accepted: %v", err)
+	}
+}
+
+func TestModelStabilityRunnerRejectsMixedModelPlanBeforeDriverCreation(t *testing.T) {
+	plan := passingPlan()
+	plan.Cases[1].Model.Model = "another-model"
+	factory := &recordingStabilityDriverFactory{}
+	runner, err := NewModelStabilityRunner(factory, fixtureChecker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = runner.Run(t.Context(), plan, 2); err == nil || !strings.Contains(err.Error(), "one frozen model identity") {
+		t.Fatalf("mixed-model stability Plan was accepted: %v", err)
+	}
+	if len(factory.repeats) != 0 {
+		t.Fatalf("Driver was created before mixed-model rejection: %v", factory.repeats)
 	}
 }
 
