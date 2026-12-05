@@ -280,13 +280,11 @@ func resolveHumanAttention(ctx context.Context, service agentsdk.ConversationSer
 			continue
 		}
 		if run.Terminal() {
-			if run.Status != "completed" {
-				return agentsdk.ConversationRun{}, nil, fmt.Errorf("human attention run ended in status %q with code %q", run.Status, run.ErrorCode)
-			}
-			// A model that completes without asking is a valid negative quality
-			// observation, not an evaluator infrastructure failure. Preserve its
-			// trajectory and empty interaction set so the mechanical checker can
-			// fail all attention requirements and the suite still emits evidence.
+			// Any terminal model outcome is a quality observation, not evaluator
+			// infrastructure failure. Preserve the durable Run, the interactions
+			// completed before failure and the terminal trajectory so the scorer
+			// can classify ignored Tool choice, truncation and other Provider
+			// failures without aborting the remaining batch.
 			return run, interactions, nil
 		}
 		select {
