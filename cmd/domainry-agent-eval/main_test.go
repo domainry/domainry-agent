@@ -43,6 +43,19 @@ func TestBuildCompactionEvidenceValidatesImmutableOutputAndStrictInput(t *testin
 	}
 }
 
+func TestBuildModelQualityEvidenceValidatesImmutableOutputAndStrictInput(t *testing.T) {
+	if _, err := buildModelQualityEvidence("missing.json", ""); err == nil || !strings.Contains(err.Error(), "-model-quality-output is required") {
+		t.Fatalf("missing immutable Model Quality output was accepted: %v", err)
+	}
+	input := filepath.Join(t.TempDir(), "model-quality.json")
+	if err := os.WriteFile(input, []byte(`{"suite":{},"provider_calls":[],"verifier_sha256":"","observations":[],"unknown":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := buildModelQualityEvidence(input, filepath.Join(t.TempDir(), "evidence.json")); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Fatalf("non-strict Model Quality input was accepted: %v", err)
+	}
+}
+
 func TestScoreReleaseRequiresImmutableOutput(t *testing.T) {
 	if _, err := scoreRelease("missing.json", ""); err == nil || !strings.Contains(err.Error(), "-release-output is required") {
 		t.Fatalf("missing immutable Continuous Gate output was accepted: %v", err)

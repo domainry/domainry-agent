@@ -12,6 +12,8 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 )
 
+const ModelQualityEvidenceVersion = "agenteval-model-quality-2"
+
 // ScoredCount preserves the numerator and denominator behind an accuracy
 // metric. Keeping both values prevents a release report from presenting a
 // rounded percentage without disclosing how much evidence produced it.
@@ -119,7 +121,9 @@ func (observation ModelQualityObservation) validate(expected expectedModelQualit
 // payload, so the release gate can independently recompute every aggregate
 // without exposing protected content.
 type ModelQualityEvidence struct {
+	Version           string                    `json:"version"`
 	SuiteSHA256       string                    `json:"suite_sha256"`
+	VerifierSHA256    string                    `json:"verifier_sha256"`
 	ObservationSHA256 string                    `json:"observation_sha256"`
 	Observations      []ModelQualityObservation `json:"observations"`
 }
@@ -192,6 +196,7 @@ type ModelQualityComparison struct {
 
 type ModelQualityReport struct {
 	SuiteSHA256       string                         `json:"suite_sha256"`
+	VerifierSHA256    string                         `json:"verifier_sha256"`
 	ObservationSHA256 string                         `json:"observation_sha256"`
 	RunCount          int                            `json:"run_count"`
 	Arms              map[string]ModelQualityMetrics `json:"arms"`
@@ -291,7 +296,11 @@ type ModelQualityEvaluator struct{}
 
 func NewModelQualityEvaluator() *ModelQualityEvaluator { return &ModelQualityEvaluator{} }
 
-func (*ModelQualityEvaluator) Build(suite Suite, observations []ModelQualityObservation) (ModelQualityEvidence, error) {
+func (*ModelQualityEvaluator) Build(suite Suite, verifierSHA256 string, observations []ModelQualityObservation) (ModelQualityEvidence, error) {
+	verifierSHA256 = strings.ToLower(strings.TrimSpace(verifierSHA256))
+	if !validSHA256(verifierSHA256) {
+		return ModelQualityEvidence{}, fmt.Errorf("model quality verifier digest is invalid")
+	}
 	report, err := Evaluate(suite)
 	if err != nil {
 		return ModelQualityEvidence{}, fmt.Errorf("evaluate suite before building model quality evidence: %w", err)
@@ -304,15 +313,22 @@ func (*ModelQualityEvaluator) Build(suite Suite, observations []ModelQualityObse
 	if err != nil {
 		return ModelQualityEvidence{}, err
 	}
-	return ModelQualityEvidence{SuiteSHA256: report.SuiteSHA256, ObservationSHA256: digest, Observations: canonical}, nil
+	return ModelQualityEvidence{
+		Version: ModelQualityEvidenceVersion, SuiteSHA256: report.SuiteSHA256, VerifierSHA256: verifierSHA256,
+		ObservationSHA256: digest, Observations: canonical,
+	}, nil
 }
 
-func (*ModelQualityEvaluator) Verify(suite Suite, providerCalls []ExternalProviderCallBatch, evidence ModelQualityEvidence) (ModelQualityReport, error) {
+func (*ModelQualityEvaluator) Verify(suite Suite, providerCalls []ExternalProviderCallBatch, verifierSHA256 string, evidence ModelQualityEvidence) (ModelQualityReport, error) {
+	verifierSHA256 = strings.ToLower(strings.TrimSpace(verifierSHA256))
+	if !validSHA256(verifierSHA256) {
+		return ModelQualityReport{}, fmt.Errorf("model quality verifier digest is invalid")
+	}
 	report, err := Evaluate(suite)
 	if err != nil {
 		return ModelQualityReport{}, fmt.Errorf("evaluate suite before verifying model quality evidence: %w", err)
 	}
-	if evidence.SuiteSHA256 != report.SuiteSHA256 || !validSHA256(evidence.ObservationSHA256) {
+	if evidence.Version != ModelQualityEvidenceVersion || evidence.SuiteSHA256 != report.SuiteSHA256 || evidence.VerifierSHA256 != verifierSHA256 || !validSHA256(evidence.ObservationSHA256) {
 		return ModelQualityReport{}, fmt.Errorf("model quality evidence identity does not match the suite")
 	}
 	providerBatches, err := modelQualityProviderBatches(suite, providerCalls)
@@ -331,6 +347,7 @@ func (*ModelQualityEvaluator) Verify(suite Suite, providerCalls []ExternalProvid
 		return ModelQualityReport{}, fmt.Errorf("model quality observation digest does not match its canonical observations")
 	}
 	quality.SuiteSHA256 = report.SuiteSHA256
+	quality.VerifierSHA256 = verifierSHA256
 	quality.ObservationSHA256 = digest
 	return quality, nil
 }
@@ -573,4 +590,11 @@ func modelQualityGateFailures(report ModelQualityReport, gates Gates) []string {
 		failures = append(failures, fmt.Sprintf("domainry output token throughput ratio %.4f is below %.4f", report.Comparison.EffectiveOutputTokensPerSecondRatio, gates.MinOutputTokenThroughputRatio))
 	}
 	return failures
+}
+
+// ModelQualityGateFailures returns a detached copy of every failed model
+// quality threshold. Callers can persist or report the result without gaining
+// access to evaluator internals or mutating shared state.
+func ModelQualityGateFailures(report ModelQualityReport, gates Gates) []string {
+	return append([]string(nil), modelQualityGateFailures(report, gates)...)
 }

@@ -299,7 +299,7 @@ func (*ContinuousEvaluationGate) Evaluate(request ContinuousGateRequest) (Contin
 		if err != nil {
 			return ContinuousGateReport{}, fmt.Errorf("model family %s Development: %w", family, err)
 		}
-		familyReport.DevelopmentModelQuality, err = qualityEvaluator.Verify(evidence.Development.Suite, evidence.Development.ProviderCalls, evidence.Development.ModelQuality)
+		familyReport.DevelopmentModelQuality, err = qualityEvaluator.Verify(evidence.Development.Suite, evidence.Development.ProviderCalls, evidence.VerifierDigest, evidence.Development.ModelQuality)
 		if err != nil {
 			return ContinuousGateReport{}, fmt.Errorf("model family %s Development model quality: %w", family, err)
 		}
@@ -331,7 +331,7 @@ func (*ContinuousEvaluationGate) Evaluate(request ContinuousGateRequest) (Contin
 			return ContinuousGateReport{}, fmt.Errorf("model family %s changed served model from %q in Development to %q in Holdout", family, developmentServedModel, holdoutServedModel)
 		}
 		familyReport.ServedModel = developmentServedModel
-		familyReport.HoldoutModelQuality, err = qualityEvaluator.Verify(evidence.Holdout.Suite, evidence.Holdout.ProviderCalls, evidence.Holdout.ModelQuality)
+		familyReport.HoldoutModelQuality, err = qualityEvaluator.Verify(evidence.Holdout.Suite, evidence.Holdout.ProviderCalls, evidence.VerifierDigest, evidence.Holdout.ModelQuality)
 		if err != nil {
 			return ContinuousGateReport{}, fmt.Errorf("model family %s Holdout model quality: %w", family, err)
 		}

@@ -42,6 +42,8 @@ func main() {
 	evidenceIndexOutput := flag.String("evidence-index-output", "", "new path for the content-addressed Evidence Index JSON")
 	providerCacheInput := flag.String("provider-cache-input", "", "path to a frozen live Provider Cache experiment JSON")
 	providerCacheOutput := flag.String("provider-cache-output", "", "new path for immutable Provider Cache evidence")
+	modelQualityInput := flag.String("model-quality-input", "", "path to frozen batch Model Quality assessments")
+	modelQualityOutput := flag.String("model-quality-output", "", "new path for immutable Model Quality evidence")
 	compactionInput := flag.String("compaction-input", "", "path to frozen production Compaction runtime and semantic evidence")
 	compactionOutput := flag.String("compaction-output", "", "new path for immutable Compaction evidence")
 	coreRoot := flag.String("core-root", "", "new directory for an isolated seven-category core evaluation")
@@ -59,7 +61,7 @@ func main() {
 	liveProvider := flag.Bool("live-provider", false, "execute the core suite through the configured production HTTP Provider model")
 	flag.Parse()
 	modes := 0
-	for _, value := range []string{*input, *coreRoot, *releaseInput, *manifestInput, *providerCacheInput, *compactionInput, *productionBuildRoot, *candidateRoot, *evidenceIndexInput} {
+	for _, value := range []string{*input, *coreRoot, *releaseInput, *manifestInput, *providerCacheInput, *modelQualityInput, *compactionInput, *productionBuildRoot, *candidateRoot, *evidenceIndexInput} {
 		if value != "" {
 			modes++
 		}
@@ -145,6 +147,21 @@ func main() {
 		}
 		return
 	}
+	if *modelQualityInput != "" {
+		result, err := buildModelQualityEvidence(*modelQualityInput, *modelQualityOutput)
+		if err != nil {
+			fatal(err)
+		}
+		encoder := json.NewEncoder(os.Stdout)
+		encoder.SetIndent("", "  ")
+		if err = encoder.Encode(result); err != nil {
+			fatal(err)
+		}
+		if !result.Passed {
+			os.Exit(1)
+		}
+		return
+	}
 	if *compactionInput != "" {
 		result, err := buildCompactionEvidence(*compactionInput, *compactionOutput)
 		if err != nil {
@@ -165,6 +182,49 @@ func main() {
 		return
 	}
 	scoreSuite(*input, *failureOutput)
+}
+
+type modelQualityEvidenceInput struct {
+	Suite          agenteval.Suite                       `json:"suite"`
+	ProviderCalls  []agenteval.ExternalProviderCallBatch `json:"provider_calls"`
+	VerifierSHA256 string                                `json:"verifier_sha256"`
+	Observations   []agenteval.ModelQualityObservation   `json:"observations"`
+}
+
+type modelQualityEvidenceResult struct {
+	Evidence agenteval.ModelQualityEvidence `json:"evidence"`
+	Report   agenteval.ModelQualityReport   `json:"report"`
+	Passed   bool                           `json:"passed"`
+	Failures []string                       `json:"failures,omitempty"`
+}
+
+// buildModelQualityEvidence owns one batch boundary: all scored observations
+// and all Provider receipts are decoded, canonicalized, verified and persisted
+// together. It deliberately exposes no single-case I/O method that a caller
+// could turn into an N+1 evidence pipeline.
+func buildModelQualityEvidence(input, output string) (modelQualityEvidenceResult, error) {
+	if strings.TrimSpace(output) == "" {
+		return modelQualityEvidenceResult{}, fmt.Errorf("-model-quality-output is required with -model-quality-input")
+	}
+	var spec modelQualityEvidenceInput
+	if err := decodeStrictJSONFile(input, &spec); err != nil {
+		return modelQualityEvidenceResult{}, fmt.Errorf("decode Model Quality evidence input: %w", err)
+	}
+	evaluator := agenteval.NewModelQualityEvaluator()
+	evidence, err := evaluator.Build(spec.Suite, spec.VerifierSHA256, spec.Observations)
+	if err != nil {
+		return modelQualityEvidenceResult{}, fmt.Errorf("build Model Quality evidence: %w", err)
+	}
+	report, err := evaluator.Verify(spec.Suite, spec.ProviderCalls, spec.VerifierSHA256, evidence)
+	if err != nil {
+		return modelQualityEvidenceResult{}, fmt.Errorf("verify Model Quality evidence: %w", err)
+	}
+	failures := agenteval.ModelQualityGateFailures(report, spec.Suite.Gates)
+	result := modelQualityEvidenceResult{Evidence: evidence, Report: report, Passed: len(failures) == 0, Failures: failures}
+	if err = writeNewJSON(output, evidence); err != nil {
+		return modelQualityEvidenceResult{}, fmt.Errorf("write Model Quality evidence: %w", err)
+	}
+	return result, nil
 }
 
 type providerCacheExperimentInput struct {

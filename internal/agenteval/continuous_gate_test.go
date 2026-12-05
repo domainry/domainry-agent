@@ -249,7 +249,7 @@ func TestContinuousEvaluationGateRejectsNumericallyValidButLowQualityModelEviden
 		observations[index].RedundantToolCalls = observations[index].ToolCalls
 		break
 	}
-	evidence, err := NewModelQualityEvaluator().Build(suite, observations)
+	evidence, err := NewModelQualityEvaluator().Build(suite, request.Models[0].VerifierDigest, observations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,6 +278,14 @@ func TestContinuousEvaluationGateRejectsNumericallyValidButLowQualityModelEviden
 		if !containsString(report.Failures, want) {
 			t.Fatalf("quality gate did not report %q: %+v", want, report.Failures)
 		}
+	}
+}
+
+func TestContinuousEvaluationGateRejectsModelQualityFromDifferentVerifier(t *testing.T) {
+	request := passingContinuousGateRequest()
+	request.Models[0].Development.ModelQuality.VerifierSHA256 = strings.Repeat("b", 64)
+	if _, err := NewContinuousEvaluationGate().Evaluate(request); err == nil || !strings.Contains(err.Error(), "model quality evidence identity") {
+		t.Fatalf("model quality evidence from another verifier was accepted: %v", err)
 	}
 }
 
@@ -420,7 +428,7 @@ func liveObservation(suite Suite, identity ModelFamilyIdentity, verifierDigest s
 		panic(err)
 	}
 	observations := modelQualityObservations(suite)
-	quality, err := NewModelQualityEvaluator().Build(suite, observations)
+	quality, err := NewModelQualityEvaluator().Build(suite, verifierDigest, observations)
 	if err != nil {
 		panic(err)
 	}

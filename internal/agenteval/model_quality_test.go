@@ -11,11 +11,12 @@ func TestModelQualityEvaluatorBuildsAndVerifiesCanonicalBatchEvidence(t *testing
 	suite := observation.Suite
 	observations := modelQualityObservations(suite)
 	evaluator := NewModelQualityEvaluator()
-	evidence, err := evaluator.Build(suite, observations)
+	verifier := validDigest()
+	evidence, err := evaluator.Build(suite, verifier, observations)
 	if err != nil {
 		t.Fatal(err)
 	}
-	report, err := evaluator.Verify(suite, observation.ProviderCalls, evidence)
+	report, err := evaluator.Verify(suite, observation.ProviderCalls, verifier, evidence)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,7 +27,7 @@ func TestModelQualityEvaluatorBuildsAndVerifiesCanonicalBatchEvidence(t *testing
 
 	reversed := append([]ModelQualityObservation(nil), observations...)
 	slices.Reverse(reversed)
-	reversedEvidence, err := evaluator.Build(suite, reversed)
+	reversedEvidence, err := evaluator.Build(suite, verifier, reversed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,36 +41,44 @@ func TestModelQualityEvaluatorRejectsMissingMismatchedAndTamperedObservations(t 
 	suite := observation.Suite
 	observations := modelQualityObservations(suite)
 	evaluator := NewModelQualityEvaluator()
+	verifier := validDigest()
+	if _, err := evaluator.Build(suite, "invalid", observations); err == nil || !strings.Contains(err.Error(), "verifier") {
+		t.Fatalf("invalid verifier was accepted: %v", err)
+	}
 
-	if _, err := evaluator.Build(suite, observations[:len(observations)-1]); err == nil || !strings.Contains(err.Error(), "want") {
+	if _, err := evaluator.Build(suite, verifier, observations[:len(observations)-1]); err == nil || !strings.Contains(err.Error(), "want") {
 		t.Fatalf("missing observation error=%v", err)
 	}
 	mismatched := append([]ModelQualityObservation(nil), observations...)
 	mismatched[0].ModelCalls++
-	if _, err := evaluator.Build(suite, mismatched); err == nil || !strings.Contains(err.Error(), "durable run usage") {
+	if _, err := evaluator.Build(suite, verifier, mismatched); err == nil || !strings.Contains(err.Error(), "durable run usage") {
 		t.Fatalf("usage mismatch error=%v", err)
 	}
 
-	evidence, err := evaluator.Build(suite, observations)
+	evidence, err := evaluator.Build(suite, verifier, observations)
 	if err != nil {
 		t.Fatal(err)
 	}
 	evidence.Observations[0].InvalidSteps = 1
-	if _, err := evaluator.Verify(suite, observation.ProviderCalls, evidence); err == nil || !strings.Contains(err.Error(), "digest") {
+	if _, err := evaluator.Verify(suite, observation.ProviderCalls, verifier, evidence); err == nil || !strings.Contains(err.Error(), "digest") {
 		t.Fatalf("tampered evidence error=%v", err)
+	}
+	if _, err = evaluator.Verify(suite, observation.ProviderCalls, strings.Repeat("b", 64), evidence); err == nil || !strings.Contains(err.Error(), "identity") {
+		t.Fatalf("mismatched verifier was accepted: %v", err)
 	}
 }
 
 func TestModelQualityEvaluatorRejectsProviderTimingAndUsageTampering(t *testing.T) {
 	observation := passingContinuousGateRequest().Models[0].Development
-	evidence, err := NewModelQualityEvaluator().Build(observation.Suite, modelQualityObservations(observation.Suite))
+	verifier := validDigest()
+	evidence, err := NewModelQualityEvaluator().Build(observation.Suite, verifier, modelQualityObservations(observation.Suite))
 	if err != nil {
 		t.Fatal(err)
 	}
 	tampered := append([]ExternalProviderCallBatch(nil), observation.ProviderCalls...)
 	tampered[0].Calls = append([]ExternalProviderCallRecord(nil), tampered[0].Calls...)
 	tampered[0].Calls[0].DurationMicros++
-	if _, err = NewModelQualityEvaluator().Verify(observation.Suite, tampered, evidence); err == nil || !strings.Contains(err.Error(), "digest") {
+	if _, err = NewModelQualityEvaluator().Verify(observation.Suite, tampered, verifier, evidence); err == nil || !strings.Contains(err.Error(), "digest") {
 		t.Fatalf("tampered Provider timing was accepted: %v", err)
 	}
 }
