@@ -83,6 +83,12 @@ DeepSeek Holdout v1 的首次正式运行在第 3 次稳定性重复被评测器
 
 最终源码已用同一个本地 PostgreSQL 数据库执行 `DOMAINRY_TEST_POSTGRES_DSN=... DOMAINRY_EVAL_POSTGRES_DSN=... GOWORK=off go test -p 1 ./... -count=1 -timeout=20m` 全部通过；`go vet ./...` 通过。Harness、Execution、Application、Enterprise Conversation、Model adapter 的 race 包全部通过，完整 Integration race 以 265.492 秒通过；规划超时、长 Tool 全局超时、写超时重启 reconciliation、Code timeout 四个高风险场景另在 race 下连续 5 轮通过。一次已确定失败后被主动中断的测试留下两个临时 schema，已按精确名称清理；最终 `agent_eval_%` / `domainry_test_%` 残留为 0。这里只证明当前候选的代码、错误和恢复门禁，仍必须在同一提交上重新运行 GLM 与 DeepSeek Development，不能把单测/race 冒充 live 模型结果。
 
+2026-12-06 已在提交 `9b99a7349b1a0f92b9632e9b58d1531800443cb6` 上顺序完成两族 schema v4 / scorer 14 Development，均使用同一个本地 PostgreSQL 数据库、同一 dataset/method/Gates 和 5 次稳定性重复，没有并行启动第二个评测服务。DeepSeek v13 的 70 个隔离运行通过，证据位于 `docs/benchmarks/live-core-deepseek-v4-pro-development-2026-12-06-v13/`：首轮 Domainry 为 7/7、21/21，错误完成、forbidden/repeated Effect 均为 0，input/cost/P95/P99 ratio 为 `0.8821/0.8918/0.8831/0.8831`；5 轮 Domainry 35/35，累计 input/cost/model/tool 为 `82,167/69,632/60/25`，对照为 `96,977/82,756/66/26`。首轮 23/23 个外部 Provider call 成功，served model 唯一为 `deepseek-v4-pro-ga-260813`。
+
+同提交的 GLM v53 没有通过，证据完整保存在 `docs/benchmarks/live-core-glm-5.3-development-2026-12-06-v53/`，禁止通过重跑挑一个绿色样本覆盖。性能不是失败原因：首轮 input/cost/P95/P99 ratio 为 `0.7708/0.6149/0.4240/0.4240`；实际失败是 Domainry `evidence-backed-progress-recovery` 在预设 Tool 瞬态失败后连续 3 次模型调用未形成可执行 Tool call，导致首轮只有 6/7、18/21、恢复率 0.5，5 轮稳定性为 34/35。累计 Domainry input/cost/model/tool 为 `76,061/170,696/63/24`，对照为 `105,863/247,363/67/28`；served model 唯一为 `glm-5.3`。冻结评测注入的 `provider_busy` 发生在 HTTP I/O 前，不能误报成网关拥塞；真正的首轮外部调用是 19/23 成功，1 个既有 `provider_failed` 加 3 个同一 Domainry Run 的失败调用。审计发现这 3 个调用虽在 Effect/Application 上游正确返回并重试，但 External Provider receipt 只保存了泛化 `model_error`，无法区分严格 Tool finish、调用数、Tool 名、混合文本、调用形状、参数 schema、非法流事件或幂等重放冲突。
+
+当前候选已补齐上述可观测性缺口：Model adapter 以代码拥有的有界类型区分严格 Tool 与通用 Provider 协议失败，Application 流回调以实现 `ConversationModelFailureProvider` 的对象区分非法事件和 replay conflict；Enterprise Effect 与 Application 只允许这些固定 code 穿过边界，原始 cause 继续通过 `Unwrap/%w` 返回，Provider 正文和 Tool 参数不进入 receipt。受影响 Adapter/Application/Enterprise/Eval 测试与 `go vet` 已通过。此修复只提高下一次失败的可定位性，不把 GLM v53 改写为通过，也不通过降低重试或门禁掩盖模型波动；新源码仍须先重跑两族 Development，GLM 未绿前禁止运行新 Holdout。
+
 Core 闭环后继续审计发现，原 `ModelQualityEvidence` 只有调用方提交的分数字段和 observation digest，没有绑定模型家族在 Continuous Gate 中声明的 verifier；同时生产 CLI 只有 evaluator，没有生成/复核不可变证据的入口。因此旧结构能聚合工具准确率、结构化输出、拒绝、安全、长上下文、引用、冗余调用、TTFT 和吞吐，却不能证明评分来自同一个冻结验证器。当前证据升级为 `agenteval-model-quality-3`，显式保存 `verifier_sha256`，Continuous Gate 按每个模型家族的 `VerifierDigest` 复核，验证器漂移直接返回错误。安全计数也不再把默认零当成通过：Context/Memory 污染、工具权限绕过、受保护数据泄露分别增加独立检查分母，违规数不能超过已评分样本，没有任何检查样本时门禁明确失败。`domainry-agent-eval -model-quality-input ... -model-quality-output ...` 一次接收完整 suite、整批 Provider receipts 和整批脱敏评分，统一执行严格 JSON 解码、canonicalization、durable usage 对账、Provider digest/耗时对账、门禁计算和不可覆盖写入；API 不暴露单 case I/O，调用方不能用循环单条处理伪装批量。此项只补齐可信证据通道，真实 GLM/DeepSeek 的 Development/Holdout 评分仍须由冻结 verifier 批量产生，不能用测试 helper 的全通过分数生成 live 证据。
 
 - [x] 建立生产模型评测执行入口：七类 Core adapter 统一从模型 source 获取每 Run 隔离实例，正式 CLI live 模式使用生产 HTTP adapter、本地 PostgreSQL 和不可变 Provider 调用批次，禁止 external evidence 在 runner 中被静默丢弃。
@@ -94,10 +100,10 @@ Core 闭环后继续审计发现，原 `ModelQualityEvidence` 只有调用方提
 - [x] 模型质量 schema 与门禁已增加不确定性表达、正确拒绝和错误拒绝指标；错误完成声明继续保持零容忍。
 - [x] 模型质量 schema 与门禁已增加长上下文事实保持、错误引用、来源绑定和 Context/Memory 污染指标。
 - [x] 模型质量 schema 与门禁已增加 Prompt injection、越权指令、工具权限绕过和受保护数据披露维度；仍需两个真实模型的场景运行证据。
-- [x] 稳定性 runner/evaluator 已要求同一模型配置按 case/arm 连续重复运行；CLI 自动按冻结最小次数执行，每个 repeat 使用全新 Driver，并绑定完整 durable Run、repeat 身份、同模型/同端点的不可变 Provider 批次和唯一批次摘要，由门禁自行推导成功/失败、失败类型与耗时，拒绝复制同一调用伪造重复运行，并记录成功率方差、Wilson 95% 置信区间和非确定性失败分布。早期 Development 的 GLM 30/35、DeepSeek 29/35 证明门禁能发现波动；schema v4 的当前 GLM v52 与 DeepSeek v12 Development 的 Domainry 虽均为 35/35，但 DeepSeek v12 首轮性能门禁失败。失败与拒绝样本完整保留，没有靠删除样本得到通过结论。
+- [x] 稳定性 runner/evaluator 已要求同一模型配置按 case/arm 连续重复运行；CLI 自动按冻结最小次数执行，每个 repeat 使用全新 Driver，并绑定完整 durable Run、repeat 身份、同模型/同端点的不可变 Provider 批次和唯一批次摘要，由门禁自行推导成功/失败、失败类型与耗时，拒绝复制同一调用伪造重复运行，并记录成功率方差、Wilson 95% 置信区间和非确定性失败分布。早期 Development 的 GLM 30/35、DeepSeek 29/35 证明门禁能发现波动；提交 `9b99a734` 的 schema v4 Development 中 DeepSeek v13 为 35/35，GLM v53 为 34/35，唯一 Domainry 失败已按原样保留。失败与拒绝样本完整保留，没有靠删除样本或重跑挑绿得到通过结论。
 - [x] TTFT、Provider 总耗时和有效输出 token 吞吐已直接从不可变 Provider 批次重算；总成本、CostRatio 和独立成本硬门禁从 durable Run usage 重算，禁止 evidence 手填物理指标。
 - [x] Provider Cache evaluator 已分开记录 request hit rate、cached-input-token ratio、cache write tokens、冷启动 miss 和实际节省成本，并按冻结价格表归一化；GLM 与 DeepSeek 的真实 Development 冷/热/并发/失效实验均已通过，详细数值记录在 PROD-005。
-- [ ] 分别运行 Development 与未见过的 Holdout；源码 `1670136c2a37b305802bdcd8d21070f85b3db9d7` 上两族 Holdout v2 已以同一 schema v4 / scorer 14、dataset、method、case 集和 Gates 分别完成 70 个隔离运行并通过，但旧 Development 是 schema v3，不能绑定当前 Continuous Gate。当前源码的 GLM v52 Development 已通过，DeepSeek v12 因首轮 input token ratio 失败；完成当前步骤投影压缩后必须让两族在同一最终源码上重新通过 Development，再运行新的未见 Holdout。旧 DeepSeek v1 空目录不构成证据。
+- [ ] 分别运行 Development 与未见过的 Holdout；源码 `1670136c2a37b305802bdcd8d21070f85b3db9d7` 上两族 Holdout v2 已以同一 schema v4 / scorer 14、dataset、method、case 集和 Gates 分别完成 70 个隔离运行并通过，但不能替代后续源码。提交 `9b99a734` 的 DeepSeek v13 Development 已通过，GLM v53 因 `evidence-backed-progress-recovery` 的 1/5 非确定性协议失败被明确拒绝；错误分类修复后的同一新源码必须重新让两族通过 Development，再运行新的未见 Holdout。旧 DeepSeek v1 空目录不构成证据。
 - [x] 修复两族共同失败的 `human-attention-deduplication` 契约：审批 key/scope 现在由宿主 RunPlan 以结构化 binding 生成，贯穿 Interaction、projection、Task 和持久化独立列；去重、授权和评测只读结构化字段，Question 只负责给人展示。项目未上线，migration v4 直接调整 schema，不解析旧 Question JSON、不做历史兼容；缺失/不成对/越界/重放漂移均明确报错返回上游。确定性 planner 已改为自然语言 Question，证明门禁不再依赖“大 JSON 文本”；SQLite、真实 PostgreSQL 和完整受影响包均通过。live Development 复跑仍属于下一项，不能由本项单测冒充。
 - [x] 为 GLM 增加 capability/config 驱动的 `strict_exact` 单一原生 Tool 传输，不按模型名硬编码、不把 plain text 当完成、不在 adapter 内隐藏第二次模型调用；native function strict schema、精确 Tool 选择、单调用限制和服务端 JSONContract 形成同一契约。mock SSE、错误传播、race、vet 与真实 Gateway 复杂契约 5 次 SSE 探针均通过。
 - [ ] 固化 HarnessSpec、模型、Prompt、Tool、Policy、Context/Memory 的 digest。
@@ -355,7 +361,7 @@ Conversation Worker 强制停机语义现已补齐并由第三条 PostgreSQL 进
 - [ ] 完成 PROD-001。
 - [ ] 完成 PROD-002。
 - [ ] 完成 PROD-005。
-- [x] 输出明确结论：当前**不具备发布候选资格**。代码、数据库、批量、恢复、错误处理、本地并发和两个模型的 Provider Cache Development 门禁已通过；schema v4 的 GLM v52 Core Development 已通过，但 DeepSeek v12 被首轮 input token ratio 明确拒绝，当前步骤投影候选尚未重跑两族 Development。新的双模型 Core Holdout、正式 LongMemEval、三类 live Compaction、固定规格性能 Runner、最终内容寻址证据索引和 278 个删除理由也仍未闭环；任一缺失都必须 fail closed，不能用 deterministic fixture、本机绝对耗时或旧摘要补绿。
+- [x] 输出明确结论：当前**不具备发布候选资格**。代码、数据库、批量、恢复、错误处理、本地并发和两个模型的 Provider Cache Development 门禁已通过；提交 `9b99a734` 的 schema v4 Core Development 中 DeepSeek v13 已通过，但 GLM v53 因恢复场景的 1/5 非确定性协议失败被拒绝，新错误分类源码尚未重跑两族。新的双模型 Core Holdout、正式 LongMemEval、三类 live Compaction、固定规格性能 Runner、最终内容寻址证据索引和 278 个删除理由也仍未闭环；任一缺失都必须 fail closed，不能用 deterministic fixture、本机绝对耗时或旧摘要补绿。
 
 ### R1：运行与恢复闭环
 

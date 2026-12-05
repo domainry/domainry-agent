@@ -141,12 +141,34 @@ func conversationProtocolError(err error) error {
 	if errors.As(err, &classified) {
 		return err
 	}
-	coded := &agentsdk.Error{Class: "unavailable", Code: "agent.conversation.provider_failed", Retryable: true}
-	cause := errors.Join(coded, fmt.Errorf("decode conversation provider stream: %w", err))
+	return conversationProtocolViolation("provider_protocol_invalid", fmt.Errorf("decode conversation provider stream: %w", err))
+}
+
+// conversationProtocolViolation retains the concrete Go cause while exposing
+// only a code-owned, content-free category across the model/evaluation
+// boundary. Provider response text and arguments never become an error code.
+func conversationProtocolViolation(code string, cause error) error {
+	if cause == nil {
+		return nil
+	}
+	switch code {
+	case "provider_protocol_invalid",
+		"provider_tool_finish_invalid",
+		"provider_tool_call_count_invalid",
+		"provider_tool_name_invalid",
+		"provider_tool_mixed_content",
+		"provider_tool_call_shape_invalid",
+		"provider_tool_arguments_invalid",
+		"provider_tool_required_ignored":
+	default:
+		code = "provider_protocol_invalid"
+	}
+	coded := &agentsdk.Error{Class: "unavailable", Code: "agent.conversation." + code, Retryable: true}
+	cause = errors.Join(coded, cause)
 	// Keep the original parser cause in the returned chain. The request, task,
 	// or worker responsibility boundary owns the single error log; durable Run
-	// projections deliberately persist only the stable provider_failed code.
-	return conversationFailureWithDetails(cause, agentsdk.ConversationModelFailureDetails{Retryable: true, ErrorCode: "provider_failed"})
+	// projections deliberately persist only the stable bounded category.
+	return conversationFailureWithDetails(cause, agentsdk.ConversationModelFailureDetails{Retryable: true, ErrorCode: code})
 }
 
 func parseConversationRetryAfter(value string, now time.Time) time.Duration {

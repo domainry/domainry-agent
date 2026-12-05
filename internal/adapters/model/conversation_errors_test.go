@@ -71,7 +71,7 @@ func TestConversationProtocolErrorPreservesCauseAndClassification(t *testing.T) 
 		t.Fatalf("protocol failure was not classified: %v", err)
 	}
 	details := failure.ConversationModelFailureDetails()
-	if details.ErrorCode != "provider_failed" || !details.Retryable {
+	if details.ErrorCode != "provider_protocol_invalid" || !details.Retryable {
 		t.Fatalf("protocol failure details=%+v", details)
 	}
 }

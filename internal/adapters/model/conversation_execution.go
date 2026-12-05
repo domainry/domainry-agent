@@ -247,7 +247,7 @@ func (m *ConversationModel) StreamConversationStep(ctx context.Context, in agent
 			}
 		}
 		if err == nil && in.RequireToolCall && m.ConversationModelRequiredToolChoice() && (result.FinishReason != "tool_calls" || len(result.Message.ToolCalls) == 0) {
-			protocolErr := conversationProtocolError(fmt.Errorf("provider ignored required Tool choice"))
+			protocolErr := conversationProtocolViolation("provider_tool_required_ignored", fmt.Errorf("provider ignored required Tool choice"))
 			err = withConversationFailureUsage(errors.Join(protocolErr, priceErr), result.Usage)
 		} else if err == nil {
 			err = priceErr
@@ -314,23 +314,23 @@ func (contract *conversationStrictToolContract) validate(in agentsdk.Conversatio
 	}
 	contentBytes := len(strings.TrimSpace(result.Message.Content))
 	if result.FinishReason != "tool_calls" {
-		return fmt.Errorf("strict Tool response invalid: reason=finish finish=%q calls=%d content_bytes=%d", result.FinishReason, len(result.Message.ToolCalls), contentBytes)
+		return conversationProtocolViolation("provider_tool_finish_invalid", fmt.Errorf("strict Tool response invalid: reason=finish finish=%q calls=%d content_bytes=%d", result.FinishReason, len(result.Message.ToolCalls), contentBytes))
 	}
 	if len(result.Message.ToolCalls) != 1 {
-		return fmt.Errorf("strict Tool response invalid: reason=call_count finish=%q calls=%d content_bytes=%d", result.FinishReason, len(result.Message.ToolCalls), contentBytes)
+		return conversationProtocolViolation("provider_tool_call_count_invalid", fmt.Errorf("strict Tool response invalid: reason=call_count finish=%q calls=%d content_bytes=%d", result.FinishReason, len(result.Message.ToolCalls), contentBytes))
 	}
 	call := result.Message.ToolCalls[0]
 	if call.Name != contract.definition.Key {
-		return fmt.Errorf("strict Tool response invalid: reason=tool_name finish=%q calls=1 content_bytes=%d", result.FinishReason, contentBytes)
+		return conversationProtocolViolation("provider_tool_name_invalid", fmt.Errorf("strict Tool response invalid: reason=tool_name finish=%q calls=1 content_bytes=%d", result.FinishReason, contentBytes))
 	}
 	if contentBytes != 0 {
-		return fmt.Errorf("strict Tool response invalid: reason=mixed_content finish=%q calls=1 content_bytes=%d", result.FinishReason, contentBytes)
+		return conversationProtocolViolation("provider_tool_mixed_content", fmt.Errorf("strict Tool response invalid: reason=mixed_content finish=%q calls=1 content_bytes=%d", result.FinishReason, contentBytes))
 	}
 	if !validStepCall(call, in.MaxArgumentBytes) {
-		return fmt.Errorf("strict Tool response invalid: reason=call_shape finish=%q calls=1 content_bytes=0", result.FinishReason)
+		return conversationProtocolViolation("provider_tool_call_shape_invalid", fmt.Errorf("strict Tool response invalid: reason=call_shape finish=%q calls=1 content_bytes=0", result.FinishReason))
 	}
 	if err := contract.contract.Validate([]byte(call.Arguments), in.MaxArgumentBytes); err != nil {
-		return fmt.Errorf("strict Tool response invalid: reason=arguments_schema finish=%q calls=1 content_bytes=0", result.FinishReason)
+		return conversationProtocolViolation("provider_tool_arguments_invalid", fmt.Errorf("strict Tool response invalid: reason=arguments_schema finish=%q calls=1 content_bytes=0", result.FinishReason))
 	}
 	return nil
 }

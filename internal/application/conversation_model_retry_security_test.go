@@ -37,7 +37,16 @@ func TestConversationExecutionStreamFailureIsBoundedRetryableProviderFailure(t *
 	cause := errors.New("invalid preview")
 	failure := conversationExecutionStreamFailure(cause)
 	details := conversationModelFailureDetails(failure)
-	if !errors.Is(failure, cause) || !details.Retryable || details.ErrorCode != "provider_failed" {
+	if !errors.Is(failure, cause) || !details.Retryable || details.ErrorCode != "provider_stream_event_invalid" {
+		t.Fatalf("details=%+v failure=%v", details, failure)
+	}
+}
+
+func TestConversationExecutionStreamReplayFailureHasBoundedCategory(t *testing.T) {
+	cause := errors.New("provider response contained private arguments")
+	failure := conversationExecutionStreamReplayFailure(cause)
+	details := conversationModelFailureDetails(failure)
+	if !errors.Is(failure, cause) || !details.Retryable || details.ErrorCode != "provider_stream_replay_conflict" {
 		t.Fatalf("details=%+v failure=%v", details, failure)
 	}
 }

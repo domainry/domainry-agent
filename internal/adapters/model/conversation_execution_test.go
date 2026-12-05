@@ -307,7 +307,7 @@ func TestConversationExecutionRejectsProviderStopWhenToolChoiceIsRequired(t *tes
 			request.RequireToolCall = true
 			result, err := model.StreamConversationStep(t.Context(), request, func(agentsdk.ConversationModelEvent) error { return nil })
 			var failure agentsdk.ConversationModelFailureProvider
-			if err == nil || result.FinishReason != "stop" || !errors.As(err, &failure) || !failure.ConversationModelFailureDetails().Retryable {
+			if err == nil || result.FinishReason != "stop" || !errors.As(err, &failure) || !failure.ConversationModelFailureDetails().Retryable || failure.ConversationModelFailureDetails().ErrorCode != "provider_tool_required_ignored" {
 				t.Fatalf("required Tool stop result=%+v err=%v", result, err)
 			}
 		})
@@ -400,7 +400,7 @@ func TestConversationExecutionStrictExactRejectsAssistantContentBeforePreview(t 
 				return nil
 			})
 			var failure agentsdk.ConversationModelFailureProvider
-			if streamErr == nil || !errors.As(streamErr, &failure) || result.FinishReason != "stop" || events != 0 {
+			if streamErr == nil || !errors.As(streamErr, &failure) || failure.ConversationModelFailureDetails().ErrorCode != "provider_tool_finish_invalid" || result.FinishReason != "stop" || events != 0 {
 				t.Fatalf("invalid strict result=%+v events=%d err=%v", result, events, streamErr)
 			}
 		})
@@ -434,7 +434,7 @@ func TestConversationExecutionStrictExactRejectsNativeArgumentsOutsideSchema(t *
 	request.RequireToolCall = true
 	_, streamErr := model.StreamConversationStep(t.Context(), request, func(agentsdk.ConversationModelEvent) error { return nil })
 	var failure agentsdk.ConversationModelFailureProvider
-	if streamErr == nil || !errors.As(streamErr, &failure) || !strings.Contains(streamErr.Error(), "reason=arguments_schema") {
+	if streamErr == nil || !errors.As(streamErr, &failure) || failure.ConversationModelFailureDetails().ErrorCode != "provider_tool_arguments_invalid" || !strings.Contains(streamErr.Error(), "reason=arguments_schema") {
 		t.Fatalf("native arguments outside schema were accepted or misclassified: %v", streamErr)
 	}
 }

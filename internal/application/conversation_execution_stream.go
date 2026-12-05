@@ -87,7 +87,7 @@ func (s *conversationExecutionUseCases) invokeAdmittedConversationExecutionStep(
 			if valid {
 				offset, suffix, write, replayErr := conversationReplayProjectionDelta(committedText, text, event.Delta)
 				if replayErr != nil {
-					callbackErr = fmt.Errorf("replay Conversation step text: %w", replayErr)
+					callbackErr = conversationExecutionStreamReplayFailure(fmt.Errorf("replay Conversation step text: %w", replayErr))
 					break
 				}
 				projected.Offset, projected.Delta, persist = offset, suffix, write
@@ -104,7 +104,7 @@ func (s *conversationExecutionUseCases) invokeAdmittedConversationExecutionStep(
 				if event.Index < len(committedCalls) {
 					committed := committedCalls[event.Index]
 					if committed.ID != event.CallID || committed.Name != event.Name {
-						callbackErr = fmt.Errorf("provider tool replay diverged at index %d", event.Index)
+						callbackErr = conversationExecutionStreamReplayFailure(fmt.Errorf("provider tool replay diverged at index %d", event.Index))
 						break
 					}
 				} else {
@@ -123,7 +123,7 @@ func (s *conversationExecutionUseCases) invokeAdmittedConversationExecutionStep(
 					}
 					offset, suffix, write, replayErr := conversationReplayProjectionDelta(committed, call.Arguments, event.Delta)
 					if replayErr != nil {
-						callbackErr = fmt.Errorf("replay Conversation tool arguments: %w", replayErr)
+						callbackErr = conversationExecutionStreamReplayFailure(fmt.Errorf("replay Conversation tool arguments: %w", replayErr))
 						break
 					}
 					projected.Offset, projected.Delta, persist = offset, suffix, write
@@ -190,11 +190,33 @@ func (s *conversationExecutionUseCases) invokeAdmittedConversationExecutionStep(
 }
 
 func conversationExecutionStreamFailure(cause error) error {
+	return newConversationExecutionStreamFailure("provider_stream_event_invalid", cause)
+}
+
+func conversationExecutionStreamReplayFailure(cause error) error {
+	return newConversationExecutionStreamFailure("provider_stream_replay_conflict", cause)
+}
+
+type conversationExecutionStreamError struct {
+	code  string
+	cause error
+}
+
+func (failure *conversationExecutionStreamError) Error() string { return failure.cause.Error() }
+func (failure *conversationExecutionStreamError) Unwrap() error { return failure.cause }
+func (failure *conversationExecutionStreamError) ConversationModelFailureDetails() agentsdk.ConversationModelFailureDetails {
+	return agentsdk.ConversationModelFailureDetails{Retryable: true, ErrorCode: failure.code}
+}
+
+func newConversationExecutionStreamFailure(code string, cause error) error {
 	if cause == nil {
 		return nil
 	}
-	return errors.Join(
+	if code != "provider_stream_event_invalid" && code != "provider_stream_replay_conflict" {
+		code = "provider_stream_event_invalid"
+	}
+	return &conversationExecutionStreamError{code: code, cause: errors.Join(
 		&agentsdk.Error{Class: agentsdk.ErrorClassUnavailable, Code: "agent.conversation.provider_failed", Retryable: true},
 		fmt.Errorf("validate Conversation execution stream: %w", cause),
-	)
+	)}
 }
