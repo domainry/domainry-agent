@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	persistence "github.com/domainry/domainry-agent-sdk/persistence"
@@ -216,6 +217,35 @@ func TestConversationRunPlanValidationKeepsSafeDiagnosticWithoutSourceContent(t 
 	var invalid *conversationRunPlanValidationError
 	if !errors.As(err, &invalid) || invalid.reason != "step_text" || strings.Contains(err.Error(), "private-source-data") || conversationModelFailureCode(err, "failed") != "run_plan_model_invalid" {
 		t.Fatalf("invalid plan lost its safe reason or stable error code: %v", err)
+	}
+}
+
+func TestConversationRunPlanNormalizesTrustedAttentionIdentity(t *testing.T) {
+	plan := agentsdk.ConversationRunPlan{Key: "attention", Label: "Attention", Steps: []agentsdk.ConversationRunPlanStep{{
+		Key: "approval", Label: "Approve", Binding: agentsdk.ConversationRunPlanBinding{
+			Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"ask_user"},
+			AttentionKey: " approval-7 ", AttentionScope: " publish-report ",
+		},
+	}}}
+	normalized, err := normalizeConversationRunPlan(plan, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := normalized.Steps[0].Binding
+	if binding.AttentionKey != "approval-7" || binding.AttentionScope != "publish-report" {
+		t.Fatalf("attention identity was not normalized: %+v", binding)
+	}
+	for _, invalid := range []agentsdk.ConversationRunPlanBinding{
+		{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"ask_user"}, AttentionKey: "approval-7"},
+		{Kind: agentsdk.ConversationRunPlanBindingModel, AttentionKey: "approval-7", AttentionScope: "publish-report"},
+		{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"ask_user", "other"}, AttentionKey: "approval-7", AttentionScope: "publish-report"},
+	} {
+		candidate := plan
+		candidate.Steps = append([]agentsdk.ConversationRunPlanStep(nil), plan.Steps...)
+		candidate.Steps[0].Binding = invalid
+		if _, err = normalizeConversationRunPlan(candidate, time.Now().UTC()); err == nil {
+			t.Fatalf("invalid attention binding was accepted: %+v", invalid)
+		}
 	}
 }
 

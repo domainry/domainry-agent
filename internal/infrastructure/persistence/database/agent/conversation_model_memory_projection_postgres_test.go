@@ -11,6 +11,7 @@ import (
 	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	"github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-agent/internal/monitoringmodel"
+	"github.com/domainry/domainry-orm/query"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 

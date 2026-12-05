@@ -233,8 +233,15 @@ func TestHumanAttentionAdapterProvesAuthenticatedAnswerReachedModelInput(t *test
 	}
 	trajectory.Requests[1].Messages = []agentsdk.ConversationTrajectoryMessage{{Role: agentharness.ContextDataRole, Content: string(content)}}
 	interaction := agentsdk.ConversationInteraction{
-		ID: "interaction-1", ConversationID: trajectory.Source.ConversationID, RunID: trajectory.Source.RunID, Status: "answered", ActionKey: "publish.report", ArgumentsHash: validDigest(),
+		ID: "interaction-1", ConversationID: trajectory.Source.ConversationID, RunID: trajectory.Source.RunID, Status: "answered",
+		Question: "Approve publishing this report?", AttentionKey: "approval-7", AttentionScope: "publish-report",
+		ActionKey: "publish.report", ArgumentsHash: validDigest(),
 		Answer: "approve", RespondedBy: "user-1", RespondedAt: &now,
+	}
+	unbound := interaction
+	unbound.AttentionKey, unbound.AttentionScope = "", ""
+	if _, err = SealHumanAttentionFactFromState("human-attention-deduplication", []agentsdk.ConversationInteraction{unbound}, trajectory); err == nil {
+		t.Fatal("free-form question was accepted without trusted attention identity")
 	}
 	fact, err := SealHumanAttentionFactFromState("human-attention-deduplication", []agentsdk.ConversationInteraction{interaction}, trajectory)
 	if err != nil {
@@ -256,7 +263,7 @@ func TestHumanAttentionAdapterProvesAuthenticatedAnswerReachedModelInput(t *test
 	if err = json.Unmarshal(fact.Data, &snapshot); err != nil {
 		t.Fatal(err)
 	}
-	expected := map[string]string{interaction.ArgumentsHash: interaction.ActionKey + ":" + interaction.ArgumentsHash}
+	expected := map[string]string{interaction.AttentionKey: interaction.AttentionScope}
 	if outcomes := checkHumanAttention(snapshot, expected, interaction.Answer, true); outcomes["attention_item_deduplicated"].passed {
 		t.Fatalf("duplicate interaction passed: snapshot=%+v", snapshot)
 	}

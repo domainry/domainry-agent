@@ -39,18 +39,25 @@ func TestConversationInteractionWaitFencesWorkerAndResponseIsDurableAndIdempoten
 	repo := newTestConversationStore(t, store)
 	claim := interactionFixture(t, repo, "confirm")
 	ctx, a := t.Context(), claim.Authority
-	i, err := repo.WaitExecution(ctx, claim, persistence.ConversationWait{Step: 0, CallID: "call", Kind: "confirmation", Question: "创建此事项？"})
+	i, err := repo.WaitExecution(ctx, claim, persistence.ConversationWait{
+		Step: 0, CallID: "call", Kind: "confirmation", Question: "创建此事项？",
+		AttentionKey: "approval-7", AttentionScope: "publish-report",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if i.Arguments != `{"name":"one"}` || i.DefinitionHash == "" || i.ArgumentsHash == "" || i.ExpiresAt.IsZero() {
+	if i.Arguments != `{"name":"one"}` || i.DefinitionHash == "" || i.ArgumentsHash == "" || i.ExpiresAt.IsZero() || i.AttentionKey != "approval-7" || i.AttentionScope != "publish-report" {
 		t.Fatal("missing frozen confirmation binding")
 	}
 	var coldPayload []byte
-	if err = database.QueryRowContext(t.Context(), `SELECT payload_json FROM _agent_conversation_interactions WHERE interaction_id=?`, i.ID).Scan(&coldPayload); err != nil {
+	var attentionKey, attentionScope string
+	if err = database.QueryRowContext(t.Context(), `SELECT attention_key, attention_scope, payload_json FROM _agent_conversation_interactions WHERE interaction_id=?`, i.ID).Scan(&attentionKey, &attentionScope, &coldPayload); err != nil {
 		t.Fatal(err)
 	}
-	for _, hot := range [][]byte{[]byte(`"conversation_id"`), []byte(`"run_id"`), []byte(`"step"`), []byte(`"call_id"`), []byte(`"kind"`), []byte(`"status"`), []byte(`"revision"`), []byte(`"tool"`), []byte(`"tool_version"`), []byte(`"action_key"`), []byte(`"arguments_hash"`), []byte(`"definition_hash"`), []byte(`"responded_by"`), []byte(`"created_at"`), []byte(`"expires_at"`), []byte(`"response"`)} {
+	if attentionKey != i.AttentionKey || attentionScope != i.AttentionScope {
+		t.Fatalf("attention physical projection drifted: key=%q scope=%q", attentionKey, attentionScope)
+	}
+	for _, hot := range [][]byte{[]byte(`"conversation_id"`), []byte(`"run_id"`), []byte(`"step"`), []byte(`"call_id"`), []byte(`"kind"`), []byte(`"status"`), []byte(`"revision"`), []byte(`"tool"`), []byte(`"tool_version"`), []byte(`"action_key"`), []byte(`"attention_key"`), []byte(`"attention_scope"`), []byte(`"arguments_hash"`), []byte(`"definition_hash"`), []byte(`"responded_by"`), []byte(`"created_at"`), []byte(`"expires_at"`), []byte(`"response"`)} {
 		if bytes.Contains(coldPayload, hot) {
 			t.Fatalf("Interaction hot field %s leaked into cold JSON: %s", hot, coldPayload)
 		}
@@ -131,6 +138,41 @@ func TestConversationInteractionWaitFencesWorkerAndResponseIsDurableAndIdempoten
 	confirmation := snapshot.Steps[0].Calls[0].Confirmation
 	if confirmation == nil || confirmation.ID != i.ID || confirmation.Status != "approved" || confirmation.RespondedBy != a.UserID || confirmation.RespondedAt == nil {
 		t.Fatalf("confirmation audit=%+v", confirmation)
+	}
+}
+
+func TestConversationInteractionPostgreSQLPersistsStructuredAttentionIdentity(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	repo := newTestConversationStore(t, fixture.store)
+	claim := interactionFixture(t, repo, "postgres-structured-attention")
+	interaction, err := repo.WaitExecution(t.Context(), claim, persistence.ConversationWait{
+		Step: 0, CallID: "call", Kind: "confirmation", Question: "Approve publishing this report?",
+		AttentionKey: "approval-7", AttentionScope: "publish-report",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var attentionKey, attentionScope string
+	var coldPayload []byte
+	if err = fixture.store.Database().QueryRowContext(
+		t.Context(),
+		"SELECT attention_key,attention_scope,payload_json FROM "+fixture.store.Renderer().Table(interactionTable)+" WHERE interaction_id=$1",
+		interaction.ID,
+	).Scan(&attentionKey, &attentionScope, &coldPayload); err != nil {
+		t.Fatal(err)
+	}
+	if attentionKey != "approval-7" || attentionScope != "publish-report" {
+		t.Fatalf("PostgreSQL attention identity drifted: key=%q scope=%q", attentionKey, attentionScope)
+	}
+	if bytes.Contains(coldPayload, []byte(`"attention_key"`)) || bytes.Contains(coldPayload, []byte(`"attention_scope"`)) {
+		t.Fatalf("PostgreSQL structured attention identity leaked into cold JSON: %s", coldPayload)
+	}
+	reloaded, found, err := repo.readInteraction(t.Context(), fixture.store.Database(), claim, 0, "call", "confirmation")
+	if err != nil || !found {
+		t.Fatalf("reload PostgreSQL attention interaction: found=%t err=%v", found, err)
+	}
+	if reloaded.Interaction.AttentionKey != attentionKey || reloaded.Interaction.AttentionScope != attentionScope {
+		t.Fatalf("PostgreSQL attention identity was not reconstructed: %+v", reloaded.Interaction)
 	}
 }
 

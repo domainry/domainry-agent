@@ -41,6 +41,7 @@ func (s *conversationExecutionUseCases) waitConversation(ctx context.Context, se
 			Authority: claim.Authority, ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID, LeaseOwner: claim.Owner, Fence: claim.Fence,
 		},
 		Step: wait.Step, CallID: wait.CallID, Kind: wait.Kind, Question: wait.Question,
+		AttentionKey: wait.AttentionKey, AttentionScope: wait.AttentionScope,
 		Choices: append([]string(nil), wait.Choices...), OperationCallIDs: append([]string(nil), wait.OperationCallIDs...), TTLMillis: wait.TTL.Milliseconds(),
 	}
 	mutation, err := conversationInteractionWaitMutation(projection)

@@ -22,6 +22,8 @@ func conversationInteractionMigration(d modulehost.Dialect) (modulehost.SchemaMi
 		required("tool_key", ormschema.TextKey(64)),
 		required("tool_version", ormschema.TextKey(64)),
 		required("action_key", ormschema.TextKey(255)),
+		required("attention_key", ormschema.TextKey(96)).DefaultValue(""),
+		required("attention_scope", ormschema.TextKey(96)).DefaultValue(""),
 		required("arguments_hash", ormschema.TextKey(64)),
 		required("definition_hash", ormschema.TextKey(64)),
 		required("responded_by", ormschema.TextKey(255)).DefaultValue(""),

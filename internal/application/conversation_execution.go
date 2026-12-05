@@ -1316,12 +1316,19 @@ func (s *conversationExecutionUseCases) executeConversationToolWithParent(ctx co
 			if prepareErr != nil {
 				return agentsdk.ConversationToolResult{}, fmt.Errorf("prepare Conversation interaction: %w", prepareErr)
 			}
+			attentionKey, attentionScope, identityErr := conversationRunPlanAttentionIdentity(claim.Run.Plan, call.Name, call.ID)
+			if identityErr != nil {
+				return agentsdk.ConversationToolResult{}, identityErr
+			}
 			if parentCallID == "" {
 				if err = s.appendConversationRunProgress(ctx, claim, "tool", call.Name, "", call.ID, agentsdk.ConversationRunProgressWaitingUser, ""); err != nil {
 					return agentsdk.ConversationToolResult{}, err
 				}
 			}
-			return agentsdk.ConversationToolResult{}, s.waitConversation(ctx, kernelSession, claim, persistence.ConversationWait{Step: step.Number, CallID: call.ID, Kind: prompt.Kind(), Question: prompt.Question(), Choices: prompt.Choices()})
+			return agentsdk.ConversationToolResult{}, s.waitConversation(ctx, kernelSession, claim, persistence.ConversationWait{
+				Step: step.Number, CallID: call.ID, Kind: prompt.Kind(), Question: prompt.Question(),
+				AttentionKey: attentionKey, AttentionScope: attentionScope, Choices: prompt.Choices(),
+			})
 		}
 	}
 	// Recheck after concrete authorization and confirmation handling, before

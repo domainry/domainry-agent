@@ -20,7 +20,7 @@ func TestMySQLSchemaBaselineChecksumsArePinned(t *testing.T) {
 		1:  {"agent_foundation", "be024830bfe73a02a6e5ec8456ef4dc4376325e52f187d6f21d82c3f0d1bce6e"},
 		2:  {"agent_conversations", "077d5c140c6352654edf104c96502af3babc9e7a97d2a64cc81c983d4b1f3d67"},
 		3:  {"agent_conversation_execution", "1a613ac2eb66bc389c5e98a08b87638a807b5d212b4c75e9a099dd5b378d90d9"},
-		4:  {"agent_conversation_interactions", "a52c73de59e5fc2e655286e0c5da76806fe87621b0b0c83390c96a5aa4d4001b"},
+		4:  {"agent_conversation_interactions", "43ee17b0b3fc45bd0a6e900190524bde4c243ca70ca7b88a7694ae6fb8049cf8"},
 		6:  {"agent_conversation_artifacts", "6ab27125cbdcab1ffc2763c471230bdd8443e844540c33c55e41d2244306e161"},
 		15: {"agent_tasks", "b299b4421f2eea22da8266ed7365db1356ebb77884daae43e1ff0638c3ccc755"},
 		19: {"agent_conversation_capacity", "a78da2f29a0f52b2292c1dc98ffd3f248d820fa3b41c1fdacaf00ed1eab196af"},

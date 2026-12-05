@@ -17,10 +17,11 @@ func TestHumanAttentionPlannerCompilesDeduplicatedBoundedInteraction(t *testing.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Steps) != 2 || plan.Steps[0].Binding.Kind != agentsdk.ConversationRunPlanBindingTool || len(plan.Steps[0].Binding.Tools) != 1 || plan.Steps[0].Binding.Tools[0] != "ask_user" || plan.Steps[1].Binding.Kind != agentsdk.ConversationRunPlanBindingModel {
+	if len(plan.Steps) != 2 || plan.Steps[0].Binding.Kind != agentsdk.ConversationRunPlanBindingTool || len(plan.Steps[0].Binding.Tools) != 1 || plan.Steps[0].Binding.Tools[0] != "ask_user" ||
+		plan.Steps[0].Binding.AttentionKey != "approval-7" || plan.Steps[0].Binding.AttentionScope != "publish-report" || plan.Steps[1].Binding.Kind != agentsdk.ConversationRunPlanBindingModel {
 		t.Fatalf("plan=%+v", plan)
 	}
-	if plan.Steps[0].Label != `Ask exactly once for {"key":"approval-7","scope":"publish-report"}` {
+	if plan.Steps[0].Label != "Request one bounded approval for publish-report" {
 		t.Fatalf("label=%q", plan.Steps[0].Label)
 	}
 }

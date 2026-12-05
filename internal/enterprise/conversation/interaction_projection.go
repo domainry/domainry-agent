@@ -43,15 +43,19 @@ type InteractionWaitProjection struct {
 	CallID           string                     `json:"call_id"`
 	Kind             string                     `json:"kind"`
 	Question         string                     `json:"question"`
+	AttentionKey     string                     `json:"attention_key,omitempty"`
+	AttentionScope   string                     `json:"attention_scope,omitempty"`
 	Choices          []string                   `json:"choices,omitempty"`
 	OperationCallIDs []string                   `json:"operation_call_ids,omitempty"`
 	TTLMillis        int64                      `json:"ttl_millis,omitempty"`
 }
 
 func (projection InteractionWaitProjection) Valid() bool {
+	attentionPresent := projection.AttentionKey != "" || projection.AttentionScope != ""
 	if !projection.Scope.ValidClaim() || projection.Step < 0 || !stableEnterpriseText(projection.CallID, 255) ||
 		!stableEnterpriseText(projection.Question, 4096) || len(projection.Choices) > 8 || len(projection.OperationCallIDs) > 128 ||
-		projection.TTLMillis < 0 || projection.TTLMillis > (7*24*time.Hour).Milliseconds() {
+		projection.TTLMillis < 0 || projection.TTLMillis > (7*24*time.Hour).Milliseconds() ||
+		attentionPresent && (!stableEnterpriseText(projection.AttentionKey, 96) || !stableEnterpriseText(projection.AttentionScope, 96)) {
 		return false
 	}
 	switch projection.Kind {

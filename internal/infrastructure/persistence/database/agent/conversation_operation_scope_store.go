@@ -106,7 +106,14 @@ func (s *ConversationStore) approveListedOperations(ctx context.Context, tx *sql
 		// contract used by local mutations and remote business hosts. The
 		// parent identifies the single authenticated user response that granted
 		// them; the ordinary call/idempotency ledger prevents repeated effects.
-		child := agentsdk.ConversationInteraction{ID: conversationID("cint_"), ConversationID: root.ConversationID, RunID: root.RunID, Step: root.Step, CallID: operation.CallID, Kind: "confirmation", Status: "approved", Question: "已包含在本次明确授权的操作范围内。", Tool: operation.Tool, ToolVersion: operation.ToolVersion, ActionKey: operation.ActionKey, Arguments: operation.Arguments, ArgumentsHash: operation.ArgumentsHash, DefinitionHash: operation.DefinitionHash, Revision: 1, RespondedBy: root.RespondedBy, CreatedAt: root.CreatedAt, ExpiresAt: root.ExpiresAt, RespondedAt: root.RespondedAt, AuthorizationID: root.ID}
+		child := agentsdk.ConversationInteraction{
+			ID: conversationID("cint_"), ConversationID: root.ConversationID, RunID: root.RunID, Step: root.Step, CallID: operation.CallID,
+			Kind: "confirmation", Status: "approved", Question: "已包含在本次明确授权的操作范围内。",
+			AttentionKey: root.AttentionKey, AttentionScope: root.AttentionScope,
+			Tool: operation.Tool, ToolVersion: operation.ToolVersion, ActionKey: operation.ActionKey, Arguments: operation.Arguments,
+			ArgumentsHash: operation.ArgumentsHash, DefinitionHash: operation.DefinitionHash, Revision: 1, RespondedBy: root.RespondedBy,
+			CreatedAt: root.CreatedAt, ExpiresAt: root.ExpiresAt, RespondedAt: root.RespondedAt, AuthorizationID: root.ID,
+		}
 		if err := s.writeInteraction(ctx, tx, row.Authority, persistence.ConversationInteractionRecord{Interaction: child}, true, 0); err != nil {
 			return err
 		}

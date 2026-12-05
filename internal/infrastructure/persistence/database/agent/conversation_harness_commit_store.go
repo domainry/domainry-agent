@@ -92,8 +92,9 @@ func (handler conversationInteractionProjectionHandler) ApplyHarnessProjections(
 		}
 		_, err := handler.store.waitExecution(ctx, tx, claim, agentpersistence.ConversationWait{
 			OperationCallIDs: append([]string(nil), projection.OperationCallIDs...), Step: projection.Step, CallID: projection.CallID,
-			Kind: projection.Kind, Question: projection.Question, Choices: append([]string(nil), projection.Choices...),
-			TTL: time.Duration(projection.TTLMillis) * time.Millisecond,
+			Kind: projection.Kind, Question: projection.Question, AttentionKey: projection.AttentionKey, AttentionScope: projection.AttentionScope,
+			Choices: append([]string(nil), projection.Choices...),
+			TTL:     time.Duration(projection.TTLMillis) * time.Millisecond,
 		})
 		return err
 	case enterpriseconversation.InteractionRespondProjectionContract:

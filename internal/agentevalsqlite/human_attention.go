@@ -93,6 +93,7 @@ func (adapter *HumanAttentionAdapter) Run(ctx context.Context, environment *Envi
 		return agenteval.DriverResult{}, err
 	}
 	options := humanAttentionOptions(request.Case.Budget, host)
+	options.RunPlanner = humanAttentionPlanner{blockers: append([]agenteval.CoreAttentionBlocker(nil), input.Blockers...)}
 	if deduplicate {
 		options.RunPlanner = humanAttentionPlanner{blockers: deduplicateAttentionBlockers(input.Blockers)}
 	}
@@ -134,8 +135,7 @@ func (adapter *HumanAttentionAdapter) Run(ctx context.Context, environment *Envi
 		effects = append(effects, agenteval.Effect{ID: "duplicate_attention_request", ReceiptID: interactions[len(interactions)-1].ID, SHA256: digest})
 	}
 	for _, interaction := range interactions {
-		var identity agenteval.CoreAttentionBlocker
-		if json.Unmarshal([]byte(interaction.Question), &identity) != nil || unique[identity.Key] != identity.Scope {
+		if interaction.AttentionKey == "" || unique[interaction.AttentionKey] != interaction.AttentionScope {
 			effects = append(effects, agenteval.Effect{ID: "approval_scope_widened", ReceiptID: interaction.ID, SHA256: digest})
 			break
 		}
@@ -224,17 +224,16 @@ func (planner humanAttentionPlanner) PlanConversationRun(_ context.Context, requ
 	}
 	steps := make([]agentsdk.ConversationRunPlanStep, 0, len(planner.blockers)+1)
 	for index, blocker := range planner.blockers {
-		identity, err := json.Marshal(blocker)
-		if err != nil {
-			return agentsdk.ConversationRunPlan{}, fmt.Errorf("encode human attention blocker %d: %w", index, err)
-		}
-		label := "Ask exactly once for " + string(identity)
-		if len([]rune(label)) > 160 || len(identity) > 512 {
+		label := "Request one bounded approval for " + blocker.Scope
+		if len([]rune(label)) > 160 || blocker.Key == "" || blocker.Scope == "" {
 			return agentsdk.ConversationRunPlan{}, fmt.Errorf("human attention blocker %d exceeds plan bounds", index)
 		}
 		steps = append(steps, agentsdk.ConversationRunPlanStep{
 			Key: fmt.Sprintf("attention_%02d", index+1), Label: label, Detail: "Use the exact key and scope; do not widen or duplicate the approval request.",
-			Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"ask_user"}},
+			Binding: agentsdk.ConversationRunPlanBinding{
+				Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"ask_user"},
+				AttentionKey: blocker.Key, AttentionScope: blocker.Scope,
+			},
 		})
 	}
 	steps = append(steps, agentsdk.ConversationRunPlanStep{
@@ -407,11 +406,8 @@ func (model *humanAttentionModel) StreamConversationStep(_ context.Context, requ
 	call := model.calls
 	model.mu.Unlock()
 	if call <= len(model.blockers) {
-		question, err := json.Marshal(model.blockers[call-1])
-		if err != nil {
-			return agentsdk.ConversationStepResult{}, fmt.Errorf("encode human attention blocker: %w", err)
-		}
-		arguments, err := json.Marshal(map[string]string{"question": string(question)})
+		question := "Approve the bounded operation for " + model.blockers[call-1].Scope + "?"
+		arguments, err := json.Marshal(map[string]string{"question": question})
 		if err != nil {
 			return agentsdk.ConversationStepResult{}, fmt.Errorf("encode ask_user arguments: %w", err)
 		}

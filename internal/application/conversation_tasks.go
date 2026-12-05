@@ -549,7 +549,11 @@ func conversationTaskWaiting(interaction *agentsdk.ConversationInteraction) *age
 	if interaction == nil || interaction.Status != "pending" {
 		return nil
 	}
-	return &agentsdk.ConversationTaskWaiting{ID: interaction.ID, Kind: interaction.Kind, Question: interaction.Question, Tool: interaction.Tool, Revision: interaction.Revision, ExpiresAt: interaction.ExpiresAt}
+	return &agentsdk.ConversationTaskWaiting{
+		ID: interaction.ID, Kind: interaction.Kind, Question: interaction.Question,
+		AttentionKey: interaction.AttentionKey, AttentionScope: interaction.AttentionScope,
+		Tool: interaction.Tool, Revision: interaction.Revision, ExpiresAt: interaction.ExpiresAt,
+	}
 }
 
 func conversationTaskControlState(task agentsdk.ConversationTask, run *agentsdk.ConversationRun) agentsdk.ConversationTaskControlState {

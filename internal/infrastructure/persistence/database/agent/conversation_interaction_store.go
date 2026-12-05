@@ -19,7 +19,7 @@ const interactionTable = "_agent_conversation_interactions"
 
 var conversationInteractionRecordColumns = []string{
 	"conversation_id", "run_id", "step_no", "call_id", "kind", "interaction_id", "runtime_id", "status", "revision",
-	"tool_key", "tool_version", "action_key", "arguments_hash", "definition_hash", "responded_by", "responded_at",
+	"tool_key", "tool_version", "action_key", "attention_key", "attention_scope", "arguments_hash", "definition_hash", "responded_by", "responded_at",
 	"response_present", "response_client_id", "response_decision", "response_scope", "response_expected_revision", "expires_at", "created_at", "payload_json",
 }
 
@@ -55,14 +55,14 @@ func scanConversationInteractionRecord(scanner conversationInteractionScanner) (
 	var record persistence.ConversationInteractionRecord
 	var payload conversationInteractionPayload
 	var conversationID, runID, callID, kind, interactionID, runtimeID, status string
-	var toolKey, toolVersion, actionKey, argumentsHash, definitionHash, respondedBy string
+	var toolKey, toolVersion, actionKey, attentionKey, attentionScope, argumentsHash, definitionHash, respondedBy string
 	var responseClientID, responseDecision, responseScope string
 	var responsePresent bool
 	var step, revision, respondedAt, responseExpectedRevision, expiresAt, createdAt int64
 	var raw []byte
 	if err := scanner.Scan(
 		&conversationID, &runID, &step, &callID, &kind, &interactionID, &runtimeID, &status, &revision,
-		&toolKey, &toolVersion, &actionKey, &argumentsHash, &definitionHash, &respondedBy, &respondedAt,
+		&toolKey, &toolVersion, &actionKey, &attentionKey, &attentionScope, &argumentsHash, &definitionHash, &respondedBy, &respondedAt,
 		&responsePresent, &responseClientID, &responseDecision, &responseScope, &responseExpectedRevision, &expiresAt, &createdAt, &raw,
 	); err != nil {
 		return record, err
@@ -72,12 +72,14 @@ func scanConversationInteractionRecord(scanner conversationInteractionScanner) (
 	}
 	if conversationID == "" || runID == "" || step < 0 || callID == "" || kind == "" || interactionID == "" || runtimeID == "" || status == "" || revision < 1 ||
 		toolKey == "" || toolVersion == "" || actionKey == "" || argumentsHash == "" || definitionHash == "" || createdAt <= 0 || expiresAt < 0 || respondedAt < 0 ||
+		(attentionKey == "") != (attentionScope == "") || attentionKey != "" && (!executionText(attentionKey, 96, true) || !executionText(attentionScope, 96, true)) ||
 		!responsePresent && (responseClientID != "" || responseDecision != "" || responseScope != "" || responseExpectedRevision != 0 || payload.ResponseAnswer != "") ||
 		responsePresent && (responseClientID == "" || responseDecision == "" || responseExpectedRevision < 1) {
 		return persistence.ConversationInteractionRecord{}, conversationError("conflict", "interaction_projection_drift")
 	}
 	i := agentsdk.ConversationInteraction{
 		Operations: payload.Operations, AuthorizationID: payload.AuthorizationID, ApprovedScope: payload.ApprovedScope,
+		AttentionKey: attentionKey, AttentionScope: attentionScope,
 		ID: interactionID, ConversationID: conversationID, RunID: runID, Step: int(step), CallID: callID, Kind: kind, Status: status,
 		Question: payload.Question, Choices: payload.Choices, Tool: toolKey, ToolVersion: toolVersion, ActionKey: actionKey,
 		Arguments: payload.Arguments, ArgumentsHash: argumentsHash, DefinitionHash: definitionHash, Revision: revision, Answer: payload.Answer,
@@ -146,8 +148,8 @@ func (s *ConversationStore) writeInteraction(ctx context.Context, tx *sql.Tx, a 
 	}
 	if insert {
 		q, args, err := query.NewInsertBuilder(s.store.Renderer(), interactionTable).
-			Columns("owner_key", "conversation_id", "run_id", "step_no", "call_key", "call_id", "kind", "interaction_id", "runtime_id", "status", "revision", "tool_key", "tool_version", "action_key", "arguments_hash", "definition_hash", "responded_by", "responded_at", "response_present", "response_client_id", "response_decision", "response_scope", "response_expected_revision", "expires_at", "created_at", "payload_json").
-			Values(conversationOwner(a), i.ConversationID, i.RunID, i.Step, conversationStringHash(i.CallID), i.CallID, i.Kind, i.ID, a.RuntimeID, i.Status, i.Revision, i.Tool, i.ToolVersion, i.ActionKey, i.ArgumentsHash, i.DefinitionHash, i.RespondedBy, respondedAt, responsePresent, responseClientID, responseDecision, responseScope, responseExpectedRevision, expires, i.CreatedAt.UnixMilli(), payload).Build()
+			Columns("owner_key", "conversation_id", "run_id", "step_no", "call_key", "call_id", "kind", "interaction_id", "runtime_id", "status", "revision", "tool_key", "tool_version", "action_key", "attention_key", "attention_scope", "arguments_hash", "definition_hash", "responded_by", "responded_at", "response_present", "response_client_id", "response_decision", "response_scope", "response_expected_revision", "expires_at", "created_at", "payload_json").
+			Values(conversationOwner(a), i.ConversationID, i.RunID, i.Step, conversationStringHash(i.CallID), i.CallID, i.Kind, i.ID, a.RuntimeID, i.Status, i.Revision, i.Tool, i.ToolVersion, i.ActionKey, i.AttentionKey, i.AttentionScope, i.ArgumentsHash, i.DefinitionHash, i.RespondedBy, respondedAt, responsePresent, responseClientID, responseDecision, responseScope, responseExpectedRevision, expires, i.CreatedAt.UnixMilli(), payload).Build()
 		return conversationExec(ctx, tx, q, args, err)
 	}
 	if expectedRevision < 1 {
@@ -323,7 +325,9 @@ func (s *ConversationStore) ConversationToolConfirmations(ctx context.Context, c
 
 func (s *ConversationStore) WaitExecution(ctx context.Context, claim persistence.ConversationClaim, wait persistence.ConversationWait) (agentsdk.ConversationInteraction, error) {
 	var out agentsdk.ConversationInteraction
-	if wait.Kind != "input" && wait.Kind != "confirmation" && wait.Kind != "reconciliation" || !executionText(wait.Question, 4096, true) || len(wait.Choices) > 8 || wait.TTL < 0 || wait.TTL > 7*24*time.Hour {
+	attentionPresent := wait.AttentionKey != "" || wait.AttentionScope != ""
+	if wait.Kind != "input" && wait.Kind != "confirmation" && wait.Kind != "reconciliation" || !executionText(wait.Question, 4096, true) || len(wait.Choices) > 8 || wait.TTL < 0 || wait.TTL > 7*24*time.Hour ||
+		attentionPresent && (!executionText(wait.AttentionKey, 96, true) || !executionText(wait.AttentionScope, 96, true)) {
 		return out, conversationError("bad_request", "interaction_invalid")
 	}
 	for _, choice := range wait.Choices {
@@ -360,7 +364,8 @@ func (s *ConversationStore) WaitExecution(ctx context.Context, claim persistence
 	}
 	projection := enterpriseconversation.InteractionWaitProjection{
 		Scope: enterpriseconversation.InteractionProjectionScope{Authority: claim.Authority, ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID, LeaseOwner: claim.Owner, Fence: claim.Fence},
-		Step:  wait.Step, CallID: wait.CallID, Kind: wait.Kind, Question: wait.Question, Choices: append([]string(nil), wait.Choices...),
+		Step:  wait.Step, CallID: wait.CallID, Kind: wait.Kind, Question: wait.Question,
+		AttentionKey: wait.AttentionKey, AttentionScope: wait.AttentionScope, Choices: append([]string(nil), wait.Choices...),
 		OperationCallIDs: append([]string(nil), wait.OperationCallIDs...), TTLMillis: wait.TTL.Milliseconds(),
 	}
 	payload, err := harness.FreezeInputSnapshot(enterpriseconversation.InteractionWaitProjectionContract, 1, projection)
@@ -490,8 +495,15 @@ func (s *ConversationStore) waitExecution(ctx context.Context, tx *sql.Tx, claim
 		if hashErr != nil {
 			return out, fmt.Errorf("hash Conversation Interaction arguments: %w", hashErr)
 		}
-		record.Interaction = agentsdk.ConversationInteraction{ID: conversationID("cint_"), ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID, Step: wait.Step, CallID: call.ID, Kind: wait.Kind, Status: "pending", Question: wait.Question, Choices: wait.Choices, Tool: call.Name, ToolVersion: definition.Version, ActionKey: definition.ActionKey, Arguments: call.Arguments, ArgumentsHash: argumentsHash, DefinitionHash: definitionHash, Revision: 1, CreatedAt: now, ExpiresAt: expires}
+		record.Interaction = agentsdk.ConversationInteraction{
+			ID: conversationID("cint_"), ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID, Step: wait.Step, CallID: call.ID,
+			Kind: wait.Kind, Status: "pending", Question: wait.Question, AttentionKey: wait.AttentionKey, AttentionScope: wait.AttentionScope,
+			Choices: wait.Choices, Tool: call.Name, ToolVersion: definition.Version, ActionKey: definition.ActionKey, Arguments: call.Arguments,
+			ArgumentsHash: argumentsHash, DefinitionHash: definitionHash, Revision: 1, CreatedAt: now, ExpiresAt: expires,
+		}
 		record.Interaction.Operations = operations
+	} else if record.Interaction.AttentionKey != wait.AttentionKey || record.Interaction.AttentionScope != wait.AttentionScope {
+		return out, conversationError("conflict", "interaction_closed")
 	} else if wait.Kind == "reconciliation" && record.Interaction.Kind == "reconciliation" && record.Interaction.Status == "cancelled" {
 		record.Interaction.Status = "pending"
 		record.Interaction.Revision++

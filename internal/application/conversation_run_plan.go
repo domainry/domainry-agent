@@ -245,17 +245,23 @@ func normalizeConversationRunPlan(plan agentsdk.ConversationRunPlan, now time.Ti
 			}
 		}
 		step.Binding.ProgressKey = strings.TrimSpace(step.Binding.ProgressKey)
+		step.Binding.AttentionKey = strings.TrimSpace(step.Binding.AttentionKey)
+		step.Binding.AttentionScope = strings.TrimSpace(step.Binding.AttentionScope)
+		attentionPresent := step.Binding.AttentionKey != "" || step.Binding.AttentionScope != ""
+		if attentionPresent && (!conversationKey(step.Binding.AttentionKey) || !conversationKey(step.Binding.AttentionScope)) {
+			return nil, conversationFailure("bad_request", "run_plan_invalid")
+		}
 		switch step.Binding.Kind {
 		case "model":
-			if len(step.Binding.Tools) != 0 || step.Binding.ProgressKey != "" {
+			if len(step.Binding.Tools) != 0 || step.Binding.ProgressKey != "" || attentionPresent {
 				return nil, conversationFailure("bad_request", "run_plan_invalid")
 			}
 		case "tool_progress":
-			if len(step.Binding.Tools) != 1 || !conversationText(step.Binding.ProgressKey, 64, true) {
+			if len(step.Binding.Tools) != 1 || !conversationText(step.Binding.ProgressKey, 64, true) || attentionPresent {
 				return nil, conversationFailure("bad_request", "run_plan_invalid")
 			}
 		case "tool":
-			if len(step.Binding.Tools) < 1 || len(step.Binding.Tools) > 16 || step.Binding.ProgressKey != "" {
+			if len(step.Binding.Tools) < 1 || len(step.Binding.Tools) > 16 || step.Binding.ProgressKey != "" || attentionPresent && len(step.Binding.Tools) != 1 {
 				return nil, conversationFailure("bad_request", "run_plan_invalid")
 			}
 		default:
@@ -682,6 +688,31 @@ func conversationRunPlanBindingMatches(binding agentsdk.ConversationRunPlanBindi
 		}
 	}
 	return false
+}
+
+func conversationRunPlanAttentionIdentity(plan *agentsdk.ConversationRunPlan, tool, callID string) (string, string, error) {
+	if plan == nil {
+		return "", "", nil
+	}
+	matched := false
+	attentionKey, attentionScope := "", ""
+	for _, step := range plan.Steps {
+		if step.CallID != callID || !conversationRunPlanBindingMatches(step.Binding, agentsdk.ConversationRunPlanBindingTool, tool, "") {
+			continue
+		}
+		if matched {
+			return "", "", conversationFailure("conflict", "run_plan_step_missing")
+		}
+		matched = true
+		attentionKey, attentionScope = step.Binding.AttentionKey, step.Binding.AttentionScope
+	}
+	if !matched {
+		return "", "", conversationFailure("conflict", "run_plan_step_missing")
+	}
+	if (attentionKey == "") != (attentionScope == "") {
+		return "", "", conversationFailure("conflict", "run_plan_invalid")
+	}
+	return attentionKey, attentionScope, nil
 }
 
 func runPlanTerminalStatus(status string) bool {
