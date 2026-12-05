@@ -29,9 +29,37 @@ func (fn StabilityDriverFactoryFunc) NewStabilityDriver(ctx context.Context, rep
 // quality/cost evidence; ModelStability binds every independently isolated
 // repeat, including the first one.
 type ModelStabilityExecution struct {
-	Suite          Suite
-	ProviderCalls  []ExternalProviderCallBatch
-	ModelStability ModelStabilityEvidence
+	Suite            Suite
+	ProviderCalls    []ExternalProviderCallBatch
+	ModelStability   ModelStabilityEvidence
+	CompletedRepeats int
+}
+
+type ModelStabilityRunError struct {
+	Repeat int
+	Stage  string
+	Err    error
+}
+
+func (failure *ModelStabilityRunError) Error() string {
+	if failure == nil {
+		return "model stability run failed"
+	}
+	if failure.Repeat > 0 {
+		return fmt.Sprintf("model stability repeat %d %s failed: %v", failure.Repeat, failure.Stage, failure.Err)
+	}
+	return fmt.Sprintf("model stability %s failed: %v", failure.Stage, failure.Err)
+}
+
+func (failure *ModelStabilityRunError) Unwrap() error {
+	if failure == nil {
+		return nil
+	}
+	return failure.Err
+}
+
+func modelStabilityRunFailure(repeat int, stage string, err error) error {
+	return &ModelStabilityRunError{Repeat: repeat, Stage: stage, Err: err}
 }
 
 // ModelStabilityRunner owns the invariant that every sample executes the same
@@ -66,60 +94,63 @@ func (runner *ModelStabilityRunner) Run(ctx context.Context, plan Plan, repeats 
 		return ModelStabilityExecution{}, fmt.Errorf("validate model stability plan: %w", err)
 	}
 
-	var primary Suite
-	var primaryProviderCalls []ExternalProviderCallBatch
+	execution := ModelStabilityExecution{}
 	var contractSHA256 string
 	var endpointSHA256 string
 	repeatedRuns := make([]ModelStabilityRun, 0, len(plan.Cases)*len(plan.Arms)*repeats)
 	for repeat := 1; repeat <= repeats; repeat++ {
 		if err := ctx.Err(); err != nil {
-			return ModelStabilityExecution{}, fmt.Errorf("model stability repeat %d canceled: %w", repeat, err)
+			return execution, modelStabilityRunFailure(repeat, "canceled", err)
 		}
 		driver, err := runner.drivers.NewStabilityDriver(ctx, repeat)
 		if err != nil {
-			return ModelStabilityExecution{}, fmt.Errorf("create model stability Driver for repeat %d: %w", repeat, err)
+			return execution, modelStabilityRunFailure(repeat, "driver_creation", err)
 		}
 		if driver == nil {
-			return ModelStabilityExecution{}, fmt.Errorf("model stability Driver for repeat %d is nil", repeat)
+			return execution, modelStabilityRunFailure(repeat, "driver_creation", fmt.Errorf("Driver is nil"))
 		}
 		providerCalls := make([]ExternalProviderCallBatch, 0, len(plan.Cases)*len(plan.Arms))
 		suite, err := execute(ctx, plan, repeat, driver, runner.checker, &providerCalls)
 		if err != nil {
-			return ModelStabilityExecution{}, fmt.Errorf("execute model stability repeat %d: %w", repeat, err)
+			return execution, modelStabilityRunFailure(repeat, "execution", err)
 		}
 		currentContract, err := modelStabilityContractSHA256(suite)
 		if err != nil {
-			return ModelStabilityExecution{}, fmt.Errorf("digest model stability repeat %d contract: %w", repeat, err)
+			return execution, modelStabilityRunFailure(repeat, "contract_digest", err)
 		}
 		if repeat == 1 {
-			primary = suite
-			primaryProviderCalls = cloneExternalProviderCallBatches(providerCalls)
 			contractSHA256 = currentContract
 		} else if currentContract != contractSHA256 {
-			return ModelStabilityExecution{}, fmt.Errorf("model stability repeat %d drifted from the first suite contract", repeat)
+			return execution, modelStabilityRunFailure(repeat, "contract_validation", fmt.Errorf("suite contract drifted from the first repeat"))
 		}
 
 		currentEndpoint, err := modelStabilityEndpointSHA256(providerCalls)
 		if err != nil {
-			return ModelStabilityExecution{}, fmt.Errorf("validate model stability repeat %d Provider endpoint: %w", repeat, err)
+			return execution, modelStabilityRunFailure(repeat, "provider_validation", err)
 		}
 		if repeat == 1 {
 			endpointSHA256 = currentEndpoint
 		} else if currentEndpoint != endpointSHA256 {
-			return ModelStabilityExecution{}, fmt.Errorf("model stability repeat %d changed Provider endpoint", repeat)
+			return execution, modelStabilityRunFailure(repeat, "provider_validation", fmt.Errorf("changed Provider endpoint from the first repeat"))
 		}
 		runs, err := modelStabilityRunsFromExecution(suite, providerCalls, repeat)
 		if err != nil {
-			return ModelStabilityExecution{}, fmt.Errorf("bind model stability repeat %d: %w", repeat, err)
+			return execution, modelStabilityRunFailure(repeat, "evidence_binding", err)
 		}
 		repeatedRuns = append(repeatedRuns, runs...)
+		if repeat == 1 {
+			execution.Suite = suite
+			execution.ProviderCalls = cloneExternalProviderCallBatches(providerCalls)
+		}
+		execution.CompletedRepeats = repeat
 	}
 
-	evidence, err := runner.evaluator.Build(primary, endpointSHA256, repeatedRuns)
+	evidence, err := runner.evaluator.Build(execution.Suite, endpointSHA256, repeatedRuns)
 	if err != nil {
-		return ModelStabilityExecution{}, fmt.Errorf("build model stability evidence: %w", err)
+		return execution, modelStabilityRunFailure(0, "evidence_build", err)
 	}
-	return ModelStabilityExecution{Suite: primary, ProviderCalls: primaryProviderCalls, ModelStability: evidence}, nil
+	execution.ModelStability = evidence
+	return execution, nil
 }
 
 type modelStabilityExecutionKey struct {

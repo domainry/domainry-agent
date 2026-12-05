@@ -242,7 +242,8 @@ func TestEvaluateCurrentScorerAcceptsZeroStepTerminalExternalProviderFailure(t *
 		run := &test.Runs[index]
 		run.Execution = ExecutionEvidence{
 			TrajectorySHA256: validDigest(), ObservedSteps: 1, ProviderCallMode: ProviderCallModeExternal,
-			ProviderRecordSHA256: validDigest(), ExternalProviderCalls: run.Usage.ModelCalls, LiveToolCalls: run.Usage.ToolCalls,
+			ProviderRecordSHA256: validDigest(), ExternalProviderCalls: run.Usage.ModelCalls,
+			LiveToolExecutions: run.Usage.ToolCalls, LiveToolInteractions: run.Usage.ToolCalls,
 		}
 	}
 	failed := &test.Runs[0]

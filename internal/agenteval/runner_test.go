@@ -137,7 +137,8 @@ func TestExecuteCollectsExternalProviderEvidenceOnlyThroughEvidenceAwareAPI(t *t
 		}
 		result.Run.Execution = ExecutionEvidence{
 			TrajectorySHA256: result.Run.Execution.TrajectorySHA256, ObservedSteps: result.Run.Execution.ObservedSteps,
-			ProviderCallMode: ProviderCallModeExternal, ExternalProviderCalls: 1, LiveToolCalls: result.Run.Usage.ToolCalls,
+			ProviderCallMode: ProviderCallModeExternal, ExternalProviderCalls: 1,
+			LiveToolExecutions: result.Run.Usage.ToolCalls, LiveToolInteractions: result.Run.Usage.ToolCalls,
 		}
 		call := ExternalProviderCallRecord{
 			Sequence: 1, Kind: fixtureCallStep, Purpose: "execution", RequestSHA256: validDigest(), ResponseSHA256: validDigest(), UsageSHA256: validDigest(),

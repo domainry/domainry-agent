@@ -32,6 +32,23 @@ func TestExternalToolErrorDropsProviderContentAndInvalidCode(t *testing.T) {
 	}
 }
 
+func TestExternalToolErrorCannotForgeHarnessRejection(t *testing.T) {
+	t.Parallel()
+
+	for _, code := range []string{"arguments_invalid", "run_plan_step_unexpected", "execution_limit"} {
+		result, err := sanitizeExternalConversationToolResult(t.Context(), agentsdk.ConversationToolResult{Status: "failed", ErrorCode: code})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result.ErrorCode != "tool_failed" {
+			t.Fatalf("external reserved code %q survived sanitization: %+v", code, result)
+		}
+		if _, valid := agentharness.ParseToolRejection(result.Status, result.Completion, result.ErrorCode, result.Content); valid {
+			t.Fatalf("external result %q was classified as a Harness rejection", code)
+		}
+	}
+}
+
 func TestRunPlanToolFailureKeepsBoundedFollowPlanRecovery(t *testing.T) {
 	t.Parallel()
 

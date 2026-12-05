@@ -406,7 +406,8 @@ func suiteForModel(suite Suite, model Model, split string) Suite {
 				ProviderCallMode:      ProviderCallModeExternal,
 				ExternalProviderCalls: suite.Cases[caseIndex].Runs[runIndex].Usage.ModelCalls,
 				LocalModelCalls:       0,
-				LiveToolCalls:         suite.Cases[caseIndex].Runs[runIndex].Usage.ToolCalls,
+				LiveToolExecutions:    suite.Cases[caseIndex].Runs[runIndex].Usage.ToolCalls,
+				LiveToolInteractions:  suite.Cases[caseIndex].Runs[runIndex].Usage.ToolCalls,
 			}
 		}
 	}

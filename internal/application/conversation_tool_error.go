@@ -23,6 +23,14 @@ func sanitizeExternalConversationToolResult(ctx context.Context, result agentsdk
 	if disposition == agentharness.ErrorDispositionUncertain {
 		fallback = "external_result_unknown"
 	}
+	if agentharness.ReservedToolRejectionCode(code) {
+		// These codes prove that the Harness refused a model proposal before
+		// execution. Accepting one from a Tool owner would let an executed Tool
+		// masquerade as a zero-cost server rejection in evaluation evidence.
+		contractErr := fmt.Errorf("external Tool result used a reserved Harness rejection code")
+		logging.RecordFailure(ctx, "agent_tool_error_contract_invalid", contractErr, logging.Failure{Stage: "tool_error_sanitization", Dependency: "tool_host"})
+		code = fallback
+	}
 	failure, err := agentharness.NewSanitizedError(agentharness.SanitizedErrorSpec{Code: code, Disposition: disposition})
 	if err != nil {
 		// The provider-owned code is deliberately not included in the diagnostic.

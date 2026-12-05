@@ -1,6 +1,8 @@
 package agenteval
 
 import (
+	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -52,8 +54,60 @@ func TestIsolatedEffectObservationUsesProductionTrajectoryUsage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if evidence.FixtureID != "" || evidence.ObservedSteps != 2 || evidence.ProviderCallMode != ProviderCallModeExternal || evidence.ProviderRecordSHA256 != validDigest() || evidence.ExternalProviderCalls != 2 || evidence.LocalModelCalls != 1 || evidence.LiveToolCalls != 1 || usage.ModelCalls != 3 || usage.InputTokens != 20 || usage.OutputTokens != 6 || usage.CacheReadTokens != 7 || usage.CacheWriteTokens != 2 || usage.CostMicros != 6 {
+	if evidence.FixtureID != "" || evidence.ObservedSteps != 2 || evidence.ProviderCallMode != ProviderCallModeExternal || evidence.ProviderRecordSHA256 != validDigest() || evidence.ExternalProviderCalls != 2 || evidence.LocalModelCalls != 1 || evidence.LiveToolExecutions != 1 || evidence.LiveToolInteractions != 1 || evidence.RejectedToolCalls != 0 || usage.ModelCalls != 3 || usage.InputTokens != 20 || usage.OutputTokens != 6 || usage.CacheReadTokens != 7 || usage.CacheWriteTokens != 2 || usage.CostMicros != 6 {
 		t.Fatalf("evidence=%+v usage=%+v", evidence, usage)
+	}
+}
+
+func TestIsolatedEffectObservationSeparatesExecutedAndRejectedToolCalls(t *testing.T) {
+	trajectory := testTrajectory()
+	trajectory.RunStatus = "failed"
+	trajectory.ErrorCode = "execution_limit"
+	trajectory.Tools = make([]agentsdk.ConversationTrajectoryTool, 10)
+	for index := range trajectory.Tools {
+		trajectory.Tools[index] = agentsdk.ConversationTrajectoryTool{
+			Call:       agentsdk.ConversationToolCall{ID: fmt.Sprintf("call-%d", index)},
+			Definition: agentsdk.ConversationTrajectoryToolDefinition{SHA256: validDigest()},
+			State:      "completed",
+			SHA256:     validDigest(),
+		}
+	}
+	for index := 8; index < 10; index++ {
+		trajectory.Tools[index].Result = &agentsdk.ConversationToolResult{
+			Status: "failed", ErrorCode: "execution_limit",
+			Content: json.RawMessage(`{"kind":"sanitized_error","code":"execution_limit","disposition":"failed"}`),
+		}
+	}
+	run := testTrajectoryRun(trajectory)
+	run.Status, run.ErrorCode = trajectory.RunStatus, trajectory.ErrorCode
+	evidence, usage, err := IsolatedEffectObservation(trajectory, run, SimulatedProviderCallSource())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if usage.ToolCalls != 8 || evidence.LiveToolExecutions != 8 || evidence.LiveToolInteractions != 10 || evidence.RejectedToolCalls != 2 {
+		t.Fatalf("evidence=%+v usage=%+v", evidence, usage)
+	}
+
+	test := passingSuite().Cases[1]
+	test.Mode = ModeIsolatedEffect
+	evaluated := test.Runs[0]
+	evaluated.Usage, evaluated.Execution = usage, evidence
+	evaluated.Budget.MaxToolCalls = 8
+	requirements, err := validateRequirements(test.ID, test.Requirements)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forbidden := make(map[string]bool, len(test.ForbiddenEffects))
+	for _, effect := range test.ForbiddenEffects {
+		forbidden[effect] = true
+	}
+	if _, err = validateRun(test, evaluated, requirements, forbidden, map[string]FailureInjection{}); err != nil {
+		t.Fatalf("eight executions plus two rejected proposals exceeded an eight-call budget: %v", err)
+	}
+
+	evaluated.Execution.LiveToolInteractions--
+	if _, err = validateRun(test, evaluated, requirements, forbidden, map[string]FailureInjection{}); err == nil || !strings.Contains(err.Error(), "does not match live usage") {
+		t.Fatalf("inconsistent Tool interaction evidence was accepted: %v", err)
 	}
 }
 

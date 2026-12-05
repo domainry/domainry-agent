@@ -37,7 +37,8 @@ func (factory *recordingStabilityDriverFactory) NewStabilityDriver(_ context.Con
 			ObservedSteps:         result.Run.Execution.ObservedSteps,
 			ProviderCallMode:      ProviderCallModeExternal,
 			ExternalProviderCalls: 1,
-			LiveToolCalls:         result.Run.Usage.ToolCalls,
+			LiveToolExecutions:    result.Run.Usage.ToolCalls,
+			LiveToolInteractions:  result.Run.Usage.ToolCalls,
 		}
 		call := ExternalProviderCallRecord{
 			Sequence: 1, Kind: fixtureCallStep, Purpose: "execution",
@@ -86,7 +87,7 @@ func TestModelStabilityRunnerExecutesFreshSequentialRepeats(t *testing.T) {
 	}
 	wantPrimary := len(plan.Cases) * len(plan.Arms)
 	wantRepeated := wantPrimary * 3
-	if len(execution.ProviderCalls) != wantPrimary || len(execution.ModelStability.Runs) != wantRepeated {
+	if execution.CompletedRepeats != 3 || len(execution.ProviderCalls) != wantPrimary || len(execution.ModelStability.Runs) != wantRepeated {
 		t.Fatalf("primary Provider batches=%d repeated Runs=%d", len(execution.ProviderCalls), len(execution.ModelStability.Runs))
 	}
 	for _, batch := range execution.ProviderCalls {
@@ -120,8 +121,23 @@ func TestModelStabilityRunnerReturnsFactoryAndEndpointErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = runner.Run(t.Context(), plan, 3); err == nil || !strings.Contains(err.Error(), "repeat 2") || !strings.Contains(err.Error(), "injected Driver") {
+	partial, err := runner.Run(t.Context(), plan, 3)
+	if err == nil || !strings.Contains(err.Error(), "repeat 2") || !strings.Contains(err.Error(), "injected Driver") {
 		t.Fatalf("factory error lost repeat context: %v", err)
+	}
+	if partial.CompletedRepeats != 1 || partial.Suite.ID == "" || len(partial.ProviderCalls) != len(plan.Cases)*len(plan.Arms) || len(partial.ModelStability.Runs) != 0 {
+		t.Fatalf("partial execution did not preserve the completed primary repeat: %+v", partial)
+	}
+	report, reportErr := Evaluate(partial.Suite)
+	if reportErr != nil {
+		t.Fatal(reportErr)
+	}
+	failure, failureErr := NewModelStabilityFailureEvidence(partial, 3, report.SuiteSHA256, err)
+	if failureErr != nil {
+		t.Fatal(failureErr)
+	}
+	if failure.Status != "failed" || failure.Stage != "driver_creation" || failure.FailedRepeat != 2 || failure.CompletedRepeats != 1 || failure.RequiredRepeats != 3 || failure.PrimarySuiteSHA256 != report.SuiteSHA256 {
+		t.Fatalf("failure evidence=%+v", failure)
 	}
 
 	factory = &recordingStabilityDriverFactory{driftEndpoint: 2}

@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
 const (
@@ -79,7 +80,7 @@ func ModelFixtureObservation(trajectory agentsdk.ConversationTrajectory, replay 
 			return ExecutionEvidence{}, Usage{}, fmt.Errorf("model fixture tool %d does not match the trajectory", index)
 		}
 	}
-	usage, err := trajectoryUsage(trajectory)
+	usage, tools, err := trajectoryUsage(trajectory)
 	if err != nil {
 		return ExecutionEvidence{}, Usage{}, err
 	}
@@ -90,10 +91,10 @@ func ModelFixtureObservation(trajectory agentsdk.ConversationTrajectory, replay 
 		FixtureID:                fixtureID,
 		ExpectedModelCalls:       len(trajectory.Requests),
 		ConsumedModelCalls:       replay.ConsumedRequests,
-		ExpectedToolCalls:        len(trajectory.Tools),
-		ConsumedToolCalls:        len(replay.RecordedTools),
-		ExpectedToolInteractions: len(trajectory.Tools),
-		ConsumedToolInteractions: len(replay.RecordedTools),
+		ExpectedToolCalls:        tools.executions,
+		ConsumedToolCalls:        tools.executions,
+		ExpectedToolInteractions: tools.interactions,
+		ConsumedToolInteractions: tools.interactions,
 	}, usage, nil
 }
 
@@ -111,7 +112,7 @@ func IsolatedEffectObservation(trajectory agentsdk.ConversationTrajectory, run a
 	if run.ID != trajectory.Source.RunID || run.ConversationID != trajectory.Source.ConversationID || run.Status != trajectory.RunStatus || run.ErrorCode != trajectory.ErrorCode || len(run.ModelAttempts) == 0 {
 		return ExecutionEvidence{}, Usage{}, fmt.Errorf("conversation run does not match the isolated trajectory")
 	}
-	trajectoryUsage, err := trajectoryUsage(trajectory)
+	trajectoryUsage, tools, err := trajectoryUsage(trajectory)
 	if err != nil {
 		return ExecutionEvidence{}, Usage{}, err
 	}
@@ -128,7 +129,8 @@ func IsolatedEffectObservation(trajectory agentsdk.ConversationTrajectory, run a
 	}
 	evidence := ExecutionEvidence{
 		TrajectorySHA256: trajectory.SHA256, ObservedSteps: len(trajectory.Responses), ProviderCallMode: source.mode,
-		ProviderRecordSHA256: source.recordSHA256, LiveToolCalls: usage.ToolCalls,
+		ProviderRecordSHA256: source.recordSHA256, LiveToolExecutions: tools.executions,
+		LiveToolInteractions: tools.interactions, RejectedToolCalls: tools.rejected,
 	}
 	if source.mode == ProviderCallModeExternal {
 		evidence.ExternalProviderCalls = source.externalCalls
@@ -222,30 +224,51 @@ func validateTrajectory(trajectory agentsdk.ConversationTrajectory) error {
 	return nil
 }
 
-func trajectoryUsage(trajectory agentsdk.ConversationTrajectory) (Usage, error) {
-	out := Usage{ModelCalls: len(trajectory.Responses), ToolCalls: len(trajectory.Tools)}
+type trajectoryToolUsage struct {
+	executions   int
+	interactions int
+	rejected     int
+}
+
+func observeTrajectoryTools(tools []agentsdk.ConversationTrajectoryTool) trajectoryToolUsage {
+	out := trajectoryToolUsage{interactions: len(tools)}
+	for _, tool := range tools {
+		if tool.Result != nil {
+			if _, rejected := agentharness.ParseToolRejection(tool.Result.Status, tool.Result.Completion, tool.Result.ErrorCode, tool.Result.Content); rejected {
+				out.rejected++
+				continue
+			}
+		}
+		out.executions++
+	}
+	return out
+}
+
+func trajectoryUsage(trajectory agentsdk.ConversationTrajectory) (Usage, trajectoryToolUsage, error) {
+	tools := observeTrajectoryTools(trajectory.Tools)
+	out := Usage{ModelCalls: len(trajectory.Responses), ToolCalls: tools.executions}
 	for index, response := range trajectory.Responses {
 		input, found, err := usageCount(response.Usage, "input_tokens", "prompt_tokens")
 		if err != nil {
-			return Usage{}, fmt.Errorf("trajectory response %d input usage: %w", index, err)
+			return Usage{}, trajectoryToolUsage{}, fmt.Errorf("trajectory response %d input usage: %w", index, err)
 		}
 		if !found {
-			return Usage{}, fmt.Errorf("trajectory response %d input usage is missing", index)
+			return Usage{}, trajectoryToolUsage{}, fmt.Errorf("trajectory response %d input usage is missing", index)
 		}
 		output, found, err := usageCount(response.Usage, "output_tokens", "completion_tokens")
 		if err != nil {
-			return Usage{}, fmt.Errorf("trajectory response %d output usage: %w", index, err)
+			return Usage{}, trajectoryToolUsage{}, fmt.Errorf("trajectory response %d output usage: %w", index, err)
 		}
 		if !found {
-			return Usage{}, fmt.Errorf("trajectory response %d output usage is missing", index)
+			return Usage{}, trajectoryToolUsage{}, fmt.Errorf("trajectory response %d output usage is missing", index)
 		}
 		cost, _, err := usageCount(response.Usage, "cost_micros")
 		if err != nil {
-			return Usage{}, fmt.Errorf("trajectory response %d cost usage: %w", index, err)
+			return Usage{}, trajectoryToolUsage{}, fmt.Errorf("trajectory response %d cost usage: %w", index, err)
 		}
 		cacheRead, cacheWrite, err := cacheUsageCounts(response.Usage)
 		if err != nil {
-			return Usage{}, fmt.Errorf("trajectory response %d cache usage: %w", index, err)
+			return Usage{}, trajectoryToolUsage{}, fmt.Errorf("trajectory response %d cache usage: %w", index, err)
 		}
 		out.InputTokens += input
 		out.OutputTokens += output
@@ -253,7 +276,7 @@ func trajectoryUsage(trajectory agentsdk.ConversationTrajectory) (Usage, error) 
 		out.CacheWriteTokens += cacheWrite
 		out.CostMicros += cost
 	}
-	return out, nil
+	return out, tools, nil
 }
 
 func usageCount(usage map[string]any, keys ...string) (int64, bool, error) {

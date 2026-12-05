@@ -47,3 +47,45 @@ func TestSanitizedErrorRoundTripIsImmutableAndContentFree(t *testing.T) {
 		t.Fatalf("round trip changed sanitized error: %#v, err=%v", decoded, err)
 	}
 }
+
+func TestParseToolRejectionAcceptsOnlyCodeOwnedContracts(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		code     string
+		recovery ErrorRecovery
+	}{
+		{code: "arguments_invalid", recovery: ErrorRecoveryCorrectArguments},
+		{code: "run_plan_step_unexpected", recovery: ErrorRecoveryFollowPlan},
+		{code: "execution_limit"},
+	}
+	for _, test := range tests {
+		failure, err := NewSanitizedError(SanitizedErrorSpec{Code: test.code, Disposition: ErrorDispositionFailed, Recovery: test.recovery})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := json.Marshal(failure)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rejection, valid := ParseToolRejection("failed", "", test.code, raw)
+		if !valid || rejection.Code() != test.code || !ReservedToolRejectionCode(test.code) {
+			t.Fatalf("code=%s rejection=%+v valid=%t", test.code, rejection, valid)
+		}
+	}
+
+	invalid := []struct {
+		status, completion, code string
+		content                  []byte
+	}{
+		{status: "completed", code: "execution_limit", content: []byte(`{"kind":"sanitized_error","code":"execution_limit","disposition":"failed"}`)},
+		{status: "failed", completion: "complete", code: "execution_limit", content: []byte(`{"kind":"sanitized_error","code":"execution_limit","disposition":"failed"}`)},
+		{status: "failed", code: "tool_failed", content: []byte(`{"kind":"sanitized_error","code":"tool_failed","disposition":"failed"}`)},
+		{status: "failed", code: "execution_limit", content: []byte(`{"kind":"sanitized_error","code":"execution_limit","disposition":"failed","recovery":"follow_plan"}`)},
+	}
+	for index, test := range invalid {
+		if _, valid := ParseToolRejection(test.status, test.completion, test.code, test.content); valid {
+			t.Fatalf("invalid rejection %d was accepted", index)
+		}
+	}
+}

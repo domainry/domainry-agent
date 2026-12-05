@@ -810,20 +810,8 @@ func (s *ConversationStore) BeginExecutionTool(ctx context.Context, claim persis
 }
 
 func validExecutionToolRejection(result agentsdk.ConversationToolResult) bool {
-	var failure agentharness.SanitizedError
-	if result.Status != "failed" || result.Completion != "" || len(result.Content) == 0 || json.Unmarshal(result.Content, &failure) != nil || failure.Code() != result.ErrorCode || failure.Disposition() != agentharness.ErrorDispositionFailed {
-		return false
-	}
-	switch result.ErrorCode {
-	case "arguments_invalid":
-		return failure.Recovery() == agentharness.ErrorRecoveryCorrectArguments
-	case "run_plan_step_unexpected":
-		return failure.Recovery() == agentharness.ErrorRecoveryFollowPlan
-	case "execution_limit":
-		return failure.Recovery() == ""
-	default:
-		return false
-	}
+	_, valid := agentharness.ParseToolRejection(result.Status, result.Completion, result.ErrorCode, result.Content)
+	return valid
 }
 
 // RejectExecutionTools atomically records a collection of model calls rejected

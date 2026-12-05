@@ -214,7 +214,7 @@ func TestAgentEvalFullFixtureReplaysRealConversationWithoutLiveEffects(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recordedTrajectory.Requests) != 2 || len(replayedTrajectory.Requests) != 2 || evidence.ExpectedModelCalls != 3 || evidence.ConsumedModelCalls != 3 || evidence.ExpectedToolCalls != 1 || evidence.ConsumedToolCalls != 1 || evidence.ExpectedToolInteractions != len(toolFixture.Calls) || evidence.ExternalProviderCalls != 0 || evidence.LocalModelCalls != 0 || evidence.LiveToolCalls != 0 {
+	if len(recordedTrajectory.Requests) != 2 || len(replayedTrajectory.Requests) != 2 || evidence.ExpectedModelCalls != 3 || evidence.ConsumedModelCalls != 3 || evidence.ExpectedToolCalls != 1 || evidence.ConsumedToolCalls != 1 || evidence.ExpectedToolInteractions != len(toolFixture.Calls) || evidence.ExternalProviderCalls != 0 || evidence.LocalModelCalls != 0 || evidence.LiveToolExecutions != 0 || evidence.LiveToolInteractions != 0 || evidence.RejectedToolCalls != 0 {
 		t.Fatalf("evidence=%+v recorded=%+v replayed=%+v", evidence, recordedTrajectory, replayedTrajectory)
 	}
 	if usage.ModelCalls != 3 || usage.ToolCalls != 1 || usage.InputTokens != 50 || usage.OutputTokens != 9 || usage.CostMicros != 300 {

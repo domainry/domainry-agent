@@ -126,6 +126,53 @@ func (value *SanitizedError) UnmarshalJSON(raw []byte) error {
 	return nil
 }
 
+// ToolRejection is a code-owned refusal recorded before a proposed model Tool
+// call reaches authorization or execution. Keeping this vocabulary here makes
+// persistence, trajectory evaluation and external-result sanitization share
+// one fail-closed contract instead of inferring execution from an error string.
+type ToolRejection struct {
+	code string
+}
+
+func (value ToolRejection) Code() string { return value.code }
+
+func ReservedToolRejectionCode(code string) bool {
+	switch code {
+	case "arguments_invalid", "run_plan_step_unexpected", "execution_limit":
+		return true
+	default:
+		return false
+	}
+}
+
+// ParseToolRejection accepts only the exact bounded payloads emitted by the
+// Harness before Tool execution. External Tool owners cannot legitimately emit
+// these reserved codes; their results are rewritten at the application edge.
+func ParseToolRejection(status, completion, code string, content []byte) (ToolRejection, bool) {
+	if status != string(ErrorDispositionFailed) || completion != "" || !ReservedToolRejectionCode(code) || len(content) == 0 {
+		return ToolRejection{}, false
+	}
+	var failure SanitizedError
+	if err := json.Unmarshal(content, &failure); err != nil || failure.Code() != code || failure.Disposition() != ErrorDispositionFailed {
+		return ToolRejection{}, false
+	}
+	switch code {
+	case "arguments_invalid":
+		if failure.Recovery() != ErrorRecoveryCorrectArguments {
+			return ToolRejection{}, false
+		}
+	case "run_plan_step_unexpected":
+		if failure.Recovery() != ErrorRecoveryFollowPlan {
+			return ToolRejection{}, false
+		}
+	case "execution_limit":
+		if failure.Recovery() != "" {
+			return ToolRejection{}, false
+		}
+	}
+	return ToolRejection{code: code}, true
+}
+
 func sanitizedErrorCode(value string) bool {
 	if len(value) < 1 || len(value) > 128 || value[0] < 'a' || value[0] > 'z' {
 		return false

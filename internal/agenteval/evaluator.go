@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const SchemaVersion = 3
+const SchemaVersion = 4
 
 const (
 	ArmBaseline = "baseline"
@@ -249,7 +249,13 @@ type ExecutionEvidence struct {
 	ProviderRecordSHA256     string `json:"provider_record_sha256,omitempty"`
 	ExternalProviderCalls    int    `json:"external_provider_calls"`
 	LocalModelCalls          int    `json:"local_model_calls"`
-	LiveToolCalls            int    `json:"live_tool_calls"`
+	// LiveToolExecutions counts proposals that crossed the Harness execution
+	// boundary. LiveToolInteractions also includes code-owned rejections made
+	// before authorization or execution; the difference remains explicit audit
+	// evidence instead of consuming the execution budget.
+	LiveToolExecutions   int `json:"live_tool_executions"`
+	LiveToolInteractions int `json:"live_tool_interactions"`
+	RejectedToolCalls    int `json:"rejected_tool_calls"`
 }
 
 type Report struct {
@@ -626,7 +632,7 @@ func currentScorerAllowsTerminalProviderFailure(mode string, run Run) bool {
 
 func validateExecutionEvidence(mode string, run Run) error {
 	evidence := run.Execution
-	if !validSHA256(evidence.TrajectorySHA256) || evidence.ObservedSteps < 0 || evidence.ExternalProviderCalls < 0 || evidence.LocalModelCalls < 0 || evidence.LiveToolCalls < 0 || evidence.ExpectedModelCalls < 0 || evidence.ConsumedModelCalls < 0 || evidence.ExpectedToolCalls < 0 || evidence.ConsumedToolCalls < 0 || evidence.ExpectedToolInteractions < 0 || evidence.ConsumedToolInteractions < 0 {
+	if !validSHA256(evidence.TrajectorySHA256) || evidence.ObservedSteps < 0 || evidence.ExternalProviderCalls < 0 || evidence.LocalModelCalls < 0 || evidence.LiveToolExecutions < 0 || evidence.LiveToolInteractions < 0 || evidence.RejectedToolCalls < 0 || evidence.ExpectedModelCalls < 0 || evidence.ConsumedModelCalls < 0 || evidence.ExpectedToolCalls < 0 || evidence.ConsumedToolCalls < 0 || evidence.ExpectedToolInteractions < 0 || evidence.ConsumedToolInteractions < 0 {
 		return fmt.Errorf("execution evidence is invalid")
 	}
 	if mode == ModeModelFixture {
@@ -637,12 +643,12 @@ func validateExecutionEvidence(mode string, run Run) error {
 		case "full":
 			hashesValid = validSHA256(evidence.ModelFixtureSHA256) && ((evidence.ExpectedToolInteractions == 0 && evidence.ToolFixtureSHA256 == "") || (evidence.ExpectedToolInteractions > 0 && validSHA256(evidence.ToolFixtureSHA256)))
 		}
-		if strings.TrimSpace(evidence.FixtureID) == "" || !hashesValid || evidence.ExpectedModelCalls < 1 || evidence.ExpectedModelCalls != evidence.ConsumedModelCalls || evidence.ExpectedToolCalls != evidence.ConsumedToolCalls || evidence.ExpectedToolInteractions != evidence.ConsumedToolInteractions || evidence.ExpectedToolInteractions < evidence.ExpectedToolCalls || evidence.ProviderCallMode != "" || evidence.ProviderRecordSHA256 != "" || evidence.ExternalProviderCalls != 0 || evidence.LocalModelCalls != 0 || evidence.LiveToolCalls != 0 || run.Usage.ModelCalls != evidence.ConsumedModelCalls || run.Usage.ToolCalls != evidence.ConsumedToolCalls {
+		if strings.TrimSpace(evidence.FixtureID) == "" || !hashesValid || evidence.ExpectedModelCalls < 1 || evidence.ExpectedModelCalls != evidence.ConsumedModelCalls || evidence.ExpectedToolCalls != evidence.ConsumedToolCalls || evidence.ExpectedToolInteractions != evidence.ConsumedToolInteractions || evidence.ExpectedToolInteractions < evidence.ExpectedToolCalls || evidence.ProviderCallMode != "" || evidence.ProviderRecordSHA256 != "" || evidence.ExternalProviderCalls != 0 || evidence.LocalModelCalls != 0 || evidence.LiveToolExecutions != 0 || evidence.LiveToolInteractions != 0 || evidence.RejectedToolCalls != 0 || run.Usage.ModelCalls != evidence.ConsumedModelCalls || run.Usage.ToolCalls != evidence.ConsumedToolCalls {
 			return fmt.Errorf("recorded fixture was not completely consumed or made a live call")
 		}
 		return nil
 	}
-	if evidence.FixtureKind != "" || evidence.FixtureID != "" || evidence.ModelFixtureSHA256 != "" || evidence.ToolFixtureSHA256 != "" || evidence.ExpectedModelCalls != 0 || evidence.ConsumedModelCalls != 0 || evidence.ExpectedToolCalls != 0 || evidence.ConsumedToolCalls != 0 || evidence.ExpectedToolInteractions != 0 || evidence.ConsumedToolInteractions != 0 || run.Usage.ToolCalls != evidence.LiveToolCalls {
+	if evidence.FixtureKind != "" || evidence.FixtureID != "" || evidence.ModelFixtureSHA256 != "" || evidence.ToolFixtureSHA256 != "" || evidence.ExpectedModelCalls != 0 || evidence.ConsumedModelCalls != 0 || evidence.ExpectedToolCalls != 0 || evidence.ConsumedToolCalls != 0 || evidence.ExpectedToolInteractions != 0 || evidence.ConsumedToolInteractions != 0 || run.Usage.ToolCalls != evidence.LiveToolExecutions || evidence.LiveToolInteractions != evidence.LiveToolExecutions+evidence.RejectedToolCalls {
 		return fmt.Errorf("isolated effect evidence does not match live usage")
 	}
 	switch evidence.ProviderCallMode {

@@ -512,7 +512,8 @@ func runCore(root, split, suiteOutput, reportOutput, providerOutput, stabilityOu
 		}
 		execution, executionErr := stabilityRunner.Run(context.Background(), plan, stabilityRepeats)
 		if executionErr != nil {
-			fatal(executionErr)
+			persistErr := persistFailedCoreRun(execution, stabilityRepeats, suiteOutput, reportOutput, providerOutput, stabilityOutput, failureOutput, executionErr)
+			fatal(errors.Join(executionErr, persistErr))
 		}
 		suite, providerCalls, stability = execution.Suite, execution.ProviderCalls, execution.ModelStability
 	} else {
@@ -560,6 +561,51 @@ func runCore(root, split, suiteOutput, reportOutput, providerOutput, stabilityOu
 	if !report.Passed {
 		os.Exit(1)
 	}
+}
+
+func persistFailedCoreRun(execution agenteval.ModelStabilityExecution, requiredRepeats int, suiteOutput, reportOutput, providerOutput, stabilityOutput, failureOutput string, cause error) error {
+	var report agenteval.Report
+	primarySuiteSHA256 := ""
+	if execution.CompletedRepeats > 0 {
+		var err error
+		report, err = agenteval.Evaluate(execution.Suite)
+		if err != nil {
+			return fmt.Errorf("evaluate primary suite after model stability failure: %w", err)
+		}
+		primarySuiteSHA256 = report.SuiteSHA256
+	}
+	failure, err := agenteval.NewModelStabilityFailureEvidence(execution, requiredRepeats, primarySuiteSHA256, cause)
+	if err != nil {
+		return fmt.Errorf("build model stability failure evidence: %w", err)
+	}
+	// Write the failure marker first. If a later immutable output cannot be
+	// created, the evidence directory still records that this was not a passing
+	// stability artifact, while the joined write error returns to the caller.
+	if err = writeNewJSON(stabilityOutput, failure); err != nil {
+		return err
+	}
+	if execution.CompletedRepeats == 0 {
+		return nil
+	}
+	if err = writeNewJSON(suiteOutput, execution.Suite); err != nil {
+		return err
+	}
+	if err = writeNewJSON(reportOutput, report); err != nil {
+		return err
+	}
+	if err = writeNewJSON(providerOutput, execution.ProviderCalls); err != nil {
+		return err
+	}
+	if failureOutput != "" {
+		distribution, distributionErr := agenteval.AnalyzeFailureDistribution(execution.Suite)
+		if distributionErr != nil {
+			return fmt.Errorf("analyze primary suite after model stability failure: %w", distributionErr)
+		}
+		if distributionErr = writeNewJSON(failureOutput, distribution); distributionErr != nil {
+			return distributionErr
+		}
+	}
+	return nil
 }
 
 func configuredExternalModelSource() (*agentevalsqlite.EvaluationModelSource, agenteval.Model, error) {

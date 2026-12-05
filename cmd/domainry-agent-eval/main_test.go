@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	modeladapter "github.com/domainry/domainry-agent/internal/adapters/model"
+	"github.com/domainry/domainry-agent/internal/agenteval"
 	"github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-agent/internal/releaseartifact"
 	"github.com/domainry/domainry-agent/internal/releasegovernance"
@@ -73,6 +75,30 @@ func TestWriteNewJSONCreatesImmutableOutput(t *testing.T) {
 	}
 	if string(rawAfter) != string(raw) {
 		t.Fatal("immutable output changed after rejected overwrite")
+	}
+}
+
+func TestPersistFailedCoreRunWritesFailureMarkerBeforePrimaryEvidence(t *testing.T) {
+	directory := t.TempDir()
+	stabilityPath := filepath.Join(directory, "model-stability.json")
+	suitePath := filepath.Join(directory, "suite.json")
+	err := persistFailedCoreRun(
+		agenteval.ModelStabilityExecution{}, 5,
+		suitePath, filepath.Join(directory, "report.json"), filepath.Join(directory, "provider.json"), stabilityPath, filepath.Join(directory, "failure-distribution.json"),
+		&agenteval.ModelStabilityRunError{Repeat: 1, Stage: "execution", Err: errors.New("injected failure")},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(suitePath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("suite should not exist without a completed primary repeat: %v", err)
+	}
+	var failure agenteval.ModelStabilityFailureEvidence
+	if err = decodeStrictJSONFile(stabilityPath, &failure); err != nil {
+		t.Fatal(err)
+	}
+	if failure.Version != agenteval.ModelStabilityFailureVersion || failure.Status != "failed" || failure.Stage != "execution" || failure.FailedRepeat != 1 || failure.CompletedRepeats != 0 || failure.RequiredRepeats != 5 {
+		t.Fatalf("failure marker=%+v", failure)
 	}
 }
 

@@ -66,8 +66,9 @@ func FullFixtureObservation(trajectory agentsdk.ConversationTrajectory, modelFix
 		return ExecutionEvidence{}, Usage{}, err
 	}
 	toolCalls := toolFixtureCallCount(*toolFixture)
-	if toolCalls != len(trajectory.Tools) {
-		return ExecutionEvidence{}, Usage{}, fmt.Errorf("tool fixture has %d calls, trajectory has %d", toolCalls, len(trajectory.Tools))
+	trajectoryTools := observeTrajectoryTools(trajectory.Tools)
+	if toolCalls != trajectoryTools.executions {
+		return ExecutionEvidence{}, Usage{}, fmt.Errorf("tool fixture has %d executions, trajectory has %d", toolCalls, trajectoryTools.executions)
 	}
 	usage.ToolCalls = toolCalls
 	evidence.FixtureID += "+" + toolFixture.ID
