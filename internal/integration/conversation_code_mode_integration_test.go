@@ -406,7 +406,7 @@ func TestConversationCodeModeEnforcesToolDeadlineAndRecordsFailure(t *testing.T)
 	// The same limit covers model calls and code execution. Allow scheduling and
 	// receipt persistence to finish before the deliberately blocking code call;
 	// the assertions below still require the code timeout and failed receipt.
-	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), PersonalAuthorizer: host, CodeRuntime: runtime, MaxToolCalls: 4, ExternalCallTimeout: 500 * time.Millisecond})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), PersonalAuthorizer: host, CodeRuntime: runtime, MaxToolCalls: 4, ExternalCallTimeout: 2 * time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

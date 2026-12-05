@@ -341,7 +341,7 @@ func (s *conversationContextUseCases) extractConversationMemoryCandidates(ctx co
 		},
 		Purpose: "memory", IdempotencyKey: "memory-candidates:" + claim.Run.ID, MaxOutputBytes: 16 << 10,
 	}
-	result, err := s.generateConversationSummary(ctx, claim, conversationMemoryCandidateModelStep, input)
+	result, err := s.generateConversationSummary(ctx, claim, conversationMemoryCandidateModelStep, input, enterpriseconversation.ModelInvocationBoundary{})
 	if err != nil {
 		return nil, result.Usage, err
 	}

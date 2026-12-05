@@ -96,7 +96,7 @@ func (host conversationCodeEffectHost) execute(ctx context.Context, request agen
 	timedOut := errors.Is(callCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancel()
 	if timedOut {
-		return personalToolFailure("code_timeout"), nil
+		return personalToolFailure("tool_timeout"), nil
 	}
 	if err != nil && errors.Is(err, errConversationWaiting) {
 		return agentsdk.ConversationToolResult{}, enterpriseconversation.DeferCodeEffect(err)

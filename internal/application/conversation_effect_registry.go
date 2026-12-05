@@ -135,8 +135,13 @@ func (host conversationClaimBoundToolHost) InvokeConversationTool(ctx context.Co
 	if err != nil {
 		return agentsdk.ConversationToolResult{}, err
 	}
-	progressCtx, tracker := host.progressContext(ctx, bound)
+	callCtx, cancel := host.service.externalCallContext(ctx, time.Duration(bound.Definition.TimeoutMillis)*time.Millisecond)
+	defer cancel()
+	progressCtx, tracker := host.progressContext(callCtx, bound)
 	result, invokeErr := host.service.options.ToolHost.InvokeConversationTool(progressCtx, bound)
+	if callCtx.Err() != nil && ctx.Err() == nil {
+		invokeErr = errors.Join(invokeErr, callCtx.Err())
+	}
 	if invokeErr == nil && result.Status == "completed" && tracker != nil && !tracker.complete() {
 		return agentsdk.ConversationToolResult{Status: "failed", ErrorCode: "tool_progress_incomplete"}, nil
 	}
@@ -148,8 +153,13 @@ func (host conversationClaimBoundToolHost) ReconcileConversationTool(ctx context
 	if err != nil {
 		return agentsdk.ConversationToolResult{}, err
 	}
-	progressCtx, tracker := host.progressContext(ctx, bound)
+	callCtx, cancel := host.service.externalCallContext(ctx, time.Duration(bound.Definition.TimeoutMillis)*time.Millisecond)
+	defer cancel()
+	progressCtx, tracker := host.progressContext(callCtx, bound)
 	result, reconcileErr := host.service.options.ToolHost.ReconcileConversationTool(progressCtx, bound)
+	if callCtx.Err() != nil && ctx.Err() == nil {
+		reconcileErr = errors.Join(reconcileErr, callCtx.Err())
+	}
 	if reconcileErr == nil && result.Status == "completed" && tracker != nil && !tracker.complete() {
 		return agentsdk.ConversationToolResult{Status: "failed", ErrorCode: "tool_progress_incomplete"}, nil
 	}
@@ -225,7 +235,16 @@ func (host conversationClaimBoundBatchToolHost) InvokeConversationTools(ctx cont
 	if err != nil {
 		return nil, nil, err
 	}
-	return host.invoker.InvokeConversationTools(ctx, bound)
+	if len(bound) == 0 {
+		return nil, nil, conversationFailure("bad_request", "tool_batch_invalid")
+	}
+	callCtx, cancel := host.service.externalCallContext(ctx, time.Duration(bound[0].Definition.TimeoutMillis)*time.Millisecond)
+	defer cancel()
+	results, itemErrors, invokeErr := host.invoker.InvokeConversationTools(callCtx, bound)
+	if callCtx.Err() != nil && ctx.Err() == nil {
+		invokeErr = errors.Join(invokeErr, callCtx.Err())
+	}
+	return results, itemErrors, invokeErr
 }
 
 type conversationClaimBoundFullBatchToolHost struct {
@@ -238,7 +257,16 @@ func (host conversationClaimBoundFullBatchToolHost) ReconcileConversationTools(c
 	if err != nil {
 		return nil, nil, err
 	}
-	return host.reconciler.ReconcileConversationTools(ctx, bound)
+	if len(bound) == 0 {
+		return nil, nil, conversationFailure("bad_request", "tool_batch_invalid")
+	}
+	callCtx, cancel := host.service.externalCallContext(ctx, time.Duration(bound[0].Definition.TimeoutMillis)*time.Millisecond)
+	defer cancel()
+	results, itemErrors, reconcileErr := host.reconciler.ReconcileConversationTools(callCtx, bound)
+	if callCtx.Err() != nil && ctx.Err() == nil {
+		reconcileErr = errors.Join(reconcileErr, callCtx.Err())
+	}
+	return results, itemErrors, reconcileErr
 }
 
 func (s *conversationToolUseCases) conversationToolEffectHost() agentsdk.ConversationToolHost {
@@ -529,7 +557,15 @@ func (s *conversationToolUseCases) assembleConversationEffectRuntime() error {
 	if err != nil {
 		return fmt.Errorf("assemble Conversation Effect Dispatcher: %w", err)
 	}
-	runtime, err := execution.NewEffectRuntime(dispatcher, min(5*time.Second, s.options.ExternalCallTimeout))
+	// Provider/Tool call deadlines belong to their immutable Handler boundary.
+	// Kernel settlement is a separate durable operation and must not inherit a
+	// short external-call timeout, otherwise a timed-out write cannot persist its
+	// uncertain receipt or reconciliation wait.
+	settlementTimeout := 5 * time.Second
+	if s.options.RunTimeout > 0 {
+		settlementTimeout = min(settlementTimeout, s.options.RunTimeout)
+	}
+	runtime, err := execution.NewEffectRuntime(dispatcher, settlementTimeout)
 	if err != nil {
 		return fmt.Errorf("assemble Conversation Effect Runtime: %w", err)
 	}

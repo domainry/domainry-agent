@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	persistence "github.com/domainry/domainry-agent-sdk/persistence"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	agentharness "github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-foundation/logging"
 	toolsdk "github.com/domainry/domainry-tools-sdk"
@@ -22,9 +24,8 @@ const conversationPlanningModelStep = -257
 type conversationRunPlanningModelContextKey struct{}
 
 const (
-	conversationRunPlanDefinitionContextType = "run_plan_definition"
-	conversationRunPlanStateContextType      = "run_plan_state"
-	conversationRunPlanContinuationPolicy    = "A required plan Tool step is pending. Do not answer the user. Call exactly one authorized next Tool with no prose; never repeat completed or later steps."
+	conversationRunPlanStepContextType    = "run_plan_step"
+	conversationRunPlanContinuationPolicy = "A required plan Tool step is pending. Do not answer the user. Call exactly one authorized next Tool with no prose; never repeat completed or later steps."
 )
 
 const conversationRunPlanningSystem = `You are the planning phase of a tool-using Agent. Return exactly one JSON object and no Markdown.
@@ -288,12 +289,14 @@ func (s *conversationExecutionUseCases) ensureConversationRunPlan(ctx context.Co
 	if err := s.repo.AppendEvent(ctx, claim, "run.planning.started", map[string]any{"attempt": claim.Run.Attempt, "model": descriptor.Identity.Model, "updated_at": now}); err != nil {
 		return claim, err
 	}
-	planningCtx, cancelPlanning := context.WithTimeout(ctx, s.options.RunPlanningTimeout)
-	plan, err := s.generateConversationRunPlan(planningCtx, claim, input)
-	if errors.Is(planningCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+	invocation, err := enterpriseconversation.NewModelInvocationBoundary(time.Now().Add(s.options.RunPlanningTimeout))
+	if err != nil {
+		return claim, fmt.Errorf("compile Run planning invocation boundary: %w", err)
+	}
+	plan, err := s.generateConversationRunPlan(ctx, claim, input, invocation)
+	if conversationRunPlanningTimedOut(ctx, invocation, err) {
 		err = conversationFailure("unavailable", "run_plan_timeout")
 	}
-	cancelPlanning()
 	if err != nil {
 		data := map[string]any{"attempt": claim.Run.Attempt, "updated_at": time.Now().UTC()}
 		var invalid *conversationRunPlanValidationError
@@ -321,11 +324,28 @@ func (s *conversationExecutionUseCases) ensureConversationRunPlan(ctx context.Co
 	return claim, nil
 }
 
-func (s *conversationExecutionUseCases) generateConversationRunPlan(ctx context.Context, claim persistence.ConversationClaim, input agentsdk.ConversationModelRequest) (agentsdk.ConversationRunPlan, error) {
+func conversationRunPlanningTimedOut(ctx context.Context, invocation enterpriseconversation.ModelInvocationBoundary, cause error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	deadline, err := invocation.Deadline()
+	if err != nil {
+		return false
+	}
+	return errors.Is(cause, context.DeadlineExceeded) || conversationModelFailureDetails(cause).ErrorCode == "provider_timeout" || !time.Now().Before(deadline)
+}
+
+func (s *conversationExecutionUseCases) generateConversationRunPlan(ctx context.Context, claim persistence.ConversationClaim, input agentsdk.ConversationModelRequest, invocation enterpriseconversation.ModelInvocationBoundary) (agentsdk.ConversationRunPlan, error) {
 	if _, ok := currentConversationUserMessage(input); !ok {
 		return agentsdk.ConversationRunPlan{}, conversationFailure("bad_request", "run_plan_input_missing")
 	}
-	definitions, _, err := s.executionCatalog(ctx, claim.Authority)
+	deadline, err := invocation.Deadline()
+	if err != nil {
+		return agentsdk.ConversationRunPlan{}, fmt.Errorf("resolve Run planning invocation boundary: %w", err)
+	}
+	planningCtx, cancelPlanning := context.WithDeadline(ctx, deadline)
+	definitions, _, err := s.executionCatalog(planningCtx, claim.Authority)
+	cancelPlanning()
 	if err != nil {
 		return agentsdk.ConversationRunPlan{}, err
 	}
@@ -334,12 +354,14 @@ func (s *conversationExecutionUseCases) generateConversationRunPlan(ctx context.
 		Input: cloneConversationRunPlanningInput(input), Tools: cloneConversationRunPlanningTools(definitions),
 	}
 	if s.options.RunPlanner != nil {
-		return s.options.RunPlanner.PlanConversationRun(ctx, request)
+		planningCtx, cancelPlanning = context.WithDeadline(ctx, deadline)
+		defer cancelPlanning()
+		return s.options.RunPlanner.PlanConversationRun(planningCtx, request)
 	}
-	return s.generateDefaultConversationRunPlan(ctx, claim, request)
+	return s.generateDefaultConversationRunPlan(ctx, claim, request, invocation)
 }
 
-func (s *conversationExecutionUseCases) generateDefaultConversationRunPlan(ctx context.Context, claim persistence.ConversationClaim, request agentsdk.ConversationRunPlanningRequest) (agentsdk.ConversationRunPlan, error) {
+func (s *conversationExecutionUseCases) generateDefaultConversationRunPlan(ctx context.Context, claim persistence.ConversationClaim, request agentsdk.ConversationRunPlanningRequest, invocation enterpriseconversation.ModelInvocationBoundary) (agentsdk.ConversationRunPlan, error) {
 	input, definitions := request.Input, request.Tools
 	tools := make([]conversationPlanTool, 0, len(definitions))
 	definitionByKey := make(map[string]agentsdk.ConversationToolDefinition, len(definitions))
@@ -370,7 +392,7 @@ func (s *conversationExecutionUseCases) generateDefaultConversationRunPlan(ctx c
 		planningInput.IdempotencyKey += ":" + descriptor.Identity.Fingerprint
 		ctx = context.WithValue(ctx, conversationRunPlanningModelContextKey{}, model)
 	}
-	result, err := s.generateConversationSummary(ctx, claim, conversationPlanningModelStep, planningInput)
+	result, err := s.generateConversationSummary(ctx, claim, conversationPlanningModelStep, planningInput, invocation)
 	if err != nil {
 		return agentsdk.ConversationRunPlan{}, err
 	}
@@ -447,51 +469,68 @@ func expandConversationRunPlan(draft conversationPlanDraft, definitions map[stri
 	return agentsdk.ConversationRunPlan{Key: "agent_run", Label: strings.TrimSpace(draft.Label), Steps: steps}, nil
 }
 
-func conversationRunPlanExecutionMessage(claim persistence.ConversationClaim) (agentsdk.ConversationStepMessage, error) {
-	plan := claim.Run.Plan
-	if plan == nil {
-		return agentsdk.ConversationStepMessage{}, conversationFailure("conflict", "run_plan_missing")
+// conversationRunPlanModelView is the complete, replaceable projection of the
+// durable RunPlan into one model turn. The server-owned plan remains the only
+// authorization and ordering source. The model only receives the current step:
+// replaying every completed/future label, binding and status in every Chat
+// Completions request adds tokens and can leave stale Tool instructions behind.
+type conversationRunPlanModelView struct {
+	step            agentsdk.ConversationStepMessage
+	hasStep         bool
+	continuation    agentsdk.ConversationStepMessage
+	hasContinuation bool
+}
+
+func newConversationRunPlanModelView(claim persistence.ConversationClaim, plan *agentsdk.ConversationRunPlan) (conversationRunPlanModelView, error) {
+	constraint, pending := nextConversationRunPlanExecutionConstraint(plan)
+	if !pending {
+		return conversationRunPlanModelView{}, nil
 	}
-	type visibleStep struct {
-		Label    string   `json:"label"`
-		Detail   string   `json:"detail,omitempty"`
-		Optional bool     `json:"optional,omitempty"`
-		Kind     string   `json:"kind"`
-		Tools    []string `json:"tools,omitempty"`
+	if constraint.position < 0 || constraint.position >= len(plan.Steps) {
+		return conversationRunPlanModelView{}, conversationFailure("conflict", "run_plan_step_missing")
 	}
-	visible := struct {
-		ContextType string        `json:"context_type"`
-		Label       string        `json:"label"`
-		Steps       []visibleStep `json:"steps"`
-	}{ContextType: conversationRunPlanDefinitionContextType, Label: plan.Label, Steps: make([]visibleStep, 0, len(plan.Steps))}
-	for _, step := range plan.Steps {
-		visible.Steps = append(visible.Steps, visibleStep{Label: step.Label, Detail: step.Detail, Optional: step.Optional, Kind: step.Binding.Kind, Tools: append([]string(nil), step.Binding.Tools...)})
+	current := plan.Steps[constraint.position]
+	payload := struct {
+		ContextType string `json:"context_type"`
+		Position    int    `json:"position"`
+		Label       string `json:"label"`
+		Detail      string `json:"detail,omitempty"`
+		Kind        string `json:"kind"`
+	}{
+		ContextType: conversationRunPlanStepContextType,
+		Position:    constraint.position,
+		Label:       current.Label,
+		Detail:      current.Detail,
+		Kind:        current.Binding.Kind,
 	}
-	message, err := conversationContextObjectStepMessage(conversationContextObjectSpec{
+	step, err := conversationContextObjectStepMessage(conversationContextObjectSpec{
 		Authority:      claim.Authority,
 		ConversationID: claim.Run.ConversationID,
-		IDPrefix:       "run-plan-definition",
+		IDPrefix:       "run-plan-step",
 		Kind:           agentharness.ContextKindDerived,
 		Trust:          agentharness.ContextTrustUntrustedData,
 		OriginClass:    agentharness.ContextOriginDerivedData,
-		Locator:        "run-plan:definition",
-		Payload:        visible,
+		Locator:        "run-plan:step",
+		Payload:        payload,
 	})
 	if err != nil {
-		return agentsdk.ConversationStepMessage{}, fmt.Errorf("compile run plan definition context: %w", err)
+		return conversationRunPlanModelView{}, fmt.Errorf("compile current run plan step context: %w", err)
 	}
-	return message, nil
+	view := conversationRunPlanModelView{step: step, hasStep: true}
+	if constraint.requiresTool() {
+		view.continuation = agentsdk.ConversationStepMessage{Role: "system", Content: constraint.continuationPolicy()}
+		view.hasContinuation = true
+	}
+	return view, nil
 }
 
-// conversationMessagesWithRunPlanControl keeps one immutable definition, one
-// trusted continuation policy and one current progress snapshot. Dynamic plan
-// content is data and is inserted immediately after the code/deployment-owned
-// system prefix. Each slot replaces only its own stale value.
-func conversationMessagesWithRunPlanControl(messages []agentsdk.ConversationStepMessage, control agentsdk.ConversationStepMessage) []agentsdk.ConversationStepMessage {
-	controlKey := conversationRunPlanControlKey(control)
-	filtered := make([]agentsdk.ConversationStepMessage, 0, len(messages)+1)
+// Apply removes the previous model projection and inserts the current policy
+// and data in one pass. Capacity includes both controls so slices.Insert can
+// reuse the same backing array instead of allocating once per control field.
+func (view conversationRunPlanModelView) Apply(messages []agentsdk.ConversationStepMessage) []agentsdk.ConversationStepMessage {
+	filtered := make([]agentsdk.ConversationStepMessage, 0, len(messages)+2)
 	for _, message := range messages {
-		if controlKey != "" && conversationRunPlanControlKey(message) == controlKey {
+		if conversationRunPlanControlKey(message) != "" {
 			continue
 		}
 		filtered = append(filtered, message)
@@ -500,10 +539,17 @@ func conversationMessagesWithRunPlanControl(messages []agentsdk.ConversationStep
 	for insertAt < len(filtered) && filtered[insertAt].Role == "system" {
 		insertAt++
 	}
-	filtered = append(filtered, agentsdk.ConversationStepMessage{})
-	copy(filtered[insertAt+1:], filtered[insertAt:])
-	filtered[insertAt] = control
-	return filtered
+	var controls [2]agentsdk.ConversationStepMessage
+	controlCount := 0
+	if view.hasContinuation {
+		controls[controlCount] = view.continuation
+		controlCount++
+	}
+	if view.hasStep {
+		controls[controlCount] = view.step
+		controlCount++
+	}
+	return slices.Insert(filtered, insertAt, controls[:controlCount]...)
 }
 
 func conversationRunPlanControlKey(message agentsdk.ConversationStepMessage) string {
@@ -518,10 +564,8 @@ func conversationRunPlanControlKey(message agentsdk.ConversationStepMessage) str
 		return ""
 	}
 	switch contextType {
-	case conversationRunPlanDefinitionContextType:
-		return "definition"
-	case conversationRunPlanStateContextType:
-		return "state"
+	case conversationRunPlanStepContextType:
+		return "step"
 	default:
 		return ""
 	}
@@ -532,7 +576,8 @@ func conversationRunPlanControlKey(message agentsdk.ConversationStepMessage) str
 // still come from the authorized execution catalog and every call still
 // crosses normal authorization and Effect handling.
 type conversationRunPlanExecutionConstraint struct {
-	binding agentsdk.ConversationRunPlanBinding
+	binding  agentsdk.ConversationRunPlanBinding
+	position int
 }
 
 func nextConversationRunPlanExecutionConstraint(plan *agentsdk.ConversationRunPlan) (conversationRunPlanExecutionConstraint, bool) {
@@ -553,10 +598,10 @@ func nextConversationRunPlanExecutionConstraint(plan *agentsdk.ConversationRunPl
 			next := plan.Steps[index+1]
 			if !next.Optional && next.Status == agentsdk.ConversationRunProgressPlanned &&
 				(next.Binding.Kind == agentsdk.ConversationRunPlanBindingTool || next.Binding.Kind == agentsdk.ConversationRunPlanBindingToolProgress) {
-				return conversationRunPlanExecutionConstraint{binding: next.Binding}, true
+				return conversationRunPlanExecutionConstraint{binding: next.Binding, position: index + 1}, true
 			}
 		}
-		return conversationRunPlanExecutionConstraint{binding: step.Binding}, true
+		return conversationRunPlanExecutionConstraint{binding: step.Binding, position: index}, true
 	}
 	return conversationRunPlanExecutionConstraint{}, false
 }
@@ -638,46 +683,6 @@ func conversationRunPlanAllowsToolCalls(plan *agentsdk.ConversationRunPlan, call
 		return false
 	}
 	return false
-}
-
-func conversationRunPlanContinuationMessage(plan *agentsdk.ConversationRunPlan) (agentsdk.ConversationStepMessage, bool) {
-	constraint, pending := nextConversationRunPlanExecutionConstraint(plan)
-	if !pending || !constraint.requiresTool() {
-		return agentsdk.ConversationStepMessage{}, false
-	}
-	return agentsdk.ConversationStepMessage{Role: "system", Content: constraint.continuationPolicy()}, true
-}
-
-func conversationRunPlanStateMessage(claim persistence.ConversationClaim, plan *agentsdk.ConversationRunPlan) (agentsdk.ConversationStepMessage, bool, error) {
-	if plan == nil {
-		return agentsdk.ConversationStepMessage{}, false, nil
-	}
-	// Step order is immutable for one Run. The definition already carries the
-	// labels, bindings and optional flags, so repeating those fields after every
-	// Tool result only inflates every later Provider request. This vector is
-	// positionally aligned with definition.steps; authoritative admission still
-	// reads the durable plan rather than trusting this model-facing projection.
-	payload := struct {
-		ContextType string   `json:"context_type"`
-		Statuses    []string `json:"statuses"`
-	}{ContextType: conversationRunPlanStateContextType, Statuses: make([]string, len(plan.Steps))}
-	for index := range plan.Steps {
-		payload.Statuses[index] = plan.Steps[index].Status
-	}
-	message, err := conversationContextObjectStepMessage(conversationContextObjectSpec{
-		Authority:      claim.Authority,
-		ConversationID: claim.Run.ConversationID,
-		IDPrefix:       "run-plan-state",
-		Kind:           agentharness.ContextKindDerived,
-		Trust:          agentharness.ContextTrustUntrustedData,
-		OriginClass:    agentharness.ContextOriginDerivedData,
-		Locator:        "run-plan:state",
-		Payload:        payload,
-	})
-	if err != nil {
-		return agentsdk.ConversationStepMessage{}, false, fmt.Errorf("compile run plan state context: %w", err)
-	}
-	return message, true, nil
 }
 
 func conversationRunPlanBindingMatches(binding agentsdk.ConversationRunPlanBinding, kind, tool, progressKey string) bool {

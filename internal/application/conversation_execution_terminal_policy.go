@@ -175,12 +175,15 @@ type conversationRunPlanTerminalPolicy struct {
 	claim   persistence.ConversationClaim
 }
 
-func (policy conversationRunPlanTerminalPolicy) Continue(plan *agentsdk.ConversationRunPlan, messages []agentsdk.ConversationStepMessage) ([]agentsdk.ConversationStepMessage, bool) {
-	continuation, pending := conversationRunPlanContinuationMessage(plan)
-	if !pending {
-		return nil, false
+func (policy conversationRunPlanTerminalPolicy) Continue(plan *agentsdk.ConversationRunPlan, messages []agentsdk.ConversationStepMessage) ([]agentsdk.ConversationStepMessage, bool, error) {
+	view, err := newConversationRunPlanModelView(policy.claim, plan)
+	if err != nil {
+		return nil, false, err
 	}
-	return conversationMessagesWithRunPlanControl(messages, continuation), true
+	if !view.hasContinuation {
+		return nil, false, nil
+	}
+	return view.Apply(messages), true, nil
 }
 
 func (policy conversationRunPlanTerminalPolicy) Complete(ctx context.Context) error {
@@ -237,7 +240,11 @@ func (policy conversationExecutionTerminalPolicy) ModelStop(ctx context.Context,
 		return conversationTerminalDecision{}, err
 	}
 	messages := append(append([]agentsdk.ConversationStepMessage(nil), step.Input.Messages...), result.Message)
-	if continued, pending := policy.plan.Continue(run.Plan, messages); pending {
+	continued, pending, continueErr := policy.plan.Continue(run.Plan, messages)
+	if continueErr != nil {
+		return conversationTerminalDecision{}, continueErr
+	}
+	if pending {
 		return conversationTerminalDecision{kind: conversationTerminalContinue, messages: continued}, nil
 	}
 	_, _, interactive, err := interactiveConversationOutputContract(step.Input, run)
@@ -270,13 +277,20 @@ func (policy conversationExecutionTerminalPolicy) ToolCalls(ctx context.Context,
 		return conversationTerminalDecision{}, err
 	}
 	baseMessages := append(append([]agentsdk.ConversationStepMessage(nil), step.Input.Messages...), result.Message)
-	if continued, pending := policy.plan.Continue(run.Plan, baseMessages); pending {
+	continued, pending, continueErr := policy.plan.Continue(run.Plan, baseMessages)
+	if continueErr != nil {
+		return conversationTerminalDecision{}, continueErr
+	}
+	if pending {
 		failures, failureErr := interactiveTerminalFailureMessages(policy.claim, step.Number, result.Message.ToolCalls, errors.New("run plan is incomplete"))
 		if failureErr != nil {
 			return conversationTerminalDecision{}, failureErr
 		}
 		continued = append(baseMessages, failures...)
-		continued, _ = policy.plan.Continue(run.Plan, continued)
+		continued, _, continueErr = policy.plan.Continue(run.Plan, continued)
+		if continueErr != nil {
+			return conversationTerminalDecision{}, continueErr
+		}
 		return conversationTerminalDecision{kind: conversationTerminalContinue, messages: continued}, nil
 	}
 	if resolution.err == nil && !resolution.route {

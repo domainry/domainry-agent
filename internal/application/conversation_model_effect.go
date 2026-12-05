@@ -28,6 +28,19 @@ type conversationModelInvocation struct {
 	step          *admittedConversationExecutionStep
 	memory        *enterpriseconversation.ModelMemorySelection
 	providerCache enterpriseconversation.ModelProviderCacheScope
+	invocation    enterpriseconversation.ModelInvocationBoundary
+}
+
+type conversationModelEffectCommand struct {
+	claim      agentpersistence.ConversationClaim
+	attempt    agentsdk.ConversationModelAttempt
+	descriptor agentsdk.ConversationModelDescriptor
+	mode       string
+	request    *agentsdk.ConversationModelRequest
+	step       *agentsdk.ConversationStepRequest
+	memory     *agentsdk.MemoryContextSnapshot
+	workBudget *enterpriseconversation.ModelWorkBudgetReservation
+	invocation enterpriseconversation.ModelInvocationBoundary
 }
 
 type recoveredConversationModelFailure struct {
@@ -192,7 +205,7 @@ func (s *conversationModelUseCases) admitConversationModelInvocation(ctx context
 	}
 	invocation := conversationModelInvocation{
 		control: request.Control, mode: request.Mode, claim: claim, model: model, memory: request.Memory,
-		providerCache: *request.ProviderCache,
+		providerCache: *request.ProviderCache, invocation: request.Invocation,
 	}
 	switch request.Mode {
 	case enterpriseconversation.ModelEffectModeExecution:
@@ -245,16 +258,21 @@ func (s *conversationModelUseCases) admitConversationModelInvocation(ctx context
 }
 
 func (invocation conversationModelInvocation) invoke(ctx context.Context, service *ConversationService) (enterpriseconversation.ModelEffectResult, error) {
-	if service == nil || invocation.model == nil || !invocation.control.Valid() {
+	if service == nil || invocation.model == nil || !invocation.control.Valid() || !invocation.invocation.Valid() {
 		return enterpriseconversation.ModelEffectResult{}, enterpriseconversation.ErrModelEffectInvalid
 	}
+	callCtx, cancel, err := invocation.invocation.Context(ctx)
+	if err != nil {
+		return enterpriseconversation.ModelEffectResult{}, err
+	}
+	defer cancel()
 	switch invocation.mode {
 	case enterpriseconversation.ModelEffectModeExecution:
 		if invocation.step == nil || invocation.request != nil {
 			return enterpriseconversation.ModelEffectResult{}, enterpriseconversation.ErrModelEffectInvalid
 		}
 		result, err := withConversationModelPermit(service.modelAdmissions, invocation.control, func() (agentsdk.ConversationStepResult, error) {
-			return service.invokeAdmittedConversationExecutionStep(ctx, *invocation.step)
+			return service.invokeAdmittedConversationExecutionStep(callCtx, *invocation.step)
 		})
 		if err != nil {
 			return enterpriseconversation.ModelEffectResult{}, err
@@ -269,7 +287,7 @@ func (invocation conversationModelInvocation) invoke(ctx context.Context, servic
 			return enterpriseconversation.ModelEffectResult{}, enterpriseconversation.ErrModelEffectInvalid
 		}
 		result, err := withConversationModelPermit(service.modelAdmissions, invocation.control, func() (agentsdk.ConversationModelResult, error) {
-			return service.generateConversationReplyAttemptWithModel(ctx, invocation.claim, *invocation.request, invocation.model)
+			return service.generateConversationReplyAttemptWithModel(callCtx, invocation.claim, *invocation.request, invocation.model)
 		})
 		if err != nil {
 			return enterpriseconversation.ModelEffectResult{}, err
@@ -283,8 +301,6 @@ func (invocation conversationModelInvocation) invoke(ctx context.Context, servic
 		if invocation.request == nil || invocation.step != nil {
 			return enterpriseconversation.ModelEffectResult{}, enterpriseconversation.ErrModelEffectInvalid
 		}
-		callCtx, cancel := service.externalCallContext(ctx, 0)
-		defer cancel()
 		result, err := withConversationModelPermit(service.modelAdmissions, invocation.control, func() (agentsdk.ConversationModelResult, error) {
 			return invocation.model.GenerateConversation(callCtx, *invocation.request)
 		})
@@ -360,7 +376,7 @@ func bindConversationModelAttemptIdentity(request *agentsdk.ConversationModelReq
 	return nil, &bound, idempotencyKey, nil
 }
 
-func (s *conversationModelUseCases) runConversationModelEffect(ctx context.Context, claim agentpersistence.ConversationClaim, attempt agentsdk.ConversationModelAttempt, descriptor agentsdk.ConversationModelDescriptor, mode string, request *agentsdk.ConversationModelRequest, step *agentsdk.ConversationStepRequest, memoryContext *agentsdk.MemoryContextSnapshot, workBudget *enterpriseconversation.ModelWorkBudgetReservation) (enterpriseconversation.ModelEffectResult, error) {
+func (s *conversationModelUseCases) runConversationModelEffect(ctx context.Context, command conversationModelEffectCommand) (enterpriseconversation.ModelEffectResult, error) {
 	if s == nil || s.effectRuntime == nil {
 		return enterpriseconversation.ModelEffectResult{}, fmt.Errorf("Conversation Model Effect Runtime is unavailable")
 	}
@@ -368,6 +384,7 @@ func (s *conversationModelUseCases) runConversationModelEffect(ctx context.Conte
 	if session == nil {
 		return enterpriseconversation.ModelEffectResult{}, fmt.Errorf("Conversation Model Effect Run session is unavailable")
 	}
+	claim, attempt, descriptor := command.claim, command.attempt, command.descriptor
 	runAttempt := attempt.RunAttempt
 	if runAttempt <= 0 {
 		runAttempt = claim.Run.Attempt
@@ -381,30 +398,52 @@ func (s *conversationModelUseCases) runConversationModelEffect(ctx context.Conte
 		return enterpriseconversation.ModelEffectResult{}, err
 	}
 	reasoningEffort := descriptor.DefaultReasoningEffort
-	if request != nil {
-		reasoningEffort = request.ReasoningEffort
-	} else if step != nil {
-		reasoningEffort = step.ReasoningEffort
+	if command.request != nil {
+		reasoningEffort = command.request.ReasoningEffort
+	} else if command.step != nil {
+		reasoningEffort = command.step.ReasoningEffort
 	}
 	routing.ReasoningEffort = reasoningEffort
 	if !routing.Valid(control) {
 		return enterpriseconversation.ModelEffectResult{}, fmt.Errorf("compile Conversation Model routing decision: %w", enterpriseconversation.ErrModelEffectInvalid)
 	}
-	memorySelection, err := enterpriseconversation.NewModelMemorySelection(memoryContext)
+	memorySelection, err := enterpriseconversation.NewModelMemorySelection(command.memory)
 	if err != nil {
 		return enterpriseconversation.ModelEffectResult{}, fmt.Errorf("freeze Conversation Model Memory selection: %w", err)
 	}
-	attemptRequest, attemptStep, idempotencyKey, err := bindConversationModelAttemptIdentity(request, step, runAttempt, attempt.Number)
+	attemptRequest, attemptStep, idempotencyKey, err := bindConversationModelAttemptIdentity(command.request, command.step, runAttempt, attempt.Number)
 	if err != nil {
 		return enterpriseconversation.ModelEffectResult{}, err
+	}
+	invocation := command.invocation
+	if !invocation.Valid() {
+		invocation, err = enterpriseconversation.NewModelInvocationTimeout(s.options.ExternalCallTimeout)
+		if err != nil {
+			return enterpriseconversation.ModelEffectResult{}, fmt.Errorf("compile Conversation Model invocation boundary: %w", err)
+		}
+	}
+	effectID := harness.EffectID("model_" + mustConversationDigest([]any{claim.Run.ID, runAttempt, attempt.Step, attempt.Number, command.mode, control}))
+	// A recovered attempt must reproduce the exact original Effect input. Its
+	// absolute Provider deadline is immutable even when a new worker resumes the
+	// Run after that deadline; an expired attempt must settle, not gain more time.
+	for _, existing := range session.State().Effects() {
+		if existing.ID() != effectID {
+			continue
+		}
+		persisted, decodeErr := enterpriseconversation.DecodeModelEffectRequest(existing.Request())
+		if decodeErr != nil {
+			return enterpriseconversation.ModelEffectResult{}, fmt.Errorf("restore Conversation Model invocation boundary: %w", decodeErr)
+		}
+		invocation = persisted.Invocation
+		break
 	}
 	value := enterpriseconversation.ModelEffectRequest{
 		Scope: enterpriseconversation.ModelEffectScope{
 			Authority: claim.Authority, ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID,
 			Step: attempt.Step, RunAttempt: runAttempt, ModelAttempt: attempt.Number,
 		},
-		Mode: mode, Control: control, Routing: routing, Memory: memorySelection,
-		Request: attemptRequest, Step: attemptStep, WorkBudget: workBudget,
+		Mode: command.mode, Control: control, Routing: routing, Invocation: invocation, Memory: memorySelection,
+		Request: attemptRequest, Step: attemptStep, WorkBudget: command.workBudget,
 	}
 	release := s.options.ReleaseDigest
 	if !release.Valid() {
@@ -415,7 +454,6 @@ func (s *conversationModelUseCases) runConversationModelEffect(ctx context.Conte
 		return enterpriseconversation.ModelEffectResult{}, fmt.Errorf("compile Conversation Model Provider cache scope: %w", err)
 	}
 	value.ProviderCache = &providerCache
-	effectID := harness.EffectID("model_" + mustConversationDigest([]any{claim.Run.ID, runAttempt, attempt.Step, attempt.Number, mode, control}))
 	effect, err := enterpriseconversation.NewModelEffectRequest(effectID, idempotencyKey, value)
 	if err != nil {
 		return enterpriseconversation.ModelEffectResult{}, fmt.Errorf("compile Conversation Model Effect: %w", err)
@@ -425,7 +463,7 @@ func (s *conversationModelUseCases) runConversationModelEffect(ctx context.Conte
 		LeaseOwner: claim.Owner, Fence: claim.Fence,
 	}
 	compiler := conversationModelProjectionCompiler{memory: memoryScope}
-	if workBudget != nil {
+	if command.workBudget != nil {
 		workScope := enterpriseconversation.WorkBudgetProjectionScope{
 			Authority: claim.Authority, ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID,
 			LeaseOwner: claim.Owner, Fence: claim.Fence,

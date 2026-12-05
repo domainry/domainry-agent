@@ -85,7 +85,7 @@ func submitMemoryCandidatesWithHarness(ctx context.Context, request agentsdk.Age
 	attemptID := "memory-candidate:" + strings.TrimSpace(request.Context.RunID)
 	harnessRequest := harness.MemoryRequest{
 		RequestID: "memory-candidate-context:" + request.Context.RunID, Consumer: request.Context.Consumer,
-		RuntimeID: request.Context.RuntimeID, TenantID: request.Context.TenantID, PrincipalID: request.Context.UserID,
+		RuntimeID: request.Context.RuntimeID, ScopeKey: request.Context.TenantID, PrincipalID: request.Context.UserID,
 		RoleKey: request.Context.RoleKey, AuthorizationRevision: request.Context.AuthorizationRevision,
 		Partitions: sdkMemoryPartitions(request.Context), RunID: request.Context.RunID, AttemptID: attemptID, Query: request.Context.Query, Policy: policy,
 	}

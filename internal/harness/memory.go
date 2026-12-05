@@ -174,7 +174,7 @@ type MemoryRequest struct {
 	RequestID             string            `json:"request_id"`
 	Consumer              string            `json:"consumer"`
 	RuntimeID             string            `json:"runtime_id,omitempty"`
-	TenantID              string            `json:"tenant_id"`
+	ScopeKey              string            `json:"scope_key"`
 	PrincipalID           string            `json:"principal_id"`
 	RoleKey               string            `json:"role_key,omitempty"`
 	AuthorizationRevision string            `json:"authorization_revision,omitempty"`
@@ -186,7 +186,7 @@ type MemoryRequest struct {
 }
 
 func (request MemoryRequest) Valid() bool {
-	if !stableSnapshotText(request.RequestID, 255) || !stableSnapshotText(request.Consumer, 64) || !stableSnapshotText(request.TenantID, 255) || !stableSnapshotText(request.PrincipalID, 255) || !stableSnapshotText(request.RunID, 255) || !stableSnapshotText(request.AttemptID, 255) || len(request.Query) > 32<<10 || !request.Policy.Valid() || len(request.Partitions) > 32 {
+	if !stableSnapshotText(request.RequestID, 255) || !stableSnapshotText(request.Consumer, 64) || !stableSnapshotText(request.ScopeKey, 255) || !stableSnapshotText(request.PrincipalID, 255) || !stableSnapshotText(request.RunID, 255) || !stableSnapshotText(request.AttemptID, 255) || len(request.Query) > 32<<10 || !request.Policy.Valid() || len(request.Partitions) > 32 {
 		return false
 	}
 	for _, value := range []struct {

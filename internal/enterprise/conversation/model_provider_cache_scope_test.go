@@ -21,6 +21,7 @@ func modelProviderCacheRequestFixture() ModelEffectRequest {
 			ConversationID: "conversation", RunID: "run", Step: -1, RunAttempt: 1, ModelAttempt: 1,
 		},
 		Mode: ModelEffectModeReply, Control: modelControlFixture(descriptor), Routing: modelRoutingFixture(descriptor),
+		Invocation: ModelInvocationBoundary{DeadlineUnixMilliseconds: 2_000_000_000_000},
 		Request: &agentsdk.ConversationModelRequest{
 			Purpose: "reply", IdempotencyKey: "model:reply", MaxOutputBytes: 4096,
 			Messages:      []agentsdk.ConversationModelMessage{{Role: "system", Content: "trusted policy"}, {Role: "user", Content: "hello"}},
@@ -61,6 +62,38 @@ func TestModelProviderCacheScopeBindsOnlyDigestsToProviderRequest(t *testing.T) 
 		if strings.Contains(wire, secret) {
 			t.Fatalf("raw security identity %q leaked into Provider cache scope", secret)
 		}
+	}
+}
+
+func TestModelProviderCacheMessageByteUpperBoundCoversBoundRequests(t *testing.T) {
+	request := modelProviderCacheRequestFixture()
+	pending, err := NewModelProviderCacheScope(request, harness.NewDigest([]byte("release-v1")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, err := pending.BindAuthorization("authorization-v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	headroom, err := ModelProviderCacheMessageByteUpperBound()
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelRequest := agentsdk.ConversationModelRequest{Messages: []agentsdk.ConversationModelMessage{{Role: "system", Content: "base"}}}
+	before, err := json.Marshal(modelRequest.Messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modelRequest, err = bound.BindRequest(modelRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := json.Marshal(modelRequest.Messages)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if increment := len(after) - len(before); increment != headroom {
+		t.Fatalf("bound request increment=%d headroom=%d", increment, headroom)
 	}
 }
 

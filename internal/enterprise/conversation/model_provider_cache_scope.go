@@ -16,6 +16,8 @@ const (
 	modelProviderCacheScopeSuffix  = " -->"
 )
 
+const modelProviderCacheAdmissionDigest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
 // ModelProviderCacheScope is the explicit, content-addressed security
 // namespace prepended to a Provider request. It stores only digests: raw
 // tenant, authorization, release, policy and Context/Memory values remain in
@@ -140,6 +142,24 @@ func (scope ModelProviderCacheScope) BindStep(request agentsdk.ConversationStepR
 	copy(messages[insertAt+1:], request.Messages[insertAt:])
 	request.Messages = messages
 	return request, nil
+}
+
+// ModelProviderCacheMessageByteUpperBound returns the complete incremental
+// SDK JSON size of the host-only cache namespace message, including the comma
+// needed to append it to a non-empty message array. The pending scope cannot
+// know its authorization-bound digest yet, but every valid digest has exactly
+// the same encoded length. Context assembly uses this value to leave room for
+// the message before an Effect crosses its authorization boundary.
+func ModelProviderCacheMessageByteUpperBound() (int, error) {
+	message := agentsdk.ConversationModelMessage{
+		Role:    "system",
+		Content: modelProviderCacheScopeNotice + modelProviderCacheScopePrefix + modelProviderCacheAdmissionDigest + modelProviderCacheScopeSuffix,
+	}
+	raw, err := json.Marshal(message)
+	if err != nil {
+		return 0, fmt.Errorf("encode Model Provider cache admission message: %w", err)
+	}
+	return len(raw) + 1, nil
 }
 
 func leadingModelSystemMessages(messages []agentsdk.ConversationModelMessage) int {

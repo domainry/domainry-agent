@@ -49,6 +49,9 @@ func modelRoutingFixture(descriptor agentsdk.ConversationModelDescriptor) ModelR
 
 func withModelProviderCacheFixture(t *testing.T, request ModelEffectRequest) ModelEffectRequest {
 	t.Helper()
+	if !request.Invocation.Valid() {
+		request.Invocation = ModelInvocationBoundary{DeadlineUnixMilliseconds: 2_000_000_000_000}
+	}
 	scope, err := NewModelProviderCacheScope(request, harness.NewDigest([]byte("release-v1")))
 	if err != nil {
 		t.Fatal(err)
@@ -179,6 +182,35 @@ func TestModelEffectRequestFreezesAndVerifiesBillingPrice(t *testing.T) {
 	pricedEffect.Price = &tampered
 	if _, err = DecodeModelEffectRequest(pricedEffect); !errors.Is(err, ErrModelEffectInvalid) {
 		t.Fatalf("mismatched Effect/control billing price was accepted: %v", err)
+	}
+}
+
+func TestModelEffectRequestFreezesInvocationDeadline(t *testing.T) {
+	effect, _ := modelEffectFixture(t, &modelEffectHostFixture{})
+	request, err := DecodeModelEffectRequest(effect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := ModelInvocationBoundary{DeadlineUnixMilliseconds: 1_900_000_000_123}
+	request.Invocation = want
+	deadlineEffect, err := NewModelEffectRequest(effect.ID, effect.IdempotencyKey, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := DecodeModelEffectRequest(deadlineEffect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if decoded.Invocation != want {
+		t.Fatalf("Model invocation deadline changed across durable Effect snapshot: got=%+v want=%+v", decoded.Invocation, want)
+	}
+	deadline, err := decoded.Invocation.Deadline()
+	if err != nil || deadline.UnixMilli() != want.DeadlineUnixMilliseconds || deadline.Location() != time.UTC {
+		t.Fatalf("Model invocation deadline did not restore as UTC: deadline=%v err=%v", deadline, err)
+	}
+	request.Invocation = ModelInvocationBoundary{}
+	if _, err = NewModelEffectRequest(effect.ID, effect.IdempotencyKey, request); !errors.Is(err, ErrModelEffectInvalid) {
+		t.Fatalf("Model Effect accepted a missing invocation deadline: %v", err)
 	}
 }
 

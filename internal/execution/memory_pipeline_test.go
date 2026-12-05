@@ -54,7 +54,7 @@ func memoryPipelinePolicy(t *testing.T) harness.MemoryPolicy {
 func memoryPipelineRequest(t *testing.T) harness.MemoryRequest {
 	t.Helper()
 	return harness.MemoryRequest{
-		RequestID: "request-one", Consumer: "test", TenantID: "tenant", PrincipalID: "principal",
+		RequestID: "request-one", Consumer: "test", ScopeKey: "tenant", PrincipalID: "principal",
 		Partitions: []harness.MemoryPartition{{Kind: "tenant", Priority: 100}}, RunID: "run", AttemptID: "run:attempt:1", Query: "architecture", Policy: memoryPipelinePolicy(t),
 	}
 }

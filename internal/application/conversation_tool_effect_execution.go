@@ -405,9 +405,7 @@ func (s *conversationToolUseCases) executeConversationToolEffectBatch(ctx contex
 		Authority: claim.Authority, ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID, LeaseOwner: claim.Owner, Fence: claim.Fence, Step: step.Number,
 	}}
 	effectCtx := withConversationKernelSession(withConversationEffectClaim(ctx, claim), session)
-	effectCtx, cancelEffect := s.externalCallContext(effectCtx, s.options.ExternalCallTimeout)
 	run, err := s.effectRuntime.RunBatch(effectCtx, session, effects, execution.EffectDecisionParticipants{Compiler: compiler})
-	cancelEffect()
 	if err != nil {
 		if errors.Is(err, execution.ErrEffectExecutionDeferred) {
 			state := session.State()

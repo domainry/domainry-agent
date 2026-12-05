@@ -546,7 +546,8 @@ func TestEffectDispatcherRejectsCredentialMaterialBeforePersistenceOrExecution(t
 func TestEffectDispatcherContainsCancellationIgnoringHandlerToItsPool(t *testing.T) {
 	readDescriptor := isolatedBoundaryDescriptor(t, "stuck-read", harness.EffectResourcePoolReadTool, 10)
 	writeDescriptor := isolatedBoundaryDescriptor(t, "healthy-write", harness.EffectResourcePoolWriteTool, 1_000)
-	stuck := &isolatedBoundaryDispatcherHandler{descriptor: readDescriptor, block: true, started: make(chan struct{}), release: make(chan struct{}), finished: make(chan struct{})}
+	finished := make(chan struct{})
+	stuck := &isolatedBoundaryDispatcherHandler{descriptor: readDescriptor, block: true, started: make(chan struct{}), release: make(chan struct{}), finished: finished}
 	healthy := &isolatedBoundaryDispatcherHandler{descriptor: writeDescriptor}
 	registry, err := harnessports.NewEffectRegistry(stuck, healthy)
 	if err != nil {
@@ -581,7 +582,7 @@ func TestEffectDispatcherContainsCancellationIgnoringHandlerToItsPool(t *testing
 		t.Fatalf("stuck pool saturation outcome=%+v calls=%d err=%v", outcomes, stuck.calls.Load(), err)
 	}
 	close(stuck.release)
-	<-stuck.finished
+	<-finished
 
 	for attempt := 0; attempt < 1_000; attempt++ {
 		outcomes, err = dispatcher.ExecuteBatch(t.Context(), []harness.PreparedEffect{readPrepared})

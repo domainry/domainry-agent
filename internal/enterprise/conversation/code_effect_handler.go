@@ -156,7 +156,7 @@ func (handler *codeEffectHandler) execute(ctx context.Context, prepared harness.
 			return harnessports.EffectResult{}, deferred
 		}
 		if timedOut {
-			return handler.compileResult(agentsdk.ConversationToolResult{Status: "failed", ErrorCode: "code_timeout", Content: []byte(`{"error":"code_timeout"}`)})
+			return handler.compileResult(agentsdk.ConversationToolResult{Status: "failed", ErrorCode: "tool_timeout", Content: []byte(`{"error":"tool_timeout"}`)})
 		}
 		return harnessports.EffectResult{}, handler.classifyInvocationError("execute Code Effect", err)
 	}

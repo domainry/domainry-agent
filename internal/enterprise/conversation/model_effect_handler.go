@@ -49,11 +49,69 @@ type ModelEffectRequest struct {
 	Mode          string                             `json:"mode"`
 	Control       ModelControlDescriptor             `json:"control"`
 	Routing       ModelRoutingDecision               `json:"routing"`
+	Invocation    ModelInvocationBoundary            `json:"invocation"`
 	ProviderCache *ModelProviderCacheScope           `json:"provider_cache"`
 	Request       *agentsdk.ConversationModelRequest `json:"request,omitempty"`
 	Step          *agentsdk.ConversationStepRequest  `json:"step_request,omitempty"`
 	Memory        *ModelMemorySelection              `json:"memory,omitempty"`
 	WorkBudget    *ModelWorkBudgetReservation        `json:"work_budget,omitempty"`
+}
+
+// ModelInvocationBoundary is the durable time boundary of one Provider call.
+// Planning uses an absolute deadline because its catalog/model phases share
+// one budget. Ordinary model Effects use a duration that starts only when the
+// Provider is invoked, so authorization and Kernel commits cannot consume the
+// external-call budget. Exactly one representation must be present.
+type ModelInvocationBoundary struct {
+	TimeoutMilliseconds      int64 `json:"timeout_ms,omitempty"`
+	DeadlineUnixMilliseconds int64 `json:"deadline_unix_ms"`
+}
+
+func NewModelInvocationTimeout(timeout time.Duration) (ModelInvocationBoundary, error) {
+	value := ModelInvocationBoundary{TimeoutMilliseconds: timeout.Milliseconds()}
+	if !value.Valid() {
+		return ModelInvocationBoundary{}, ErrModelEffectInvalid
+	}
+	return value, nil
+}
+
+func NewModelInvocationBoundary(deadline time.Time) (ModelInvocationBoundary, error) {
+	value := ModelInvocationBoundary{DeadlineUnixMilliseconds: deadline.UTC().UnixMilli()}
+	if !value.Valid() {
+		return ModelInvocationBoundary{}, ErrModelEffectInvalid
+	}
+	return value, nil
+}
+
+func (boundary ModelInvocationBoundary) Valid() bool {
+	timeoutValid := boundary.TimeoutMilliseconds > 0 && boundary.TimeoutMilliseconds <= (5*time.Minute).Milliseconds()
+	// time.UnixMilli accepts a wider range than JSON/product code should. Keep
+	// the persisted value within the Go time range used by RFC3339 timestamps.
+	deadlineValid := boundary.DeadlineUnixMilliseconds > 0 && boundary.DeadlineUnixMilliseconds <= 253402300799999
+	return timeoutValid != deadlineValid
+}
+
+func (boundary ModelInvocationBoundary) Deadline() (time.Time, error) {
+	if !boundary.Valid() || boundary.DeadlineUnixMilliseconds == 0 {
+		return time.Time{}, ErrModelEffectInvalid
+	}
+	return time.UnixMilli(boundary.DeadlineUnixMilliseconds).UTC(), nil
+}
+
+func (boundary ModelInvocationBoundary) Context(parent context.Context) (context.Context, context.CancelFunc, error) {
+	if !boundary.Valid() {
+		return nil, nil, ErrModelEffectInvalid
+	}
+	if boundary.TimeoutMilliseconds > 0 {
+		ctx, cancel := context.WithTimeout(parent, time.Duration(boundary.TimeoutMilliseconds)*time.Millisecond)
+		return ctx, cancel, nil
+	}
+	deadline, err := boundary.Deadline()
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithDeadline(parent, deadline)
+	return ctx, cancel, nil
 }
 
 const (
@@ -665,8 +723,8 @@ func (handler *modelEffectHandler) decodePlan(prepared harness.PreparedEffect) (
 	if authorization.ProviderCacheScopeSHA256 != "" || !request.ProviderCache.Pending() {
 		return ModelEffectRequest{}, modelEffectAuthorizationWire{}, ErrModelEffectInvalid
 	}
-	if _, err = authorization.denialError(); err != nil {
-		return ModelEffectRequest{}, modelEffectAuthorizationWire{}, err
+	if !authorization.validDenial() {
+		return ModelEffectRequest{}, modelEffectAuthorizationWire{}, ErrModelEffectInvalid
 	}
 	return request, authorization, nil
 }
@@ -686,10 +744,16 @@ func modelEffectAuthorizationDenial(cause error) (modelEffectAuthorizationWire, 
 func (authorization modelEffectAuthorizationWire) denialError() (*agentsdk.Error, error) {
 	class := agentsdk.ErrorClass(strings.TrimSpace(authorization.FailureClass))
 	code := strings.TrimSpace(authorization.FailureCode)
-	if authorization.Granted || !validModelEffectAuthorizationFailure(class, code) {
+	if !authorization.validDenial() {
 		return nil, ErrModelEffectInvalid
 	}
 	return &agentsdk.Error{Class: class, Code: "agent.conversation." + code, Retryable: authorization.Retryable}, nil
+}
+
+func (authorization modelEffectAuthorizationWire) validDenial() bool {
+	class := agentsdk.ErrorClass(strings.TrimSpace(authorization.FailureClass))
+	code := strings.TrimSpace(authorization.FailureCode)
+	return !authorization.Granted && validModelEffectAuthorizationFailure(class, code)
 }
 
 func validModelEffectAuthorizationFailure(class agentsdk.ErrorClass, code string) bool {
@@ -783,7 +847,7 @@ func validModelEffectRequest(request ModelEffectRequest) bool {
 	if !scope.Authority.Known || !stableEnterpriseText(scope.Authority.RuntimeID, 255) || !stableEnterpriseText(scope.Authority.TenantID, 255) || !stableEnterpriseText(scope.Authority.UserID, 255) || !stableEnterpriseText(scope.ConversationID, 96) || !stableEnterpriseText(scope.RunID, 255) || scope.Step < -4096 || scope.Step > 4096 || scope.RunAttempt <= 0 || scope.RunAttempt > 1_000_000 || scope.ModelAttempt <= 0 || scope.ModelAttempt > 1024 {
 		return false
 	}
-	if _, err := modelControlDescriptorDigest(request.Control); err != nil || !request.Routing.Valid(request.Control) {
+	if _, err := modelControlDescriptorDigest(request.Control); err != nil || !request.Routing.Valid(request.Control) || !request.Invocation.Valid() {
 		return false
 	}
 	if !validModelMemorySelectionBinding(request) {

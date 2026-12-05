@@ -43,7 +43,10 @@ func (s *conversationExecutionUseCases) generateConversationReply(ctx context.Co
 			}
 			return agentsdk.ConversationModelResult{}, err
 		}
-		modelEffect, err := s.runConversationModelEffect(modelCtx, claim, attempt, descriptor, enterpriseconversation.ModelEffectModeReply, &input, nil, input.MemoryContext, nil)
+		modelEffect, err := s.runConversationModelEffect(modelCtx, conversationModelEffectCommand{
+			claim: claim, attempt: attempt, descriptor: descriptor, mode: enterpriseconversation.ModelEffectModeReply,
+			request: &input, memory: input.MemoryContext,
+		})
 		var result agentsdk.ConversationModelResult
 		if err == nil {
 			if modelEffect.Result == nil {

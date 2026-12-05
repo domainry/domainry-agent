@@ -211,7 +211,7 @@ func (adapter conversationCodeExecutionAdapter) Execute(ctx context.Context, inp
 	timedOut := errors.Is(toolCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil
 	cancel()
 	if timedOut {
-		return conversationToolExecutionOutput{result: personalToolFailure("code_timeout")}, nil
+		return conversationToolExecutionOutput{result: personalToolFailure("tool_timeout")}, nil
 	}
 	if err != nil {
 		return conversationToolExecutionOutput{}, err

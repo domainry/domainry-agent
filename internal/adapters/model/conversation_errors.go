@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"strconv"
@@ -144,11 +143,9 @@ func conversationProtocolError(err error) error {
 	}
 	coded := &agentsdk.Error{Class: "unavailable", Code: "agent.conversation.provider_failed", Retryable: true}
 	cause := errors.Join(coded, fmt.Errorf("decode conversation provider stream: %w", err))
-	// Protocol parser errors contain only code-owned diagnostics, never raw
-	// response bodies, request payloads, endpoint URLs, or credentials. Log the
-	// cause here because asynchronous Run projections deliberately persist only
-	// the stable provider_failed code.
-	slog.Error("conversation_provider_protocol_failed", "error", err)
+	// Keep the original parser cause in the returned chain. The request, task,
+	// or worker responsibility boundary owns the single error log; durable Run
+	// projections deliberately persist only the stable provider_failed code.
 	return conversationFailureWithDetails(cause, agentsdk.ConversationModelFailureDetails{Retryable: true, ErrorCode: "provider_failed"})
 }
 

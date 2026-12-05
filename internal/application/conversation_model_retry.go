@@ -278,7 +278,7 @@ func conversationModelFailureWasSettled(cause error, attempt agentsdk.Conversati
 	return errors.As(cause, &failure) && failure.settledAttempt(attempt)
 }
 
-func (s *conversationModelUseCases) generateConversationSummary(ctx context.Context, claim persistence.ConversationClaim, step int, input agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+func (s *conversationModelUseCases) generateConversationSummary(ctx context.Context, claim persistence.ConversationClaim, step int, input agentsdk.ConversationModelRequest, invocation enterpriseconversation.ModelInvocationBoundary) (agentsdk.ConversationModelResult, error) {
 	authorizationStage := "summary"
 	if input.Purpose == "memory" {
 		authorizationStage = "memory"
@@ -314,7 +314,10 @@ func (s *conversationModelUseCases) generateConversationSummary(ctx context.Cont
 			}
 			return agentsdk.ConversationModelResult{}, err
 		}
-		modelEffect, callErr := s.runConversationModelEffect(modelCtx, claim, attempt, descriptor, enterpriseconversation.ModelEffectModeSummary, &input, nil, input.MemoryContext, nil)
+		modelEffect, callErr := s.runConversationModelEffect(modelCtx, conversationModelEffectCommand{
+			claim: claim, attempt: attempt, descriptor: descriptor, mode: enterpriseconversation.ModelEffectModeSummary,
+			request: &input, memory: input.MemoryContext, invocation: invocation,
+		})
 		var result agentsdk.ConversationModelResult
 		if callErr == nil {
 			if modelEffect.Result == nil {

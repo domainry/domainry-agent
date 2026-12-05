@@ -19,6 +19,7 @@ const (
 	conversationRecallMaxCandidates = 64
 	conversationRecallMaxItems      = 6
 	conversationRecallMaxBytes      = 4096
+	conversationRecallReserveBytes  = 2048
 	conversationRecallExcerptBytes  = 768
 	conversationRecallSearchPages   = 3
 )

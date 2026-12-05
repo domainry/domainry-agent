@@ -33,6 +33,17 @@ func (f conversationModelFunc) GenerateConversation(ctx context.Context, r agent
 	return f(ctx, r)
 }
 
+func conversationSemanticModelMessages(messages []agentsdk.ConversationModelMessage) []agentsdk.ConversationModelMessage {
+	out := make([]agentsdk.ConversationModelMessage, 0, len(messages))
+	for _, message := range messages {
+		if message.Role == "system" && strings.Contains(message.Content, "domainry-provider-cache-scope:v1:") {
+			continue
+		}
+		out = append(out, message)
+	}
+	return out
+}
+
 type conversationStreamingModelFunc func(context.Context, agentsdk.ConversationModelRequest, func(string) error) (agentsdk.ConversationModelResult, error)
 
 func (f conversationStreamingModelFunc) GenerateConversation(ctx context.Context, in agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
@@ -268,7 +279,9 @@ func TestConversationCompactionMemoryAndOriginalHistory(t *testing.T) {
 	last := replies[len(replies)-1]
 	first := replies[0]
 	mu.Unlock()
-	if len(first.Messages) != 3 || !strings.Contains(first.Messages[1].Content, "PREFERENCE_ONLY") || !strings.Contains(last.Messages[2].Content, "ALPHA-42") {
+	firstMessages := conversationSemanticModelMessages(first.Messages)
+	lastMessages := conversationSemanticModelMessages(last.Messages)
+	if len(firstMessages) != 3 || !strings.Contains(firstMessages[1].Content, "PREFERENCE_ONLY") || !strings.Contains(lastMessages[2].Content, "ALPHA-42") {
 		t.Fatalf("context missing memory or summary: first=%+v last=%+v", first, last)
 	}
 	// User memory is explicit and independent of per-conversation summaries.
@@ -287,7 +300,8 @@ func TestConversationCompactionMemoryAndOriginalHistory(t *testing.T) {
 	mu.Lock()
 	last = requests[len(requests)-1]
 	mu.Unlock()
-	if len(last.Messages) != 2 || strings.Contains(last.Messages[0].Content, "PREFERENCE_ONLY") {
+	lastMessages = conversationSemanticModelMessages(last.Messages)
+	if len(lastMessages) != 2 || strings.Contains(lastMessages[0].Content, "PREFERENCE_ONLY") {
 		t.Fatal("history leaked between conversations")
 	}
 }
@@ -399,8 +413,9 @@ func TestConversationAuxiliaryTaskProjectionPersistsSourcesAndSupersedes(t *test
 		if in.Purpose != "summary" {
 			return agentsdk.ConversationModelResult{Content: strings.Repeat("r", 280), Model: "state-fixture"}, nil
 		}
+		messages := conversationSemanticModelMessages(in.Messages)
 		var input summaryInput
-		if len(in.Messages) != 2 || json.Unmarshal([]byte(in.Messages[1].Content), &input) != nil {
+		if len(messages) != 2 || json.Unmarshal([]byte(messages[1].Content), &input) != nil {
 			return agentsdk.ConversationModelResult{}, fmt.Errorf("invalid summary input")
 		}
 		updates := []map[string]any{}

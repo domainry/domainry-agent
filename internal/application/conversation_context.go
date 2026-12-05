@@ -56,11 +56,11 @@ func (s *conversationContextUseCases) generateConversationSummaryPair(ctx contex
 	memoryDone := make(chan conversationSummaryCallResult, 1)
 	stateDone := make(chan conversationSummaryCallResult, 1)
 	go func() {
-		result, err := s.generateConversationSummary(ctx, claim, conversationSummaryModelStep(iteration, 0), memoryRequest)
+		result, err := s.generateConversationSummary(ctx, claim, conversationSummaryModelStep(iteration, 0), memoryRequest, enterpriseconversation.ModelInvocationBoundary{})
 		memoryDone <- conversationSummaryCallResult{result: result, err: err}
 	}()
 	go func() {
-		result, err := s.generateConversationSummary(ctx, claim, conversationSummaryModelStep(iteration, 1), stateRequest)
+		result, err := s.generateConversationSummary(ctx, claim, conversationSummaryModelStep(iteration, 1), stateRequest, enterpriseconversation.ModelInvocationBoundary{})
 		stateDone <- conversationSummaryCallResult{result: result, err: err}
 	}()
 	memory := <-memoryDone
@@ -257,7 +257,15 @@ func (s *conversationContextUseCases) buildConversationContext(ctx context.Conte
 	}
 	base = append(base, forkMessages...)
 	registeredContextRuns = mergeConversationSources(registeredContextRuns, forkRuns)
-	replyBudget := contextLimit
+	providerCacheHeadroom, err := enterpriseconversation.ModelProviderCacheMessageByteUpperBound()
+	if err != nil {
+		return agentsdk.ConversationModelRequest{}, err
+	}
+	replyBudget := contextLimit - providerCacheHeadroom
+	if replyBudget < 1 {
+		return agentsdk.ConversationModelRequest{}, conversationFailure("rate_limited", "execution_context_exceeded")
+	}
+	summaryBudget := replyBudget
 	historyBudget := conversationHistoryContextLimit(contextLimit)
 	executionLinks := false
 	var memoryContext *agentsdk.MemoryContextSnapshot
@@ -392,6 +400,13 @@ func (s *conversationContextUseCases) buildConversationContext(ctx context.Conte
 			return agentsdk.ConversationModelRequest{}, err
 		}
 		all := history[len(history)-1].Seq == claim.Run.UserSeq
+		recallReserve := 0
+		if all && summary.ID != "" {
+			currentRequest, _ := conversationRecallCurrentRequest(history)
+			if conversationRecallIntent(currentRequest) {
+				recallReserve = min(conversationRecallReserveBytes, max(0, replyBudget/4))
+			}
+		}
 		// Recall is optional evidence, so it may use only room already available
 		// in the reply/history envelopes. It must never trigger another summary
 		// pass or make an otherwise valid current request fail its context bound.
@@ -406,12 +421,14 @@ func (s *conversationContextUseCases) buildConversationContext(ctx context.Conte
 			}
 			withoutRecallHistorySize := max(0, withoutRecallHistoryBytes-baseSize)
 			recallBytes := min(conversationRecallMaxBytes, replyBudget-withoutRecallSize, conversationHistoryByteLimit(len(history), historyBudget, s.options.ToolHost != nil)-withoutRecallHistorySize) - 256
-			if recallBytes >= 512 {
+			if recallBytes >= conversationRecallReserveBytes-256 {
 				recall, recallErr := s.conversationRecallContext(ctx, claim, summary, history, recallBytes)
 				if recallErr != nil {
 					return agentsdk.ConversationModelRequest{}, recallErr
 				}
-				if recall.Content != "" {
+				if recall.Content == "" {
+					recallReserve = 0
+				} else {
 					messages = append(messages, agentsdk.ConversationModelMessage{})
 					copy(messages[historyStart+1:], messages[historyStart:])
 					messages[historyStart] = recall
@@ -425,6 +442,8 @@ func (s *conversationContextUseCases) buildConversationContext(ctx context.Conte
 					}
 					if withRecallSize > replyBudget || !conversationHistoryFits(max(0, withRecallHistoryBytes-baseSize), len(history), historyBudget, s.options.ToolHost != nil) {
 						messages = append(messages[:historyStart], messages[historyStart+1:]...)
+					} else {
+						recallReserve = 0
 					}
 				}
 			}
@@ -453,8 +472,9 @@ func (s *conversationContextUseCases) buildConversationContext(ctx context.Conte
 		// The total request must fit after tool framing, while conversation history
 		// keeps its own 64 KiB envelope. Otherwise the 8 MiB tool-request default
 		// would defer history summarization until ordinary chats reached megabytes.
-		withinHistoryBudget := conversationHistoryFits(historySize, len(history), historyBudget, s.options.ToolHost != nil)
-		if all && size <= replyBudget && withinHistoryBudget {
+		historyLimit := conversationHistoryByteLimit(len(history), historyBudget, s.options.ToolHost != nil)
+		withinHistoryBudget := historySize <= max(0, historyLimit-recallReserve)
+		if all && size <= replyBudget-recallReserve && withinHistoryBudget {
 			return reply, nil
 		}
 		// Keep four recent turns when possible; compact only through an assistant
@@ -472,8 +492,7 @@ func (s *conversationContextUseCases) buildConversationContext(ctx context.Conte
 		// the removed text. Widen the prefix across complete old turns until there
 		// is enough source material to produce a real reduction; the current user
 		// request remains outside the candidate range.
-		historyLimit := conversationHistoryByteLimit(len(history), historyBudget, s.options.ToolHost != nil)
-		minimumReductionSource := conversationCompactionSourceBytes(s.options.SummaryBytes, size, replyBudget, historySize, historyLimit)
+		minimumReductionSource := conversationCompactionSourceBytes(s.options.SummaryBytes, size, replyBudget-recallReserve, historySize, max(0, historyLimit-recallReserve))
 		prefixBytes := func(limit int) (int, error) {
 			boundary := 0
 			for i := 0; i < limit; i++ {
@@ -570,14 +589,14 @@ func (s *conversationContextUseCases) buildConversationContext(ctx context.Conte
 			if stateSizeErr != nil {
 				return agentsdk.ConversationModelRequest{}, stateSizeErr
 			}
-			if memorySize > contextLimit || stateSize > contextLimit {
+			if memorySize > summaryBudget || stateSize > summaryBudget {
 				break
 			}
 			end = i + 1
 			memoryMessages, summaryMessages = proposedMemory, proposedState
 		}
 		if end == 0 {
-			if all && size <= replyBudget {
+			if all && size <= replyBudget-recallReserve {
 				return reply, nil
 			}
 			return agentsdk.ConversationModelRequest{}, fmt.Errorf("context exceeds budget; no complete turn can be compacted")
@@ -642,7 +661,7 @@ func (s *conversationContextUseCases) buildConversationContext(ctx context.Conte
 			return agentsdk.ConversationModelRequest{}, sizeErr
 		}
 		if afterBytes >= size {
-			if all && size <= replyBudget {
+			if all && size <= replyBudget-recallReserve {
 				return reply, nil
 			}
 			return agentsdk.ConversationModelRequest{}, fmt.Errorf("history compaction did not reduce model context: %d >= %d", afterBytes, size)

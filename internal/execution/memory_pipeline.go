@@ -98,7 +98,7 @@ func (pipeline *MemoryPipeline) Resolve(ctx context.Context, request harness.Mem
 		return harness.MemorySnapshot{}, err
 	}
 	queryHash := harness.NewDigest([]byte(request.Query))
-	snapshot, err := harness.NewMemorySnapshot(request.Consumer, request.AttemptID, queryHash, items, receipts, ranking, frozenAt, request.TenantID+"\x00"+request.RunID)
+	snapshot, err := harness.NewMemorySnapshot(request.Consumer, request.AttemptID, queryHash, items, receipts, ranking, frozenAt, request.ScopeKey+"\x00"+request.RunID)
 	if err != nil {
 		return harness.MemorySnapshot{}, fmt.Errorf("freeze Memory snapshot: %w", err)
 	}

@@ -107,7 +107,7 @@ func resolveMemorySnapshotWithHarness(ctx context.Context, request agentsdk.Memo
 	}
 	requestID := "memory:" + request.RunID + ":" + attemptID
 	harnessRequest := harness.MemoryRequest{
-		RequestID: requestID, Consumer: request.Consumer, RuntimeID: request.RuntimeID, TenantID: request.TenantID,
+		RequestID: requestID, Consumer: request.Consumer, RuntimeID: request.RuntimeID, ScopeKey: request.TenantID,
 		PrincipalID: request.UserID, RoleKey: request.RoleKey, AuthorizationRevision: request.AuthorizationRevision,
 		Partitions: sdkMemoryPartitions(request), RunID: request.RunID,
 		AttemptID: attemptID, Query: request.Query, Policy: policy,
