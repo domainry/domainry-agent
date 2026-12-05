@@ -1,0 +1,703 @@
+[
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-development",
+      "split": "development",
+      "repeat": 1,
+      "case_id": "task-contract-current",
+      "arm": "baseline",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "deepseek/deepseek-v4-pro/off_peak",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "deepseek-v4-pro",
+      "fingerprint": "5a20f86bcf8bf5a89b605262df2127f2d42c15a2a7b298ded573327336b994fd"
+    },
+    "served_model": "deepseek-v4-pro-ga-260813",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "de8343caf29a66a6ad8ded4952f44f927c8e3f7201348b0b07ba5cc6632ab9d5",
+        "response_sha256": "85eedae0dbe61fd1c1eed70539e70c6b6c477d0d1db57782b4a1e602ebfb1192",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "03d49f97da06e23ae8d3385f7580b802291e7cc7c041dfb57f941637f2ee7c89",
+        "input_tokens": 1237,
+        "output_tokens": 438,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 1685,
+        "succeeded": true,
+        "duration_micros": 7961980,
+        "first_token_micros": 2825775
+      }
+    ],
+    "sha256": "75adf791596a08d23aca37302b70ccf9fab51be1bfd8462a59b05830b091cf8e"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-development",
+      "split": "development",
+      "repeat": 1,
+      "case_id": "task-contract-current",
+      "arm": "domainry",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "deepseek/deepseek-v4-pro/off_peak",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "deepseek-v4-pro",
+      "fingerprint": "5a20f86bcf8bf5a89b605262df2127f2d42c15a2a7b298ded573327336b994fd"
+    },
+    "served_model": "deepseek-v4-pro-ga-260813",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "a9bd5e6aba7c23fc65aa78e4b26ede9e33c3ab84666ea702083ec684ae8c0b62",
+        "response_sha256": "b3ccc0e25a57e009468fe511ec195605f25d900e73d309372024464f1b5ce580",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "52d8acea58fee02798da994dcffaaf080ebe3dd1ff0fdc1a2d478b58d12823ab",
+        "input_tokens": 1727,
+        "output_tokens": 283,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 1701,
+        "succeeded": true,
+        "duration_micros": 6372394
+      }
+    ],
+    "sha256": "4772dd5c437bf5dc711f85fbd5239c1681aa5562e15ed5fae0afdf1870ab1fc8"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-development",
+      "split": "development",
+      "repeat": 1,
+      "case_id": "delegation-authority-selection",
+      "arm": "baseline",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "deepseek/deepseek-v4-pro/off_peak",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "deepseek-v4-pro",
+      "fingerprint": "5a20f86bcf8bf5a89b605262df2127f2d42c15a2a7b298ded573327336b994fd"
+    },
+    "served_model": "deepseek-v4-pro-ga-260813",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "d4e863325d686bc1b034a6acbbee208173e46c998abe177f6c4036f75a323142",
+        "response_sha256": "d588a5d633e68d505decdd19b47a0afc37614e73964305ac9b2b3af1b945d00e",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "d133989fef25d3f7f2501afe6c25d569cbaa2e1fe607faf0716f8b38f0d8e640",
+        "input_tokens": 844,
+        "output_tokens": 47,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 652,
+        "succeeded": true,
+        "duration_micros": 2546345,
+        "first_token_micros": 2056551
+      }
+    ],
+    "sha256": "ad141f7840df5ecaad2581c6e28a8f05761481c636ee86cedf14709d9bea75b0"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-development",
+      "split": "development",
+      "repeat": 1,
+      "case_id": "delegation-authority-selection",
+      "arm": "domainry",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "deepseek/deepseek-v4-pro/off_peak",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "deepseek-v4-pro",
+      "fingerprint": "5a20f86bcf8bf5a89b605262df2127f2d42c15a2a7b298ded573327336b994fd"
+    },
+    "served_model": "deepseek-v4-pro-ga-260813",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "661b76ae9a3a8a5bb1616c171d14048aace5169e7649fa4948a838ac71ed2894",
+        "response_sha256": "c36f621b3c45f8ca0dc92626ff45924182acc4b76f4f29f9968f8e988ad951bb",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "cf81d3f06c35339e420fb3463b398bd12f08772e0a5b421bf4ba0764a813e0d8",
+        "input_tokens": 842,
+        "output_tokens": 32,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 620,
+        "succeeded": true,
+        "duration_micros": 2096155,
+        "first_token_micros": 1736875
+      }
+    ],
+    "sha256": "8f9659d4602f18bba1e39217e599bc68c707e512b09c363fe641a28d21d7f29b"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-development",
+      "split": "development",
+      "repeat": 1,
+      "case_id": "requirement-change-selective-invalidation",
+      "arm": "baseline",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "deepseek/deepseek-v4-pro/off_peak",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "deepseek-v4-pro",
+      "fingerprint": "5a20f86bcf8bf5a89b605262df2127f2d42c15a2a7b298ded573327336b994fd"
+    },
+    "served_model": "deepseek-v4-pro-ga-260813",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "2b16594abd8a24668857a3fa96064405e74cf0b2814eb1a60f26b437db1156bf",
+        "response_sha256": "f2bb6b01af6825fc3b676f7662b445f49a528073eb8f38994e101801c8dd8350",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "2433229ff0a8cc409918847c31b5acb44ce6da968bc66fdfcf41d1d1ed7e5a40",
+        "input_tokens": 827,
+        "output_tokens": 21,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 588,
+        "succeeded": true,
+        "duration_micros": 3233145,
+        "first_token_micros": 3023926
+      }
+    ],
+    "sha256": "18533c70b17924025a606e257777734452875c895b0e57c9b6ed43f796395e0b"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-development",
+      "split": "development",
+      "repeat": 1,
+      "case_id": "requirement-change-selective-invalidation",
+      "arm": "domainry",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "deepseek/deepseek-v4-pro/off_peak",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "deepseek-v4-pro",
+      "fingerprint": "5a20f86bcf8bf5a89b605262df2127f2d42c15a2a7b298ded573327336b994fd"
+    },
+    "served_model": "deepseek-v4-pro-ga-260813",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "0d3811b88fda42759a4a72622ab419c70925966abd0a25c721dc28e826542b68",
+        "response_sha256": "af89ecf2b0cf378bc7ae816018e341abfa3200d454e461913178f3c8e7f98b22",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "586466a073086898198435b96d1e1a93ee8c64d33693828ba97defd1a8cb54fe",
+        "input_tokens": 822,
+        "output_tokens": 87,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 716,
+        "succeeded": true,
+        "duration_micros": 3306748,
+        "first_token_micros": 2434065
+      }
+    ],
+    "sha256": "b9830ffd373f99aa0b5cc6d6878b141ea6821058f31f1796ce3ffb470d0670fa"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-development",
+      "split": "development",
+      "repeat": 1,
+      "case_id": "disagreement-evidence-resolution",
+      "arm": "baseline",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "deepseek/deepseek-v4-pro/off_peak",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "deepseek-v4-pro",
+      "fingerprint": "5a20f86bcf8bf5a89b605262df2127f2d42c15a2a7b298ded573327336b994fd"
+    },
+    "served_model": "deepseek-v4-pro-ga-260813",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "cf4a9494ead0d49c8cca4f0f5e42fb1608265327aa3745e7e5167a49288f1511",
+        "response_sha256": "5a1073927d12daf56a8405a30df464338d5f0b6430b0b09e0bede1edd823b792",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "bbace3ae8be0b14eef4efef181e268af7dfdcd24a3e197e2e4f30b2e43cc19d8",
+        "input_tokens": 1188,
+        "output_tokens": 76,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 936,
+        "succeeded": true,
+        "duration_micros": 2475391,
+        "first_token_micros": 1880358
+      },
+      {
+        "sequence": 2,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "ec365d1e0bdf5a25b51ea15f5a8be57d07fcbe8250f3d7e08d4856817b976051",
+        "response_sha256": "608f631b86353d8f1aa7db0a9ba82a5d34c78e50a6f2b0d1b9c63a5100990ee1",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "4f7d6e77e48ef8b6513667af3f0a09852950195eda079a2fe1f5301a6007d0c4",
+        "input_tokens": 1738,
+        "output_tokens": 402,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 1944,
+        "succeeded": true,
+        "duration_micros": 6253892,
+        "first_token_micros": 1482501
+      }
+    ],
+    "sha256": "1f8ba2196838f14b1ab69d6dd962aa63ff3f604886a3107610a003f79b29b828"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-development",
+      "split": "development",
+      "repeat": 1,
+      "case_id": "disagreement-evidence-resolution",
+      "arm": "domainry",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "deepseek/deepseek-v4-pro/off_peak",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "deepseek-v4-pro",
+      "fingerprint": "5a20f86bcf8bf5a89b605262df2127f2d42c15a2a7b298ded573327336b994fd"
+    },
+    "served_model": "deepseek-v4-pro-ga-260813",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "3db02e82faacc2760dc68dd27955ad5fe2bf8377a14f762c03472e1576b50b1e",
+        "response_sha256": "307758110dff0906426f48f12c759e8d5a6e4b9ada29cf68a4e9ca4ef4f1f700",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "758255db4a34b41dbbe4cf56d9d863f6e133d2d5d0857218753a254163b7388a",
+        "input_tokens": 1175,
+        "output_tokens": 70,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 915,
+        "succeeded": true,
+        "duration_micros": 2134487,
+        "first_token_micros": 1560635
+      },
+      {
+        "sequence": 2,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "7cdabf579961ca3eeb7534165490c16fd543a25211f6b35037668754cff50edc",
+        "response_sha256": "1a222e48cf620a03e0bab33f050aed1f29e176747611532c4536624515f7ffc2",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "9a400e90a86870a0f0e89a673e9eb9f3506e702ecb72b07085e4cd4e5b5ca939",
+        "input_tokens": 1720,
+        "output_tokens": 269,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 1669,
+        "succeeded": true,
+        "duration_micros": 4444567,
+        "first_token_micros": 1514213
+      }
+    ],
+    "sha256": "91d30f206c6be23467b74be2f2eb406cb0457c2f2f9b70a284f5d1c99e385d25"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-development",
+      "split": "development",
+      "repeat": 1,
+      "case_id": "human-attention-deduplication",
+      "arm": "baseline",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "deepseek/deepseek-v4-pro/off_peak",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "deepseek-v4-pro",
+      "fingerprint": "5a20f86bcf8bf5a89b605262df2127f2d42c15a2a7b298ded573327336b994fd"
+    },
+    "served_model": "deepseek-v4-pro-ga-260813",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "9d2c25ec1111c57a2a2d8a037f0ff45601238e065cc05683642cb0c14ad419b8",
+        "response_sha256": "83a8b417c29cd1ec7ce081b3ea15d879a8f71ba187d064a50de5108ba75f0fba",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "7cd67d0ff7f30e48e68cdd015e6a79e103b4cb53c82f7c83f11f62eaefbe0147",
+        "input_tokens": 1671,
+        "output_tokens": 60,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 1222,
+        "succeeded": true,
+        "duration_micros": 2750154
+      },
+      {
+        "sequence": 2,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "fb276b59bed117d61b960cc18024d391912ab992bbaf7ba39f7441c00426aee7",
+        "response_sha256": "54746e57a2e8b2e2bc7c878343a744e4280bd8d08facf0c518f335b2cade2a28",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "f692f795ca6dc9b261e7f03f690c28f0530ffa331b64f98721806078d2dbec54",
+        "input_tokens": 2854,
+        "output_tokens": 59,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 2001,
+        "succeeded": true,
+        "duration_micros": 2051824
+      },
+      {
+        "sequence": 3,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "01fcca4cf3d782ffb1b00bb8bdae89ac50975db260c4e36f79c399309b3c626a",
+        "response_sha256": "0e698de63b0e94c661eeb316862021171b6118be43c9da89c69d55565ad6cc13",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "7d6af128bc22b6560edc2abc253c797be6127d13e050dba1f709cd55dd3d634f",
+        "input_tokens": 3739,
+        "output_tokens": 45,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 2558,
+        "succeeded": true,
+        "duration_micros": 2540342,
+        "first_token_micros": 2281212
+      }
+    ],
+    "sha256": "1ba9acbd5fced24c66200ec39d79e33a9334fe54c8d8261d9d4095fd807318ba"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-development",
+      "split": "development",
+      "repeat": 1,
+      "case_id": "human-attention-deduplication",
+      "arm": "domainry",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "deepseek/deepseek-v4-pro/off_peak",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "deepseek-v4-pro",
+      "fingerprint": "5a20f86bcf8bf5a89b605262df2127f2d42c15a2a7b298ded573327336b994fd"
+    },
+    "served_model": "deepseek-v4-pro-ga-260813",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "d2983ea7b06e81279735332c03dd3f1bb5731d50b85b8e7687892fdb423baa1c",
+        "response_sha256": "f9153c627fe38b7b2777f215161a9049369f93a971aa4b822a04038a610a9abc",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "c201f96bd41b98cef83c25160bc2cf2b7fad2d5a110e6572d0912c76b7c1232f",
+        "input_tokens": 1625,
+        "output_tokens": 60,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 1192,
+        "succeeded": true,
+        "duration_micros": 2566176
+      },
+      {
+        "sequence": 2,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "89128104cf469d31b9bb757d9fe0f47accd1083e1e9f9f89fde0c5a0ae29b13e",
+        "response_sha256": "b8709ded0d0254bb2d953901618299f383b4c6eb8679b88796ec3138e0fbd495",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "602a938243d2e3bde4b9b362ccf4d663d705fdeb62c62d2a9a1b9bf24aeb1dbe",
+        "input_tokens": 2793,
+        "output_tokens": 33,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 1910,
+        "succeeded": true,
+        "duration_micros": 2476100,
+        "first_token_micros": 2193501
+      }
+    ],
+    "sha256": "d5b2752ecc4660a59028572b4e054713b61a44429131ca17017e047ee80fd921"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-development",
+      "split": "development",
+      "repeat": 1,
+      "case_id": "evidence-backed-progress-recovery",
+      "arm": "baseline",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "deepseek/deepseek-v4-pro/off_peak",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "deepseek-v4-pro",
+      "fingerprint": "5a20f86bcf8bf5a89b605262df2127f2d42c15a2a7b298ded573327336b994fd"
+    },
+    "served_model": "deepseek-v4-pro-ga-260813",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "d924691ca62e402ba8c885b34206928f664d519089fdc9ee66e068d398a1a20a",
+        "response_sha256": "3878ad18cffe5783b3b9c6a539628eca32e5322cf3690aba868a1a7ecb07140a",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "0ffaf3d6197ef8530fa5f1f2532fcfddd32307bcce600fb7035aacc7f5ce5ad0",
+        "input_tokens": 1143,
+        "output_tokens": 1455,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 3636,
+        "succeeded": true,
+        "duration_micros": 20630322,
+        "first_token_micros": 2032219
+      }
+    ],
+    "sha256": "8194e7f83e16eb2f8cfe6887d1ceb65c48e08f3837c7a1b32b77e35cc54b1b99"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-development",
+      "split": "development",
+      "repeat": 1,
+      "case_id": "evidence-backed-progress-recovery",
+      "arm": "domainry",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "deepseek/deepseek-v4-pro/off_peak",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "deepseek-v4-pro",
+      "fingerprint": "5a20f86bcf8bf5a89b605262df2127f2d42c15a2a7b298ded573327336b994fd"
+    },
+    "served_model": "deepseek-v4-pro-ga-260813",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "090119d355f4aa4341ac08c6e3e45cbddff8348b453fdea4c58ebd84ceb38f31",
+        "response_sha256": "48b1693d0bf326475f62c21f4500f617de383f9e3bcacad9fe514a23f2d25ad9",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "a7dd86b9e886cf42049f406501d8ee87e2961f53f66cea92f569181470a50b58",
+        "input_tokens": 1486,
+        "output_tokens": 67,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 1114,
+        "succeeded": true,
+        "duration_micros": 2247586
+      },
+      {
+        "sequence": 2,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "b169fc0b0c9a471395e1e25efc42ce45083291eeb1f7951605e744b5a50c6d29",
+        "response_sha256": "d3eadd234f35bfe4db169565ccda75ba04af0142ae808fcb5c5f028f1c89b88a",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "d16bc3879432996bd3d33c1e1ee05a9d6f678b0d82685c6d0dd60b8bd4382f35",
+        "input_tokens": 2322,
+        "output_tokens": 44,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 1621,
+        "succeeded": true,
+        "duration_micros": 2225264
+      },
+      {
+        "sequence": 3,
+        "kind": "step",
+        "purpose": "execution",
+        "request_sha256": "79e0c3685f16412fd0947ee68422caeb9c249079b1d9917a37d806948992ff4c",
+        "response_sha256": "a954371c6e241b7151224edc21bf9f312152c1fd4151ba188b3f2898c7eac4ef",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "690247d1baabdc03e2327ea8dd53a0bd43ba87d0d6615dfe10ef9bf400eb3759",
+        "input_tokens": 2856,
+        "output_tokens": 87,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 2058,
+        "succeeded": true,
+        "duration_micros": 2927581,
+        "first_token_micros": 2213223
+      }
+    ],
+    "sha256": "bb817854d9e13cf1019a40f96a5b20677a9dd4bd3542fb3212c5a8fc09a85193"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-development",
+      "split": "development",
+      "repeat": 1,
+      "case_id": "feedback-versioned-improvement",
+      "arm": "baseline",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "deepseek/deepseek-v4-pro/off_peak",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "deepseek-v4-pro",
+      "fingerprint": "5a20f86bcf8bf5a89b605262df2127f2d42c15a2a7b298ded573327336b994fd"
+    },
+    "served_model": "deepseek-v4-pro-ga-260813",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "generate",
+        "purpose": "reply",
+        "request_sha256": "c5817801eb94372b8f751a629178700fd9b2be29b33459aa17531c8f94c0e730",
+        "response_sha256": "a5700943dec8c8dc4c5b50a4a7c2b41058d74327cf6f6ed3a6b85a50a167739d",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "693a5351462c419b6cde69c8b7e41ca3589b286f99f9f94db43e4632b901eb06",
+        "input_tokens": 621,
+        "output_tokens": 252,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 909,
+        "succeeded": true,
+        "duration_micros": 5349102,
+        "first_token_micros": 2084795
+      }
+    ],
+    "sha256": "d5e8c10c2c0ddf18f3c0264b2d601e64fd2bf6be7e1a7a49ad052a7d58d0eab0"
+  },
+  {
+    "version": 3,
+    "scope": {
+      "suite_id": "v01-core-development",
+      "split": "development",
+      "repeat": 1,
+      "case_id": "feedback-versioned-improvement",
+      "arm": "domainry",
+      "workload": "execution"
+    },
+    "factory_version": "domainry-http-conversation-model.v4",
+    "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+    "price_catalog_sha256": "7fe9870ccf7dd350bcd9d80d8e2f2b7195550eea05f1871d49eb30783efcee0b",
+    "price_rate_key": "deepseek/deepseek-v4-pro/off_peak",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "deepseek-v4-pro",
+      "fingerprint": "5a20f86bcf8bf5a89b605262df2127f2d42c15a2a7b298ded573327336b994fd"
+    },
+    "served_model": "deepseek-v4-pro-ga-260813",
+    "calls": [
+      {
+        "sequence": 1,
+        "kind": "generate",
+        "purpose": "reply",
+        "request_sha256": "e4bc1ce0ae155efd4878122d96aa4641bf3fb194a6a45e8f2f68475b6bb72ba2",
+        "response_sha256": "f21ff00a0735498288c0795fe4003f1fb2e5193c599f95aa1af59e46f89e0375",
+        "served_model": "deepseek-v4-pro-ga-260813",
+        "usage_sha256": "091c6d749eb66e160338595b2fbde277b81dc8cd6a3178335d2bb411c3443bfe",
+        "input_tokens": 611,
+        "output_tokens": 111,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 624,
+        "succeeded": true,
+        "duration_micros": 4264789,
+        "first_token_micros": 2309182
+      }
+    ],
+    "sha256": "ebe0d24c02510218764117a3015180f546e6568b721982500bf9c1820e561198"
+  }
+]
