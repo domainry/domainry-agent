@@ -156,7 +156,7 @@ func waitConversation(t *testing.T, s agentsdk.ConversationService, id, run stri
 	// durable projection boundaries. Race instrumentation makes each boundary
 	// materially slower, so keep the test wait bounded without confusing a
 	// still-progressing run with a product timeout.
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	var last agentsdk.ConversationRun
 	for time.Now().Before(deadline) {
 		r, err := s.Run(t.Context(), id, run, conversationAuthority())

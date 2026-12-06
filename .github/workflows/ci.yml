@@ -65,7 +65,7 @@ jobs:
         # keep every other test in these packages under the race detector.
         run: >-
           go test -p 1 -race
-          -skip 'AllocationBudget$|^TestConversationWriteTimeoutReconcilesAfterRestartWithoutRepeatingEffect$|^TestPlanningTimeoutFailsBeforeAnyExecutionOrBusinessEffect$'
+          -skip 'AllocationBudget$|^TestConversationExternalModelTimeoutReleasesWorkerForAnotherTenant$|^TestConversationWriteTimeoutReconcilesAfterRestartWithoutRepeatingEffect$|^TestPlanningTimeoutFailsBeforeAnyExecutionOrBusinessEffect$'
           ./internal/agenteval
           ./internal/agentevalsqlite
           ./internal/integration
