@@ -124,24 +124,9 @@ func (s *conversationTaskUseCases) prepareConversationTaskPlan(ctx context.Conte
 	if err != nil {
 		return agentsdk.ConversationPlan{}, err
 	}
-	for _, step := range plan.Steps {
-		for _, ref := range step.Evidence {
-			if ref.ConversationID == in.ConversationID && ref.RunID == in.RunID && ref.Step >= in.Step {
-				return agentsdk.ConversationPlan{}, conversationFailure("bad_request", "plan_evidence_invalid")
-			}
-			if _, err = s.authorizedConversationResult(ctx, ref, in.Authority, catalog, map[string]bool{}, in.ConversationID); err != nil {
-				return agentsdk.ConversationPlan{}, err
-			}
-		}
-		for _, ref := range step.Artifacts {
-			artifact, readErr := s.Artifact(ctx, ref.ID, ref.Version, in.Authority)
-			if readErr != nil {
-				return agentsdk.ConversationPlan{}, readErr
-			}
-			if artifact.Artifact.Version != ref.Version || artifact.Artifact.SHA256 != ref.SHA256 {
-				return agentsdk.ConversationPlan{}, conversationFailure("conflict", "plan_artifact_changed")
-			}
-		}
+	validationCtx := context.WithValue(ctx, conversationAgentContextKey{}, run.Agent)
+	if err = newConversationPlanInputBatch(s.ConversationService, in.Authority, in.ConversationID, in.RunID, in.Step).Validate(validationCtx, plan, catalog); err != nil {
+		return agentsdk.ConversationPlan{}, err
 	}
 	return plan, nil
 }

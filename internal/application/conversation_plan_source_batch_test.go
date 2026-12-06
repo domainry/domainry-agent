@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
@@ -22,7 +23,13 @@ type conversationPlanSourceBatchProbe struct {
 	artifactBatchCalls  int
 	artifactBatchItems  int
 	artifactSingleCalls int
+	conversationReads   int
 	resultBatchErr      error
+}
+
+func (probe *conversationPlanSourceBatchProbe) Get(_ context.Context, id string, authority agentsdk.ConversationAuthority) (agentsdk.Conversation, error) {
+	probe.conversationReads++
+	return agentsdk.Conversation{ID: id, RuntimeID: authority.RuntimeID, TenantID: authority.TenantID, UserID: authority.UserID}, nil
 }
 
 func (probe *conversationPlanSourceBatchProbe) ConversationResult(context.Context, agentsdk.ConversationResultReference, agentsdk.ConversationAuthority) (persistence.ConversationToolExecution, error) {
@@ -118,6 +125,60 @@ func newConversationPlanSourceBatchFixture(count int) (*ConversationService, *co
 	return service, repository, host, artifactPolicy, authority, plan
 }
 
+func newConversationPlanInputBatchFixture(count int) (*ConversationService, *conversationPlanSourceBatchProbe, *productSourceReadProbe, *conversationTaskArtifactBatchPolicy, agentsdk.ConversationAuthority, agentsdk.ConversationPlan) {
+	service, repository, host, artifactPolicy, authority, plan := newConversationPlanSourceBatchFixture(count)
+	records := make(map[dataaccess.ConversationExecutionCallQuery]persistence.ConversationToolExecution, count)
+	for stepIndex := range plan.Steps {
+		for referenceIndex := range plan.Steps[stepIndex].Evidence {
+			reference := &plan.Steps[stepIndex].Evidence[referenceIndex]
+			old := dataaccess.ConversationExecutionCallQuery{
+				ConversationID: reference.ConversationID, RunID: reference.RunID,
+				Step: reference.Step, CallID: reference.CallID, Authority: authority,
+			}
+			record := repository.resultRecords[old]
+			reference.ConversationID = "conversation"
+			query := dataaccess.ConversationExecutionCallQuery{
+				ConversationID: reference.ConversationID, RunID: reference.RunID,
+				Step: reference.Step, CallID: reference.CallID, Authority: authority,
+			}
+			records[query] = record
+		}
+	}
+	repository.resultRecords = records
+	return service, repository, host, artifactPolicy, authority, plan
+}
+
+func newCrossConversationPlanInputBatchFixture(count int) (*ConversationService, *conversationPlanSourceBatchProbe, *productSourceReadProbe, *conversationTaskArtifactBatchPolicy, agentsdk.ConversationAuthority, agentsdk.ConversationPlan, map[string]conversationCompiledTool) {
+	service, repository, host, artifactPolicy, authority, plan := newConversationPlanSourceBatchFixture(count)
+	records := make(map[dataaccess.ConversationExecutionCallQuery]persistence.ConversationToolExecution, count)
+	var definition agentsdk.ConversationToolDefinition
+	for stepIndex := range plan.Steps {
+		for referenceIndex := range plan.Steps[stepIndex].Evidence {
+			reference := &plan.Steps[stepIndex].Evidence[referenceIndex]
+			old := dataaccess.ConversationExecutionCallQuery{
+				ConversationID: reference.ConversationID, RunID: reference.RunID,
+				Step: reference.Step, CallID: reference.CallID, Authority: authority,
+			}
+			record := repository.resultRecords[old]
+			definition = record.Definition
+			reference.ConversationID = "foreign-conversation"
+			query := dataaccess.ConversationExecutionCallQuery{
+				ConversationID: reference.ConversationID, RunID: reference.RunID,
+				Step: reference.Step, CallID: reference.CallID, Authority: authority,
+			}
+			records[query] = record
+		}
+	}
+	repository.resultRecords = records
+	registry, err := newConversationToolExecutionAdapterRegistry(conversationProductToolExecutionAdapter{service: service})
+	if err != nil {
+		panic(err)
+	}
+	service.toolExecutionAdapters = registry
+	current := map[string]conversationCompiledTool{definition.Key: {definition: definition}}
+	return service, repository, host, artifactPolicy, authority, plan, current
+}
+
 func TestConversationPlanSourceBatchUsesConstantCollectionCalls(t *testing.T) {
 	for _, count := range []int{1, 10, 100} {
 		t.Run(fmt.Sprintf("items_%d", count), func(t *testing.T) {
@@ -142,6 +203,64 @@ func TestConversationPlanSourceBatchUsesConstantCollectionCalls(t *testing.T) {
 				t.Fatalf("Artifact authorization batch_calls=%d single_calls=%d", artifactPolicy.batchCalls, artifactPolicy.singleCalls)
 			}
 		})
+	}
+}
+
+func TestConversationPlanInputBatchUsesConstantCollectionCalls(t *testing.T) {
+	for _, count := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("items_%d", count), func(t *testing.T) {
+			service, repository, host, artifactPolicy, authority, plan := newConversationPlanInputBatchFixture(count)
+			err := newConversationPlanInputBatch(service, authority, "conversation", "active-run", 200).Validate(t.Context(), plan, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if repository.resultBatchCalls != 1 || repository.resultBatchItems != count || repository.resultSingleCalls != 0 {
+				t.Fatalf("result batch_calls=%d batch_items=%d single_calls=%d", repository.resultBatchCalls, repository.resultBatchItems, repository.resultSingleCalls)
+			}
+			if repository.artifactBatchCalls != 1 || repository.artifactBatchItems != count || repository.artifactSingleCalls != 0 {
+				t.Fatalf("Artifact batch_calls=%d batch_items=%d single_calls=%d", repository.artifactBatchCalls, repository.artifactBatchItems, repository.artifactSingleCalls)
+			}
+			if host.batchCalls != 0 || host.authorizations != 0 || host.results != 0 {
+				t.Fatalf("same-conversation Evidence unexpectedly reauthorized: batch_calls=%d authorizations=%d results=%d", host.batchCalls, host.authorizations, host.results)
+			}
+			if artifactPolicy.batchCalls != 1 || artifactPolicy.singleCalls != 0 {
+				t.Fatalf("Artifact authorization batch_calls=%d single_calls=%d", artifactPolicy.batchCalls, artifactPolicy.singleCalls)
+			}
+		})
+	}
+}
+
+func TestConversationPlanInputBatchBatchesCrossConversationEvidenceAuthorization(t *testing.T) {
+	const count = 100
+	service, repository, host, artifactPolicy, authority, plan, current := newCrossConversationPlanInputBatchFixture(count)
+	err := newConversationPlanInputBatch(service, authority, "conversation", "active-run", 200).Validate(t.Context(), plan, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repository.conversationReads != 1 {
+		t.Fatalf("cross-conversation access reads=%d want=1", repository.conversationReads)
+	}
+	if repository.resultBatchCalls != 1 || repository.resultBatchItems != count || repository.resultSingleCalls != 0 {
+		t.Fatalf("result batch_calls=%d batch_items=%d single_calls=%d", repository.resultBatchCalls, repository.resultBatchItems, repository.resultSingleCalls)
+	}
+	if host.batchCalls != 1 || host.authorizations != count || host.results != count {
+		t.Fatalf("source authorization batch_calls=%d authorizations=%d results=%d", host.batchCalls, host.authorizations, host.results)
+	}
+	if artifactPolicy.batchCalls != 1 || artifactPolicy.singleCalls != 0 || repository.artifactBatchCalls != 1 || repository.artifactSingleCalls != 0 {
+		t.Fatalf("Artifact authorization batch=%d single=%d repository batch=%d single=%d", artifactPolicy.batchCalls, artifactPolicy.singleCalls, repository.artifactBatchCalls, repository.artifactSingleCalls)
+	}
+}
+
+func TestConversationPlanInputBatchRejectsForwardEvidenceBeforeIO(t *testing.T) {
+	service, repository, host, artifactPolicy, authority, plan := newConversationPlanInputBatchFixture(1)
+	plan.Steps[0].Evidence[0].RunID = "active-run"
+	plan.Steps[0].Evidence[0].Step = 200
+	err := newConversationPlanInputBatch(service, authority, "conversation", "active-run", 200).Validate(t.Context(), plan, nil)
+	if err == nil || !strings.Contains(err.Error(), "plan_evidence_invalid") {
+		t.Fatalf("forward Plan Evidence error=%v", err)
+	}
+	if repository.resultBatchCalls != 0 || repository.resultSingleCalls != 0 || repository.artifactBatchCalls != 0 || repository.artifactSingleCalls != 0 || host.batchCalls != 0 || artifactPolicy.batchCalls != 0 {
+		t.Fatalf("forward Evidence performed I/O: result_batch=%d result_single=%d artifact_batch=%d artifact_single=%d source_auth=%d artifact_auth=%d", repository.resultBatchCalls, repository.resultSingleCalls, repository.artifactBatchCalls, repository.artifactSingleCalls, host.batchCalls, artifactPolicy.batchCalls)
 	}
 }
 
