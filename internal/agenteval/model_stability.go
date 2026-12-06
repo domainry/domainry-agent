@@ -490,6 +490,7 @@ func modelStabilityGateFailures(report ModelStabilityReport, gates Gates) []stri
 		baselineP95DurationMillis: baseline.P95DurationMillis, domainryP95DurationMillis: domainry.P95DurationMillis,
 		baselineP99DurationMillis: baseline.P99DurationMillis, domainryP99DurationMillis: domainry.P99DurationMillis,
 		baselineDurationSamples: baseline.SampleCount, domainryDurationSamples: domainry.SampleCount,
+		requireP95Samples: true,
 	}.failures(gates)...)
 	return failures
 }

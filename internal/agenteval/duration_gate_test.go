@@ -74,6 +74,27 @@ func TestP99DurationGateRequiresEnoughSamplesAndUsesItsOwnThreshold(t *testing.T
 	}
 }
 
+func TestRepeatedP95DurationGateFailsClosedUntilSampleFloor(t *testing.T) {
+	gates := DefaultGates()
+	observation := modelPhysicalGateObservation{
+		p95DurationRatio: 1, p99DurationRatio: 1,
+		baselineP95DurationMillis: 100, domainryP95DurationMillis: 100,
+		baselineP99DurationMillis: 100, domainryP99DurationMillis: 100,
+		baselineDurationSamples: minimumP95DurationSamples - 1,
+		domainryDurationSamples: minimumP95DurationSamples - 1,
+		requireP95Samples:       true,
+	}
+	joined := strings.Join(observation.failures(gates), "\n")
+	if !strings.Contains(joined, "P95 duration gate has 99 baseline and 99 domainry samples; requires at least 100 per arm") {
+		t.Fatalf("undersized repeated P95 sample passed: %s", joined)
+	}
+	observation.baselineDurationSamples = minimumP95DurationSamples
+	observation.domainryDurationSamples = minimumP95DurationSamples
+	if joined = strings.Join(observation.failures(gates), "\n"); strings.Contains(joined, "requires at least") {
+		t.Fatalf("eligible repeated P95 sample was rejected: %s", joined)
+	}
+}
+
 func TestP95DurationGateRejectsNegativePracticalExcess(t *testing.T) {
 	suite := passingSuite()
 	suite.Gates.MaxP95DurationExcessMillis = -1
@@ -86,6 +107,14 @@ func TestP99DurationGateRejectsStatisticallyInsufficientMinimum(t *testing.T) {
 	suite := passingSuite()
 	suite.Gates.MinP99DurationSamples = minimumP99DurationSamples - 1
 	if _, err := Evaluate(suite); err == nil || !strings.Contains(err.Error(), "P99 duration gate requires at least 100 samples per arm") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestP95DurationGateRejectsStatisticallyInsufficientMinimum(t *testing.T) {
+	suite := passingSuite()
+	suite.Gates.MinP95DurationSamples = minimumP95DurationSamples - 1
+	if _, err := Evaluate(suite); err == nil || !strings.Contains(err.Error(), "P95 duration gate requires at least 100 samples per arm") {
 		t.Fatalf("err=%v", err)
 	}
 }

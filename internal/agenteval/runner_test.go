@@ -98,6 +98,26 @@ func TestExecuteRunsEveryFrozenArmAndProducesScorableSuite(t *testing.T) {
 	}
 }
 
+func TestRepeatedExecutionCounterbalancesArmsAndKeepsFrozenSuiteOrder(t *testing.T) {
+	plan := passingPlan()
+	driver := &fixtureDriver{}
+	suite, err := execute(t.Context(), plan, 2, driver, fixtureChecker{}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for caseIndex := range plan.Cases {
+		requestOffset := caseIndex * len(plan.Arms)
+		if driver.requests[requestOffset].Arm.Arm != ArmDomainry || driver.requests[requestOffset+1].Arm.Arm != ArmBaseline {
+			t.Fatalf("case %d was not counterbalanced: %+v", caseIndex, driver.requests[requestOffset:requestOffset+len(plan.Arms)])
+		}
+		for armIndex, arm := range plan.Arms {
+			if suite.Cases[caseIndex].Runs[armIndex].Arm != arm.Arm {
+				t.Fatalf("suite order drifted at case %d arm %d", caseIndex, armIndex)
+			}
+		}
+	}
+}
+
 func TestExecuteRejectsDriverIdentityDrift(t *testing.T) {
 	_, err := Execute(t.Context(), passingPlan(), &fixtureDriver{drift: true}, fixtureChecker{})
 	if err == nil || !strings.Contains(err.Error(), "drifted from its frozen identity") {

@@ -54,7 +54,7 @@ func main() {
 	reportOutput := flag.String("report-output", "", "new path for the executed core report JSON")
 	providerOutput := flag.String("provider-output", "", "new path for redacted external Provider call evidence")
 	stabilityOutput := flag.String("stability-output", "", "new path for immutable repeated-model stability evidence")
-	stabilityRepeats := flag.Int("stability-repeats", 5, "number of isolated live suite repetitions")
+	stabilityRepeats := flag.Int("stability-repeats", 15, "number of isolated live suite repetitions")
 	failureOutput := flag.String("failure-report", "", "new path for the deterministic failure distribution JSON")
 	sourceCommit := flag.String("source-commit", "", "source commit evaluated by -core-root")
 	baselineConfig := flag.String("baseline-config", "baseline-v01", "baseline configuration version for -core-root")
@@ -591,8 +591,12 @@ func runCore(root, split, suiteOutput, reportOutput, providerOutput, stabilityOu
 	if err != nil {
 		fatal(err)
 	}
-	if liveProvider && stabilityRepeats < plan.Gates.MinRepeatedRunsPerCase {
-		fatal(fmt.Errorf("-stability-repeats must be at least the frozen gate minimum %d", plan.Gates.MinRepeatedRunsPerCase))
+	minimumStabilityRepeats, err := agenteval.MinimumModelStabilityRepeats(plan)
+	if err != nil {
+		fatal(err)
+	}
+	if liveProvider && stabilityRepeats < minimumStabilityRepeats {
+		fatal(fmt.Errorf("-stability-repeats must be at least the frozen gate minimum %d", minimumStabilityRepeats))
 	}
 	var suite agenteval.Suite
 	var providerCalls []agenteval.ExternalProviderCallBatch

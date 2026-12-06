@@ -86,6 +86,23 @@ func NewModelStabilityRunner(drivers StabilityDriverFactory, checker Checker) (*
 	return &ModelStabilityRunner{drivers: drivers, checker: checker, evaluator: NewModelStabilityEvaluator()}, nil
 }
 
+// MinimumModelStabilityRepeats derives the bounded live-run count needed by
+// the frozen correctness and P95 sample gates. Callers use it before creating
+// a Driver so an undersized formal evaluation performs no Provider or Store
+// I/O.
+func MinimumModelStabilityRepeats(plan Plan) (int, error) {
+	if err := ValidatePlan(plan); err != nil {
+		return 0, err
+	}
+	gates := effectiveGates(plan.Gates)
+	repeats := gates.MinRepeatedRunsPerCase
+	forP95 := (gates.MinP95DurationSamples + len(plan.Cases) - 1) / len(plan.Cases)
+	if forP95 > repeats {
+		repeats = forP95
+	}
+	return repeats, nil
+}
+
 func (runner *ModelStabilityRunner) Run(ctx context.Context, plan Plan, repeats int) (ModelStabilityExecution, error) {
 	if runner == nil || runner.drivers == nil || runner.checker == nil || runner.evaluator == nil {
 		return ModelStabilityExecution{}, fmt.Errorf("model stability runner is incomplete")
@@ -96,6 +113,13 @@ func (runner *ModelStabilityRunner) Run(ctx context.Context, plan Plan, repeats 
 	planIdentity, err := NewModelStabilityPlanIdentity(plan)
 	if err != nil {
 		return ModelStabilityExecution{}, err
+	}
+	minimumRepeats, err := MinimumModelStabilityRepeats(plan)
+	if err != nil {
+		return ModelStabilityExecution{}, err
+	}
+	if repeats < minimumRepeats {
+		return ModelStabilityExecution{PlanIdentity: planIdentity}, fmt.Errorf("model stability repeats %d is below the frozen gate minimum %d", repeats, minimumRepeats)
 	}
 
 	execution := ModelStabilityExecution{PlanIdentity: planIdentity}

@@ -81,6 +81,28 @@ func (factory *recordingStabilityDriverFactory) NewStabilityDriver(_ context.Con
 	}), nil
 }
 
+func TestMinimumModelStabilityRepeatsCoversP95SampleFloor(t *testing.T) {
+	plan := passingPlan()
+	repeats, err := MinimumModelStabilityRepeats(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repeats != 15 || repeats*len(plan.Cases) < plan.Gates.MinP95DurationSamples {
+		t.Fatalf("repeats=%d cases=%d p95 floor=%d", repeats, len(plan.Cases), plan.Gates.MinP95DurationSamples)
+	}
+	factory := &recordingStabilityDriverFactory{}
+	runner, err := NewModelStabilityRunner(factory, fixtureChecker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = runner.Run(t.Context(), plan, repeats-1); err == nil || !strings.Contains(err.Error(), "below the frozen gate minimum") {
+		t.Fatalf("undersized stability run error=%v", err)
+	}
+	if len(factory.repeats) != 0 {
+		t.Fatalf("undersized stability run created Drivers: %v", factory.repeats)
+	}
+}
+
 func TestModelStabilityRunnerExecutesFreshSequentialRepeats(t *testing.T) {
 	plan := passingPlan()
 	for index := range plan.Cases {
@@ -91,16 +113,24 @@ func TestModelStabilityRunnerExecutesFreshSequentialRepeats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	execution, err := runner.Run(t.Context(), plan, 3)
+	minimumRepeats, err := MinimumModelStabilityRepeats(plan)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(factory.repeats, []int{1, 2, 3}) {
+	execution, err := runner.Run(t.Context(), plan, minimumRepeats)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantRepeats := make([]int, minimumRepeats)
+	for index := range wantRepeats {
+		wantRepeats[index] = index + 1
+	}
+	if !reflect.DeepEqual(factory.repeats, wantRepeats) {
 		t.Fatalf("Driver repeats=%v", factory.repeats)
 	}
 	wantPrimary := len(plan.Cases) * len(plan.Arms)
-	wantRepeated := wantPrimary * 3
-	if execution.CompletedRepeats != 3 || len(execution.ProviderCalls) != wantPrimary || len(execution.ModelStability.Runs) != wantRepeated {
+	wantRepeated := wantPrimary * minimumRepeats
+	if execution.CompletedRepeats != minimumRepeats || len(execution.ProviderCalls) != wantPrimary || len(execution.ModelStability.Runs) != wantRepeated {
 		t.Fatalf("primary Provider batches=%d repeated Runs=%d", len(execution.ProviderCalls), len(execution.ModelStability.Runs))
 	}
 	if err = execution.PlanIdentity.Validate(); err != nil || execution.PlanIdentity.SourceCommit != plan.SourceCommit || execution.PlanIdentity.Model != plan.Cases[0].Model {
@@ -115,7 +145,7 @@ func TestModelStabilityRunnerExecutesFreshSequentialRepeats(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Arms[ArmDomainry].MinimumRunsPerCase != 3 {
+	if report.Arms[ArmDomainry].MinimumRunsPerCase != minimumRepeats {
 		t.Fatalf("stability report=%+v", report.Arms[ArmDomainry])
 	}
 
@@ -137,7 +167,11 @@ func TestModelStabilityRunnerReturnsFactoryAndEndpointErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	partial, err := runner.Run(t.Context(), plan, 3)
+	minimumRepeats, err := MinimumModelStabilityRepeats(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partial, err := runner.Run(t.Context(), plan, minimumRepeats)
 	if err == nil || !strings.Contains(err.Error(), "repeat 2") || !strings.Contains(err.Error(), "injected Driver") {
 		t.Fatalf("factory error lost repeat context: %v", err)
 	}
@@ -148,11 +182,11 @@ func TestModelStabilityRunnerReturnsFactoryAndEndpointErrors(t *testing.T) {
 	if reportErr != nil {
 		t.Fatal(reportErr)
 	}
-	failure, failureErr := NewModelStabilityFailureEvidence(partial, 3, report.SuiteSHA256, err)
+	failure, failureErr := NewModelStabilityFailureEvidence(partial, minimumRepeats, report.SuiteSHA256, err)
 	if failureErr != nil {
 		t.Fatal(failureErr)
 	}
-	if failure.Status != "failed" || failure.Stage != "driver_creation" || failure.FailedRepeat != 2 || failure.CompletedRepeats != 1 || failure.RequiredRepeats != 3 || failure.PrimarySuiteSHA256 != report.SuiteSHA256 || failure.Plan != partial.PlanIdentity {
+	if failure.Status != "failed" || failure.Stage != "driver_creation" || failure.FailedRepeat != 2 || failure.CompletedRepeats != 1 || failure.RequiredRepeats != minimumRepeats || failure.PrimarySuiteSHA256 != report.SuiteSHA256 || failure.Plan != partial.PlanIdentity {
 		t.Fatalf("failure evidence=%+v", failure)
 	}
 
@@ -161,7 +195,7 @@ func TestModelStabilityRunnerReturnsFactoryAndEndpointErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = runner.Run(t.Context(), plan, 2); err == nil || !strings.Contains(err.Error(), "changed Provider endpoint") {
+	if _, err = runner.Run(t.Context(), plan, minimumRepeats); err == nil || !strings.Contains(err.Error(), "changed Provider endpoint") {
 		t.Fatalf("endpoint drift was not rejected: %v", err)
 	}
 }
@@ -174,11 +208,15 @@ func TestModelStabilityFailureBindsPlanBeforeFirstDriverAndOmitsInputs(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	execution, runErr := runner.Run(t.Context(), plan, 5)
+	minimumRepeats, err := MinimumModelStabilityRepeats(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution, runErr := runner.Run(t.Context(), plan, minimumRepeats)
 	if runErr == nil || execution.CompletedRepeats != 0 {
 		t.Fatalf("execution=%+v err=%v", execution, runErr)
 	}
-	failure, err := NewModelStabilityFailureEvidence(execution, 5, "", runErr)
+	failure, err := NewModelStabilityFailureEvidence(execution, minimumRepeats, "", runErr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -194,7 +232,7 @@ func TestModelStabilityFailureBindsPlanBeforeFirstDriverAndOmitsInputs(t *testin
 	}
 	tampered := execution
 	tampered.PlanIdentity.SourceCommit = ""
-	if _, err = NewModelStabilityFailureEvidence(tampered, 5, "", runErr); err == nil || !strings.Contains(err.Error(), "Plan identity") {
+	if _, err = NewModelStabilityFailureEvidence(tampered, minimumRepeats, "", runErr); err == nil || !strings.Contains(err.Error(), "Plan identity") {
 		t.Fatalf("incomplete Plan identity was accepted: %v", err)
 	}
 }
@@ -226,14 +264,18 @@ func TestModelStabilityRunnerPreservesInterruptedProviderCallsWithoutForgingRun(
 	if err != nil {
 		t.Fatal(err)
 	}
-	execution, runErr := runner.Run(t.Context(), plan, 5)
+	minimumRepeats, err := MinimumModelStabilityRepeats(plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	execution, runErr := runner.Run(t.Context(), plan, minimumRepeats)
 	if !errors.Is(runErr, cause) || execution.CompletedRepeats != 0 || execution.Suite.ID != "" || len(execution.ProviderCalls) != 0 {
 		t.Fatalf("execution=%+v err=%v", execution, runErr)
 	}
 	if len(execution.InterruptedProviderCalls) != 1 || execution.InterruptedProviderCalls[0].Scope.Repeat != 1 || execution.InterruptedProviderCalls[0].Scope.CaseID != plan.Cases[0].ID {
 		t.Fatalf("interrupted calls=%+v", execution.InterruptedProviderCalls)
 	}
-	failure, err := NewModelStabilityFailureEvidence(execution, 5, "", runErr)
+	failure, err := NewModelStabilityFailureEvidence(execution, minimumRepeats, "", runErr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -243,7 +285,7 @@ func TestModelStabilityRunnerPreservesInterruptedProviderCallsWithoutForgingRun(
 	tampered := execution
 	tampered.InterruptedProviderCalls = cloneExternalProviderCallBatches(execution.InterruptedProviderCalls)
 	tampered.InterruptedProviderCalls[0].Scope.Repeat = 2
-	if _, err = NewModelStabilityFailureEvidence(tampered, 5, "", runErr); err == nil || !strings.Contains(err.Error(), "Provider evidence") {
+	if _, err = NewModelStabilityFailureEvidence(tampered, minimumRepeats, "", runErr); err == nil || !strings.Contains(err.Error(), "Provider evidence") {
 		t.Fatalf("mismatched interrupted Provider evidence was accepted: %v", err)
 	}
 }

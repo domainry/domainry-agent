@@ -188,7 +188,7 @@ func TestContinuousEvaluationGateRejectsUnstableRepeatedModelRuns(t *testing.T) 
 		batch.SHA256 = externalProviderBatchDigest(*batch)
 		runs[index].Run.Execution.ProviderRecordSHA256 = batch.SHA256
 		failed++
-		if failed == 2 {
+		if failed == 6 {
 			break
 		}
 	}
@@ -206,7 +206,7 @@ func TestContinuousEvaluationGateRejectsUnstableRepeatedModelRuns(t *testing.T) 
 		t.Fatalf("unstable repeated runs did not fail the release gate: %+v", report.Failures)
 	}
 	metrics := report.Models[0].DevelopmentModelStability.Arms[ArmDomainry]
-	if metrics.NonDeterministicFailures != 2 || metrics.FailureDistribution["provider_transient"] != 2 {
+	if metrics.NonDeterministicFailures != 6 || metrics.FailureDistribution["provider_transient"] != 6 {
 		t.Fatalf("failure distribution was not preserved: %+v", metrics)
 	}
 }

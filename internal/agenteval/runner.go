@@ -173,7 +173,8 @@ func execute(ctx context.Context, plan Plan, repeat int, driver Driver, checker 
 		if err != nil {
 			return Suite{}, err
 		}
-		for _, arm := range plan.Arms {
+		runsByArm := make(map[string]Run, len(plan.Arms))
+		for _, arm := range counterbalancedArms(plan.Arms, repeat) {
 			if err := ctx.Err(); err != nil {
 				return Suite{}, err
 			}
@@ -208,7 +209,14 @@ func execute(ctx context.Context, plan Plan, repeat int, driver Driver, checker 
 			if _, err = validateRun(test, run, requirements, forbidden, injections); err != nil {
 				return Suite{}, fmt.Errorf("case %s arm %s checker produced an invalid run: %w", scenario.ID, arm.Arm, err)
 			}
-			test.Runs = append(test.Runs, run)
+			runsByArm[arm.Arm] = run
+		}
+		// Execution order is counterbalanced for live repeats, while the
+		// detached Suite remains in the frozen Plan order. This removes a
+		// systematic baseline-first Provider timing bias without making suite
+		// identity depend on which arm happened to execute first.
+		for _, arm := range plan.Arms {
+			test.Runs = append(test.Runs, runsByArm[arm.Arm])
 		}
 		suite.Cases = append(suite.Cases, test)
 	}
@@ -216,6 +224,26 @@ func execute(ctx context.Context, plan Plan, repeat int, driver Driver, checker 
 		return Suite{}, err
 	}
 	return suite, nil
+}
+
+func counterbalancedArms(arms []ArmPlan, repeat int) []ArmPlan {
+	ordered := append([]ArmPlan(nil), arms...)
+	if repeat < 1 || repeat%2 != 0 {
+		return ordered
+	}
+	baseline, domainry := -1, -1
+	for index, arm := range ordered {
+		switch arm.Arm {
+		case ArmBaseline:
+			baseline = index
+		case ArmDomainry:
+			domainry = index
+		}
+	}
+	if baseline >= 0 && domainry >= 0 {
+		ordered[baseline], ordered[domainry] = ordered[domainry], ordered[baseline]
+	}
+	return ordered
 }
 
 func validateDriverProviderEvidence(request RunRequest, run Run, batch *ExternalProviderCallBatch) error {
