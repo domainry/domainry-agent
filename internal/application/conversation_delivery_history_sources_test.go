@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -12,21 +13,92 @@ import (
 	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
 
+func TestDeliveredHistorySearchUsesConstantCollectionReads(t *testing.T) {
+	for _, count := range []int{1, 10, 20} {
+		t.Run(fmt.Sprintf("messages_%d", count), func(t *testing.T) {
+			a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
+			now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+			messages := make(map[string]sdk.ConversationMessage, count)
+			hits := make([]sdk.ConversationHistoryHit, count)
+			for index := 0; index < count; index++ {
+				id := fmt.Sprintf("message-%02d", index)
+				content := fmt.Sprintf("verified history item %02d", index)
+				message := sdk.ConversationMessage{ID: id, ConversationID: "source", RunID: "source-run", Role: "assistant", Seq: int64(index + 1), Content: content, CreatedAt: now.Add(time.Duration(index) * time.Second)}
+				messages[id] = message
+				hits[index] = sdk.ConversationHistoryHit{ConversationID: message.ConversationID, MessageID: message.ID, RunID: message.RunID, Seq: message.Seq, Role: message.Role, Excerpt: content, CreatedAt: message.CreatedAt}
+			}
+			page := sdk.ConversationHistorySearchResult{Items: hits, Complete: true}
+			content, err := json.Marshal(page)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo := &historyReceiptRepository{
+				personalReceiptRepository: &personalReceiptRepository{a: a},
+				messages:                  messages,
+				snapshot: persistence.ConversationSourceSnapshot{
+					Authority: a,
+					Run:       sdk.ConversationRun{ID: "source-run", ConversationID: "source"},
+				},
+			}
+			service := bindConversationServiceForTest(&ConversationService{
+				runtimeID:       a.RuntimeID,
+				repo:            repo,
+				sourceSnapshots: repo,
+				options: ConversationOptions{
+					CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"},
+				},
+			})
+			record := persistence.ConversationToolExecution{
+				Call:   sdk.ConversationToolCall{Name: "history_search", Arguments: conversationJSONText(sdk.ConversationHistorySearch{Query: "verified", Limit: count})},
+				Result: &sdk.ConversationToolResult{Status: "completed", Content: content},
+			}
+			ctx := deliverySourceContext(context.WithValue(t.Context(), conversationAgentContextKey{}, &sdk.ConversationAgentSnapshot{}), "released")
+			if _, err = service.sourceAudit(a).readDeliveredHistory(ctx, sdk.ConversationRunReference{ConversationID: "producer", RunID: "run"}, record); err != nil {
+				t.Fatal(err)
+			}
+			if repo.conversationBatchReads != 1 || repo.messageBatchReads != 1 || repo.snapshotBatchReads != 1 || repo.conversationSingleReads != 0 || repo.messageSingleReads != 0 || repo.snapshotSingleReads != 0 {
+				t.Fatalf("delivered History reads were not constant batches: conversations=%d/%d messages=%d/%d snapshots=%d/%d", repo.conversationBatchReads, repo.conversationSingleReads, repo.messageBatchReads, repo.messageSingleReads, repo.snapshotBatchReads, repo.snapshotSingleReads)
+			}
+		})
+	}
+}
+
 type historyReceiptRepository struct {
 	*personalReceiptRepository
 	persistence.ConversationHistoryRepository
 	original                                  persistence.ConversationToolExecution
 	message                                   sdk.ConversationMessage
+	messages                                  map[string]sdk.ConversationMessage
 	snapshot                                  persistence.ConversationSourceSnapshot
 	missingSource, missingRun, missingMessage bool
 	sameRun                                   bool
+	conversationSingleReads                   int
+	conversationBatchReads                    int
+	messageSingleReads                        int
+	messageBatchReads                         int
+	snapshotSingleReads                       int
+	snapshotBatchReads                        int
 }
 
 func (r *historyReceiptRepository) Get(_ context.Context, id string, a sdk.ConversationAuthority) (sdk.Conversation, error) {
+	r.conversationSingleReads++
 	if a != r.a || id != "producer" && id != "source" || id == "source" && r.missingSource {
 		return sdk.Conversation{}, invalidPersonalReceipt()
 	}
 	return sdk.Conversation{ID: id, DelegationID: "released"}, nil
+}
+func (r *historyReceiptRepository) ConversationRecords(_ context.Context, queries []dataaccess.ConversationRecordQuery) ([]dataaccess.ConversationRecordResult, error) {
+	r.conversationBatchReads++
+	results := make([]dataaccess.ConversationRecordResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		if query.Authority != r.a || query.ConversationID != "producer" && query.ConversationID != "source" || query.ConversationID == "source" && r.missingSource {
+			results[index].Err = invalidPersonalReceipt()
+			continue
+		}
+		results[index].Conversation = sdk.Conversation{ID: query.ConversationID, DelegationID: "released"}
+	}
+	return results, nil
 }
 func (r *historyReceiptRepository) Run(_ context.Context, id, run string, a sdk.ConversationAuthority) (sdk.ConversationRun, error) {
 	conversation, runID := "source", "source-run"
@@ -76,12 +148,35 @@ func (r *historyReceiptRepository) ConversationExecutionCalls(_ context.Context,
 	return results, nil
 }
 func (r *historyReceiptRepository) HistoryMessage(_ context.Context, id, message string, a sdk.ConversationAuthority) (sdk.ConversationMessage, error) {
-	if a != r.a || id != "source" || message != r.message.ID || r.missingMessage {
+	r.messageSingleReads++
+	m := r.message
+	if r.messages != nil {
+		m = r.messages[message]
+	}
+	if a != r.a || id != "source" || m.ID != message || r.missingMessage {
 		return sdk.ConversationMessage{}, invalidPersonalReceipt()
 	}
-	return r.message, nil
+	return m, nil
+}
+func (r *historyReceiptRepository) ConversationHistoryMessages(_ context.Context, queries []dataaccess.ConversationHistoryMessageQuery) ([]dataaccess.ConversationHistoryMessageResult, error) {
+	r.messageBatchReads++
+	results := make([]dataaccess.ConversationHistoryMessageResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		message := r.message
+		if r.messages != nil {
+			message = r.messages[query.MessageID]
+		}
+		if query.Authority != r.a || query.ConversationID != "source" || message.ID != query.MessageID || r.missingMessage {
+			results[index].Err = invalidPersonalReceipt()
+			continue
+		}
+		results[index].Message = message
+	}
+	return results, nil
 }
 func (r *historyReceiptRepository) ConversationSourceSnapshot(_ context.Context, ref sdk.ConversationRunReference, a sdk.ConversationAuthority) (persistence.ConversationSourceSnapshot, error) {
+	r.snapshotSingleReads++
 	conversation, runID := "source", "source-run"
 	if r.sameRun {
 		conversation, runID = "producer", "run"
@@ -90,6 +185,23 @@ func (r *historyReceiptRepository) ConversationSourceSnapshot(_ context.Context,
 		return persistence.ConversationSourceSnapshot{}, invalidPersonalReceipt()
 	}
 	return r.snapshot, nil
+}
+func (r *historyReceiptRepository) ConversationSourceSnapshots(_ context.Context, queries []dataaccess.ConversationSourceSnapshotQuery) ([]dataaccess.ConversationSourceSnapshotResult, error) {
+	r.snapshotBatchReads++
+	results := make([]dataaccess.ConversationSourceSnapshotResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		conversation, runID := "source", "source-run"
+		if r.sameRun {
+			conversation, runID = "producer", "run"
+		}
+		if query.Authority != r.a || query.Reference.ConversationID != conversation || query.Reference.RunID != runID || r.missingRun {
+			results[index].Err = invalidPersonalReceipt()
+			continue
+		}
+		results[index].Snapshot = r.snapshot
+	}
+	return results, nil
 }
 
 func TestDeliveredHistoryAndExecutionReadOriginalSourcesWithoutReaderTools(t *testing.T) {

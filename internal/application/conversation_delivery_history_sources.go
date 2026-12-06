@@ -50,15 +50,6 @@ func (audit *conversationSourceAudit) deliveryHistoryToolResult(ctx context.Cont
 	return true, roots, nil
 }
 
-func (audit *conversationSourceAudit) authorizeDeliveredExecutionData(ctx context.Context, id string) error {
-	if _, err := audit.s.repo.Get(ctx, id, audit.a); err != nil {
-		return err
-	}
-	// This is raw historical data, even when it refers to the same delegation.
-	// The provenance-only delivery exception does not authorize its content.
-	return audit.s.authorizeCollaborationConversation(ctx, id, "execution_read", audit.a)
-}
-
 type deliveredHistorySlice struct {
 	ConversationID string    `json:"conversation_id"`
 	MessageID      string    `json:"message_id"`
@@ -74,56 +65,33 @@ type deliveredHistorySlice struct {
 
 func (audit *conversationSourceAudit) readDeliveredHistory(ctx context.Context, owner sdk.ConversationRunReference, record persistence.ConversationToolExecution) ([]sdk.ConversationRunReference, error) {
 	ctx, audit = audit.rawExecutionSourceAudit(ctx)
-	repo := audit.s.repositoryCapabilities().core.history
-	if repo == nil {
-		return nil, conversationFailure("unavailable", "source_read_unavailable")
-	}
-	var roots []sdk.ConversationRunReference
-	message := func(conversation, id string) (sdk.ConversationMessage, error) {
-		if err := audit.authorizeDeliveredExecutionData(ctx, conversation); err != nil {
-			return sdk.ConversationMessage{}, err
-		}
-		m, err := repo.HistoryMessage(ctx, conversation, id, audit.a)
-		if err != nil {
-			return m, err
-		}
-		if m.ID != id || m.ConversationID != conversation || (m.Role != "user" && m.Role != "assistant") {
-			return m, invalidPersonalReceipt()
-		}
-		if m.Role == "assistant" {
-			if m.RunID == "" || (m.ConversationID == owner.ConversationID && m.RunID == owner.RunID) {
-				return m, invalidPersonalReceipt()
-			}
-			part, err := audit.run(ctx, sdk.ConversationRunReference{ConversationID: m.ConversationID, RunID: m.RunID})
-			if err != nil {
-				return m, err
-			}
-			roots = mergeConversationSources(roots, part)
-		}
-		return m, nil
-	}
+	batch := newConversationDeliveredHistoryBatch(audit, owner)
 	if record.Call.Name == "history_search" {
 		var args sdk.ConversationHistorySearch
 		var page sdk.ConversationHistorySearchResult
 		if decodePersonalReceipt([]byte(record.Call.Arguments), &args) != nil || decodePersonalReceipt(record.Result.Content, &page) != nil || len(page.Items) > 20 || args.Limit > 0 && len(page.Items) > args.Limit {
 			return nil, invalidPersonalReceipt()
 		}
-		if args.ConversationID != "" {
-			if err := audit.authorizeDeliveredExecutionData(ctx, args.ConversationID); err != nil {
-				return nil, err
-			}
-		}
 		seen := map[string]bool{}
-		for _, hit := range page.Items {
+		references := make([]conversationHistoryReference, len(page.Items))
+		for index, hit := range page.Items {
 			key := mustConversationDigest([]string{hit.ConversationID, hit.MessageID})
 			if seen[key] || args.ConversationID != "" && args.ConversationID != hit.ConversationID {
 				return nil, invalidPersonalReceipt()
 			}
 			seen[key] = true
-			m, err := message(hit.ConversationID, hit.MessageID)
-			if err != nil {
-				return nil, err
-			}
+			references[index] = conversationHistoryReference{conversationID: hit.ConversationID, messageID: hit.MessageID}
+		}
+		var scopeConversationIDs []string
+		if args.ConversationID != "" {
+			scopeConversationIDs = []string{args.ConversationID}
+		}
+		messages, roots, err := batch.Load(ctx, references, scopeConversationIDs)
+		if err != nil {
+			return nil, err
+		}
+		for index, hit := range page.Items {
+			m := messages[index]
 			if hit.Seq != m.Seq || hit.Role != m.Role || hit.RunID != "" && hit.RunID != m.RunID || !hit.CreatedAt.Equal(m.CreatedAt) || hit.Excerpt != truncateUTF8(m.Content, 256) {
 				return nil, conversationFailure("conflict", "source_snapshot_changed")
 			}
@@ -141,10 +109,11 @@ func (audit *conversationSourceAudit) readDeliveredHistory(ctx context.Context, 
 	if decodePersonalReceipt([]byte(record.Call.Arguments), &args) != nil || decodePersonalReceipt(record.Result.Content, &saved) != nil || saved.ConversationID != args.ConversationID || saved.MessageID != args.MessageID || saved.Offset != args.Offset {
 		return nil, invalidPersonalReceipt()
 	}
-	m, err := message(args.ConversationID, args.MessageID)
+	messages, roots, err := batch.Load(ctx, []conversationHistoryReference{{conversationID: args.ConversationID, messageID: args.MessageID}}, nil)
 	if err != nil {
 		return nil, err
 	}
+	m := messages[0]
 	if args.MaxBytes == 0 {
 		args.MaxBytes = 4096
 	}

@@ -8,6 +8,7 @@ import (
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
 
 type executionWrapperBatchRepository struct {
@@ -20,6 +21,19 @@ func (r *executionWrapperBatchRepository) Get(_ context.Context, conversationID 
 		return sdk.Conversation{}, conversationFailure("not_found", "conversation_not_found")
 	}
 	return sdk.Conversation{ID: conversationID, RuntimeID: authority.RuntimeID, TenantID: authority.TenantID, UserID: authority.UserID}, nil
+}
+
+func (r *executionWrapperBatchRepository) ConversationRecords(_ context.Context, queries []dataaccess.ConversationRecordQuery) ([]dataaccess.ConversationRecordResult, error) {
+	results := make([]dataaccess.ConversationRecordResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		if query.Authority != r.a || query.ConversationID != "conversation" {
+			results[index].Err = conversationFailure("not_found", "conversation_not_found")
+			continue
+		}
+		results[index].Conversation = sdk.Conversation{ID: query.ConversationID, RuntimeID: query.Authority.RuntimeID, TenantID: query.Authority.TenantID, UserID: query.Authority.UserID}
+	}
+	return results, nil
 }
 
 func (r *executionWrapperBatchRepository) Run(_ context.Context, conversationID, runID string, authority sdk.ConversationAuthority) (sdk.ConversationRun, error) {
