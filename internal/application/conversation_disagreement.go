@@ -19,10 +19,8 @@ const (
 
 func (s *conversationCollaborationUseCases) checkDisagreementSources(ctx context.Context, value sdk.ConversationDisagreement, a sdk.ConversationAuthority, consumer string) error {
 	audit := s.sourceAudit(a, consumer)
-	for _, ref := range value.Sources {
-		if _, err := audit.run(ctx, ref); err != nil {
-			return err
-		}
+	if _, err := audit.sources(ctx, &sdk.ConversationSources{Version: 1, Runs: value.Sources}); err != nil {
+		return err
 	}
 	for _, claim := range value.Claims {
 		if err := s.checkCompletionReceipts(ctx, claim.Receipts, a, consumer); err != nil {
@@ -97,13 +95,8 @@ func (s *conversationCollaborationUseCases) projectDisagreements(ctx context.Con
 	}
 	for _, item := range d.Disagreements {
 		audit := s.sourceAudit(a, consumer)
-		allowed := true
-		for _, ref := range item.Sources {
-			if _, err := audit.run(ctx, ref); err != nil {
-				allowed = false
-				break
-			}
-		}
+		_, sourceErr := audit.sources(ctx, &sdk.ConversationSources{Version: 1, Runs: item.Sources})
+		allowed := sourceErr == nil
 		if allowed {
 			if item.Status == "resolved" && execution.DisagreementBlocks(item, *d, digest) {
 				item.Status = "needs_review"

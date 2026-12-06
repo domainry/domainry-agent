@@ -22,10 +22,8 @@ func (s *conversationCollaborationUseCases) checkProspectiveDelegationSources(ct
 		return err
 	}
 	audit := s.sourceAudit(reader, "new_peer_conversation")
-	for _, ref := range refs {
-		if _, err := audit.run(ctx, ref); err != nil {
-			return err
-		}
+	if _, err := audit.sources(ctx, &sdk.ConversationSources{Version: 1, Runs: refs}); err != nil {
+		return err
 	}
 	return nil
 }

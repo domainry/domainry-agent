@@ -23,6 +23,11 @@ type conversationSourceReleaseCapabilityProbe struct {
 	persistence.ConversationSourceReleaseRepository
 }
 
+type conversationExecutionReadCapabilityProbe struct {
+	persistence.ConversationRepository
+	persistence.ConversationExecutionReadRepository
+}
+
 func TestCompileConversationRepositoryPortsRejectsTypedNil(t *testing.T) {
 	var probe *conversationBaseCapabilityProbe
 	var repo persistence.ConversationRepository = probe
@@ -61,6 +66,13 @@ func TestCompileConversationRepositoryPortsRequiresSourceReleaseBatch(t *testing
 	_, err := compileConversationRepositoryPorts(&conversationSourceReleaseCapabilityProbe{}, true)
 	if !errors.Is(err, errConversationRepositoryPortsInvalid) || !strings.Contains(err.Error(), "source-release:v1 requires source-release-batch:v1") {
 		t.Fatalf("Source release batch capability error=%v", err)
+	}
+}
+
+func TestCompileConversationRepositoryPortsRequiresExecutionCallBatch(t *testing.T) {
+	_, err := compileConversationRepositoryPorts(&conversationExecutionReadCapabilityProbe{}, true)
+	if !errors.Is(err, errConversationRepositoryPortsInvalid) || !strings.Contains(err.Error(), "execution-read:v1 requires execution-call-batch:v1") {
+		t.Fatalf("Execution call batch capability error=%v", err)
 	}
 }
 

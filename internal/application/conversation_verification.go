@@ -4,6 +4,8 @@ import (
 	"context"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	"github.com/domainry/domainry-agent/internal/execution"
 )
 
@@ -11,8 +13,8 @@ func (s *conversationContentUseCases) checkCompletionReceipts(ctx context.Contex
 	if len(refs) == 0 {
 		return nil
 	}
-	repo := s.repositoryCapabilities().execution.read
-	if repo == nil {
+	ports := s.repositoryCapabilities().execution
+	if ports.read == nil {
 		return conversationFailure("unavailable", "execution_read_unavailable")
 	}
 	audit := s.sourceAudit(a, consumer)
@@ -31,23 +33,37 @@ func (s *conversationContentUseCases) checkCompletionReceipts(ctx context.Contex
 			largestPrefix[key] = prefix
 		}
 	}
-	audited := make(map[sourceRun]bool, len(largestPrefix))
-	for _, ref := range refs {
-		key := sourceRun{conversationID: ref.ConversationID, runID: ref.RunID}
-		if !audited[key] {
-			if _, err := audit.run(ctx, largestPrefix[key]); err != nil {
-				return err
-			}
-			audited[key] = true
+	prefixes := make([]sdk.ConversationRunReference, 0, len(largestPrefix))
+	for _, prefix := range largestPrefix {
+		prefixes = append(prefixes, prefix)
+	}
+	prefixes = mergeConversationSources(prefixes)
+	if _, err := audit.sources(ctx, &sdk.ConversationSources{Version: 1, Runs: prefixes}); err != nil {
+		return err
+	}
+	queries := make([]dataaccess.ConversationExecutionCallQuery, len(refs))
+	for index, ref := range refs {
+		producer, found := audit.authorities[sourceLedgerKey{conversationID: ref.ConversationID, runID: ref.RunID}]
+		if !found {
+			return conversationFailure("unavailable", "source_read_unavailable")
 		}
-		producer, err := s.sharedEvidenceAuthority(ctx, sdk.ConversationRunReference{ConversationID: ref.ConversationID, RunID: ref.RunID, BeforeStep: ref.Step + 2}, a)
-		if err != nil {
-			return err
-		}
-		record, err := repo.ReadExecutionCall(ctx, ref.ConversationID, ref.RunID, ref.Step, ref.CallID, producer)
-		if err != nil {
-			return err
-		}
+		queries[index] = dataaccess.ConversationExecutionCallQuery{ConversationID: ref.ConversationID, RunID: ref.RunID, Step: ref.Step, CallID: ref.CallID, Authority: producer}
+	}
+	var records []persistence.ConversationToolExecution
+	var err error
+	if ports.callBatch != nil {
+		records, err = newConversationExecutionCallBatch(ports.callBatch).Load(ctx, queries)
+	} else if len(queries) == 1 {
+		record, readErr := ports.read.ReadExecutionCall(ctx, queries[0].ConversationID, queries[0].RunID, queries[0].Step, queries[0].CallID, queries[0].Authority)
+		records, err = []persistence.ConversationToolExecution{record}, readErr
+	} else {
+		return conversationFailure("unavailable", "execution_read_unavailable")
+	}
+	if err != nil {
+		return err
+	}
+	for index, ref := range refs {
+		record := records[index]
 		if record.State != "completed" || record.Result == nil || mustConversationDigest(record.Result) != ref.SHA256 {
 			return conversationFailure("conflict", "completion_evidence_changed")
 		}

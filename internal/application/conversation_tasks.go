@@ -1016,10 +1016,8 @@ func (s *conversationTaskUseCases) executionCatalogForRun(ctx context.Context, c
 			return nil, nil, err
 		}
 		audit := s.sourceAudit(claim.Authority, claim.Run.ConversationID)
-		for _, ref := range claim.Run.BackgroundTask.Requirements.Sources {
-			if _, err := audit.run(ctx, ref); err != nil {
-				return nil, nil, err
-			}
+		if _, err := audit.sources(ctx, &agentsdk.ConversationSources{Version: 1, Runs: claim.Run.BackgroundTask.Requirements.Sources}); err != nil {
+			return nil, nil, err
 		}
 	}
 	definitions, catalog, err := s.registeredExecutionCatalog(ctx, claim.Authority)

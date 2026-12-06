@@ -31,6 +31,11 @@ type sourceSnapshotKey struct {
 	authority agentsdk.ConversationAuthority
 }
 
+type sourceLedgerKey struct {
+	conversationID string
+	runID          string
+}
+
 // Explicit cross-agent releases retain their own current sharing/resource
 // boundary. This audit is not used for ordinary owner history, model inputs,
 // tool preflight or event pages. Its cache never outlives one scoped read.
@@ -50,6 +55,7 @@ type conversationSourceAudit struct {
 	preloaded      map[sourceSnapshotKey]sourceSnapshotEntry
 	contracts      map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult
 	releases       map[dataaccess.ConversationSourceReleaseQuery]dataaccess.ConversationSourceReleaseResult
+	authorities    map[sourceLedgerKey]agentsdk.ConversationAuthority
 	toolRecords    map[string]sourceToolAuthorizationEntry
 }
 
@@ -58,7 +64,7 @@ func (s *conversationContextUseCases) sourceAudit(a agentsdk.ConversationAuthori
 	if len(conversationID) > 0 {
 		consumer = conversationID[0]
 	}
-	return &conversationSourceAudit{collaboration: map[string]agentsdk.ConversationCollaborationAccess{}, s: s.ConversationService, a: a, conversationID: consumer, cache: map[string]sourceAuditEntry{}, reading: map[agentsdk.ConversationRunReference]bool{}, records: map[string]bool{}, productReads: map[string][]agentsdk.ConversationRunReference{}, preloaded: map[sourceSnapshotKey]sourceSnapshotEntry{}, contracts: map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult{}, releases: map[dataaccess.ConversationSourceReleaseQuery]dataaccess.ConversationSourceReleaseResult{}, toolRecords: map[string]sourceToolAuthorizationEntry{}}
+	return &conversationSourceAudit{collaboration: map[string]agentsdk.ConversationCollaborationAccess{}, s: s.ConversationService, a: a, conversationID: consumer, cache: map[string]sourceAuditEntry{}, reading: map[agentsdk.ConversationRunReference]bool{}, records: map[string]bool{}, productReads: map[string][]agentsdk.ConversationRunReference{}, preloaded: map[sourceSnapshotKey]sourceSnapshotEntry{}, contracts: map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult{}, releases: map[dataaccess.ConversationSourceReleaseQuery]dataaccess.ConversationSourceReleaseResult{}, authorities: map[sourceLedgerKey]agentsdk.ConversationAuthority{}, toolRecords: map[string]sourceToolAuthorizationEntry{}}
 }
 
 func (audit *conversationSourceAudit) preloadReleases(ctx context.Context, queries []dataaccess.ConversationSourceReleaseQuery) error {
@@ -263,6 +269,7 @@ func (audit *conversationSourceAudit) run(ctx context.Context, ref agentsdk.Conv
 			return child.run(ctx, ref)
 		}
 	}
+	audit.authorities[sourceLedgerKey{conversationID: ref.ConversationID, runID: ref.RunID}] = audit.evidenceAuthority(ref)
 	cacheKey, err := audit.sourceCacheKey(ctx, ref)
 	if err != nil {
 		return nil, err

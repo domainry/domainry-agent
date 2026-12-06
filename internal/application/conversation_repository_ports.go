@@ -64,6 +64,7 @@ type conversationExecutionRepositoryPorts struct {
 	execution         persistence.ConversationExecutionRepository
 	code              persistence.ConversationCodeExecutionRepository
 	read              persistence.ConversationExecutionReadRepository
+	callBatch         dataaccess.ConversationExecutionCallBatchReader
 	sharing           persistence.ConversationExecutionSharingRepository
 	publicationOwner  persistence.ConversationExecutionPublicationOwnerRepository
 	interactions      persistence.ConversationInteractionRepository
@@ -168,6 +169,7 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		execution:         conversationRepositoryPort[persistence.ConversationExecutionRepository](repo),
 		code:              conversationRepositoryPort[persistence.ConversationCodeExecutionRepository](repo),
 		read:              conversationRepositoryPort[persistence.ConversationExecutionReadRepository](repo),
+		callBatch:         conversationRepositoryPort[dataaccess.ConversationExecutionCallBatchReader](repo),
 		sharing:           conversationRepositoryPort[persistence.ConversationExecutionSharingRepository](repo),
 		publicationOwner:  conversationRepositoryPort[persistence.ConversationExecutionPublicationOwnerRepository](repo),
 		interactions:      conversationRepositoryPort[persistence.ConversationInteractionRepository](repo),
@@ -260,6 +262,9 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		if ports.execution.execution != nil && ports.execution.history == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("execution:v1 requires execution-history:v1"))
 		}
+		if ports.execution.read != nil && ports.execution.callBatch == nil {
+			diagnostics = append(diagnostics, fmt.Errorf("execution-read:v1 requires execution-call-batch:v1"))
+		}
 		if ports.content.artifacts != nil && ports.content.artifactRecords == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("artifact:v1 requires artifact-record-batch:v1"))
 		}
@@ -289,7 +294,7 @@ func compileConversationRepositoryCapabilityDescriptor(ports *conversationReposi
 		{"contract-publication-batch:v1", ports.sources.contractBatch}, {"contract-publication:v1", ports.sources.contracts},
 		{"delegation-execution:v1", ports.collaboration.delegationExecution}, {"delegation-participant:v1", ports.collaboration.delegationParticipants}, {"delegation-transfer:v1", ports.collaboration.delegationTransfers},
 		{"deletion:v1", ports.core.deletion}, {"delivery-publication:v1", ports.collaboration.deliveryPublication}, {"delivery-verification:v1", ports.collaboration.deliveryVerification},
-		{"disagreement:v1", ports.collaboration.disagreements}, {"execution-history:v1", ports.execution.history}, {"execution-publication-owner:v1", ports.execution.publicationOwner},
+		{"disagreement:v1", ports.collaboration.disagreements}, {"execution-call-batch:v1", ports.execution.callBatch}, {"execution-history:v1", ports.execution.history}, {"execution-publication-owner:v1", ports.execution.publicationOwner},
 		{"execution-read:v1", ports.execution.read}, {"execution-sharing:v1", ports.execution.sharing}, {"execution-snapshot:v1", ports.execution.snapshot}, {"execution:v1", ports.execution.execution},
 		{"external-agent:v1", ports.collaboration.externalAgents}, {"follow-up:v1", ports.core.followUps}, {"fork:v1", ports.content.forks}, {"history:v1", ports.core.history},
 		{"improvement:v1", ports.content.improvements}, {"input-admission:v1", ports.execution.inputAdmission}, {"input-invalidation:v1", ports.execution.inputInvalidation},

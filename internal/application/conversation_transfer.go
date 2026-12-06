@@ -62,24 +62,24 @@ func (s *conversationCollaborationUseCases) transferConversationDelegation(ctx c
 		}
 	}
 	audit := s.sourceAudit(a, consumer)
+	disagreementSources := []sdk.ConversationRunReference{}
 	for _, issue := range d.Disagreements {
-		for _, ref := range issue.Sources {
-			if _, err = audit.run(ctx, ref); err != nil {
-				return out, err
-			}
-		}
+		disagreementSources = append(disagreementSources, issue.Sources...)
 	}
-	for _, ref := range handoff.Runs {
-		if _, err = audit.run(handoffCtx, ref); err != nil {
-			return out, conversationFailure("forbidden", "delegation_handoff_source_unavailable")
-		}
+	if _, err = audit.sources(ctx, &sdk.ConversationSources{Version: 1, Runs: disagreementSources}); err != nil {
+		return out, err
 	}
+	if _, err = audit.sources(handoffCtx, &sdk.ConversationSources{Version: 1, Runs: handoff.Runs}); err != nil {
+		return out, conversationFailure("forbidden", "delegation_handoff_source_unavailable")
+	}
+	contractRoots := []sdk.ConversationRunReference{}
 	for _, ref := range []*sdk.ConversationRunReference{d.BriefSource, d.InputSource} {
 		if ref != nil {
-			if _, err = audit.run(contractCtx, *ref); err != nil {
-				return out, err
-			}
+			contractRoots = append(contractRoots, *ref)
 		}
+	}
+	if _, err = audit.sources(contractCtx, &sdk.ConversationSources{Version: 1, Runs: contractRoots}); err != nil {
+		return out, err
 	}
 	if handoff.Source != nil {
 		if _, err = audit.run(ctx, *handoff.Source); err != nil {
@@ -101,10 +101,8 @@ func (s *conversationCollaborationUseCases) transferConversationDelegation(ctx c
 	if manager {
 		// Existing roots use their original publication, never a new publication
 		// attributed to the manager merely because they can manage the work.
-		for _, ref := range d.Requirements.Sources {
-			if _, err := audit.run(contractCtx, ref); err != nil {
-				return out, err
-			}
+		if _, err := audit.sources(contractCtx, &sdk.ConversationSources{Version: 1, Runs: d.Requirements.Sources}); err != nil {
+			return out, err
 		}
 		matchRequirements.Sources = nil
 	}
@@ -220,15 +218,12 @@ func (s *conversationCollaborationUseCases) checkHandoffSources(ctx context.Cont
 		return nil
 	}
 	audit := s.sourceAudit(a, consumer)
+	refs := append([]sdk.ConversationRunReference{}, handoff.Runs...)
 	if handoff.Source != nil {
-		if _, err := audit.run(ctx, *handoff.Source); err != nil {
-			return handoffSourceError(err)
-		}
+		refs = append(refs, *handoff.Source)
 	}
-	for _, ref := range handoff.Runs {
-		if _, err := audit.run(ctx, ref); err != nil {
-			return handoffSourceError(err)
-		}
+	if _, err := audit.sources(ctx, &sdk.ConversationSources{Version: 1, Runs: refs}); err != nil {
+		return handoffSourceError(err)
 	}
 	return nil
 }
