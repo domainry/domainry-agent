@@ -19,4 +19,11 @@ func TestFrozenOfficialModelPriceCatalogResolvesBothFamiliesUnderOneDigest(t *te
 	if _, _, err = catalog.Resolve("deepseek-v4-pro", ""); err == nil {
 		t.Fatal("time-dependent DeepSeek pricing accepted an implicit tier")
 	}
+	flash, found, err := catalog.Resolve("deepseek-v4-flash", "off_peak")
+	if err != nil || !found || flash.InputMicrosPerMillion != 150_000 || flash.CacheReadMicrosPerMillion != 3_000 || flash.OutputMicrosPerMillion != 600_000 {
+		t.Fatalf("DeepSeek Flash rate=%+v found=%v err=%v", flash, found, err)
+	}
+	if _, _, err = catalog.Resolve("deepseek-v4-flash", ""); err == nil {
+		t.Fatal("time-dependent DeepSeek Flash pricing accepted an implicit tier")
+	}
 }

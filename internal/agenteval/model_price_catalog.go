@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-const OfficialModelPriceCatalogVersion = 1
+const OfficialModelPriceCatalogVersion = 2
 
 // ModelPriceRate is an immutable official public-list-price snapshot. Monetary
 // values are micro-USD per one million tokens, matching durable cost_micros.
@@ -36,7 +36,7 @@ type OfficialModelPriceCatalog struct {
 // separate rates; the evaluator must explicitly select the applicable tier.
 func FrozenOfficialModelPriceCatalog() OfficialModelPriceCatalog {
 	return OfficialModelPriceCatalog{
-		Version: OfficialModelPriceCatalogVersion, Currency: "USD", RetrievedOn: "2026-12-05",
+		Version: OfficialModelPriceCatalogVersion, Currency: "USD", RetrievedOn: "2026-12-06",
 		Rates: []ModelPriceRate{
 			{
 				Key: "zai/glm-5.3/standard", UpstreamProvider: "zai", Model: "glm-5.3", Tier: "standard", Currency: "USD",
@@ -51,6 +51,16 @@ func FrozenOfficialModelPriceCatalog() OfficialModelPriceCatalog {
 			{
 				Key: "deepseek/deepseek-v4-pro/peak", UpstreamProvider: "deepseek", Model: "deepseek-v4-pro", Tier: "peak", Currency: "USD",
 				InputMicrosPerMillion: 1_320_000, CacheReadMicrosPerMillion: 44_000, OutputMicrosPerMillion: 3_960_000,
+				SourceURL: "https://api-docs.deepseek.com/quick_start/pricing/",
+			},
+			{
+				Key: "deepseek/deepseek-v4-flash/off_peak", UpstreamProvider: "deepseek", Model: "deepseek-v4-flash", Tier: "off_peak", Currency: "USD",
+				InputMicrosPerMillion: 150_000, CacheReadMicrosPerMillion: 3_000, OutputMicrosPerMillion: 600_000,
+				SourceURL: "https://api-docs.deepseek.com/quick_start/pricing/",
+			},
+			{
+				Key: "deepseek/deepseek-v4-flash/peak", UpstreamProvider: "deepseek", Model: "deepseek-v4-flash", Tier: "peak", Currency: "USD",
+				InputMicrosPerMillion: 300_000, CacheReadMicrosPerMillion: 6_000, OutputMicrosPerMillion: 1_200_000,
 				SourceURL: "https://api-docs.deepseek.com/quick_start/pricing/",
 			},
 		},

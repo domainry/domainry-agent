@@ -278,4 +278,13 @@ func TestConfiguredProductionModelRegistryBindsOfficialPricing(t *testing.T) {
 	if config.UsagePricing == nil || config.UsagePricing.RateKey != "deepseek/deepseek-v4-pro/off_peak" {
 		t.Fatalf("DeepSeek pricing=%+v", config.UsagePricing)
 	}
+
+	t.Setenv("AGENT_CONVERSATION_MODEL", "deepseek-v4-flash")
+	config, _, _, err = configuredProductionModelRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.UsagePricing == nil || config.UsagePricing.RateKey != "deepseek/deepseek-v4-flash/off_peak" {
+		t.Fatalf("DeepSeek Flash pricing=%+v", config.UsagePricing)
+	}
 }
