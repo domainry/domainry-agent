@@ -13,6 +13,11 @@ type conversationBaseCapabilityProbe struct {
 	persistence.ConversationRepository
 }
 
+type conversationArtifactCapabilityProbe struct {
+	persistence.ConversationRepository
+	persistence.ConversationArtifactRepository
+}
+
 func TestCompileConversationRepositoryPortsRejectsTypedNil(t *testing.T) {
 	var probe *conversationBaseCapabilityProbe
 	var repo persistence.ConversationRepository = probe
@@ -37,6 +42,13 @@ func TestCompileConversationRepositoryPortsReportsAllRequiredCapabilities(t *tes
 		if !strings.Contains(err.Error(), "required capability "+capability+" is missing") {
 			t.Errorf("required capability diagnostics omitted %s: %v", capability, err)
 		}
+	}
+}
+
+func TestCompileConversationRepositoryPortsRequiresArtifactRecordBatch(t *testing.T) {
+	_, err := compileConversationRepositoryPorts(&conversationArtifactCapabilityProbe{}, true)
+	if !errors.Is(err, errConversationRepositoryPortsInvalid) || !strings.Contains(err.Error(), "artifact:v1 requires artifact-record-batch:v1") {
+		t.Fatalf("Artifact batch capability error=%v", err)
 	}
 }
 

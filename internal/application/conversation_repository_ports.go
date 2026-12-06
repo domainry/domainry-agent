@@ -120,6 +120,7 @@ type conversationTaskRepositoryPorts struct {
 
 type conversationContentRepositoryPorts struct {
 	artifacts               persistence.ConversationArtifactRepository
+	artifactRecords         dataaccess.ConversationArtifactRecordBatchReader
 	artifactMutations       persistence.ConversationArtifactMutationRepository
 	attachments             persistence.ConversationAttachmentRepository
 	forks                   persistence.ConversationForkRepository
@@ -218,6 +219,7 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 	}
 	ports.content = conversationContentRepositoryPorts{
 		artifacts:               conversationRepositoryPort[persistence.ConversationArtifactRepository](repo),
+		artifactRecords:         conversationRepositoryPort[dataaccess.ConversationArtifactRecordBatchReader](repo),
 		artifactMutations:       conversationRepositoryPort[persistence.ConversationArtifactMutationRepository](repo),
 		attachments:             conversationRepositoryPort[persistence.ConversationAttachmentRepository](repo),
 		forks:                   conversationRepositoryPort[persistence.ConversationForkRepository](repo),
@@ -253,6 +255,9 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		if ports.execution.execution != nil && ports.execution.history == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("execution:v1 requires execution-history:v1"))
 		}
+		if ports.content.artifacts != nil && ports.content.artifactRecords == nil {
+			diagnostics = append(diagnostics, fmt.Errorf("artifact:v1 requires artifact-record-batch:v1"))
+		}
 		if ports.tasks.workers != nil && ports.tasks.harness == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("task-worker:v1 requires task-harness-admission:v1"))
 		}
@@ -273,7 +278,7 @@ func compileConversationRepositoryCapabilityDescriptor(ports *conversationReposi
 		value any
 	}{
 		{"agent-ancestry:v1", ports.collaboration.agentAncestry}, {"agent-discovery:v1", ports.collaboration.agentDiscovery},
-		{"artifact-mutation:v1", ports.content.artifactMutations}, {"artifact:v1", ports.content.artifacts}, {"attachment:v1", ports.content.attachments},
+		{"artifact-mutation:v1", ports.content.artifactMutations}, {"artifact-record-batch:v1", ports.content.artifactRecords}, {"artifact:v1", ports.content.artifacts}, {"attachment:v1", ports.content.attachments},
 		{"business-event-task:v1", ports.tasks.businessEvents}, {"capacity:v1", ports.core.capacity}, {"code-execution:v1", ports.execution.code},
 		{"collaboration:v1", ports.collaboration.collaboration}, {"commit-decision:v1", ports.core.commits}, {"confirmation-batch:v1", ports.execution.confirmationBatch},
 		{"contract-publication-batch:v1", ports.sources.contractBatch}, {"contract-publication:v1", ports.sources.contracts},

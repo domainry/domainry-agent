@@ -7,7 +7,68 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/artifact"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
+
+type conversationArtifactVisibilityBatch struct {
+	audit *conversationSourceAudit
+}
+
+func newConversationArtifactVisibilityBatch(audit *conversationSourceAudit) *conversationArtifactVisibilityBatch {
+	return &conversationArtifactVisibilityBatch{audit: audit}
+}
+
+func (batch *conversationArtifactVisibilityBatch) Filter(ctx context.Context, items []agentsdk.ConversationArtifact, records []persistence.ConversationArtifactRecord) ([]agentsdk.ConversationArtifact, bool, error) {
+	if batch == nil || batch.audit == nil || len(items) != len(records) {
+		return nil, false, conversationFailure("unavailable", "artifact_projection_drift")
+	}
+	roots := make([]agentsdk.ConversationRunReference, 0, 256)
+	seenRoots := make(map[agentsdk.ConversationRunReference]bool, 256)
+	eligible := make([]bool, len(records))
+	omitted := false
+	for index, record := range records {
+		if mustConversationDigest(record.Artifact) != mustConversationDigest(items[index]) {
+			return nil, false, conversationFailure("unavailable", "artifact_projection_drift")
+		}
+		if record.Sources == nil || record.Sources.Version != 1 || len(record.Sources.Runs) > 256 || len(record.Sources.Omitted) != 0 {
+			omitted = true
+			continue
+		}
+		additional := make([]agentsdk.ConversationRunReference, 0, len(record.Sources.Runs))
+		pending := make(map[agentsdk.ConversationRunReference]bool, len(record.Sources.Runs))
+		for _, root := range record.Sources.Runs {
+			if !seenRoots[root] && !pending[root] {
+				pending[root] = true
+				additional = append(additional, root)
+			}
+		}
+		if len(roots)+len(additional) > 256 {
+			omitted = true
+			continue
+		}
+		eligible[index] = true
+		for _, root := range additional {
+			seenRoots[root] = true
+			roots = append(roots, root)
+		}
+	}
+	if _, err := batch.audit.sources(ctx, &agentsdk.ConversationSources{Version: 1, Runs: roots}); err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, false, ctxErr
+		}
+		return []agentsdk.ConversationArtifact{}, true, nil
+	}
+	visible := make([]agentsdk.ConversationArtifact, 0, len(items))
+	for index, item := range items {
+		if eligible[index] {
+			visible = append(visible, item)
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, false, err
+	}
+	return visible, omitted, nil
+}
 
 func artifactTool(key string) (agentsdk.ConversationToolDefinition, bool) {
 	for _, definition := range agentsdk.ArtifactConversationTools() {
@@ -115,22 +176,19 @@ func (s *conversationArtifactUseCases) Artifacts(ctx context.Context, in agentsd
 	ctx, cancel := s.sourceAccessContext(ctx)
 	defer cancel()
 	audit := s.sourceAudit(a)
-	visible := make([]agentsdk.ConversationArtifact, 0, len(page.Items))
-	for _, item := range page.Items {
-		record, err := repo.ArtifactRecord(ctx, item.ID, item.Version, a)
-		if err != nil {
-			return agentsdk.ConversationArtifactPage{}, err
-		}
-		// Titles and revision metadata can also reveal protected source data.
-		if err = audit.artifactSources(ctx, record); err != nil {
-			page.Omitted = true
-			continue
-		}
-		visible = append(visible, item)
+	queries := make([]dataaccess.ConversationArtifactRecordQuery, len(page.Items))
+	for index, item := range page.Items {
+		queries[index] = dataaccess.ConversationArtifactRecordQuery{ArtifactID: item.ID, Version: item.Version}
 	}
-	if err = ctx.Err(); err != nil {
+	records, err := newConversationArtifactRecordBatch(s.repositoryCapabilities().content.artifactRecords, a).Load(ctx, queries)
+	if err != nil {
 		return agentsdk.ConversationArtifactPage{}, err
 	}
+	visible, omitted, err := newConversationArtifactVisibilityBatch(audit).Filter(ctx, page.Items, records)
+	if err != nil {
+		return agentsdk.ConversationArtifactPage{}, err
+	}
+	page.Omitted = page.Omitted || omitted
 	page.Items = visible
 	return page, nil
 }
@@ -147,21 +205,19 @@ func (s *conversationArtifactUseCases) ArtifactVersions(ctx context.Context, id 
 	ctx, cancel := s.sourceAccessContext(ctx)
 	defer cancel()
 	audit := s.sourceAudit(a)
-	visible := make([]agentsdk.ConversationArtifact, 0, len(page.Items))
-	for _, item := range page.Items {
-		record, err := repo.ArtifactRecord(ctx, id, item.Version, a)
-		if err != nil {
-			return agentsdk.ConversationArtifactVersions{}, err
-		}
-		if err = audit.artifactSources(ctx, record); err != nil {
-			page.Omitted = true
-			continue
-		}
-		visible = append(visible, item)
+	queries := make([]dataaccess.ConversationArtifactRecordQuery, len(page.Items))
+	for index, item := range page.Items {
+		queries[index] = dataaccess.ConversationArtifactRecordQuery{ArtifactID: id, Version: item.Version}
 	}
-	if err = ctx.Err(); err != nil {
+	records, err := newConversationArtifactRecordBatch(s.repositoryCapabilities().content.artifactRecords, a).Load(ctx, queries)
+	if err != nil {
 		return agentsdk.ConversationArtifactVersions{}, err
 	}
+	visible, omitted, err := newConversationArtifactVisibilityBatch(audit).Filter(ctx, page.Items, records)
+	if err != nil {
+		return agentsdk.ConversationArtifactVersions{}, err
+	}
+	page.Omitted = page.Omitted || omitted
 	page.Items = visible
 	return page, nil
 }

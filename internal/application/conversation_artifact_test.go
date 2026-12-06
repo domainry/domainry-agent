@@ -1,13 +1,58 @@
 package application
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/artifact"
+	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
+
+type artifactPageBatchRepository struct {
+	persistence.ConversationRepository
+	persistence.ConversationArtifactRepository
+	artifactItems, versionItems         []agentsdk.ConversationArtifact
+	records                             map[dataaccess.ConversationArtifactRecordQuery]persistence.ConversationArtifactRecord
+	batchErr                            error
+	batchCalls, batchItems, singleReads int
+}
+
+func (r *artifactPageBatchRepository) Artifacts(context.Context, agentsdk.ConversationArtifactQuery, agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactPage, error) {
+	return agentsdk.ConversationArtifactPage{Items: append([]agentsdk.ConversationArtifact(nil), r.artifactItems...), Complete: true}, nil
+}
+
+func (r *artifactPageBatchRepository) ArtifactVersions(context.Context, string, int64, int, agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactVersions, error) {
+	return agentsdk.ConversationArtifactVersions{Items: append([]agentsdk.ConversationArtifact(nil), r.versionItems...), Complete: true}, nil
+}
+
+func (r *artifactPageBatchRepository) ArtifactRecord(context.Context, string, int64, agentsdk.ConversationAuthority) (persistence.ConversationArtifactRecord, error) {
+	r.singleReads++
+	return persistence.ConversationArtifactRecord{}, errors.New("single ArtifactRecord read must not be used")
+}
+
+func (r *artifactPageBatchRepository) ConversationArtifactRecords(_ context.Context, queries []dataaccess.ConversationArtifactRecordQuery, _ agentsdk.ConversationAuthority) ([]dataaccess.ConversationArtifactRecordResult, error) {
+	r.batchCalls++
+	r.batchItems += len(queries)
+	if r.batchErr != nil {
+		return nil, r.batchErr
+	}
+	results := make([]dataaccess.ConversationArtifactRecordResult, len(queries))
+	for index, query := range queries {
+		results[index] = dataaccess.ConversationArtifactRecordResult{Query: query, Record: r.records[query]}
+	}
+	return results, nil
+}
+
+type artifactPageGrantPolicy struct{}
+
+func (artifactPageGrantPolicy) AuthorizeConversationTool(context.Context, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
+	return agentsdk.ConversationToolAuthorization{Granted: true}, nil
+}
 
 func TestArtifactToolSchemasKeepAuthorityAndStorageHostOwned(t *testing.T) {
 	catalog, err := compileConversationTools(standardConversationToolProtocolRegistry(), agentsdk.ArtifactConversationTools())
@@ -73,5 +118,53 @@ func TestArtifactReadPagesPreserveUTF8AndExplicitWideTableProjection(t *testing.
 	}
 	if len(value.Content.Table.Columns) != 50 || len(value.Content.Table.Rows[0]) != 50 {
 		t.Fatal("paging mutated the saved content")
+	}
+}
+
+func TestArtifactPagesLoadImmutableRecordsInOneBatch(t *testing.T) {
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
+	repository := &artifactPageBatchRepository{records: map[dataaccess.ConversationArtifactRecordQuery]persistence.ConversationArtifactRecord{}}
+	for index := 1; index <= 50; index++ {
+		artifactItem := agentsdk.ConversationArtifact{ID: fmt.Sprintf("artifact-%03d", index), Version: 1, Title: fmt.Sprintf("Artifact %d", index)}
+		repository.artifactItems = append(repository.artifactItems, artifactItem)
+		artifactQuery := dataaccess.ConversationArtifactRecordQuery{ArtifactID: artifactItem.ID, Version: artifactItem.Version}
+		repository.records[artifactQuery] = persistence.ConversationArtifactRecord{Artifact: artifactItem, Sources: &agentsdk.ConversationSources{Version: 1}}
+
+		versionItem := agentsdk.ConversationArtifact{ID: "artifact-versions", Version: int64(index), Title: fmt.Sprintf("Version %d", index)}
+		repository.versionItems = append(repository.versionItems, versionItem)
+		versionQuery := dataaccess.ConversationArtifactRecordQuery{ArtifactID: versionItem.ID, Version: versionItem.Version}
+		repository.records[versionQuery] = persistence.ConversationArtifactRecord{Artifact: versionItem, Sources: &agentsdk.ConversationSources{Version: 1}}
+	}
+	sourceScopes := 0
+	service := bindConversationServiceForTest(&ConversationService{
+		runtimeID: authority.RuntimeID,
+		repo:      repository,
+		options: ConversationOptions{
+			PersonalAuthorizer: artifactPageGrantPolicy{},
+			BeginSourceAuthorizationScope: func(ctx context.Context) (context.Context, func() error) {
+				sourceScopes++
+				return ctx, func() error { return nil }
+			},
+		},
+	})
+	page, err := service.Artifacts(t.Context(), agentsdk.ConversationArtifactQuery{Limit: 50}, authority)
+	if err != nil || len(page.Items) != 50 {
+		t.Fatalf("Artifact page items=%d err=%v", len(page.Items), err)
+	}
+	versions, err := service.ArtifactVersions(t.Context(), "artifact-versions", 0, 50, authority)
+	if err != nil || len(versions.Items) != 50 {
+		t.Fatalf("Artifact versions=%d err=%v", len(versions.Items), err)
+	}
+	if repository.batchCalls != 2 || repository.batchItems != 100 || repository.singleReads != 0 || sourceScopes != 2 {
+		t.Fatalf("batch_calls=%d batch_items=%d single_reads=%d source_scopes=%d", repository.batchCalls, repository.batchItems, repository.singleReads, sourceScopes)
+	}
+}
+
+func TestArtifactRecordBatchPreservesReaderFailureCause(t *testing.T) {
+	want := errors.New("database unavailable")
+	repository := &artifactPageBatchRepository{batchErr: want}
+	_, err := newConversationArtifactRecordBatch(repository, agentsdk.ConversationAuthority{}).Load(t.Context(), []dataaccess.ConversationArtifactRecordQuery{{ArtifactID: "artifact-one", Version: 1}})
+	if !errors.Is(err, want) || !strings.Contains(err.Error(), "read conversation Artifact record batch") {
+		t.Fatalf("batch failure error=%v", err)
 	}
 }
