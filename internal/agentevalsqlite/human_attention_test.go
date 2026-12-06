@@ -28,6 +28,10 @@ func (*terminalHumanAttentionExternalModel) ConversationModelExternalEndpointSHA
 	return "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 }
 
+func (*terminalHumanAttentionExternalModel) ConversationModelChatMaxOutputTokensField() string {
+	return ""
+}
+
 func (*terminalHumanAttentionExternalModel) StreamConversationStep(context.Context, agentsdk.ConversationStepRequest, func(agentsdk.ConversationModelEvent) error) (agentsdk.ConversationStepResult, error) {
 	return agentsdk.ConversationStepResult{}, terminalHumanAttentionProviderError{}
 }

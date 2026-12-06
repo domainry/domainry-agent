@@ -18,7 +18,7 @@ type conversationProtocolFixture struct{ protocol, path, tokenKey, prelude, delt
 
 func conversationProtocolFixtures() []conversationProtocolFixture {
 	return []conversationProtocolFixture{
-		{ConversationProtocolChat, "/v1/chat/completions", "max_completion_tokens", "", `{"model":"served","choices":[{"index":0,"delta":{"role":"assistant","content":"你好"}}]}`,
+		{ConversationProtocolChat, "/v1/chat/completions", "max_tokens", "", `{"model":"served","choices":[{"index":0,"delta":{"role":"assistant","content":"你好"}}]}`,
 			"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"choices\":[],\"usage\":{\"total_tokens\":12}}\n\ndata: [DONE]\n\n",
 			`{"model":"served","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"你好"}}],"usage":{"total_tokens":12}}`},
 		{ConversationProtocolMessages, "/v1/messages", "max_tokens",
@@ -31,6 +31,14 @@ func conversationProtocolFixtures() []conversationProtocolFixture {
 			`{"status":"completed","model":"served","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"你好"}]}],"usage":{"total_tokens":12}}`},
 	}
 }
+
+func testConversationChatMaxOutputTokensField(protocol string) string {
+	if protocol == ConversationProtocolChat {
+		return ConversationChatMaxTokens
+	}
+	return ""
+}
+
 func conversationStreamInput() agentsdk.ConversationModelRequest {
 	return agentsdk.ConversationModelRequest{Purpose: "reply", MaxOutputBytes: 1024, IdempotencyKey: "frozen-input", Messages: []agentsdk.ConversationModelMessage{{Role: "system", Content: "instructions"}, {Role: "system", Content: "summary and memory"}, {Role: "user", Content: providerPrincipalContext("question")}, {Role: "assistant", Content: "answer"}, {Role: "user", Content: providerPrincipalContext("follow up")}}}
 }
@@ -73,7 +81,7 @@ func runModelAdapterStreamTextAndUsageConformance(t *testing.T) {
 					}
 				default:
 					_ = json.Unmarshal(payload["messages"], &messages)
-					if len(messages) != 5 || payload["max_tokens"] != nil {
+					if len(messages) != 5 || payload["max_completion_tokens"] != nil {
 						t.Error("incorrect Gateway chat payload")
 					}
 				}
@@ -97,7 +105,7 @@ func runModelAdapterStreamTextAndUsageConformance(t *testing.T) {
 				fmt.Fprint(w, fixture.tail)
 			}))
 			defer upstream.Close()
-			model, err := NewConversationModel(ConversationModelConfig{Provider: "gateway", Protocol: fixture.protocol, URL: upstream.URL + fixture.path, APIKey: "test-key", Model: "selected", MaxOutputTokens: 128, Client: upstream.Client()})
+			model, err := NewConversationModel(ConversationModelConfig{Provider: "gateway", Protocol: fixture.protocol, URL: upstream.URL + fixture.path, APIKey: "test-key", Model: "selected", MaxOutputTokens: 128, ChatMaxOutputTokensField: testConversationChatMaxOutputTokensField(fixture.protocol), Client: upstream.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -151,7 +159,7 @@ func runModelAdapterInterruptedStreamConformance(t *testing.T) {
 					fmt.Fprint(w, body)
 				}))
 				defer upstream.Close()
-				model, err := NewConversationModel(ConversationModelConfig{Provider: "gateway", Protocol: fixture.protocol, URL: upstream.URL, APIKey: "test-key", Model: "model", Client: upstream.Client()})
+				model, err := NewConversationModel(ConversationModelConfig{Provider: "gateway", Protocol: fixture.protocol, URL: upstream.URL, APIKey: "test-key", Model: "model", ChatMaxOutputTokensField: testConversationChatMaxOutputTokensField(fixture.protocol), Client: upstream.Client()})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -230,7 +238,7 @@ func runModelAdapterCancellationConformance(t *testing.T) {
 }
 func TestConversationProviderConfiguration(t *testing.T) {
 	for _, fixture := range conversationProtocolFixtures() {
-		model, err := NewConversationModel(ConversationModelConfig{Provider: "gateway", BaseURL: "https://models.example.com", Protocol: fixture.protocol, APIKey: "key", Model: "exact-model-name"})
+		model, err := NewConversationModel(ConversationModelConfig{Provider: "gateway", BaseURL: "https://models.example.com", Protocol: fixture.protocol, APIKey: "key", Model: "exact-model-name", ChatMaxOutputTokensField: testConversationChatMaxOutputTokensField(fixture.protocol)})
 		if err != nil || model.config.URL != "https://models.example.com"+fixture.path || model.config.Model != "exact-model-name" {
 			t.Fatalf("wrong default %v", err)
 		}

@@ -26,7 +26,7 @@ func TestProviderCacheScopeMarkerReachesEveryFinalWireProjection(t *testing.T) {
 	}
 	for _, protocol := range []string{ConversationProtocolChat, ConversationProtocolMessages, ConversationProtocolResponses} {
 		t.Run(protocol, func(t *testing.T) {
-			m := &ConversationModel{config: ConversationModelConfig{Provider: "fixture", Protocol: protocol, Model: "fixture", MaxOutputTokens: 1024}}
+			m := &ConversationModel{config: ConversationModelConfig{Provider: "fixture", Protocol: protocol, Model: "fixture", MaxOutputTokens: 1024, ChatMaxOutputTokensField: testConversationChatMaxOutputTokensField(protocol)}}
 			reply := agentsdk.ConversationModelRequest{
 				Purpose: "reply", MaxOutputBytes: 1024,
 				Messages: []agentsdk.ConversationModelMessage{{Role: "system", Content: "trusted policy"}, {Role: "system", Content: providerCacheScopeMarkerFixture}, {Role: "user", Content: providerPrincipalContext("reply")}},
@@ -80,7 +80,7 @@ func TestProviderCacheScopeMarkerReachesEveryFinalWireProjection(t *testing.T) {
 func TestStepDataRoleProjectsToProviderUserWithoutSystemPromotion(t *testing.T) {
 	for _, protocol := range []string{ConversationProtocolChat, ConversationProtocolMessages, ConversationProtocolResponses} {
 		t.Run(protocol, func(t *testing.T) {
-			m := &ConversationModel{config: ConversationModelConfig{Provider: "fixture", Protocol: protocol, Model: "fixture", MaxOutputTokens: 1024}}
+			m := &ConversationModel{config: ConversationModelConfig{Provider: "fixture", Protocol: protocol, Model: "fixture", MaxOutputTokens: 1024, ChatMaxOutputTokensField: testConversationChatMaxOutputTokensField(protocol)}}
 			in := executionTestRequest(m)
 			in.Messages = []agentsdk.ConversationStepMessage{
 				{Role: "system", Content: "trusted-policy"},
@@ -119,7 +119,7 @@ func TestStepDataRoleProjectsToProviderUserWithoutSystemPromotion(t *testing.T) 
 		})
 	}
 
-	m := &ConversationModel{config: ConversationModelConfig{Provider: "fixture", Protocol: ConversationProtocolChat, Model: "fixture", MaxOutputTokens: 1024}}
+	m := &ConversationModel{config: ConversationModelConfig{Provider: "fixture", Protocol: ConversationProtocolChat, Model: "fixture", MaxOutputTokens: 1024, ChatMaxOutputTokensField: ConversationChatMaxTokens}}
 	in := executionTestRequest(m)
 	in.Messages = append(in.Messages, agentsdk.ConversationStepMessage{Role: "unknown", Content: "must reject"})
 	if _, err := m.stepPayload(in); err == nil {
@@ -135,7 +135,7 @@ func TestStepDataRoleProjectsToProviderUserWithoutSystemPromotion(t *testing.T) 
 func TestProviderProjectionHidesOnlyDeclaredServerFieldsAndPreservesReceipts(t *testing.T) {
 	for _, protocol := range []string{ConversationProtocolChat, ConversationProtocolMessages, ConversationProtocolResponses} {
 		t.Run(protocol, func(t *testing.T) {
-			m := &ConversationModel{config: ConversationModelConfig{Provider: "fixture", Protocol: protocol, Model: "fixture", MaxOutputTokens: 1024}}
+			m := &ConversationModel{config: ConversationModelConfig{Provider: "fixture", Protocol: protocol, Model: "fixture", MaxOutputTokens: 1024, ChatMaxOutputTokensField: testConversationChatMaxOutputTokensField(protocol)}}
 			in := executionTestRequest(m)
 			in.Tools[0].OutputSchema = json.RawMessage(`{"type":"object","x-agent-model-hidden":["evidence"]}`)
 			toolContent := providerToolContext(t, map[string]any{

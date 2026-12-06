@@ -183,7 +183,7 @@ func TestSaaSConversationAgainstRealIdentityProcess(t *testing.T) {
 		fmt.Fprint(w, "data: {\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Current owner verified.\"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}))
 	defer model.Close()
-	for key, value := range map[string]string{"IDENTITY_ENDPOINT": proxyServer.URL, "IDENTITY_TENANT_ID": "tenant", "IDENTITY_AUDIENCE": "agent-runtime", "IDENTITY_ISSUER": issuer, "IDENTITY_SERVICE_ACCESS_TOKEN": credential, "AGENT_SAAS_API_KEY": "agent-service-key", "AGENT_SAAS_RUNTIME_ID": "runtime", "AGENT_CONVERSATION_PROVIDER": "gateway", "AGENT_CONVERSATION_PROTOCOL": "chat_completions", "AGENT_CONVERSATION_MODEL": "fixture", "AGENT_PROVIDER_API_KEY": "model-key", "AGENT_CONVERSATION_BASE_URL": model.URL} {
+	for key, value := range map[string]string{"IDENTITY_ENDPOINT": proxyServer.URL, "IDENTITY_TENANT_ID": "tenant", "IDENTITY_AUDIENCE": "agent-runtime", "IDENTITY_ISSUER": issuer, "IDENTITY_SERVICE_ACCESS_TOKEN": credential, "AGENT_SAAS_API_KEY": "agent-service-key", "AGENT_SAAS_RUNTIME_ID": "runtime", "AGENT_CONVERSATION_PROVIDER": "gateway", "AGENT_CONVERSATION_PROTOCOL": "chat_completions", "AGENT_CONVERSATION_MODEL": "fixture", "AGENT_PROVIDER_API_KEY": "model-key", "AGENT_CONVERSATION_BASE_URL": model.URL, "AGENT_CONVERSATION_CHAT_MAX_OUTPUT_TOKENS_FIELD": "max_tokens"} {
 		t.Setenv(key, value)
 	}
 	store := executableConversationStore(t)

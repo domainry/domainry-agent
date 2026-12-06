@@ -17,6 +17,22 @@ type pricedExternalRecorderFixtureModel struct{ *externalRecorderFixtureModel }
 
 type missingServedModelFixtureModel struct{ *externalRecorderFixtureModel }
 
+type chatExternalRecorderFixtureModel struct{ *externalRecorderFixtureModel }
+
+type chatMissingTokenFieldFixtureModel struct{ *externalRecorderFixtureModel }
+
+func (*chatExternalRecorderFixtureModel) ConversationModelIdentity() agentsdk.ConversationModelIdentity {
+	return agentsdk.ConversationModelIdentity{Provider: "gateway", Protocol: "chat_completions", Model: "frontier", Fingerprint: "frontier-chat-v1"}
+}
+
+func (*chatExternalRecorderFixtureModel) ConversationModelChatMaxOutputTokensField() string {
+	return "max_tokens"
+}
+
+func (*chatMissingTokenFieldFixtureModel) ConversationModelIdentity() agentsdk.ConversationModelIdentity {
+	return agentsdk.ConversationModelIdentity{Provider: "gateway", Protocol: "chat_completions", Model: "frontier", Fingerprint: "frontier-chat-v1"}
+}
+
 func (*missingServedModelFixtureModel) GenerateConversation(_ context.Context, _ agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
 	return agentsdk.ConversationModelResult{Content: "missing identity", Usage: map[string]any{"input_tokens": 1, "output_tokens": 1}}, nil
 }
@@ -44,6 +60,8 @@ func (*externalRecorderFixtureModel) ConversationModelExternalEndpointSHA256() s
 	return validDigest()
 }
 
+func (*externalRecorderFixtureModel) ConversationModelChatMaxOutputTokensField() string { return "" }
+
 func (*externalRecorderFixtureModel) ConversationModelNoToolReasoningEffort() string { return "high" }
 func (*externalRecorderFixtureModel) ConversationModelNoToolMaxOutputTokens() int    { return 1024 }
 
@@ -53,6 +71,17 @@ func (*externalRecorderNonStreamingModel) ConversationModelFactoryVersion() stri
 
 func (*externalRecorderNonStreamingModel) ConversationModelExternalEndpointSHA256() string {
 	return validDigest()
+}
+
+func (*externalRecorderNonStreamingModel) ConversationModelChatMaxOutputTokensField() string {
+	return ""
+}
+
+func testChatMaxOutputTokensField(protocol string) string {
+	if protocol == "chat_completions" {
+		return "max_tokens"
+	}
+	return ""
 }
 
 func TestExternalProviderRecorderBuildsRedactedImmutableBatch(t *testing.T) {
@@ -131,6 +160,39 @@ func TestExternalProviderRecorderBuildsRedactedImmutableBatch(t *testing.T) {
 	}
 	if _, err = drifted.Source(); err == nil || !strings.Contains(err.Error(), "changed served model") {
 		t.Fatalf("served-model drift was accepted: %v", err)
+	}
+}
+
+func TestExternalProviderRecorderAttestsChatOutputTokenFieldOncePerBatch(t *testing.T) {
+	base := &chatExternalRecorderFixtureModel{externalRecorderFixtureModel: &externalRecorderFixtureModel{fixtureBaseModel: &fixtureBaseModel{}}}
+	recorder, err := NewExternalProviderRecorder(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = recorder.GenerateConversation(t.Context(), agentsdk.ConversationModelRequest{Purpose: "summary", MaxOutputBytes: 1024}); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := recorder.Batch(ExternalProviderCallScope{SuiteID: "suite", Split: "development", CaseID: "case", Arm: ArmDomainry, Workload: ProviderWorkloadExecution})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if batch.ChatMaxOutputTokensField != "max_tokens" || len(batch.Calls) != 1 {
+		t.Fatalf("chat output-token attestation=%+v", batch)
+	}
+	tampered := batch
+	tampered.ChatMaxOutputTokensField = ""
+	tampered.SHA256 = ""
+	tampered.SHA256, err = providerRecordDigest(tampered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tampered.Source(); err == nil || !strings.Contains(err.Error(), "identity is invalid") {
+		t.Fatalf("missing chat output-token attestation was accepted: %v", err)
+	}
+
+	missing := &chatMissingTokenFieldFixtureModel{externalRecorderFixtureModel: &externalRecorderFixtureModel{fixtureBaseModel: &fixtureBaseModel{}}}
+	if _, err = NewExternalProviderRecorder(missing); err == nil || !strings.Contains(err.Error(), "output-token field attestation") {
+		t.Fatalf("chat recorder accepted missing wire attestation: %v", err)
 	}
 }
 

@@ -34,6 +34,8 @@ func (*attestedEvaluationFixtureModel) ConversationModelExternalEndpointSHA256()
 	return strings.Repeat("a", 64)
 }
 
+func (*attestedEvaluationFixtureModel) ConversationModelChatMaxOutputTokensField() string { return "" }
+
 func TestExternalEvaluationModelSourceCreatesIsolatedRecordedSessions(t *testing.T) {
 	request := evaluationModelRequest()
 	factoryCalls := 0

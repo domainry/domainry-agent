@@ -12,7 +12,7 @@ const (
 	CoreDatasetVersion        = "v01-core-development-2"
 	CoreHoldoutDatasetVersion = "v01-core-holdout-2"
 	CoreMethodVersion         = "v01-mechanical-method-6"
-	CoreScorerVersion         = "agenteval-schema-16"
+	CoreScorerVersion         = "agenteval-schema-17"
 )
 
 type CorePlanOptions struct {

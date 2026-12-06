@@ -28,6 +28,8 @@ const (
 	ConversationToolChoiceExact       = "exact"
 	ConversationToolChoiceAuto        = "auto"
 	ConversationToolChoiceStrictExact = "strict_exact"
+	ConversationChatMaxTokens         = "max_tokens"
+	ConversationChatMaxCompletion     = "max_completion_tokens"
 	conversationIDHeader              = "x-conversation-id"
 )
 
@@ -38,6 +40,7 @@ type ConversationModelConfig struct {
 	BaseURL                     string
 	URL, APIKey, Model          string
 	MaxOutputTokens             int
+	ChatMaxOutputTokensField    string
 	ContextTokenLimit           int
 	ImageInput                  bool
 	StructuredOutput            bool
@@ -90,7 +93,7 @@ func conversationModelConfigFromEnvironment(prefix string) ConversationModelConf
 			efforts = append(efforts, value)
 		}
 	}
-	c := ConversationModelConfig{Provider: os.Getenv(prefix + "_PROVIDER"), Protocol: os.Getenv(prefix + "_PROTOCOL"), BaseURL: os.Getenv(prefix + "_BASE_URL"), URL: os.Getenv(prefix + "_MODEL_URL"), APIKey: os.Getenv(prefix + "_MODEL_API_KEY"), Model: os.Getenv(prefix + "_MODEL"), MaxOutputTokens: outputTokens, ContextTokenLimit: contextLimit, ImageInput: strings.EqualFold(strings.TrimSpace(os.Getenv(prefix+"_IMAGE_INPUT")), "true"), StructuredOutput: strings.EqualFold(strings.TrimSpace(os.Getenv(prefix+"_STRUCTURED_OUTPUT")), "true"), DisableProtocolContinuation: strings.EqualFold(strings.TrimSpace(os.Getenv(prefix+"_PROTOCOL_CONTINUATION")), "false"), ReasoningEfforts: efforts, DefaultReasoningEffort: os.Getenv(prefix + "_REASONING_EFFORT"), NoToolReasoningEffort: os.Getenv(prefix + "_NO_TOOL_REASONING_EFFORT"), NoToolMaxOutputTokens: noToolOutputTokens, ToolChoiceMode: os.Getenv(prefix + "_TOOL_CHOICE_MODE")}
+	c := ConversationModelConfig{Provider: os.Getenv(prefix + "_PROVIDER"), Protocol: os.Getenv(prefix + "_PROTOCOL"), BaseURL: os.Getenv(prefix + "_BASE_URL"), URL: os.Getenv(prefix + "_MODEL_URL"), APIKey: os.Getenv(prefix + "_MODEL_API_KEY"), Model: os.Getenv(prefix + "_MODEL"), MaxOutputTokens: outputTokens, ChatMaxOutputTokensField: os.Getenv(prefix + "_CHAT_MAX_OUTPUT_TOKENS_FIELD"), ContextTokenLimit: contextLimit, ImageInput: strings.EqualFold(strings.TrimSpace(os.Getenv(prefix+"_IMAGE_INPUT")), "true"), StructuredOutput: strings.EqualFold(strings.TrimSpace(os.Getenv(prefix+"_STRUCTURED_OUTPUT")), "true"), DisableProtocolContinuation: strings.EqualFold(strings.TrimSpace(os.Getenv(prefix+"_PROTOCOL_CONTINUATION")), "false"), ReasoningEfforts: efforts, DefaultReasoningEffort: os.Getenv(prefix + "_REASONING_EFFORT"), NoToolReasoningEffort: os.Getenv(prefix + "_NO_TOOL_REASONING_EFFORT"), NoToolMaxOutputTokens: noToolOutputTokens, ToolChoiceMode: os.Getenv(prefix + "_TOOL_CHOICE_MODE")}
 	if strings.EqualFold(strings.TrimSpace(c.Provider), ConversationProviderGateway) && strings.TrimSpace(c.APIKey) == "" {
 		c.APIKey = os.Getenv("AGENT_PROVIDER_API_KEY")
 	}
@@ -106,7 +109,7 @@ type ConversationModel struct{ config ConversationModelConfig }
 // plane at startup. It versions adapter code/protocol semantics independently
 // from ConversationModelIdentity, which versions one concrete configuration.
 func (*ConversationModel) ConversationModelFactoryVersion() string {
-	return "domainry-http-conversation-model.v6"
+	return "domainry-http-conversation-model.v7"
 }
 
 func (*ConversationModel) ConversationModelTokenEstimatorName() string {
@@ -127,6 +130,7 @@ func NewConversationModel(c ConversationModelConfig) (*ConversationModel, error)
 	c.DefaultReasoningEffort = strings.ToLower(strings.TrimSpace(c.DefaultReasoningEffort))
 	c.NoToolReasoningEffort = strings.ToLower(strings.TrimSpace(c.NoToolReasoningEffort))
 	c.ToolChoiceMode = strings.ToLower(strings.TrimSpace(c.ToolChoiceMode))
+	c.ChatMaxOutputTokensField = strings.ToLower(strings.TrimSpace(c.ChatMaxOutputTokensField))
 	if c.UsagePricing != nil {
 		pricing := *c.UsagePricing
 		c.UsagePricing = &pricing
@@ -148,6 +152,20 @@ func NewConversationModel(c ConversationModelConfig) (*ConversationModel, error)
 	}
 	if c.Provider != ConversationProviderCompatible && c.Provider != ConversationProviderGateway {
 		return nil, fmt.Errorf("unknown conversation provider")
+	}
+	if c.Protocol == ConversationProtocolChat {
+		// A compatible endpoint has the legacy OpenAI-compatible max_tokens
+		// contract by default. A multi-model Gateway is transparent and cannot
+		// infer the upstream model's wire field, so its capability must be
+		// configured explicitly instead of being guessed from the Gateway name.
+		if c.ChatMaxOutputTokensField == "" && c.Provider == ConversationProviderCompatible {
+			c.ChatMaxOutputTokensField = ConversationChatMaxTokens
+		}
+		if c.ChatMaxOutputTokensField != ConversationChatMaxTokens && c.ChatMaxOutputTokensField != ConversationChatMaxCompletion {
+			return nil, fmt.Errorf("chat max output tokens field must be configured as max_tokens or max_completion_tokens")
+		}
+	} else if c.ChatMaxOutputTokensField != "" {
+		return nil, fmt.Errorf("chat max output tokens field requires chat protocol")
 	}
 	routes := map[string]string{ConversationProtocolChat: "/v1/chat/completions", ConversationProtocolMessages: "/v1/messages", ConversationProtocolResponses: "/v1/responses"}
 	route, ok := routes[c.Protocol]
@@ -270,11 +288,9 @@ func (m *ConversationModel) conversationPayloadMode(in agentsdk.ConversationMode
 			messages = append(messages, conversationProviderMessage{Role: message.Role, Content: encodeContent(m.config.Protocol, message.Content, message.ContentBlocks)})
 		}
 		payload["messages"] = messages
-		tokenKey := "max_tokens"
-		if m.config.Provider == ConversationProviderGateway {
-			tokenKey = "max_completion_tokens"
+		if err := m.applyChatMaxOutputTokens(payload, m.config.MaxOutputTokens); err != nil {
+			return nil, err
 		}
-		payload[tokenKey] = m.config.MaxOutputTokens
 		if stream {
 			payload["stream_options"] = map[string]any{"include_usage": true}
 		}
@@ -415,8 +431,13 @@ func (m *ConversationModel) GenerateConversation(ctx context.Context, in agentsd
 	if err != nil {
 		return agentsdk.ConversationModelResult{}, err
 	}
-	if err = m.priceUsage(out.Usage, true); err != nil {
-		return agentsdk.ConversationModelResult{}, fmt.Errorf("price conversation response usage: %w", err)
+	priceErr := m.priceUsage(out.Usage, true)
+	if priceErr != nil {
+		priceErr = fmt.Errorf("price conversation response usage: %w", priceErr)
+	}
+	budgetErr := conversationOutputBudgetError(out.Usage, m.config.MaxOutputTokens)
+	if err = errors.Join(budgetErr, priceErr); err != nil {
+		return agentsdk.ConversationModelResult{}, err
 	}
 	if !validModelText(out.Content) || strings.TrimSpace(out.Content) == "" || len(out.Content) > in.MaxOutputBytes {
 		return agentsdk.ConversationModelResult{}, fmt.Errorf("invalid conversation reply size or encoding (%d bytes, limit %d)", len(out.Content), in.MaxOutputBytes)

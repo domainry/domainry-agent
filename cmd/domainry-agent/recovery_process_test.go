@@ -640,6 +640,7 @@ func recoveryDrillAgentEnvironment(postgresql *databasetest.PostgreSQL, identity
 		"AGENT_CONVERSATION_EXTERNAL_CALL_TIMEOUT=30s",
 		"AGENT_CONVERSATION_PROVIDER=gateway",
 		"AGENT_CONVERSATION_PROTOCOL=chat_completions",
+		"AGENT_CONVERSATION_CHAT_MAX_OUTPUT_TOKENS_FIELD=max_tokens",
 		"AGENT_CONVERSATION_MODEL=recovery-fixture",
 		"AGENT_PROVIDER_API_KEY=recovery-model-key",
 		"AGENT_CONVERSATION_BASE_URL="+modelEndpoint,

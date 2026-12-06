@@ -28,7 +28,7 @@ func TestConversationInputSizingRejectsChangedIdentityAndInvalidProtocolWithoutS
 		requests.Add(1)
 	}))
 	defer server.Close()
-	m := &ConversationModel{config: ConversationModelConfig{Provider: "fixture", Protocol: ConversationProtocolChat, URL: server.URL, Model: "original", MaxOutputTokens: 1024}}
+	m := &ConversationModel{config: ConversationModelConfig{Provider: "fixture", Protocol: ConversationProtocolChat, URL: server.URL, Model: "original", MaxOutputTokens: 1024, ChatMaxOutputTokensField: ConversationChatMaxTokens}}
 	in := executionTestRequest(m)
 	if size, err := m.ConversationStepInputBytes(in); err != nil || size < 1 {
 		t.Fatal("valid pure input measurement", size, err)
@@ -228,7 +228,7 @@ func runModelAdapterToolDeltaConformance(t *testing.T) {
 				}
 			}))
 			defer upstream.Close()
-			m, err := NewConversationModel(ConversationModelConfig{Provider: "gateway", Protocol: protocol, URL: upstream.URL, APIKey: "test-key", Model: "selected", Client: upstream.Client()})
+			m, err := NewConversationModel(ConversationModelConfig{Provider: "gateway", Protocol: protocol, URL: upstream.URL, APIKey: "test-key", Model: "selected", ChatMaxOutputTokensField: testConversationChatMaxOutputTokensField(protocol), Client: upstream.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}

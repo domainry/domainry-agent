@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	ExternalProviderCallBatchVersion = 4
+	ExternalProviderCallBatchVersion = 5
 	ProviderWorkloadExecution        = "execution"
 	ProviderWorkloadCache            = "provider_cache"
 	ProviderWorkloadCompaction       = "compaction"
@@ -61,16 +61,17 @@ type ExternalProviderCallScope struct {
 }
 
 type ExternalProviderCallBatch struct {
-	Version            int                                `json:"version"`
-	Scope              ExternalProviderCallScope          `json:"scope"`
-	FactoryVersion     string                             `json:"factory_version"`
-	EndpointSHA256     string                             `json:"endpoint_sha256"`
-	PriceCatalogSHA256 string                             `json:"price_catalog_sha256,omitempty"`
-	PriceRateKey       string                             `json:"price_rate_key,omitempty"`
-	Model              agentsdk.ConversationModelIdentity `json:"model"`
-	ServedModel        string                             `json:"served_model,omitempty"`
-	Calls              []ExternalProviderCallRecord       `json:"calls"`
-	SHA256             string                             `json:"sha256"`
+	Version                  int                                `json:"version"`
+	Scope                    ExternalProviderCallScope          `json:"scope"`
+	FactoryVersion           string                             `json:"factory_version"`
+	EndpointSHA256           string                             `json:"endpoint_sha256"`
+	ChatMaxOutputTokensField string                             `json:"chat_max_output_tokens_field,omitempty"`
+	PriceCatalogSHA256       string                             `json:"price_catalog_sha256,omitempty"`
+	PriceRateKey             string                             `json:"price_rate_key,omitempty"`
+	Model                    agentsdk.ConversationModelIdentity `json:"model"`
+	ServedModel              string                             `json:"served_model,omitempty"`
+	Calls                    []ExternalProviderCallRecord       `json:"calls"`
+	SHA256                   string                             `json:"sha256"`
 }
 
 func (batch ExternalProviderCallBatch) Source() (ProviderCallSource, error) {
@@ -86,6 +87,7 @@ func (batch ExternalProviderCallBatch) Source() (ProviderCallSource, error) {
 type externalProviderTransport interface {
 	ConversationModelFactoryVersion() string
 	ConversationModelExternalEndpointSHA256() string
+	ConversationModelChatMaxOutputTokensField() string
 }
 
 type externalProviderPricing interface {
@@ -98,15 +100,16 @@ type externalProviderPricing interface {
 // HTTP adapter's transport attestation, so an in-process deterministic model
 // cannot accidentally produce external-call evidence.
 type ExternalProviderRecorder struct {
-	base         agentsdk.ConversationModel
-	streaming    agentsdk.ConversationStreamingModel
-	agent        agentsdk.ConversationAgentModel
-	capabilities agentsdk.ConversationModelCapabilitiesProvider
-	sizer        agentsdk.ConversationStepInputSizer
-	limiter      agentsdk.ConversationModelOutputLimiter
-	estimator    modelTokenEstimator
-	transport    externalProviderTransport
-	pricing      externalProviderPricing
+	base                     agentsdk.ConversationModel
+	streaming                agentsdk.ConversationStreamingModel
+	agent                    agentsdk.ConversationAgentModel
+	capabilities             agentsdk.ConversationModelCapabilitiesProvider
+	sizer                    agentsdk.ConversationStepInputSizer
+	limiter                  agentsdk.ConversationModelOutputLimiter
+	estimator                modelTokenEstimator
+	transport                externalProviderTransport
+	pricing                  externalProviderPricing
+	chatMaxOutputTokensField string
 
 	mu      sync.Mutex
 	active  int
@@ -135,8 +138,12 @@ func NewExternalProviderRecorder(base agentsdk.ConversationModel) (*ExternalProv
 	identity := agent.ConversationModelIdentity()
 	factoryVersion := strings.TrimSpace(transport.ConversationModelFactoryVersion())
 	endpointSHA256 := strings.ToLower(strings.TrimSpace(transport.ConversationModelExternalEndpointSHA256()))
+	chatMaxOutputTokensField := strings.ToLower(strings.TrimSpace(transport.ConversationModelChatMaxOutputTokensField()))
 	if identity.Provider == "" || identity.Protocol == "" || identity.Model == "" || identity.Fingerprint == "" || factoryVersion == "" || !validSHA256(endpointSHA256) || limiter.ConversationModelMaxOutputTokens() < 1 {
 		return nil, fmt.Errorf("external Provider model identity or transport attestation is incomplete")
+	}
+	if !validExternalProviderChatMaxOutputTokensField(identity.Protocol, chatMaxOutputTokensField) {
+		return nil, fmt.Errorf("external Provider chat output-token field attestation is invalid")
 	}
 	pricing, _ := base.(externalProviderPricing)
 	if pricing != nil {
@@ -148,6 +155,7 @@ func NewExternalProviderRecorder(base agentsdk.ConversationModel) (*ExternalProv
 	}
 	return &ExternalProviderRecorder{
 		base: base, streaming: streaming, agent: agent, capabilities: capabilities, sizer: sizer, limiter: limiter, estimator: estimator, transport: transport, pricing: pricing,
+		chatMaxOutputTokensField: chatMaxOutputTokensField,
 	}, nil
 }
 
@@ -353,8 +361,9 @@ func (recorder *ExternalProviderRecorder) BatchIfRecorded(scope ExternalProvider
 	}
 	batch := ExternalProviderCallBatch{
 		Version: ExternalProviderCallBatchVersion, Scope: scope, FactoryVersion: strings.TrimSpace(recorder.transport.ConversationModelFactoryVersion()),
-		EndpointSHA256: strings.ToLower(strings.TrimSpace(recorder.transport.ConversationModelExternalEndpointSHA256())),
-		Model:          recorder.agent.ConversationModelIdentity(), ServedModel: servedModel, Calls: append([]ExternalProviderCallRecord(nil), recorder.records...),
+		EndpointSHA256:           strings.ToLower(strings.TrimSpace(recorder.transport.ConversationModelExternalEndpointSHA256())),
+		ChatMaxOutputTokensField: recorder.chatMaxOutputTokensField,
+		Model:                    recorder.agent.ConversationModelIdentity(), ServedModel: servedModel, Calls: append([]ExternalProviderCallRecord(nil), recorder.records...),
 	}
 	if recorder.pricing != nil {
 		batch.PriceCatalogSHA256 = strings.ToLower(strings.TrimSpace(recorder.pricing.ConversationModelPriceCatalogSHA256()))
@@ -495,7 +504,7 @@ func validateExternalProviderCallBatch(batch ExternalProviderCallBatch) error {
 	compactionScope := batch.Scope.Workload == ProviderWorkloadCompaction && batch.Scope.RequestID != "" && batch.Scope.Repeat == 0
 	priced := validSHA256(batch.PriceCatalogSHA256) && strings.TrimSpace(batch.PriceRateKey) != ""
 	unpriced := batch.PriceCatalogSHA256 == "" && batch.PriceRateKey == ""
-	if batch.Version != ExternalProviderCallBatchVersion || batch.Scope.SuiteID == "" || batch.Scope.Split == "" || batch.Scope.CaseID == "" || batch.Scope.Arm == "" || !(executionScope || cacheScope || compactionScope) || strings.TrimSpace(batch.FactoryVersion) == "" || !validSHA256(batch.EndpointSHA256) || !(priced || unpriced) || batch.Model.Provider == "" || batch.Model.Protocol == "" || batch.Model.Model == "" || batch.Model.Fingerprint == "" || len(batch.Calls) == 0 || !validSHA256(batch.SHA256) {
+	if batch.Version != ExternalProviderCallBatchVersion || batch.Scope.SuiteID == "" || batch.Scope.Split == "" || batch.Scope.CaseID == "" || batch.Scope.Arm == "" || !(executionScope || cacheScope || compactionScope) || strings.TrimSpace(batch.FactoryVersion) == "" || !validSHA256(batch.EndpointSHA256) || !(priced || unpriced) || batch.Model.Provider == "" || batch.Model.Protocol == "" || batch.Model.Model == "" || batch.Model.Fingerprint == "" || !validExternalProviderChatMaxOutputTokensField(batch.Model.Protocol, batch.ChatMaxOutputTokensField) || len(batch.Calls) == 0 || !validSHA256(batch.SHA256) {
 		return fmt.Errorf("external Provider call batch identity is invalid")
 	}
 	servedModel, err := consistentServedModel(batch.Calls)
@@ -520,6 +529,17 @@ func validateExternalProviderCallBatch(batch ExternalProviderCallBatch) error {
 		}
 	}
 	return nil
+}
+
+func validExternalProviderChatMaxOutputTokensField(protocol, field string) bool {
+	normalized := strings.ToLower(strings.TrimSpace(field))
+	if field != normalized {
+		return false
+	}
+	if strings.TrimSpace(protocol) != "chat_completions" {
+		return normalized == ""
+	}
+	return normalized == "max_tokens" || normalized == "max_completion_tokens"
 }
 
 func validProviderReasoningEffort(value string) bool {

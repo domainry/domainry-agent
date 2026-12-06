@@ -477,7 +477,8 @@ func bindExternalProviderBatches(suite *Suite, identity ModelFamilyIdentity) ([]
 				Version:        ExternalProviderCallBatchVersion,
 				Scope:          ExternalProviderCallScope{SuiteID: suite.ID, Split: suite.Split, CaseID: test.ID, Arm: run.Arm, Workload: ProviderWorkloadExecution},
 				FactoryVersion: "continuous-gate-test.v1", EndpointSHA256: identity.ProviderEndpointSHA256,
-				Model: agentsdk.ConversationModelIdentity{Provider: run.Model.Provider, Protocol: run.Model.Protocol, Model: run.Model.Model, Fingerprint: run.Model.Fingerprint}, ServedModel: run.Model.Model,
+				ChatMaxOutputTokensField: testChatMaxOutputTokensField(run.Model.Protocol),
+				Model:                    agentsdk.ConversationModelIdentity{Provider: run.Model.Provider, Protocol: run.Model.Protocol, Model: run.Model.Model, Fingerprint: run.Model.Fingerprint}, ServedModel: run.Model.Model,
 				Calls: calls,
 			}
 			digest, err := providerRecordDigest(batch)

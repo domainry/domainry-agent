@@ -299,7 +299,8 @@ func testCompactionVariant(suite Suite, caseID, arm, runSuffix string, model Mod
 		Version:        ExternalProviderCallBatchVersion,
 		Scope:          ExternalProviderCallScope{SuiteID: suite.ID, Split: suite.Split, CaseID: caseID, Arm: arm, Workload: ProviderWorkloadCompaction, RequestID: runID},
 		FactoryVersion: "compaction-test-v1", EndpointSHA256: endpoint,
-		Model: agentsdk.ConversationModelIdentity{Provider: model.Provider, Protocol: model.Protocol, Model: model.Model, Fingerprint: model.Fingerprint}, ServedModel: model.Model,
+		ChatMaxOutputTokensField: testChatMaxOutputTokensField(model.Protocol),
+		Model:                    agentsdk.ConversationModelIdentity{Provider: model.Provider, Protocol: model.Protocol, Model: model.Model, Fingerprint: model.Fingerprint}, ServedModel: model.Model,
 		Calls: providerCalls,
 	}
 	batch.SHA256, err = providerRecordDigest(batch)

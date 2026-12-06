@@ -18,11 +18,12 @@ func TestGatewayRequestCarriesConversationIDHeader(t *testing.T) {
 	defer server.Close()
 
 	model, err := NewConversationModel(ConversationModelConfig{
-		Provider: ConversationProviderGateway,
-		Protocol: ConversationProtocolChat,
-		URL:      server.URL,
-		APIKey:   "test-key",
-		Model:    "test-model",
+		Provider:                 ConversationProviderGateway,
+		Protocol:                 ConversationProtocolChat,
+		URL:                      server.URL,
+		APIKey:                   "test-key",
+		Model:                    "test-model",
+		ChatMaxOutputTokensField: ConversationChatMaxTokens,
 	})
 	if err != nil {
 		t.Fatal(err)

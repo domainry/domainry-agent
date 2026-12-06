@@ -109,7 +109,7 @@ func BenchmarkConversationFailedToolContinuationProjection(b *testing.B) {
 }
 
 func benchmarkConversationProjectionFixture(messageCount int, protocol string) (*ConversationModel, agentsdk.ConversationModelRequest) {
-	model := &ConversationModel{config: ConversationModelConfig{Provider: "fixture", Protocol: protocol, Model: "benchmark-model", MaxOutputTokens: 1024}}
+	model := &ConversationModel{config: ConversationModelConfig{Provider: "fixture", Protocol: protocol, Model: "benchmark-model", MaxOutputTokens: 1024, ChatMaxOutputTokensField: testConversationChatMaxOutputTokensField(protocol)}}
 	messages := make([]agentsdk.ConversationModelMessage, messageCount)
 	for index := range messages {
 		messages[index] = agentsdk.ConversationModelMessage{Role: "user", Content: providerPrincipalContext(fmt.Sprintf("benchmark message %03d", index))}

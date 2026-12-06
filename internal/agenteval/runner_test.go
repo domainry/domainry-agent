@@ -150,7 +150,8 @@ func TestExecuteCollectsExternalProviderEvidenceOnlyThroughEvidenceAwareAPI(t *t
 			Version:        ExternalProviderCallBatchVersion,
 			Scope:          ExternalProviderCallScope{SuiteID: request.SuiteID, Split: request.Split, CaseID: request.Case.ID, Arm: request.Arm.Arm, Workload: ProviderWorkloadExecution},
 			FactoryVersion: "runner-test.v1", EndpointSHA256: validDigest(),
-			Model: agentsdk.ConversationModelIdentity{Provider: result.Run.Model.Provider, Protocol: result.Run.Model.Protocol, Model: result.Run.Model.Model, Fingerprint: result.Run.Model.Fingerprint}, ServedModel: call.ServedModel,
+			ChatMaxOutputTokensField: testChatMaxOutputTokensField(result.Run.Model.Protocol),
+			Model:                    agentsdk.ConversationModelIdentity{Provider: result.Run.Model.Provider, Protocol: result.Run.Model.Protocol, Model: result.Run.Model.Model, Fingerprint: result.Run.Model.Fingerprint}, ServedModel: call.ServedModel,
 			Calls: []ExternalProviderCallRecord{call},
 		}
 		batch.SHA256 = externalProviderBatchDigest(batch)

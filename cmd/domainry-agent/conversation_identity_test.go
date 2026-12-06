@@ -45,7 +45,7 @@ func executableConversationStore(t *testing.T) *agentstore.Store {
 
 func TestSaaSConversationExecutableRejectsMissingIdentityBeforeRecovery(t *testing.T) {
 	clearAgentEnvironment(t)
-	for name, value := range map[string]string{"AGENT_SAAS_API_KEY": "agent-service-key", "AGENT_SAAS_RUNTIME_ID": "runtime", "AGENT_CONVERSATION_PROVIDER": "gateway", "AGENT_CONVERSATION_MODEL": "fixture", "AGENT_PROVIDER_API_KEY": "model-key", "AGENT_CONVERSATION_BASE_URL": "https://models.example.test"} {
+	for name, value := range map[string]string{"AGENT_SAAS_API_KEY": "agent-service-key", "AGENT_SAAS_RUNTIME_ID": "runtime", "AGENT_CONVERSATION_PROVIDER": "gateway", "AGENT_CONVERSATION_MODEL": "fixture", "AGENT_PROVIDER_API_KEY": "model-key", "AGENT_CONVERSATION_BASE_URL": "https://models.example.test", "AGENT_CONVERSATION_CHAT_MAX_OUTPUT_TOKENS_FIELD": "max_tokens"} {
 		t.Setenv(name, value)
 	}
 	store := executableConversationStore(t)
@@ -86,7 +86,7 @@ func TestSaaSConversationExecutableRevalidatesCurrentIdentity(t *testing.T) {
 				fmt.Fprint(w, "data: {\"model\":\"fixture\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Current owner verified.\"}}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 			}))
 			defer model.Close()
-			for name, value := range map[string]string{"AGENT_SAAS_API_KEY": "agent-service-key", "AGENT_SAAS_RUNTIME_ID": "runtime", "AGENT_CONVERSATION_PROVIDER": "gateway", "AGENT_CONVERSATION_PROTOCOL": "chat_completions", "AGENT_CONVERSATION_MODEL": "fixture", "AGENT_PROVIDER_API_KEY": "model-key", "AGENT_CONVERSATION_BASE_URL": model.URL} {
+			for name, value := range map[string]string{"AGENT_SAAS_API_KEY": "agent-service-key", "AGENT_SAAS_RUNTIME_ID": "runtime", "AGENT_CONVERSATION_PROVIDER": "gateway", "AGENT_CONVERSATION_PROTOCOL": "chat_completions", "AGENT_CONVERSATION_MODEL": "fixture", "AGENT_PROVIDER_API_KEY": "model-key", "AGENT_CONVERSATION_BASE_URL": model.URL, "AGENT_CONVERSATION_CHAT_MAX_OUTPUT_TOKENS_FIELD": "max_tokens"} {
 				t.Setenv(name, value)
 			}
 			server, closeService, err := openService(t.Context(), executableConversationStore(t))

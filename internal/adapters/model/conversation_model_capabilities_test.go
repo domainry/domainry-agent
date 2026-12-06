@@ -146,8 +146,9 @@ func TestConversationModelCapabilityEnvironment(t *testing.T) {
 	t.Setenv("AGENT_CONVERSATION_NO_TOOL_REASONING_EFFORT", "low")
 	t.Setenv("AGENT_CONVERSATION_NO_TOOL_MAX_OUTPUT_TOKENS", "1024")
 	t.Setenv("AGENT_CONVERSATION_TOOL_CHOICE_MODE", "auto")
+	t.Setenv("AGENT_CONVERSATION_CHAT_MAX_OUTPUT_TOKENS_FIELD", ConversationChatMaxCompletion)
 	config := ConversationModelConfigFromEnvironment()
-	if config.ContextTokenLimit != 128000 || !config.ImageInput || !config.StructuredOutput || !config.DisableProtocolContinuation || len(config.ReasoningEfforts) != 2 || config.DefaultReasoningEffort != "high" || config.NoToolReasoningEffort != "low" || config.NoToolMaxOutputTokens != 1024 || config.ToolChoiceMode != ConversationToolChoiceAuto {
+	if config.ContextTokenLimit != 128000 || !config.ImageInput || !config.StructuredOutput || !config.DisableProtocolContinuation || len(config.ReasoningEfforts) != 2 || config.DefaultReasoningEffort != "high" || config.NoToolReasoningEffort != "low" || config.NoToolMaxOutputTokens != 1024 || config.ToolChoiceMode != ConversationToolChoiceAuto || config.ChatMaxOutputTokensField != ConversationChatMaxCompletion {
 		t.Fatalf("capability environment was not retained: %+v", config)
 	}
 }

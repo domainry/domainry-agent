@@ -42,7 +42,7 @@ func TestConversationModelToPersistedBrowserStreamAndDisconnectReplay(t *testing
 				fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"，再完成\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 			}))
 			defer upstream.Close()
-			model, err := provider.NewConversationModel(provider.ConversationModelConfig{Provider: "gateway", URL: upstream.URL, APIKey: "test-key", Model: "fixture", Client: upstream.Client()})
+			model, err := provider.NewConversationModel(provider.ConversationModelConfig{Provider: "gateway", URL: upstream.URL, APIKey: "test-key", Model: "fixture", ChatMaxOutputTokensField: provider.ConversationChatMaxTokens, Client: upstream.Client()})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -60,6 +60,7 @@ func (factory *recordingStabilityDriverFactory) NewStabilityDriver(_ context.Con
 				CaseID: request.Case.ID, Arm: request.Arm.Arm, Workload: ProviderWorkloadExecution,
 			},
 			FactoryVersion: "stability-runner-test.v1", EndpointSHA256: endpoint,
+			ChatMaxOutputTokensField: testChatMaxOutputTokensField(result.Run.Model.Protocol),
 			Model: agentsdk.ConversationModelIdentity{
 				Provider: result.Run.Model.Provider, Protocol: result.Run.Model.Protocol,
 				Model: result.Run.Model.Model, Fingerprint: result.Run.Model.Fingerprint,

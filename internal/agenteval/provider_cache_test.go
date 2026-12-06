@@ -325,7 +325,8 @@ func bindProviderCacheCallBatches(suite Suite, endpointSHA256 string, observatio
 				Workload: ProviderWorkloadCache, RequestID: observation.RequestID,
 			},
 			FactoryVersion: "provider-cache-test.v1", EndpointSHA256: endpointSHA256,
-			Model: agentsdk.ConversationModelIdentity{Provider: model.Provider, Protocol: model.Protocol, Model: model.Model, Fingerprint: model.Fingerprint}, ServedModel: call.ServedModel,
+			ChatMaxOutputTokensField: testChatMaxOutputTokensField(model.Protocol),
+			Model:                    agentsdk.ConversationModelIdentity{Provider: model.Provider, Protocol: model.Protocol, Model: model.Model, Fingerprint: model.Fingerprint}, ServedModel: call.ServedModel,
 			Calls: []ExternalProviderCallRecord{call},
 		}
 		digest, err := providerRecordDigest(batch)

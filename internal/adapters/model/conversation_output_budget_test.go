@@ -16,11 +16,12 @@ func TestConfiguredOutputBudgetReachesTextAndToolRequests(t *testing.T) {
 	t.Setenv("AGENT_CONVERSATION_MODEL", "reasoning-model")
 	t.Setenv("AGENT_CONVERSATION_MODEL_API_KEY", "test-key")
 	t.Setenv("AGENT_CONVERSATION_MAX_OUTPUT_TOKENS", "16384")
+	t.Setenv("AGENT_CONVERSATION_CHAT_MAX_OUTPUT_TOKENS_FIELD", ConversationChatMaxTokens)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload struct {
-			MaxCompletionTokens int `json:"max_completion_tokens"`
+			MaxTokens int `json:"max_tokens"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.MaxCompletionTokens != 16384 {
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil || payload.MaxTokens != 16384 {
 			t.Errorf("configured text output budget missing: %+v, %v", payload, err)
 		}
 		_, _ = w.Write([]byte(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"complete"}}]}`))
@@ -45,8 +46,8 @@ func TestConfiguredOutputBudgetReachesTextAndToolRequests(t *testing.T) {
 		if budget > 0 {
 			want = min(want, budget)
 		}
-		if err != nil || payload["max_completion_tokens"] != want {
-			t.Fatalf("step budget=%d, payload=%v, err=%v", budget, payload["max_completion_tokens"], err)
+		if err != nil || payload[ConversationChatMaxTokens] != want || payload[ConversationChatMaxCompletion] != nil {
+			t.Fatalf("step budget=%d, payload=%v, err=%v", budget, payload, err)
 		}
 	}
 	for _, value := range []string{"invalid", "0", "-1"} {
@@ -55,6 +56,88 @@ func TestConfiguredOutputBudgetReachesTextAndToolRequests(t *testing.T) {
 		if _, err = NewConversationModel(config); err == nil {
 			t.Fatalf("invalid output budget %q was silently defaulted", value)
 		}
+	}
+}
+
+func TestGatewayChatOutputBudgetFieldIsExplicitAndIdentityBound(t *testing.T) {
+	base := ConversationModelConfig{
+		Provider: ConversationProviderGateway, Protocol: ConversationProtocolChat,
+		URL: "https://models.example.test/v1/chat/completions", APIKey: "test-key", Model: "reasoning-model",
+	}
+	if _, err := NewConversationModel(base); err == nil {
+		t.Fatal("Gateway chat model accepted an inferred output-token field")
+	}
+	base.ChatMaxOutputTokensField = "unknown"
+	if _, err := NewConversationModel(base); err == nil {
+		t.Fatal("Gateway chat model accepted an unknown output-token field")
+	}
+	base.ChatMaxOutputTokensField = ConversationChatMaxTokens
+	maxTokens, err := NewConversationModel(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base.ChatMaxOutputTokensField = ConversationChatMaxCompletion
+	maxCompletion, err := NewConversationModel(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if maxTokens.ConversationModelIdentity() == maxCompletion.ConversationModelIdentity() {
+		t.Fatal("chat output-token wire field did not change model identity")
+	}
+}
+
+func TestProviderOutputUsageAboveFrozenBudgetIsTerminal(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"model":"served","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"complete"}}],"usage":{"prompt_tokens":3,"completion_tokens":9}}`))
+	}))
+	defer upstream.Close()
+	model, err := NewConversationModel(ConversationModelConfig{
+		Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "reasoning-model", MaxOutputTokens: 8, Client: upstream.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = model.GenerateConversation(t.Context(), agentsdk.ConversationModelRequest{
+		Purpose: "summary", MaxOutputBytes: 1024,
+		Messages: []agentsdk.ConversationModelMessage{{Role: "user", Content: providerPrincipalContext("test")}},
+	})
+	var failure agentsdk.ConversationModelFailureProvider
+	if !errors.As(err, &failure) {
+		t.Fatalf("output-budget breach was not classified: %v", err)
+	}
+	details := failure.ConversationModelFailureDetails()
+	if details.ErrorCode != "provider_output_budget_exceeded" || details.Retryable || details.Usage["completion_tokens"] != float64(9) {
+		t.Fatalf("output-budget failure details=%+v", details)
+	}
+}
+
+func TestStreamedProviderOutputUsageAboveStepBudgetIsTerminal(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		body := executionFrame(map[string]any{"model": "served", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant", "content": "complete"}}}}) +
+			executionFrame(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}}}) +
+			executionFrame(map[string]any{"choices": []any{}, "usage": map[string]any{"prompt_tokens": 3, "completion_tokens": 9}}) +
+			"data: [DONE]\n\n"
+		_, _ = w.Write([]byte(body))
+	}))
+	defer upstream.Close()
+	model, err := NewConversationModel(ConversationModelConfig{
+		Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "reasoning-model", MaxOutputTokens: 32, Client: upstream.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := executionTestRequest(model)
+	request.Tools = nil
+	request.MaxOutputTokens = 8
+	_, err = model.StreamConversationStep(t.Context(), request, func(agentsdk.ConversationModelEvent) error { return nil })
+	var failure agentsdk.ConversationModelFailureProvider
+	if !errors.As(err, &failure) {
+		t.Fatalf("streamed output-budget breach was not classified: %v", err)
+	}
+	details := failure.ConversationModelFailureDetails()
+	if details.ErrorCode != "provider_output_budget_exceeded" || details.Retryable || details.Usage["completion_tokens"] != float64(9) {
+		t.Fatalf("streamed output-budget failure details=%+v", details)
 	}
 }
 

@@ -60,6 +60,32 @@ func conversationOutputLimitError(err error, usage map[string]any) error {
 	)
 }
 
+// conversationOutputBudgetError converts a Provider's explicit usage breach
+// into a terminal, content-free failure. Retrying the same frozen request would
+// repeat the same violated contract and spend more tokens, so this error is
+// deliberately non-retryable while preserving usage for accounting/evidence.
+func conversationOutputBudgetError(usage map[string]any, maxOutputTokens int) error {
+	if len(usage) == 0 {
+		return nil
+	}
+	outputTokens, found, err := conversationUsageCount(usage, "output_tokens", "completion_tokens")
+	if err != nil {
+		coded := &agentsdk.Error{Class: "unavailable", Code: "agent.conversation.provider_usage_invalid"}
+		return conversationFailureWithDetails(
+			errors.Join(coded, fmt.Errorf("validate Provider output-token usage: %w", err)),
+			agentsdk.ConversationModelFailureDetails{ErrorCode: "provider_usage_invalid", Usage: cloneConversationUsage(usage)},
+		)
+	}
+	if !found || outputTokens <= int64(maxOutputTokens) {
+		return nil
+	}
+	coded := &agentsdk.Error{Class: "unavailable", Code: "agent.conversation.provider_output_budget_exceeded"}
+	return conversationFailureWithDetails(
+		errors.Join(coded, fmt.Errorf("Provider reported %d output tokens above frozen limit %d", outputTokens, maxOutputTokens)),
+		agentsdk.ConversationModelFailureDetails{ErrorCode: "provider_output_budget_exceeded", Usage: cloneConversationUsage(usage)},
+	)
+}
+
 // Stable, content-free error codes cross the provider/application boundary.
 // Raw response bodies, endpoint URLs and credentials are never persisted.
 func conversationHTTPError(status int, retryAfter time.Duration, responseBody ...[]byte) error {

@@ -29,7 +29,8 @@ func (m *ConversationModel) ConversationModelIdentity() agentsdk.ConversationMod
 		strconv.Itoa(m.config.MaxOutputTokens), strconv.Itoa(capabilities.ContextTokenLimit),
 		strconv.FormatBool(capabilities.ImageInput), strconv.FormatBool(capabilities.StructuredOutput),
 		strconv.FormatBool(capabilities.ProtocolContinuation), m.config.DefaultReasoningEffort,
-		m.config.NoToolReasoningEffort, strconv.Itoa(m.config.NoToolMaxOutputTokens), m.config.ToolChoiceMode, "conversation-step-v7",
+		m.config.NoToolReasoningEffort, strconv.Itoa(m.config.NoToolMaxOutputTokens), m.config.ToolChoiceMode,
+		m.config.ChatMaxOutputTokensField, "conversation-step-v8",
 	}
 	parts = append(parts, capabilities.ReasoningEfforts...)
 	var identity strings.Builder
@@ -56,6 +57,25 @@ func (m *ConversationModel) ConversationModelRequiredToolChoice() bool {
 func (m *ConversationModel) ConversationModelExternalEndpointSHA256() string {
 	digest := sha256.Sum256([]byte(m.config.URL))
 	return hex.EncodeToString(digest[:])
+}
+
+// ConversationModelChatMaxOutputTokensField attests the exact output-budget
+// field encoded on chat-completions requests. Gateways are transparent, so the
+// field is a model capability rather than a property inferred from transport.
+func (m *ConversationModel) ConversationModelChatMaxOutputTokensField() string {
+	if m == nil || m.config.Protocol != ConversationProtocolChat {
+		return ""
+	}
+	return m.config.ChatMaxOutputTokensField
+}
+
+func (m *ConversationModel) applyChatMaxOutputTokens(payload map[string]any, maxOutputTokens int) error {
+	if m == nil || payload == nil || maxOutputTokens < 1 ||
+		(m.config.ChatMaxOutputTokensField != ConversationChatMaxTokens && m.config.ChatMaxOutputTokensField != ConversationChatMaxCompletion) {
+		return fmt.Errorf("chat max output tokens capability is unavailable")
+	}
+	payload[m.config.ChatMaxOutputTokensField] = maxOutputTokens
+	return nil
 }
 
 func (m *ConversationModel) ConversationModelCapabilities() agentsdk.ConversationModelCapabilities {
@@ -243,7 +263,8 @@ func (m *ConversationModel) StreamConversationStep(ctx context.Context, in agent
 			err = conversationProtocolError(err)
 		}
 		priceErr := m.priceUsage(state.usage, false)
-		return agentsdk.ConversationStepResult{}, withConversationFailureUsage(errors.Join(err, priceErr), state.usage)
+		budgetErr := conversationOutputBudgetError(state.usage, m.stepMaxOutputTokens(in))
+		return agentsdk.ConversationStepResult{}, withConversationFailureUsage(errors.Join(budgetErr, err, priceErr), state.usage)
 	}
 	result, err := state.result(m.config.Protocol)
 	if err == nil {
@@ -251,7 +272,11 @@ func (m *ConversationModel) StreamConversationStep(ctx context.Context, in agent
 		if priceErr != nil {
 			priceErr = fmt.Errorf("price streamed Conversation step usage: %w", priceErr)
 		}
-		if strictTool != nil {
+		budgetErr := conversationOutputBudgetError(result.Usage, m.stepMaxOutputTokens(in))
+		if budgetErr != nil {
+			err = errors.Join(budgetErr, priceErr)
+		}
+		if err == nil && strictTool != nil {
 			err = strictTool.validate(in, result)
 			if err != nil {
 				if callbackErr == nil {
@@ -375,10 +400,7 @@ func (m *ConversationModel) prepareStepPayload(in agentsdk.ConversationStepReque
 	}
 	payload := map[string]any{"model": m.config.Model, "stream": true}
 	m.applyReasoning(payload, in.ReasoningEffort)
-	maxOutputTokens := m.config.MaxOutputTokens
-	if in.MaxOutputTokens > 0 {
-		maxOutputTokens = min(maxOutputTokens, in.MaxOutputTokens)
-	}
+	maxOutputTokens := m.stepMaxOutputTokens(in)
 	tools := make([]any, 0, len(in.Tools))
 	for _, tool := range in.Tools {
 		fn := map[string]any{"name": tool.Key, "description": tool.Description, "parameters": tool.InputSchema}
@@ -573,11 +595,9 @@ func (m *ConversationModel) prepareStepPayload(in agentsdk.ConversationStepReque
 	switch m.config.Protocol {
 	case ConversationProtocolChat:
 		payload["messages"], payload["stream_options"] = items, map[string]any{"include_usage": true}
-		key := "max_tokens"
-		if m.config.Provider == ConversationProviderGateway {
-			key = "max_completion_tokens"
+		if err := m.applyChatMaxOutputTokens(payload, maxOutputTokens); err != nil {
+			return nil, nil, err
 		}
-		payload[key] = maxOutputTokens
 	case ConversationProtocolMessages:
 		payload["messages"], payload["max_tokens"] = items, maxOutputTokens
 		if len(system) > 0 {
@@ -593,6 +613,14 @@ func (m *ConversationModel) prepareStepPayload(in agentsdk.ConversationStepReque
 		}
 	}
 	return payload, strictTool, nil
+}
+
+func (m *ConversationModel) stepMaxOutputTokens(in agentsdk.ConversationStepRequest) int {
+	maxOutputTokens := m.config.MaxOutputTokens
+	if in.MaxOutputTokens > 0 {
+		maxOutputTokens = min(maxOutputTokens, in.MaxOutputTokens)
+	}
+	return maxOutputTokens
 }
 
 func validateStepRequest(in agentsdk.ConversationStepRequest) error {
