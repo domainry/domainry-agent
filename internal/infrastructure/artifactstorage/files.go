@@ -147,6 +147,42 @@ func (f *Files) ReadArtifactContent(ctx context.Context, reference string, autho
 	return raw, nil
 }
 
+// ReadArtifactContents is the collection boundary used by receipt validation.
+// It resolves the owner directory once and reads immutable objects directly;
+// it does not loop over ReadArtifactContent and therefore avoids repeated
+// owner resolution/open/close work while preserving per-reference failures.
+func (f *Files) ReadArtifactContents(ctx context.Context, references []string, authority agentsdk.ConversationAuthority) (_ [][]byte, _ []error, returnErr error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	values := make([][]byte, len(references))
+	itemErrors := make([]error, len(references))
+	if len(references) == 0 {
+		return values, itemErrors, nil
+	}
+	root, err := f.owner(authority, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() {
+		if closeErr := root.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, fmt.Errorf("close artifact owner directory after batch read: %w", closeErr))
+		}
+	}()
+	for index, reference := range references {
+		if err = ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		hash, referenceErr := referenceHash(reference)
+		if referenceErr != nil {
+			itemErrors[index] = referenceErr
+			continue
+		}
+		values[index], itemErrors[index] = read(root, hash)
+	}
+	return values, itemErrors, nil
+}
+
 func (f *Files) PutArtifactContent(ctx context.Context, hash string, raw []byte, authority agentsdk.ConversationAuthority) (_ string, returnErr error) {
 	if err := ctx.Err(); err != nil {
 		return "", err

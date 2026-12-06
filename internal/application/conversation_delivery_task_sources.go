@@ -21,6 +21,16 @@ func taskResultReadDefinition(key string) (sdk.ConversationToolDefinition, bool)
 	return sdk.ConversationToolDefinition{}, false
 }
 
+type conversationTaskResultMessageKey struct {
+	conversationID string
+	messageID      string
+}
+
+type conversationTaskCompletionKey struct {
+	taskID   string
+	revision int64
+}
+
 func taskCompletionAtRevision(ctx context.Context, repo persistence.ConversationTaskCompletionRepository, taskID string, revision int64, a sdk.ConversationAuthority) (sdk.ConversationTaskCompletionRecord, error) {
 	if revision < 1 {
 		return sdk.ConversationTaskCompletionRecord{}, invalidPersonalReceipt()
@@ -277,6 +287,107 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 	if err := audit.preloadGraph(ctx, runReferences); err != nil {
 		return nil, err
 	}
+	messageQueries := make([]dataaccess.ConversationHistoryMessageQuery, 0, len(normalizedViews))
+	completionQueries := make([]dataaccess.ConversationTaskCompletionQuery, 0, len(normalizedViews))
+	artifactItems := make([]sdk.ConversationArtifact, 0, len(normalizedViews))
+	artifactIndexes := make([][]int, len(normalizedViews))
+	for index, saved := range normalizedViews {
+		if saved.ExecutionRunID != "" && saved.Result != nil {
+			messageQueries = append(messageQueries, dataaccess.ConversationHistoryMessageQuery{
+				ConversationID: conversationTaskExecutionConversation(currentTasks[index]),
+				MessageID:      saved.Result.MessageID,
+				Authority:      audit.a,
+			})
+		}
+		if saved.Completion != nil {
+			completionQueries = append(completionQueries, dataaccess.ConversationTaskCompletionQuery{
+				TaskID: saved.ID, Revision: saved.Completion.Revision, Authority: audit.a,
+			})
+		}
+		artifactIndexes[index] = make([]int, len(saved.Artifacts))
+		for artifactIndex, meta := range saved.Artifacts {
+			artifactIndexes[index][artifactIndex] = len(artifactItems)
+			artifactItems = append(artifactItems, meta)
+		}
+	}
+	completionRecords := make(map[conversationTaskCompletionKey]sdk.ConversationTaskCompletionRecord, len(completionQueries))
+	if len(completionQueries) > 0 {
+		var completions []sdk.ConversationTaskCompletionRecord
+		if batchReader := audit.s.repositoryCapabilities().tasks.completionReads; batchReader != nil {
+			var err error
+			completions, err = newConversationTaskCompletionBatch(batchReader).Load(ctx, completionQueries)
+			if err != nil {
+				return nil, err
+			}
+		} else if len(completionQueries) == 1 {
+			repository := audit.s.repositoryCapabilities().tasks.completions
+			if repository == nil {
+				return nil, conversationFailure("unavailable", "task_completion_unavailable")
+			}
+			completion, err := taskCompletionAtRevision(ctx, repository, completionQueries[0].TaskID, completionQueries[0].Revision, audit.a)
+			if err != nil {
+				return nil, err
+			}
+			completions = []sdk.ConversationTaskCompletionRecord{completion}
+		} else {
+			return nil, conversationFailure("unavailable", "task_completion_unavailable")
+		}
+		for index, completion := range completions {
+			query := completionQueries[index]
+			completionRecords[conversationTaskCompletionKey{taskID: query.TaskID, revision: query.Revision}] = completion
+		}
+		if err := audit.s.checkConversationTaskCompletionSourcesBatch(ctx, completions, audit.a); err != nil {
+			return nil, err
+		}
+	}
+	resultMessages := make(map[conversationTaskResultMessageKey]sdk.ConversationMessage, len(messageQueries))
+	if len(messageQueries) > 0 {
+		var messages []sdk.ConversationMessage
+		if batchReader := audit.s.repositoryCapabilities().core.historyMessages; batchReader != nil {
+			var err error
+			messages, err = newConversationHistoryMessageBatch(batchReader).Load(ctx, messageQueries)
+			if err != nil {
+				return nil, err
+			}
+		} else if len(messageQueries) == 1 {
+			history := audit.s.repositoryCapabilities().core.history
+			if history == nil {
+				return nil, conversationFailure("unavailable", "task_result_unavailable")
+			}
+			message, err := history.HistoryMessage(ctx, messageQueries[0].ConversationID, messageQueries[0].MessageID, audit.a)
+			if err != nil {
+				return nil, err
+			}
+			messages = []sdk.ConversationMessage{message}
+		} else {
+			return nil, conversationFailure("unavailable", "task_result_unavailable")
+		}
+		for index, message := range messages {
+			query := messageQueries[index]
+			resultMessages[conversationTaskResultMessageKey{conversationID: query.ConversationID, messageID: query.MessageID}] = message
+		}
+	}
+	var artifactRecords []persistence.ConversationArtifactRecord
+	if len(artifactItems) > 0 {
+		if err := audit.connectedTool(ctx, "artifact_read"); err != nil {
+			return nil, err
+		}
+		var err error
+		artifactRecords, err = newConversationTaskArtifactBatch(audit.s, audit.a).Load(ctx, artifactItems)
+		if err != nil {
+			return nil, err
+		}
+		artifactRoots := make([]sdk.ConversationRunReference, 0, len(artifactRecords))
+		for index, artifact := range artifactRecords {
+			if artifact.Sources == nil || artifact.Sources.Version != 1 || len(artifact.Sources.Runs) > 256 || len(artifact.Sources.Omitted) != 0 {
+				return nil, fmt.Errorf("Task Artifact sources at index %d: %w", index, conversationFailure("unavailable", "artifact_sources_invalid"))
+			}
+			artifactRoots = mergeConversationSources(artifactRoots, artifact.Sources.Runs)
+		}
+		if _, err = audit.sources(ctx, &sdk.ConversationSources{Version: 1, Runs: artifactRoots}); err != nil {
+			return nil, fmt.Errorf("authorize Task Artifact source batch: %w", err)
+		}
+	}
 	roots := []sdk.ConversationRunReference{{ConversationID: owner.ConversationID, RunID: owner.RunID, BeforeStep: record.Step + 2}}
 	readRun := func(ref sdk.ConversationRunReference) error {
 		if ref.RunID == "" {
@@ -299,19 +410,12 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 			return nil, err
 		}
 		if saved.Completion != nil {
-			completions := audit.s.repositoryCapabilities().tasks.completions
-			if completions == nil {
+			recorded, found := completionRecords[conversationTaskCompletionKey{taskID: saved.ID, revision: saved.Completion.Revision}]
+			if !found {
 				return nil, conversationFailure("unavailable", "task_completion_unavailable")
-			}
-			recorded, err := taskCompletionAtRevision(ctx, completions, saved.ID, saved.Completion.Revision, audit.a)
-			if err != nil {
-				return nil, err
 			}
 			if mustConversationDigest(recorded) != mustConversationDigest(*saved.Completion) {
 				return nil, fmt.Errorf("task completion revision: %w", invalidPersonalReceipt())
-			}
-			if err = audit.s.checkConversationTaskCompletionSources(ctx, recorded, audit.a); err != nil {
-				return nil, err
 			}
 		}
 		// Even same-delegation raw task input/details require execution_read.
@@ -365,13 +469,9 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 				return nil, err
 			}
 			if saved.Result != nil {
-				history := audit.s.repositoryCapabilities().core.history
-				if history == nil {
+				message, found := resultMessages[conversationTaskResultMessageKey{conversationID: id, messageID: saved.Result.MessageID}]
+				if !found {
 					return nil, conversationFailure("unavailable", "task_result_unavailable")
-				}
-				message, err := history.HistoryMessage(ctx, id, saved.Result.MessageID, audit.a)
-				if err != nil {
-					return nil, err
 				}
 				preview := truncateUTF8(message.Content, 4096)
 				if message.RunID != saved.ExecutionRunID || message.Role != "assistant" || message.BackgroundTaskID != saved.ID || saved.Result.Preview != preview || saved.Result.Bytes != len(message.Content) || saved.Result.Complete != (len(preview) == len(message.Content)) {
@@ -381,23 +481,10 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 		} else if saved.Result != nil || len(saved.Steps) > 0 || saved.Waiting != nil || saved.Interaction != nil || len(saved.Artifacts) > 0 {
 			return nil, fmt.Errorf("task execution omitted: %w", invalidPersonalReceipt())
 		}
-		for _, meta := range saved.Artifacts {
-			if err := audit.connectedTool(ctx, "artifact_read"); err != nil {
-				return nil, err
-			}
-			reader, err := audit.s.artifactAccess(ctx, audit.a, "artifact_read", map[string]any{"id": meta.ID, "version": meta.Version})
-			if err != nil {
-				return nil, err
-			}
-			artifact, err := reader.ArtifactRecord(ctx, meta.ID, meta.Version, audit.a)
-			if err != nil {
-				return nil, err
-			}
+		for artifactIndex, meta := range saved.Artifacts {
+			artifact := artifactRecords[artifactIndexes[index][artifactIndex]]
 			if meta.Version < 1 || meta.SourceConversationID != conversationTaskExecutionConversation(current) || meta.SourceRunID != saved.ExecutionRunID || mustConversationDigest(artifact.Artifact) != mustConversationDigest(meta) {
 				return nil, invalidPersonalReceipt()
-			}
-			if err := audit.artifactSources(ctx, artifact); err != nil {
-				return nil, err
 			}
 		}
 	}

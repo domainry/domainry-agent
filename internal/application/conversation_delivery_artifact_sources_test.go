@@ -56,6 +56,15 @@ func (p *deliveryArtifactPolicy) AuthorizeConversationTool(ctx context.Context, 
 	return sdk.ConversationToolAuthorization{Granted: !p.denied[in.Call.Name], ConfirmationRequired: p.confirmation}, ctx.Err()
 }
 
+func (p *deliveryArtifactPolicy) AuthorizeConversationTools(ctx context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolAuthorization, []error, error) {
+	p.requests = append(p.requests, requests...)
+	decisions := make([]sdk.ConversationToolAuthorization, len(requests))
+	for index, request := range requests {
+		decisions[index] = sdk.ConversationToolAuthorization{Granted: !p.denied[request.Call.Name], ConfirmationRequired: p.confirmation}
+	}
+	return decisions, nil, ctx.Err()
+}
+
 func (p *deliveryArtifactPolicy) ConversationToolAvailable(ctx context.Context, _ tools.Authority, key string) (bool, error) {
 	return !p.disabled[key], ctx.Err()
 }

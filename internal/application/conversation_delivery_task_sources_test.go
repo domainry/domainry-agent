@@ -27,13 +27,32 @@ type taskReceiptRepository struct {
 	singleReads            int
 	conversationBatchReads int
 	snapshotBatchReads     int
+	historyBatchReads      int
+	historySingleReads     int
+	artifactBatchReads     int
+	artifactSingleReads    int
 }
 
 func (r *taskReceiptRepository) ArtifactRecord(_ context.Context, id string, version int64, a sdk.ConversationAuthority) (persistence.ConversationArtifactRecord, error) {
+	r.artifactSingleReads++
 	if a != r.a || r.artifact.Artifact.ID != id || r.artifact.Artifact.Version != version {
 		return persistence.ConversationArtifactRecord{}, invalidPersonalReceipt()
 	}
 	return r.artifact, nil
+}
+
+func (r *taskReceiptRepository) ConversationArtifactRecords(_ context.Context, queries []dataaccess.ConversationArtifactRecordQuery, a sdk.ConversationAuthority) ([]dataaccess.ConversationArtifactRecordResult, error) {
+	r.artifactBatchReads++
+	results := make([]dataaccess.ConversationArtifactRecordResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		if a != r.a || r.artifact.Artifact.ID != query.ArtifactID || r.artifact.Artifact.Version != query.Version {
+			results[index].Err = invalidPersonalReceipt()
+			continue
+		}
+		results[index].Record = r.artifact
+	}
+	return results, nil
 }
 
 func (r *taskReceiptRepository) Get(ctx context.Context, id string, a sdk.ConversationAuthority) (sdk.Conversation, error) {
@@ -124,10 +143,25 @@ func (r *taskReceiptRepository) ConversationSourceSnapshots(_ context.Context, q
 	return results, nil
 }
 func (r *taskReceiptRepository) HistoryMessage(_ context.Context, conversation, id string, a sdk.ConversationAuthority) (sdk.ConversationMessage, error) {
+	r.historySingleReads++
 	if a != r.a || conversation != "producer" || id != r.message.ID {
 		return sdk.ConversationMessage{}, invalidPersonalReceipt()
 	}
 	return r.message, nil
+}
+
+func (r *taskReceiptRepository) ConversationHistoryMessages(_ context.Context, queries []dataaccess.ConversationHistoryMessageQuery) ([]dataaccess.ConversationHistoryMessageResult, error) {
+	r.historyBatchReads++
+	results := make([]dataaccess.ConversationHistoryMessageResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		if query.Authority != r.a || query.ConversationID != "producer" || query.MessageID != r.message.ID {
+			results[index].Err = invalidPersonalReceipt()
+			continue
+		}
+		results[index].Message = r.message
+	}
+	return results, nil
 }
 
 func TestTaskDeliveryReceiptsSeparateControlsFromCurrentExecutionAndSources(t *testing.T) {
@@ -182,6 +216,9 @@ func TestTaskDeliveryReceiptsSeparateControlsFromCurrentExecutionAndSources(t *t
 			}
 			if repo.snapshotBatchReads == 0 {
 				t.Fatal("Task receipt did not preload Run snapshots as a batch")
+			}
+			if key != "task_start" && (repo.historyBatchReads == 0 || repo.historySingleReads != 0) {
+				t.Fatalf("Task receipt history batch_reads=%d single_reads=%d", repo.historyBatchReads, repo.historySingleReads)
 			}
 			for _, ref := range repo.sourceRefs {
 				if ref.RunID == owner.RunID && ref.BeforeStep != record.Step+1 {
@@ -246,6 +283,9 @@ func TestTaskDeliveryReceiptsSeparateControlsFromCurrentExecutionAndSources(t *t
 				result.Content, _ = json.Marshal(withArtifact)
 				if err := read(); err != nil {
 					t.Fatal("authorized original artifact metadata hidden", err)
+				}
+				if repo.artifactBatchReads == 0 || repo.artifactSingleReads != 0 {
+					t.Fatalf("Task receipt Artifact batch_reads=%d single_reads=%d", repo.artifactBatchReads, repo.artifactSingleReads)
 				}
 				policy.denied["artifact_read"] = true
 				if err := read(); err == nil {

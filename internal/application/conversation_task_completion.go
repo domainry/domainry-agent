@@ -126,32 +126,53 @@ func (s *conversationTaskUseCases) ReviewConversationTaskCompletion(ctx context.
 }
 
 func (s *conversationTaskUseCases) checkConversationTaskCompletionSources(ctx context.Context, completion agentsdk.ConversationTaskCompletionRecord, a agentsdk.ConversationAuthority) error {
-	if completion.Submission.Source != nil {
-		if err := s.checkRunSources(ctx, *completion.Submission.Source, a); err != nil {
-			return err
+	return s.checkConversationTaskCompletionSourcesBatch(ctx, []agentsdk.ConversationTaskCompletionRecord{completion}, a)
+}
+
+func (s *conversationTaskUseCases) checkConversationTaskCompletionSourcesBatch(ctx context.Context, completions []agentsdk.ConversationTaskCompletionRecord, a agentsdk.ConversationAuthority) error {
+	refs := make([]agentsdk.ConversationRunReference, 0, len(completions)*2)
+	receipts := make([]agentsdk.ConversationResultReference, 0, len(completions)*2)
+	artifactRefs := make([]agentsdk.ConversationArtifactReference, 0, len(completions))
+	artifactItems := make([]agentsdk.ConversationArtifact, 0, len(completions))
+	for _, completion := range completions {
+		if completion.Submission.Source != nil {
+			refs = append(refs, *completion.Submission.Source)
+		}
+		if completion.Verification.Source != nil {
+			refs = append(refs, *completion.Verification.Source)
+		}
+		receipts = append(receipts, completionCheckReceipts(completion.Verification.Checks)...)
+		receipts = append(receipts, conditionAssessmentReceipts(completion.Submission.Conditions)...)
+		for _, ref := range completion.Submission.Artifacts {
+			artifactRefs = append(artifactRefs, ref)
+			artifactItems = append(artifactItems, agentsdk.ConversationArtifact{ID: ref.ID, Version: ref.Version})
 		}
 	}
-	if completion.Verification.Source != nil {
-		if err := s.checkRunSources(ctx, *completion.Verification.Source, a); err != nil {
-			return err
-		}
-	}
-	if err := s.checkCompletionReceipts(ctx, completionCheckReceipts(completion.Verification.Checks), a, ""); err != nil {
-		return err
-	}
-	if err := s.checkCompletionReceipts(ctx, conditionAssessmentReceipts(completion.Submission.Conditions), a, ""); err != nil {
-		return err
-	}
-	for _, ref := range completion.Submission.Artifacts {
-		artifact, err := s.Artifact(ctx, ref.ID, ref.Version, a)
+	if len(artifactItems) > 0 {
+		records, err := newConversationTaskArtifactBatch(s.ConversationService, a).Load(ctx, artifactItems)
 		if err != nil {
 			return err
 		}
-		if artifact.Artifact.Version != ref.Version || artifact.Artifact.SHA256 != ref.SHA256 {
-			return conversationFailure("conflict", "task_completion_artifact_changed")
+		if err = newConversationArtifactContentBatch(s.options.ArtifactStorage, a).Validate(ctx, records); err != nil {
+			return err
+		}
+		for index, record := range records {
+			if record.Artifact.Version != artifactRefs[index].Version || record.Artifact.SHA256 != artifactRefs[index].SHA256 {
+				return conversationFailure("conflict", "task_completion_artifact_changed")
+			}
+			if record.Sources == nil || record.Sources.Version != 1 || len(record.Sources.Runs) > 256 || len(record.Sources.Omitted) != 0 {
+				return conversationFailure("unavailable", "artifact_sources_invalid")
+			}
+			refs = append(refs, record.Sources.Runs...)
 		}
 	}
-	return nil
+	if err := s.checkRunSourcesBatch(ctx, refs, a); err != nil {
+		return err
+	}
+	if err := s.checkCompletionReceipts(ctx, receipts, a, ""); err != nil {
+		return err
+	}
+	return ctx.Err()
 }
 
 func (s *conversationTaskUseCases) reviewConversationTaskCompletion(ctx context.Context, id string, in agentsdk.ConversationTaskCompletionReviewRequest, a agentsdk.ConversationAuthority, authorize bool) (agentsdk.ConversationTaskDetail, error) {
@@ -207,10 +228,8 @@ func (s *conversationTaskUseCases) ConversationTaskCompletionHistory(ctx context
 	if err != nil {
 		return agentsdk.ConversationTaskCompletionHistory{}, err
 	}
-	for _, item := range history.Items {
-		if err = s.checkConversationTaskCompletionSources(ctx, item, a); err != nil {
-			return agentsdk.ConversationTaskCompletionHistory{}, err
-		}
+	if err = s.checkConversationTaskCompletionSourcesBatch(ctx, history.Items, a); err != nil {
+		return agentsdk.ConversationTaskCompletionHistory{}, err
 	}
 	return history, nil
 }
