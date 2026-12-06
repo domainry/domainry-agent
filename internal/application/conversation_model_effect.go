@@ -415,6 +415,27 @@ func (s *conversationModelUseCases) runConversationModelEffect(ctx context.Conte
 	if err != nil {
 		return enterpriseconversation.ModelEffectResult{}, err
 	}
+	workBudget := command.workBudget
+	if attemptStep != nil {
+		retryProjection, projectionErr := newConversationModelRetryProjection(session.State(), attempt, *attemptStep)
+		if projectionErr != nil {
+			return enterpriseconversation.ModelEffectResult{}, projectionErr
+		}
+		correctedStep, corrected, projectionErr := retryProjection.Apply(*attemptStep)
+		if projectionErr != nil {
+			return enterpriseconversation.ModelEffectResult{}, projectionErr
+		}
+		attemptStep = &correctedStep
+		if corrected && workBudget != nil {
+			measurement, _, measurementErr := s.conversationStepInputMeasurement(ctx, *attemptStep)
+			if measurementErr != nil {
+				return enterpriseconversation.ModelEffectResult{}, fmt.Errorf("measure corrected Conversation Model retry input: %w", measurementErr)
+			}
+			adjusted := *workBudget
+			adjusted.InputTokenUpperBound = int64(measurement.InputTokenUpperBound())
+			workBudget = &adjusted
+		}
+	}
 	invocation := command.invocation
 	if !invocation.Valid() {
 		invocation, err = enterpriseconversation.NewModelInvocationTimeout(s.options.ExternalCallTimeout)
@@ -443,7 +464,7 @@ func (s *conversationModelUseCases) runConversationModelEffect(ctx context.Conte
 			Step: attempt.Step, RunAttempt: runAttempt, ModelAttempt: attempt.Number,
 		},
 		Mode: command.mode, Control: control, Routing: routing, Invocation: invocation, Memory: memorySelection,
-		Request: attemptRequest, Step: attemptStep, WorkBudget: command.workBudget,
+		Request: attemptRequest, Step: attemptStep, WorkBudget: workBudget,
 	}
 	release := s.options.ReleaseDigest
 	if !release.Valid() {
