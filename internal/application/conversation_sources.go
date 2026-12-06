@@ -588,24 +588,57 @@ func (audit *conversationSourceAudit) history(ctx context.Context, id string, th
 	return roots, nil
 }
 
-// Early history tool results carried message IDs but no run ID. Resolve that
-// immutable owner-scoped message instead of treating a missing run as public.
-func (audit *conversationSourceAudit) historyReference(ctx context.Context, conversationID, messageID, runID string) ([]agentsdk.ConversationRunReference, error) {
-	if runID == "" {
-		repo := audit.s.repositoryCapabilities().core.history
-		if repo == nil {
-			return nil, conversationFailure("unavailable", "source_read_unavailable")
+type conversationHistoryReference struct {
+	conversationID string
+	messageID      string
+	runID          string
+}
+
+// Early history tool results carried message IDs but no run ID. Resolve the
+// complete immutable owner-scoped message set in one repository call, then
+// preload the resulting Run source graph before traversing any item.
+func (audit *conversationSourceAudit) historyReferences(ctx context.Context, references []conversationHistoryReference) ([]agentsdk.ConversationRunReference, error) {
+	if len(references) == 0 {
+		return nil, nil
+	}
+	runs := make([]agentsdk.ConversationRunReference, len(references))
+	queries := make([]dataaccess.ConversationHistoryMessageQuery, 0, len(references))
+	indexes := make([]int, 0, len(references))
+	for index, reference := range references {
+		if reference.runID != "" {
+			runs[index] = agentsdk.ConversationRunReference{ConversationID: reference.conversationID, RunID: reference.runID}
+			continue
 		}
-		message, err := repo.HistoryMessage(ctx, conversationID, messageID, audit.a)
-		if err != nil {
-			return nil, err
-		}
+		queries = append(queries, dataaccess.ConversationHistoryMessageQuery{ConversationID: reference.conversationID, MessageID: reference.messageID, Authority: audit.a})
+		indexes = append(indexes, index)
+	}
+	messages, err := newConversationHistoryMessageBatch(audit.s.repositoryCapabilities().core.historyMessages).Load(ctx, queries)
+	if err != nil {
+		return nil, err
+	}
+	for queryIndex, message := range messages {
 		if message.Role != "assistant" || message.RunID == "" {
 			return nil, conversationFailure("unavailable", "source_reference_invalid")
 		}
-		runID = message.RunID
+		index := indexes[queryIndex]
+		runs[index] = agentsdk.ConversationRunReference{ConversationID: references[index].conversationID, RunID: message.RunID}
 	}
-	return audit.run(ctx, agentsdk.ConversationRunReference{ConversationID: conversationID, RunID: runID})
+	if err = audit.preloadGraph(ctx, mergeConversationSources(runs)); err != nil {
+		return nil, err
+	}
+	var roots []agentsdk.ConversationRunReference
+	for _, run := range runs {
+		part, readErr := audit.run(ctx, run)
+		if readErr != nil {
+			return nil, readErr
+		}
+		roots = mergeConversationSources(roots, part)
+	}
+	return roots, nil
+}
+
+func (audit *conversationSourceAudit) historyReference(ctx context.Context, conversationID, messageID, runID string) ([]agentsdk.ConversationRunReference, error) {
+	return audit.historyReferences(ctx, []conversationHistoryReference{{conversationID: conversationID, messageID: messageID, runID: runID}})
 }
 
 func (audit *conversationSourceAudit) connectedTool(ctx context.Context, key string) error {
@@ -873,7 +906,7 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 		if json.Unmarshal(record.Result.Content, &page) != nil {
 			return nil, conversationFailure("unavailable", "source_reference_invalid")
 		}
-		var roots []agentsdk.ConversationRunReference
+		references := make([]conversationHistoryReference, 0, len(page.Items))
 		for _, hit := range page.Items {
 			if hit.ConversationID != audit.conversationID {
 				if err := audit.authorizeExecutionSource(ctx, hit.ConversationID); err != nil {
@@ -881,14 +914,10 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 				}
 			}
 			if hit.Role == "assistant" {
-				part, err := audit.historyReference(ctx, hit.ConversationID, hit.MessageID, hit.RunID)
-				if err != nil {
-					return nil, err
-				}
-				roots = mergeConversationSources(roots, part)
+				references = append(references, conversationHistoryReference{conversationID: hit.ConversationID, messageID: hit.MessageID, runID: hit.RunID})
 			}
 		}
-		return roots, nil
+		return audit.historyReferences(ctx, references)
 	case "history_read":
 		var result struct {
 			ConversationID string `json:"conversation_id"`

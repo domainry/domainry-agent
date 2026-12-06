@@ -353,6 +353,7 @@ Conversation Worker 强制停机语义现已补齐并由第三条 PostgreSQL 进
 - [x] `TestApplicationArchitectureBoundaries` 解析全部 Application 生产 Go 文件，禁止依赖 `database/sql`、infrastructure 或 adapters，并检查业务代码不创建根 Context；`TestConversationRunObjectsDoNotRetainFacade` 禁止四个 Run 对象重新持有 `*ConversationService`。
 - [x] 补充 Effect settlement、Plan finalization、terminal commit 后 cleanup 的错误归属测试：Provider cause、Plan finalize cause、Coding scope close cause 均可由 `errors.Is` 识别。修复了 Plan finalize 过去只转错误码却丢失原始错误、Coding scope close 只记录不返回的问题；非关键 Memory 更新在 Run 请求边界记录一次，需上游处理的终态/cleanup 错误使用 `%w` 与 `errors.Join` 返回。
 - [x] 收口保存的 `execution_read` wrapper 三条 exact-call 复核链：Source audit、依赖重授权和 Delivery replay 均先构造完整 locator 集合，再通过 `ConversationExecutionCallBatchReader` 一次读取；最多 5 个结果只发生 1 次批量调用、0 次单条 `ReadExecutionCall`。批量对象校验结果数量、请求顺序、query/record identity 和逐项错误，错误使用 `%w` 保留原始 cause；`tool_result_read` 只有一个 locator，继续使用单条读取而不伪装批量。
+- [x] 收口旧版 `history_search` 缺少 `run_id` 时的历史引用 N+1：整页 assistant 命中先组成 `ConversationHistoryMessageQuery` 集合，通过 `conversationHistoryMessageBatch` 一次解析全部不可变 message/run identity，再用 Source Snapshot frontier 一次预取整组 Run；后续循环只做内存授权遍历，不调用单条 `HistoryMessage` 或 `ConversationSourceSnapshot`。Application 在 1/10/100 条下均固定为 1 次 History Message batch、1 次 Source Snapshot batch、0 次两类单条读取；批次错误使用 `%w` 返回且失败后不继续读取快照，定向 race、完整 Application 回归和 vet 均通过。本轮本地 PostgreSQL 容器后端在 TCP 代理接受连接后握手超时，因此没有把未执行的真库 statement 验收伪报为通过；底层既有 1/10/100 单 statement 测试仍作为待环境恢复后的复核项。
 
 验收：`GOWORK=off go test ./internal/application -count=1` 通过；本轮不增加数据库 I/O、逐项 Effect I/O 或新的运行时 registry 查找，工具协议表只在 Service 构造时编译一次。
 
