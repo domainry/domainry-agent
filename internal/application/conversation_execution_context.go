@@ -243,6 +243,7 @@ func (s *conversationExecutionUseCases) compactConversationExecutionStep(ctx con
 	if err != nil {
 		return in, err
 	}
+	results := newConversationAuthorizedResultSet(s.ConversationService, claim.Authority, claim.Run.ConversationID, current)
 	in.Messages = append([]agentsdk.ConversationStepMessage(nil), in.Messages...)
 	changed := map[string]bool{}
 	// Keep the newest response for the next decision while older results and
@@ -266,16 +267,15 @@ func (s *conversationExecutionUseCases) compactConversationExecutionStep(ctx con
 			}
 		}
 		for _, limit := range []int{min(8192, compactionTarget/4), 1024, 0} {
-			for index, message := range in.Messages {
-				if index > latestCall && latestReads[message.ToolCallID] || preserveLatest && index == latestResult {
-					continue
-				}
-				if message.Role != "tool" || message.ResultReference == nil || len(message.Content) <= limit {
-					continue
-				}
-				result, err := s.authorizedConversationResult(ctx, *message.ResultReference, claim.Authority, current, map[string]bool{}, claim.Run.ConversationID)
-				if err != nil {
-					return in, err
+			indexes, references := conversationCompactionResultCandidates(in.Messages, latestCall, latestResult, latestReads, preserveLatest, limit)
+			if err = results.Load(ctx, references); err != nil {
+				return in, err
+			}
+			for candidate, index := range indexes {
+				message := in.Messages[index]
+				result, readErr := results.Result(references[candidate])
+				if readErr != nil {
+					return in, readErr
 				}
 				preview, err := previewConversationResult(claim, result, *message.ResultReference, limit)
 				if err != nil {
@@ -326,7 +326,7 @@ func (s *conversationExecutionUseCases) compactConversationExecutionStep(ctx con
 			break
 		}
 		for {
-			compacted, ok, err := s.compactConversationExecutionIntervals(ctx, claim, in, len(original))
+			compacted, ok, err := s.compactConversationExecutionIntervalsWithResults(ctx, claim, in, len(original), results)
 			if err != nil {
 				return in, err
 			}
@@ -383,6 +383,22 @@ func (s *conversationExecutionUseCases) compactConversationExecutionStep(ctx con
 	return in, conversationContextExceeded(hardWindow)
 }
 
+func conversationCompactionResultCandidates(messages []agentsdk.ConversationStepMessage, latestCall, latestResult int, latestReads map[string]bool, preserveLatest bool, limit int) ([]int, []agentsdk.ConversationResultReference) {
+	indexes := make([]int, 0, len(messages))
+	references := make([]agentsdk.ConversationResultReference, 0, len(messages))
+	for index, message := range messages {
+		if index > latestCall && latestReads[message.ToolCallID] || preserveLatest && index == latestResult {
+			continue
+		}
+		if message.Role != "tool" || message.ResultReference == nil || len(message.Content) <= limit {
+			continue
+		}
+		indexes = append(indexes, index)
+		references = append(references, *message.ResultReference)
+	}
+	return indexes, references
+}
+
 type archivedConversationExecutionCall struct {
 	ID              string `json:"call_id"`
 	Name            string `json:"tool"`
@@ -413,7 +429,11 @@ func (s *conversationExecutionUseCases) compactConversationExecutionIntervals(ct
 	if err != nil {
 		return in, false, err
 	}
-	seen := map[string]bool{}
+	results := newConversationAuthorizedResultSet(s.ConversationService, claim.Authority, claim.Run.ConversationID, current)
+	return s.compactConversationExecutionIntervalsWithResults(ctx, claim, in, before, results)
+}
+
+func (s *conversationExecutionUseCases) compactConversationExecutionIntervalsWithResults(ctx context.Context, claim persistence.ConversationClaim, in agentsdk.ConversationStepRequest, before int, storedResults *conversationAuthorizedResultSet) (agentsdk.ConversationStepRequest, bool, error) {
 	latestCall := -1
 	for index, message := range in.Messages {
 		if message.Role == "assistant" && len(message.ToolCalls) > 0 {
@@ -438,6 +458,21 @@ func (s *conversationExecutionUseCases) compactConversationExecutionIntervals(ct
 		if !valid || len(results) != len(message.ToolCalls) {
 			continue
 		}
+		references := make([]agentsdk.ConversationResultReference, len(message.ToolCalls))
+		for callIndex, call := range message.ToolCalls {
+			result, found := results[call.ID]
+			if !found {
+				valid = false
+				break
+			}
+			references[callIndex] = *result.ResultReference
+		}
+		if !valid {
+			continue
+		}
+		if err := storedResults.Load(ctx, references); err != nil {
+			return in, false, err
+		}
 		archive := archivedConversationExecutionInterval{Representation: "archived_execution_interval", ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID, AssistantText: message.Content, Calls: make([]archivedConversationExecutionCall, 0, len(message.ToolCalls))}
 		for callIndex, call := range message.ToolCalls {
 			result, ok := results[call.ID]
@@ -449,7 +484,7 @@ func (s *conversationExecutionUseCases) compactConversationExecutionIntervals(ct
 			// receipt and owner scope before removing the inline body. A locator
 			// crossing a conversation boundary additionally rechecks collaboration,
 			// current tool definition, and original tool authorization.
-			stored, readErr := s.authorizedConversationResult(ctx, *result.ResultReference, claim.Authority, current, seen, claim.Run.ConversationID)
+			stored, readErr := storedResults.Result(references[callIndex])
 			if readErr != nil {
 				return in, false, readErr
 			}

@@ -12,6 +12,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	agentharness "github.com/domainry/domainry-agent/internal/harness"
 	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
@@ -44,11 +45,28 @@ func (*executionMessageSizingModel) ConversationStepInputBytes(in agentsdk.Conve
 
 type executionIntervalRepository struct {
 	persistence.ConversationRepository
-	records map[string]persistence.ConversationToolExecution
+	records     map[string]persistence.ConversationToolExecution
+	batchReads  int
+	singleReads int
 }
 
 func (r *executionIntervalRepository) ConversationResult(_ context.Context, ref agentsdk.ConversationResultReference, _ agentsdk.ConversationAuthority) (persistence.ConversationToolExecution, error) {
+	r.singleReads++
 	return r.records[ref.CallID], nil
+}
+
+func (r *executionIntervalRepository) ConversationExecutionCalls(_ context.Context, queries []dataaccess.ConversationExecutionCallQuery) ([]dataaccess.ConversationExecutionCallResult, error) {
+	r.batchReads++
+	results := make([]dataaccess.ConversationExecutionCallResult, len(queries))
+	for index, query := range queries {
+		record, found := r.records[query.CallID]
+		if !found {
+			results[index] = dataaccess.ConversationExecutionCallResult{Query: query, Err: conversationFailure("not_found", "tool_call_not_found")}
+			continue
+		}
+		results[index] = dataaccess.ConversationExecutionCallResult{Query: query, Record: record}
+	}
+	return results, nil
 }
 
 type executionIntervalHost struct {
@@ -313,5 +331,48 @@ func TestCompletedExecutionIntervalCompactionKeepsCorrectionsAndImmutableResults
 	host.granted = false
 	if _, compacted, err := s.compactConversationExecutionIntervals(t.Context(), claim, input, len(raw)); err != nil || !compacted || host.authorizations != 0 {
 		t.Fatal("historical snapshot compaction queried revoked business access", err)
+	}
+}
+
+func TestExecutionIntervalCompactionBatchesImmutableResultReads(t *testing.T) {
+	definition := agentsdk.ConversationToolDefinition{
+		Key: "record_read", Version: "1", Description: "Read records", ActionKey: "records.read", Effect: "read", Idempotency: "natural",
+		InputSchema: json.RawMessage(`{"type":"object"}`), OutputSchema: json.RawMessage(`{"type":"object"}`), TimeoutMillis: 1000, MaxOutputBytes: 65536,
+	}
+	for _, size := range []int{1, 10, 100, 300} {
+		t.Run(fmt.Sprintf("results_%d", size), func(t *testing.T) {
+			calls := make([]agentsdk.ConversationToolCall, size)
+			messages := make([]agentsdk.ConversationStepMessage, 1, size+3)
+			records := make(map[string]persistence.ConversationToolExecution, size)
+			for index := 0; index < size; index++ {
+				call := agentsdk.ConversationToolCall{ID: fmt.Sprintf("call-%03d", index), Name: definition.Key, Arguments: fmt.Sprintf(`{"record":%d}`, index)}
+				result := agentsdk.ConversationToolResult{Status: "completed", ResourceID: call.ID, Content: json.RawMessage(`{"body":"` + strings.Repeat("stored-result-", 200) + `"}`)}
+				reference := &agentsdk.ConversationResultReference{ConversationID: "conversation", RunID: "run", Step: 0, CallID: call.ID, SHA256: mustConversationDigest(result)}
+				calls[index] = call
+				records[call.ID] = persistence.ConversationToolExecution{Step: 0, State: "completed", Definition: definition, Call: call, Result: &result}
+				messages = append(messages, agentsdk.ConversationStepMessage{Role: "tool", ToolCallID: call.ID, Content: string(result.Content), ResultReference: reference})
+			}
+			messages[0] = agentsdk.ConversationStepMessage{Role: "assistant", Content: "older batch", ToolCalls: calls}
+			messages = append(messages,
+				agentsdk.ConversationStepMessage{Role: "user", Content: "continue"},
+				agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: "latest", Name: definition.Key, Arguments: `{}`}}},
+			)
+			input := agentsdk.ConversationStepRequest{Messages: messages, Tools: []agentsdk.ConversationToolDefinition{definition, agentsdk.ConversationToolResultReadDefinition()}}
+			repo := &executionIntervalRepository{records: records}
+			service := bindConversationServiceForTest(&ConversationService{repo: repo})
+			claim := persistence.ConversationClaim{Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}, Run: agentsdk.ConversationRun{ID: "run", ConversationID: "conversation"}}
+			raw, err := json.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			compacted, changed, err := service.compactConversationExecutionIntervals(t.Context(), claim, input, len(raw))
+			expectedBatches := (size + conversationResultRecordBatchChunk - 1) / conversationResultRecordBatchChunk
+			if err != nil || !changed || compacted.Compaction == nil || compacted.Compaction.Intervals != 1 {
+				t.Fatalf("batch interval was not compacted: changed=%v compaction=%+v err=%v", changed, compacted.Compaction, err)
+			}
+			if repo.batchReads != expectedBatches || repo.singleReads != 0 {
+				t.Fatalf("result reads were not bounded batches: size=%d batch_reads=%d expected=%d single_reads=%d", size, repo.batchReads, expectedBatches, repo.singleReads)
+			}
+		})
 	}
 }
