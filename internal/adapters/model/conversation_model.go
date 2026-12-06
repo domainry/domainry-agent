@@ -96,7 +96,7 @@ type ConversationModel struct{ config ConversationModelConfig }
 // plane at startup. It versions adapter code/protocol semantics independently
 // from ConversationModelIdentity, which versions one concrete configuration.
 func (*ConversationModel) ConversationModelFactoryVersion() string {
-	return "domainry-http-conversation-model.v4"
+	return "domainry-http-conversation-model.v5"
 }
 
 func (*ConversationModel) ConversationModelTokenEstimatorName() string {

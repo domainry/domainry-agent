@@ -70,6 +70,44 @@ func TestConversationProviderProjectionAllocationBudget(t *testing.T) {
 	}
 }
 
+// BenchmarkConversationFailedToolContinuationProjection measures the recovery
+// wire path that validates, drops and reconstructs one opaque Provider
+// continuation after a failed Tool result. It performs no network I/O.
+func BenchmarkConversationFailedToolContinuationProjection(b *testing.B) {
+	states := map[string]json.RawMessage{
+		ConversationProtocolChat:      json.RawMessage(`{"reasoning_content":"failed-chat-reasoning"}`),
+		ConversationProtocolMessages:  json.RawMessage(`[{"type":"thinking","thinking":"failed-messages-reasoning","signature":"signed"},{"type":"tool_use","id":"call","name":"calculate","input":{"expression":"1 + 2"}}]`),
+		ConversationProtocolResponses: json.RawMessage(`[{"id":"reasoning","type":"reasoning","summary":[],"encrypted_content":"failed-responses-reasoning"},{"type":"function_call","call_id":"call","name":"calculate","arguments":"{\"expression\":\"1 + 2\"}"}]`),
+	}
+	for _, protocol := range []string{ConversationProtocolChat, ConversationProtocolMessages, ConversationProtocolResponses} {
+		b.Run(protocol, func(b *testing.B) {
+			model, err := NewConversationModel(ConversationModelConfig{Protocol: protocol, URL: "https://example.test/model", Model: "benchmark-model"})
+			if err != nil {
+				b.Fatal(err)
+			}
+			request := executionTestRequest(model)
+			call := agentsdk.ConversationToolCall{ID: "call", Name: "calculate", Arguments: `{"expression":"1 + 2"}`}
+			request.Messages = append(request.Messages,
+				agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{call}, ProviderState: states[protocol]},
+				agentsdk.ConversationStepMessage{Role: "tool", ToolCallID: call.ID, IsError: true, Content: providerToolContext(b, map[string]any{"context_type": "provider_test_tool_result", "status": "failed", "error_code": "provider_unavailable"})},
+			)
+			b.ReportAllocs()
+			b.ResetTimer()
+			for iteration := 0; iteration < b.N; iteration++ {
+				payload, payloadErr := model.stepPayload(request)
+				if payloadErr != nil {
+					b.Fatal(payloadErr)
+				}
+				benchmarkConversationProviderPayload, payloadErr = json.Marshal(payload)
+				if payloadErr != nil {
+					b.Fatal(payloadErr)
+				}
+			}
+			b.ReportMetric(float64(len(benchmarkConversationProviderPayload)), "wire_bytes/op")
+		})
+	}
+}
+
 func benchmarkConversationProjectionFixture(messageCount int, protocol string) (*ConversationModel, agentsdk.ConversationModelRequest) {
 	model := &ConversationModel{config: ConversationModelConfig{Provider: "fixture", Protocol: protocol, Model: "benchmark-model", MaxOutputTokens: 1024}}
 	messages := make([]agentsdk.ConversationModelMessage, messageCount)

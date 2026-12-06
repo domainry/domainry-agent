@@ -575,3 +575,47 @@ func TestConversationExecutionValidatesToolResultPairingAndContinuation(t *testi
 		t.Fatal("accepted different native continuation")
 	}
 }
+
+func TestConversationExecutionDropsOpaqueContinuationAfterToolFailure(t *testing.T) {
+	call := agentsdk.ConversationToolCall{ID: "call", Name: "calculate", Arguments: `{"expression":"1 + 2"}`}
+	tests := []struct {
+		protocol string
+		state    json.RawMessage
+		marker   string
+	}{
+		{protocol: ConversationProtocolChat, state: json.RawMessage(`{"reasoning_content":"failed-chat-reasoning"}`), marker: "failed-chat-reasoning"},
+		{protocol: ConversationProtocolMessages, state: json.RawMessage(`[{"type":"thinking","thinking":"failed-messages-reasoning","signature":"signed"},{"type":"tool_use","id":"call","name":"calculate","input":{"expression":"1 + 2"}}]`), marker: "failed-messages-reasoning"},
+		{protocol: ConversationProtocolResponses, state: json.RawMessage(`[{"id":"reasoning","type":"reasoning","summary":[],"encrypted_content":"failed-responses-reasoning"},{"type":"function_call","call_id":"call","name":"calculate","arguments":"{\"expression\":\"1 + 2\"}"}]`), marker: "failed-responses-reasoning"},
+	}
+	for _, test := range tests {
+		t.Run(test.protocol, func(t *testing.T) {
+			model, err := NewConversationModel(ConversationModelConfig{Protocol: test.protocol, URL: "https://example.test/model", Model: "test"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			in := executionTestRequest(model)
+			in.Messages = append(in.Messages,
+				agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{call}, ProviderState: test.state},
+				agentsdk.ConversationStepMessage{Role: "tool", ToolCallID: call.ID, IsError: true, Content: providerToolContext(t, map[string]any{"context_type": "provider_test_tool_result", "status": "failed", "error_code": "provider_unavailable"})},
+			)
+			payload, err := model.stepPayload(in)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := json.Marshal(payload)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wire := string(raw)
+			if strings.Contains(wire, test.marker) {
+				t.Fatalf("failed Tool trajectory retained opaque Provider reasoning: %s", wire)
+			}
+			if !strings.Contains(wire, call.ID) || !strings.Contains(wire, call.Name) || !strings.Contains(wire, "provider_unavailable") {
+				t.Fatalf("failed Tool projection lost normalized call or result: %s", wire)
+			}
+			if !strings.Contains(string(in.Messages[len(in.Messages)-2].ProviderState), test.marker) {
+				t.Fatal("wire projection mutated the persisted input message")
+			}
+		})
+	}
+}

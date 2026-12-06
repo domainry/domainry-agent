@@ -28,7 +28,7 @@ func (m *ConversationModel) ConversationModelIdentity() agentsdk.ConversationMod
 		m.config.Provider, m.config.Protocol, m.config.URL, m.config.Model,
 		strconv.Itoa(m.config.MaxOutputTokens), strconv.Itoa(capabilities.ContextTokenLimit),
 		strconv.FormatBool(capabilities.ImageInput), strconv.FormatBool(capabilities.StructuredOutput),
-		strconv.FormatBool(capabilities.ProtocolContinuation), m.config.DefaultReasoningEffort, m.config.ToolChoiceMode, "conversation-step-v5",
+		strconv.FormatBool(capabilities.ProtocolContinuation), m.config.DefaultReasoningEffort, m.config.ToolChoiceMode, "conversation-step-v6",
 	}
 	parts = append(parts, capabilities.ReasoningEfforts...)
 	var identity strings.Builder
@@ -346,7 +346,7 @@ func (m *ConversationModel) stepPayloadForSizing(in agentsdk.ConversationStepReq
 }
 
 func (m *ConversationModel) prepareStepPayload(in agentsdk.ConversationStepRequest, sizing bool) (map[string]any, *conversationStrictToolContract, error) {
-	projectedMessages, err := projectStepRequestMessages(in, !sizing)
+	projectedMessages, continuations, err := projectStepRequestMessages(in, !sizing)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -428,7 +428,7 @@ func (m *ConversationModel) prepareStepPayload(in agentsdk.ConversationStepReque
 			stableSources[reference.Key] = reference.StablePrefix
 		}
 	}
-	for _, message := range in.Messages {
+	for index, message := range in.Messages {
 		providerRole, roleErr := conversationProviderRole(message.Role, true)
 		if roleErr != nil {
 			return nil, nil, roleErr
@@ -455,7 +455,9 @@ func (m *ConversationModel) prepareStepPayload(in agentsdk.ConversationStepReque
 					if key != "reasoning_content" && key != "reasoning" {
 						return nil, nil, fmt.Errorf("unsupported chat continuation field")
 					}
-					item[key] = value
+					if continuations.Preserve(index) {
+						item[key] = value
+					}
 				}
 			}
 			items = append(items, item)
@@ -484,8 +486,21 @@ func (m *ConversationModel) prepareStepPayload(in agentsdk.ConversationStepReque
 				if err := validateContinuation(message, ConversationProtocolMessages); err != nil {
 					return nil, nil, err
 				}
-				if err := json.Unmarshal(message.ProviderState, &blocks); err != nil {
-					return nil, nil, fmt.Errorf("decode Messages continuation: %w", err)
+				if continuations.Preserve(index) {
+					if err := json.Unmarshal(message.ProviderState, &blocks); err != nil {
+						return nil, nil, fmt.Errorf("decode Messages continuation: %w", err)
+					}
+				} else {
+					if message.Content != "" || len(message.ContentBlocks) > 0 {
+						if encoded, ok := encodeContent(m.config.Protocol, message.Content, message.ContentBlocks).([]any); ok {
+							blocks = append(blocks, encoded...)
+						} else if message.Content != "" {
+							blocks = append(blocks, map[string]any{"type": "text", "text": message.Content})
+						}
+					}
+					for _, call := range message.ToolCalls {
+						blocks = append(blocks, map[string]any{"type": "tool_use", "id": call.ID, "name": call.Name, "input": json.RawMessage(call.Arguments)})
+					}
 				}
 			} else {
 				if message.Content != "" || len(message.ContentBlocks) > 0 {
@@ -514,11 +529,20 @@ func (m *ConversationModel) prepareStepPayload(in agentsdk.ConversationStepReque
 				if err := validateContinuation(message, ConversationProtocolResponses); err != nil {
 					return nil, nil, err
 				}
-				var output []any
-				if err := json.Unmarshal(message.ProviderState, &output); err != nil {
-					return nil, nil, fmt.Errorf("decode Responses continuation: %w", err)
+				if continuations.Preserve(index) {
+					var output []any
+					if err := json.Unmarshal(message.ProviderState, &output); err != nil {
+						return nil, nil, fmt.Errorf("decode Responses continuation: %w", err)
+					}
+					items = append(items, output...)
+				} else {
+					if message.Content != "" || len(message.ContentBlocks) > 0 {
+						items = append(items, map[string]any{"role": providerRole, "content": encodeContent(m.config.Protocol, message.Content, message.ContentBlocks)})
+					}
+					for _, call := range message.ToolCalls {
+						items = append(items, map[string]any{"type": "function_call", "call_id": call.ID, "name": call.Name, "arguments": call.Arguments})
+					}
 				}
-				items = append(items, output...)
 			} else {
 				if message.Content != "" || len(message.ContentBlocks) > 0 {
 					items = append(items, map[string]any{"role": providerRole, "content": encodeContent(m.config.Protocol, message.Content, message.ContentBlocks)})
@@ -562,25 +586,73 @@ func validateStepRequest(in agentsdk.ConversationStepRequest) error {
 }
 
 func validateStepRequestMode(in agentsdk.ConversationStepRequest, requireData bool) error {
-	_, err := projectStepRequestMessages(in, requireData)
+	_, _, err := projectStepRequestMessages(in, requireData)
 	return err
+}
+
+// conversationProviderContinuationProjection owns the wire-only lifetime of
+// opaque Provider reasoning. The normalized assistant call and durable Tool
+// result remain authoritative. Once any call in that assistant turn fails,
+// replaying its private reasoning would continue a trajectory whose premise is
+// no longer true, so the encoder rebuilds the native call from normalized data.
+// The persisted message is never mutated.
+type conversationProviderContinuationProjection struct {
+	owners      map[string]int
+	invalidated map[int]struct{}
+}
+
+func newConversationProviderContinuationProjection() conversationProviderContinuationProjection {
+	return conversationProviderContinuationProjection{}
+}
+
+func (projection *conversationProviderContinuationProjection) Bind(index int, message agentsdk.ConversationStepMessage) {
+	if projection == nil || len(message.ProviderState) == 0 {
+		return
+	}
+	if projection.owners == nil {
+		projection.owners = make(map[string]int, len(message.ToolCalls))
+	}
+	for _, call := range message.ToolCalls {
+		projection.owners[call.ID] = index
+	}
+}
+
+func (projection *conversationProviderContinuationProjection) Settle(message agentsdk.ConversationStepMessage) {
+	if projection == nil {
+		return
+	}
+	owner, exists := projection.owners[message.ToolCallID]
+	delete(projection.owners, message.ToolCallID)
+	if !exists || !message.IsError {
+		return
+	}
+	if projection.invalidated == nil {
+		projection.invalidated = make(map[int]struct{})
+	}
+	projection.invalidated[owner] = struct{}{}
+}
+
+func (projection conversationProviderContinuationProjection) Preserve(index int) bool {
+	_, invalidated := projection.invalidated[index]
+	return !invalidated
 }
 
 // projectStepRequestMessages validates the complete message collection and
 // returns a copy whose internal Context envelopes have been reduced to their
 // canonical Provider payload. Validation and projection happen in the same
 // pass so the hot path does not decode every immutable envelope twice.
-func projectStepRequestMessages(in agentsdk.ConversationStepRequest, requireData bool) ([]agentsdk.ConversationStepMessage, error) {
+func projectStepRequestMessages(in agentsdk.ConversationStepRequest, requireData bool) ([]agentsdk.ConversationStepMessage, conversationProviderContinuationProjection, error) {
+	continuations := newConversationProviderContinuationProjection()
 	if len(in.Messages) == 0 || len(in.Messages) > 4096 || len(in.Tools) > 128 || in.RequireToolCall && len(in.Tools) == 0 || in.MaxOutputBytes < 1 || in.MaxOutputBytes > maxResponseBytes || in.MaxArgumentBytes < 1 || in.MaxArgumentBytes > maxResponseBytes || in.MaxToolCalls < 1 || in.MaxToolCalls > 64 || in.MaxParallelTools < 0 || in.MaxParallelTools > 16 || len(in.IdempotencyKey) > 512 {
-		return nil, fmt.Errorf("invalid model step limits")
+		return nil, continuations, fmt.Errorf("invalid model step limits")
 	}
 	if in.ReasoningEffort != "" && !validReasoningEffort(in.ReasoningEffort) {
-		return nil, fmt.Errorf("invalid reasoning effort")
+		return nil, continuations, fmt.Errorf("invalid reasoning effort")
 	}
 	if !emptyConversationCapabilities(in.ModelCapabilities) && !in.ModelCapabilities.ProtocolContinuation {
 		for _, message := range in.Messages {
 			if len(message.ProviderState) > 0 {
-				return nil, fmt.Errorf("model does not support protocol continuation")
+				return nil, continuations, fmt.Errorf("model does not support protocol continuation")
 			}
 		}
 	}
@@ -589,7 +661,7 @@ func projectStepRequestMessages(in agentsdk.ConversationStepRequest, requireData
 	for _, tool := range in.Tools {
 		var schema map[string]any
 		if !conversationFunctionName.MatchString(tool.Key) || names[tool.Key] || strings.TrimSpace(tool.Version) == "" || !validModelText(tool.Description) || json.Unmarshal(tool.InputSchema, &schema) != nil || schema["type"] != "object" {
-			return nil, fmt.Errorf("invalid model step tool definition")
+			return nil, continuations, fmt.Errorf("invalid model step tool definition")
 		}
 		names[tool.Key] = true
 		definitions[tool.Key] = tool
@@ -610,46 +682,48 @@ func projectStepRequestMessages(in agentsdk.ConversationStepRequest, requireData
 				var projectionErr error
 				message.Content, projectionErr = projectModelToolContent(message.Content, definition)
 				if projectionErr != nil {
-					return nil, projectionErr
+					return nil, continuations, projectionErr
 				}
 			}
 		}
 		projection, projectionErr := newConversationProviderContextProjection(message.Role, message.Content, true)
 		if projectionErr != nil {
-			return nil, fmt.Errorf("invalid model step content: %w", projectionErr)
+			return nil, continuations, fmt.Errorf("invalid model step content: %w", projectionErr)
 		}
 		if len(message.ContentBlocks) == 0 {
 			message.Content = projection.content
 		}
 		if err := validateContent(projection.role, message.Content, message.ContentBlocks, in.ModelCapabilities.ImageInput); err != nil {
-			return nil, fmt.Errorf("invalid model step content: %w", err)
+			return nil, continuations, fmt.Errorf("invalid model step content: %w", err)
 		}
 		if len(message.ProviderState) > 0 && (message.Role != "assistant" || !json.Valid(message.ProviderState)) {
-			return nil, fmt.Errorf("invalid model step continuation")
+			return nil, continuations, fmt.Errorf("invalid model step continuation")
 		}
 		if message.Role == "tool" {
 			if !pending[message.ToolCallID] || len(message.ToolCalls) != 0 {
-				return nil, fmt.Errorf("tool result without pending call")
+				return nil, continuations, fmt.Errorf("tool result without pending call")
 			}
 			delete(pending, message.ToolCallID)
+			continuations.Settle(message)
 			projected[index] = message
 			continue
 		}
 		if len(pending) > 0 || (projection.role != "system" && projection.role != "user" && projection.role != "assistant") || message.ToolCallID != "" || message.IsError || (len(message.ToolCalls) > 0 && message.Role != "assistant") {
-			return nil, fmt.Errorf("invalid model step message order")
+			return nil, continuations, fmt.Errorf("invalid model step message order")
 		}
 		for _, call := range message.ToolCalls {
 			if !validStepCall(call, in.MaxArgumentBytes) || seen[call.ID] {
-				return nil, fmt.Errorf("invalid or duplicate prior tool call")
+				return nil, continuations, fmt.Errorf("invalid or duplicate prior tool call")
 			}
 			pending[call.ID], seen[call.ID] = true, true
 		}
+		continuations.Bind(index, message)
 		projected[index] = message
 	}
 	if len(pending) != 0 {
-		return nil, fmt.Errorf("tool results missing")
+		return nil, continuations, fmt.Errorf("tool results missing")
 	}
-	return projected, nil
+	return projected, continuations, nil
 }
 
 func validStepCall(call agentsdk.ConversationToolCall, maxBytes int) bool {

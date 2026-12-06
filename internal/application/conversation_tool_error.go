@@ -157,5 +157,6 @@ func conversationToolStepMessage(
 	if err != nil {
 		return agentsdk.ConversationStepMessage{}, fmt.Errorf("encode tool result context: %w", err)
 	}
-	return agentsdk.ConversationStepMessage{Role: "tool", ToolCallID: call.ID, Content: string(raw), IsError: projected.Status == "failed", ResultReference: reference}, nil
+	isError := projected.Status == string(agentharness.ErrorDispositionFailed) || projected.Status == string(agentharness.ErrorDispositionUncertain)
+	return agentsdk.ConversationStepMessage{Role: "tool", ToolCallID: call.ID, Content: string(raw), IsError: isError, ResultReference: reference}, nil
 }

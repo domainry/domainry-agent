@@ -95,7 +95,7 @@ func providerControlContext(t *testing.T, instruction string) string {
 	return string(raw)
 }
 
-func providerToolContext(t *testing.T, payload map[string]any) string {
+func providerToolContext(t testing.TB, payload map[string]any) string {
 	t.Helper()
 	raw, err := json.Marshal(payload)
 	if err != nil {

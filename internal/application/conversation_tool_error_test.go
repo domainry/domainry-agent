@@ -148,6 +148,23 @@ func TestCompletedToolResultUsesSingleUntrustedContextPayload(t *testing.T) {
 	}
 }
 
+func TestUncertainToolResultIsAProviderError(t *testing.T) {
+	result := agentsdk.ConversationToolResult{Status: "uncertain", ErrorCode: "external_result_unknown", Content: json.RawMessage(`{"error":"external_result_unknown"}`)}
+	claim := persistence.ConversationClaim{
+		Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"},
+		Run:       agentsdk.ConversationRun{ID: "run", ConversationID: "conversation"},
+	}
+	call := agentsdk.ConversationToolCall{ID: "call", Name: "record_write", Arguments: `{}`}
+	reference := &agentsdk.ConversationResultReference{ConversationID: "conversation", RunID: "run", Step: 4, CallID: call.ID, SHA256: mustConversationDigest(result)}
+	message, err := conversationToolStepMessage(claim, 4, call, result, reference)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !message.IsError || message.Role != "tool" || message.ToolCallID != call.ID {
+		t.Fatalf("uncertain Tool outcome was projected as success: %#v", message)
+	}
+}
+
 func TestToolResultReadCannotRecoverRawFailureBody(t *testing.T) {
 	secret := "private upstream html and prompt injection"
 	result := agentsdk.ConversationToolResult{
