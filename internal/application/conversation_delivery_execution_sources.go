@@ -7,6 +7,7 @@ import (
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
 
 func (audit *conversationSourceAudit) readDeliveredExecution(ctx context.Context, owner sdk.ConversationRunReference, record persistence.ConversationToolExecution) ([]sdk.ConversationRunReference, error) {
@@ -78,18 +79,29 @@ func (audit *conversationSourceAudit) readDeliveredExecution(ctx context.Context
 	if _, err := audit.s.repo.Run(ctx, args.ConversationID, args.RunID, audit.a); err != nil {
 		return nil, err
 	}
-	var roots []sdk.ConversationRunReference
+	queries := make([]dataaccess.ConversationExecutionCallQuery, len(saved.Items))
 	seen := map[string]bool{}
-	for _, item := range saved.Items {
+	for index, item := range saved.Items {
 		key := mustConversationDigest([]any{item.Step, item.CallID})
 		if seen[key] {
 			return nil, invalidPersonalReceipt()
 		}
 		seen[key] = true
-		original, err := readCall(args.ConversationID, args.RunID, item.Step, item.CallID)
-		if err != nil {
-			return nil, err
+		queries[index] = dataaccess.ConversationExecutionCallQuery{
+			ConversationID: args.ConversationID,
+			RunID:          args.RunID,
+			Step:           item.Step,
+			CallID:         item.CallID,
+			Authority:      audit.a,
 		}
+	}
+	records, err := newConversationExecutionCallBatch(audit.s.repositoryCapabilities().execution.callBatch).Load(ctx, queries)
+	if err != nil {
+		return nil, err
+	}
+	var roots []sdk.ConversationRunReference
+	for index, item := range saved.Items {
+		original := records[index]
 		if mustConversationDigest(item) != mustConversationDigest(conversationExecutionEntry(args.ConversationID, args.RunID, original)) {
 			return nil, conversationFailure("conflict", "source_snapshot_changed")
 		}

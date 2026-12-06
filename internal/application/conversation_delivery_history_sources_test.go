@@ -9,6 +9,7 @@ import (
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
 
 type historyReceiptRepository struct {
@@ -49,6 +50,30 @@ func (r *historyReceiptRepository) ReadExecutionCall(ctx context.Context, id, ru
 		return persistence.ConversationToolExecution{}, invalidPersonalReceipt()
 	}
 	return r.original, nil
+}
+func (r *historyReceiptRepository) ConversationExecutionCalls(_ context.Context, queries []dataaccess.ConversationExecutionCallQuery) ([]dataaccess.ConversationExecutionCallResult, error) {
+	results := make([]dataaccess.ConversationExecutionCallResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		if query.ConversationID == "producer" && query.CallID == r.record.Call.ID {
+			if query.Authority != r.a || query.RunID != "run" || query.Step != r.record.Step {
+				results[index].Err = invalidPersonalReceipt()
+				continue
+			}
+			results[index].Record = r.record
+			continue
+		}
+		conversation, runID := "source", "source-run"
+		if r.sameRun {
+			conversation, runID = "producer", "run"
+		}
+		if query.Authority != r.a || query.ConversationID != conversation || query.RunID != runID || query.Step != r.original.Step || query.CallID != r.original.Call.ID {
+			results[index].Err = invalidPersonalReceipt()
+			continue
+		}
+		results[index].Record = r.original
+	}
+	return results, nil
 }
 func (r *historyReceiptRepository) HistoryMessage(_ context.Context, id, message string, a sdk.ConversationAuthority) (sdk.ConversationMessage, error) {
 	if a != r.a || id != "source" || message != r.message.ID || r.missingMessage {

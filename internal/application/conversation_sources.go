@@ -950,12 +950,23 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 		if repo == nil || len(page.Items) > 5 {
 			return nil, conversationFailure("unavailable", "source_reference_invalid")
 		}
-		var roots []agentsdk.ConversationRunReference
-		for _, item := range page.Items {
-			original, err := repo.ReadExecutionCall(ctx, page.ConversationID, page.RunID, item.Step, item.CallID, audit.a)
-			if err != nil {
-				return nil, err
+		queries := make([]dataaccess.ConversationExecutionCallQuery, len(page.Items))
+		for index, item := range page.Items {
+			queries[index] = dataaccess.ConversationExecutionCallQuery{
+				ConversationID: page.ConversationID,
+				RunID:          page.RunID,
+				Step:           item.Step,
+				CallID:         item.CallID,
+				Authority:      audit.a,
 			}
+		}
+		records, err := newConversationExecutionCallBatch(audit.s.repositoryCapabilities().execution.callBatch).Load(ctx, queries)
+		if err != nil {
+			return nil, err
+		}
+		var roots []agentsdk.ConversationRunReference
+		for index, item := range page.Items {
+			original := records[index]
 			if conversationRecordHash(original) != item.RecordHash {
 				return nil, conversationFailure("conflict", "source_reference_invalid")
 			}

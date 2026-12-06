@@ -10,6 +10,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
@@ -420,11 +421,22 @@ func (s *conversationExecutionUseCases) reauthorizeReadDependencies(ctx context.
 		if _, err := s.repo.Run(ctx, previous.ConversationID, previous.RunID, a); err != nil {
 			return err
 		}
-		for _, entry := range previous.Items {
-			record, err := repo.ReadExecutionCall(ctx, previous.ConversationID, previous.RunID, entry.Step, entry.CallID, a)
-			if err != nil {
-				return err
+		queries := make([]dataaccess.ConversationExecutionCallQuery, len(previous.Items))
+		for index, entry := range previous.Items {
+			queries[index] = dataaccess.ConversationExecutionCallQuery{
+				ConversationID: previous.ConversationID,
+				RunID:          previous.RunID,
+				Step:           entry.Step,
+				CallID:         entry.CallID,
+				Authority:      a,
 			}
+		}
+		records, err := newConversationExecutionCallBatch(s.repositoryCapabilities().execution.callBatch).Load(ctx, queries)
+		if err != nil {
+			return err
+		}
+		for index, entry := range previous.Items {
+			record := records[index]
 			if conversationRecordHash(record) != entry.RecordHash {
 				return conversationFailure("conflict", "execution_reference_changed")
 			}
