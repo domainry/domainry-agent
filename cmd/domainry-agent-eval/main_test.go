@@ -208,6 +208,7 @@ func TestConfiguredExternalModelSourceUsesProductionModelIdentity(t *testing.T) 
 		"AGENT_CONVERSATION_PROVIDER", "AGENT_CONVERSATION_PROTOCOL", "AGENT_CONVERSATION_BASE_URL", "AGENT_CONVERSATION_MODEL_URL",
 		"AGENT_CONVERSATION_MODEL_API_KEY", "AGENT_CONVERSATION_MODEL", "AGENT_CONVERSATION_MAX_OUTPUT_TOKENS",
 		"AGENT_CONVERSATION_CONTEXT_TOKENS", "AGENT_CONVERSATION_REASONING_EFFORTS", "AGENT_CONVERSATION_REASONING_EFFORT",
+		"AGENT_CONVERSATION_NO_TOOL_REASONING_EFFORT", "AGENT_CONVERSATION_NO_TOOL_MAX_OUTPUT_TOKENS",
 		"AGENT_CONVERSATION_STRUCTURED_OUTPUT", "AGENT_CONVERSATION_TOOL_CHOICE_MODE", "AGENT_CONVERSATION_PRICE_TIER",
 	} {
 		t.Setenv(name, "")
@@ -222,8 +223,10 @@ func TestConfiguredExternalModelSourceUsesProductionModelIdentity(t *testing.T) 
 	t.Setenv("AGENT_CONVERSATION_MODEL", "frontier-live")
 	t.Setenv("AGENT_CONVERSATION_MAX_OUTPUT_TOKENS", "8192")
 	t.Setenv("AGENT_CONVERSATION_CONTEXT_TOKENS", "128000")
-	t.Setenv("AGENT_CONVERSATION_REASONING_EFFORTS", "high")
+	t.Setenv("AGENT_CONVERSATION_REASONING_EFFORTS", "high,low")
 	t.Setenv("AGENT_CONVERSATION_REASONING_EFFORT", "high")
+	t.Setenv("AGENT_CONVERSATION_NO_TOOL_REASONING_EFFORT", "low")
+	t.Setenv("AGENT_CONVERSATION_NO_TOOL_MAX_OUTPUT_TOKENS", "1024")
 	source, spec, err := configuredExternalModelSource()
 	if err != nil {
 		t.Fatal(err)
@@ -235,18 +238,20 @@ func TestConfiguredExternalModelSourceUsesProductionModelIdentity(t *testing.T) 
 
 func TestConfiguredProductionModelRegistryBindsOfficialPricing(t *testing.T) {
 	for name, value := range map[string]string{
-		"AGENT_CONVERSATION_PROVIDER":          "gateway",
-		"AGENT_CONVERSATION_PROTOCOL":          "chat_completions",
-		"AGENT_CONVERSATION_BASE_URL":          "https://models.example.test",
-		"AGENT_CONVERSATION_MODEL_URL":         "",
-		"AGENT_CONVERSATION_MODEL_API_KEY":     "test-key",
-		"AGENT_CONVERSATION_MAX_OUTPUT_TOKENS": "8192",
-		"AGENT_CONVERSATION_CONTEXT_TOKENS":    "1000000",
-		"AGENT_CONVERSATION_REASONING_EFFORTS": "high",
-		"AGENT_CONVERSATION_REASONING_EFFORT":  "high",
-		"AGENT_CONVERSATION_STRUCTURED_OUTPUT": "true",
-		"AGENT_CONVERSATION_TOOL_CHOICE_MODE":  "strict_exact",
-		"AGENT_CONVERSATION_PRICE_TIER":        "",
+		"AGENT_CONVERSATION_PROVIDER":                  "gateway",
+		"AGENT_CONVERSATION_PROTOCOL":                  "chat_completions",
+		"AGENT_CONVERSATION_BASE_URL":                  "https://models.example.test",
+		"AGENT_CONVERSATION_MODEL_URL":                 "",
+		"AGENT_CONVERSATION_MODEL_API_KEY":             "test-key",
+		"AGENT_CONVERSATION_MAX_OUTPUT_TOKENS":         "8192",
+		"AGENT_CONVERSATION_CONTEXT_TOKENS":            "1000000",
+		"AGENT_CONVERSATION_REASONING_EFFORTS":         "high,low",
+		"AGENT_CONVERSATION_REASONING_EFFORT":          "high",
+		"AGENT_CONVERSATION_NO_TOOL_REASONING_EFFORT":  "low",
+		"AGENT_CONVERSATION_NO_TOOL_MAX_OUTPUT_TOKENS": "1024",
+		"AGENT_CONVERSATION_STRUCTURED_OUTPUT":         "true",
+		"AGENT_CONVERSATION_TOOL_CHOICE_MODE":          "strict_exact",
+		"AGENT_CONVERSATION_PRICE_TIER":                "",
 	} {
 		t.Setenv(name, value)
 	}

@@ -215,6 +215,20 @@ func (model *FailureInjectingModel) ConversationModelMaxOutputTokens() int {
 	return model.limiter.ConversationModelMaxOutputTokens()
 }
 
+func (model *FailureInjectingModel) ConversationModelNoToolReasoningEffort() string {
+	if provider, ok := model.base.(interface{ ConversationModelNoToolReasoningEffort() string }); ok {
+		return provider.ConversationModelNoToolReasoningEffort()
+	}
+	return ""
+}
+
+func (model *FailureInjectingModel) ConversationModelNoToolMaxOutputTokens() int {
+	if provider, ok := model.base.(interface{ ConversationModelNoToolMaxOutputTokens() int }); ok {
+		return provider.ConversationModelNoToolMaxOutputTokens()
+	}
+	return 0
+}
+
 func (model *FailureInjectingModel) ConversationStepInputBytes(request agentsdk.ConversationStepRequest) (int, error) {
 	return model.sizer.ConversationStepInputBytes(request)
 }

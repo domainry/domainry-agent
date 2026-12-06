@@ -44,6 +44,8 @@ type ConversationModelConfig struct {
 	DisableProtocolContinuation bool
 	ReasoningEfforts            []string
 	DefaultReasoningEffort      string
+	NoToolReasoningEffort       string
+	NoToolMaxOutputTokens       int
 	ToolChoiceMode              string
 	UsagePricing                *ConversationUsagePricing
 	Client                      *http.Client
@@ -74,13 +76,21 @@ func conversationModelConfigFromEnvironment(prefix string) ConversationModelConf
 			outputTokens = -1
 		}
 	}
+	noToolOutputTokens := 0
+	if raw := strings.TrimSpace(os.Getenv(prefix + "_NO_TOOL_MAX_OUTPUT_TOKENS")); raw != "" {
+		var err error
+		noToolOutputTokens, err = strconv.Atoi(raw)
+		if err != nil || noToolOutputTokens <= 0 {
+			noToolOutputTokens = -1
+		}
+	}
 	efforts := []string{}
 	for _, value := range strings.Split(os.Getenv(prefix+"_REASONING_EFFORTS"), ",") {
 		if value = strings.TrimSpace(value); value != "" {
 			efforts = append(efforts, value)
 		}
 	}
-	c := ConversationModelConfig{Provider: os.Getenv(prefix + "_PROVIDER"), Protocol: os.Getenv(prefix + "_PROTOCOL"), BaseURL: os.Getenv(prefix + "_BASE_URL"), URL: os.Getenv(prefix + "_MODEL_URL"), APIKey: os.Getenv(prefix + "_MODEL_API_KEY"), Model: os.Getenv(prefix + "_MODEL"), MaxOutputTokens: outputTokens, ContextTokenLimit: contextLimit, ImageInput: strings.EqualFold(strings.TrimSpace(os.Getenv(prefix+"_IMAGE_INPUT")), "true"), StructuredOutput: strings.EqualFold(strings.TrimSpace(os.Getenv(prefix+"_STRUCTURED_OUTPUT")), "true"), DisableProtocolContinuation: strings.EqualFold(strings.TrimSpace(os.Getenv(prefix+"_PROTOCOL_CONTINUATION")), "false"), ReasoningEfforts: efforts, DefaultReasoningEffort: os.Getenv(prefix + "_REASONING_EFFORT"), ToolChoiceMode: os.Getenv(prefix + "_TOOL_CHOICE_MODE")}
+	c := ConversationModelConfig{Provider: os.Getenv(prefix + "_PROVIDER"), Protocol: os.Getenv(prefix + "_PROTOCOL"), BaseURL: os.Getenv(prefix + "_BASE_URL"), URL: os.Getenv(prefix + "_MODEL_URL"), APIKey: os.Getenv(prefix + "_MODEL_API_KEY"), Model: os.Getenv(prefix + "_MODEL"), MaxOutputTokens: outputTokens, ContextTokenLimit: contextLimit, ImageInput: strings.EqualFold(strings.TrimSpace(os.Getenv(prefix+"_IMAGE_INPUT")), "true"), StructuredOutput: strings.EqualFold(strings.TrimSpace(os.Getenv(prefix+"_STRUCTURED_OUTPUT")), "true"), DisableProtocolContinuation: strings.EqualFold(strings.TrimSpace(os.Getenv(prefix+"_PROTOCOL_CONTINUATION")), "false"), ReasoningEfforts: efforts, DefaultReasoningEffort: os.Getenv(prefix + "_REASONING_EFFORT"), NoToolReasoningEffort: os.Getenv(prefix + "_NO_TOOL_REASONING_EFFORT"), NoToolMaxOutputTokens: noToolOutputTokens, ToolChoiceMode: os.Getenv(prefix + "_TOOL_CHOICE_MODE")}
 	if strings.EqualFold(strings.TrimSpace(c.Provider), ConversationProviderGateway) && strings.TrimSpace(c.APIKey) == "" {
 		c.APIKey = os.Getenv("AGENT_PROVIDER_API_KEY")
 	}
@@ -96,7 +106,7 @@ type ConversationModel struct{ config ConversationModelConfig }
 // plane at startup. It versions adapter code/protocol semantics independently
 // from ConversationModelIdentity, which versions one concrete configuration.
 func (*ConversationModel) ConversationModelFactoryVersion() string {
-	return "domainry-http-conversation-model.v5"
+	return "domainry-http-conversation-model.v6"
 }
 
 func (*ConversationModel) ConversationModelTokenEstimatorName() string {
@@ -115,6 +125,7 @@ func NewConversationModel(c ConversationModelConfig) (*ConversationModel, error)
 	c.Model = strings.TrimSpace(c.Model)
 	c.APIKey = strings.TrimSpace(c.APIKey)
 	c.DefaultReasoningEffort = strings.ToLower(strings.TrimSpace(c.DefaultReasoningEffort))
+	c.NoToolReasoningEffort = strings.ToLower(strings.TrimSpace(c.NoToolReasoningEffort))
 	c.ToolChoiceMode = strings.ToLower(strings.TrimSpace(c.ToolChoiceMode))
 	if c.UsagePricing != nil {
 		pricing := *c.UsagePricing
@@ -163,6 +174,9 @@ func NewConversationModel(c ConversationModelConfig) (*ConversationModel, error)
 	if c.MaxOutputTokens < 1 {
 		return nil, fmt.Errorf("invalid conversation output token limit")
 	}
+	if c.NoToolMaxOutputTokens < 0 || c.NoToolMaxOutputTokens > c.MaxOutputTokens {
+		return nil, fmt.Errorf("invalid no-Tool conversation output token limit")
+	}
 	if c.ContextTokenLimit < 0 || c.ContextTokenLimit > 100_000_000 {
 		return nil, fmt.Errorf("invalid conversation context token limit")
 	}
@@ -177,6 +191,9 @@ func NewConversationModel(c ConversationModelConfig) (*ConversationModel, error)
 	}
 	if c.DefaultReasoningEffort != "" && !seenEfforts[c.DefaultReasoningEffort] {
 		return nil, fmt.Errorf("default reasoning effort is not declared")
+	}
+	if c.NoToolReasoningEffort != "" && !seenEfforts[c.NoToolReasoningEffort] {
+		return nil, fmt.Errorf("no-Tool reasoning effort is not declared")
 	}
 	if c.UsagePricing != nil {
 		if err := c.UsagePricing.Validate(); err != nil {

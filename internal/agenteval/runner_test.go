@@ -142,7 +142,7 @@ func TestExecuteCollectsExternalProviderEvidenceOnlyThroughEvidenceAwareAPI(t *t
 		}
 		call := ExternalProviderCallRecord{
 			Sequence: 1, Kind: fixtureCallStep, Purpose: "execution", RequestSHA256: validDigest(), ResponseSHA256: validDigest(), UsageSHA256: validDigest(),
-			ServedModel: result.Run.Model.Model,
+			ServedModel: result.Run.Model.Model, ReasoningEffort: result.Run.Model.ReasoningEffort, MaxOutputTokens: 4096,
 			InputTokens: result.Run.Usage.InputTokens, OutputTokens: result.Run.Usage.OutputTokens, CacheReadTokens: result.Run.Usage.CacheReadTokens,
 			CacheWriteTokens: result.Run.Usage.CacheWriteTokens, CostMicros: result.Run.Usage.CostMicros, Succeeded: true, DurationMicros: 1,
 		}

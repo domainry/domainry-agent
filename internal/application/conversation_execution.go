@@ -618,6 +618,10 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 	if err != nil {
 		return agentsdk.ConversationModelResult{}, err
 	}
+	stepBudgetPolicy, err := s.conversationStepBudgetPolicy(descriptor.Key)
+	if err != nil {
+		return agentsdk.ConversationModelResult{}, err
+	}
 	repo := s.repositoryCapabilities().execution.execution
 	messages, err := conversationStepMessages(base)
 	if err != nil {
@@ -684,19 +688,20 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 			if err != nil {
 				return agentsdk.ConversationModelResult{}, err
 			}
-			maxOutputTokens := maxOutputBytes
-			if limiter, ok := model.(agentsdk.ConversationModelOutputLimiter); ok && limiter.ConversationModelMaxOutputTokens() > 0 {
-				maxOutputTokens = limiter.ConversationModelMaxOutputTokens()
-			}
 			contextSources := []agentsdk.ConversationRunReference{}
 			if base.Sources != nil {
 				contextSources = append(contextSources, base.Sources.Runs...)
 			}
 			requiresTool := terminal.active || planConstraint.requiresTool() || directCompletion.requiresTool()
-			in := agentsdk.ConversationStepRequest{ContextSources: contextSources, Context: currentContext, Messages: messages, Tools: definitions, RequireToolCall: requiresTool && exactToolChoice, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, ReasoningEffort: descriptor.DefaultReasoningEffort, IdempotencyKey: fmt.Sprintf("conversation:%s:step:%d", claim.Run.ID, number), MaxOutputBytes: maxOutputBytes, MaxOutputTokens: maxOutputTokens, MaxArgumentBytes: s.options.MaxArgumentBytes, MaxToolCalls: maxToolCalls, MaxParallelTools: s.options.MaxParallelTools}
+			in := agentsdk.ConversationStepRequest{ContextSources: contextSources, Context: currentContext, Messages: messages, Tools: definitions, RequireToolCall: requiresTool && exactToolChoice, ModelIdentity: descriptor.Identity, ModelCapabilities: descriptor.Capabilities, IdempotencyKey: fmt.Sprintf("conversation:%s:step:%d", claim.Run.ID, number), MaxOutputBytes: maxOutputBytes, MaxArgumentBytes: s.options.MaxArgumentBytes, MaxToolCalls: maxToolCalls, MaxParallelTools: s.options.MaxParallelTools}
 			if correctionPhase {
 				in.OutputCorrection = &agentsdk.ConversationOutputCorrection{Kind: agentsdk.ConversationOutputCorrectionInteractiveContract, Attempt: 1, PreviousStep: number - 1}
 			}
+			stepBudget, budgetErr := stepBudgetPolicy.forStep(in, descriptor.DefaultReasoningEffort, maxOutputBytes)
+			if budgetErr != nil {
+				return agentsdk.ConversationModelResult{}, conversationFailure("bad_request", "agent_model_step_budget_invalid")
+			}
+			in.ReasoningEffort, in.MaxOutputTokens = stepBudget.reasoningEffort, stepBudget.maxOutputTokens
 			in, err = s.refreshConversationContextSources(ctx, claim, in, number)
 			if err != nil {
 				return agentsdk.ConversationModelResult{}, err
@@ -723,7 +728,11 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 		// refreshes form a complete version chain instead of restarting from the
 		// run's initial context on every model call.
 		currentContext = step.Input.Context
-		if step.Input.ModelIdentity != model.ConversationModelIdentity() || mustConversationDigest(step.Input.ModelCapabilities) != mustConversationDigest(descriptor.Capabilities) || step.Input.ReasoningEffort != descriptor.DefaultReasoningEffort {
+		expectedStepBudget, budgetErr := stepBudgetPolicy.forStep(step.Input, descriptor.DefaultReasoningEffort, maxOutputBytes)
+		if budgetErr != nil {
+			return agentsdk.ConversationModelResult{}, conversationFailure("conflict", "model_changed")
+		}
+		if step.Input.ModelIdentity != model.ConversationModelIdentity() || mustConversationDigest(step.Input.ModelCapabilities) != mustConversationDigest(descriptor.Capabilities) || step.Input.ReasoningEffort != expectedStepBudget.reasoningEffort || step.Input.MaxOutputTokens != expectedStepBudget.maxOutputTokens {
 			return agentsdk.ConversationModelResult{}, conversationFailure("conflict", "model_changed")
 		}
 		if step.Result == nil {

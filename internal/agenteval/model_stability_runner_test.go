@@ -46,6 +46,7 @@ func (factory *recordingStabilityDriverFactory) NewStabilityDriver(_ context.Con
 		}
 		call := ExternalProviderCallRecord{
 			Sequence: 1, Kind: fixtureCallStep, Purpose: "execution",
+			ReasoningEffort: result.Run.Model.ReasoningEffort, MaxOutputTokens: 4096,
 			RequestSHA256:  digestString(fmt.Sprintf("request-%s-%s-%d", request.Case.ID, request.Arm.Arm, repeat)),
 			ResponseSHA256: validDigest(), UsageSHA256: validDigest(), ServedModel: result.Run.Model.Model,
 			InputTokens: result.Run.Usage.InputTokens, OutputTokens: result.Run.Usage.OutputTokens,

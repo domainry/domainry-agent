@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	ExternalProviderCallBatchVersion = 3
+	ExternalProviderCallBatchVersion = 4
 	ProviderWorkloadExecution        = "execution"
 	ProviderWorkloadCache            = "provider_cache"
 	ProviderWorkloadCompaction       = "compaction"
@@ -30,6 +30,10 @@ type ExternalProviderCallRecord struct {
 	Sequence         int    `json:"sequence"`
 	Kind             string `json:"kind"`
 	Purpose          string `json:"purpose"`
+	ReasoningEffort  string `json:"reasoning_effort,omitempty"`
+	MaxOutputTokens  int    `json:"max_output_tokens"`
+	RequireToolCall  bool   `json:"require_tool_call"`
+	ToolCount        int    `json:"tool_count"`
 	RequestSHA256    string `json:"request_sha256"`
 	ResponseSHA256   string `json:"response_sha256,omitempty"`
 	ServedModel      string `json:"served_model,omitempty"`
@@ -163,6 +167,20 @@ func (recorder *ExternalProviderRecorder) ConversationModelMaxOutputTokens() int
 	return recorder.limiter.ConversationModelMaxOutputTokens()
 }
 
+func (recorder *ExternalProviderRecorder) ConversationModelNoToolReasoningEffort() string {
+	if provider, ok := recorder.base.(interface{ ConversationModelNoToolReasoningEffort() string }); ok {
+		return provider.ConversationModelNoToolReasoningEffort()
+	}
+	return ""
+}
+
+func (recorder *ExternalProviderRecorder) ConversationModelNoToolMaxOutputTokens() int {
+	if provider, ok := recorder.base.(interface{ ConversationModelNoToolMaxOutputTokens() int }); ok {
+		return provider.ConversationModelNoToolMaxOutputTokens()
+	}
+	return 0
+}
+
 func (recorder *ExternalProviderRecorder) ConversationStepInputBytes(request agentsdk.ConversationStepRequest) (int, error) {
 	return recorder.sizer.ConversationStepInputBytes(request)
 }
@@ -180,7 +198,7 @@ func (recorder *ExternalProviderRecorder) GenerateConversation(ctx context.Conte
 	if err != nil {
 		return agentsdk.ConversationModelResult{}, fmt.Errorf("digest external Provider generate request: %w", err)
 	}
-	token := recorder.begin(fixtureCallGenerate, request.Purpose, requestSHA256)
+	token := recorder.begin(fixtureCallGenerate, request.Purpose, requestSHA256, recorder.requestProfile(request.ReasoningEffort, recorder.limiter.ConversationModelMaxOutputTokens(), false, 0))
 	result, callErr := recorder.base.GenerateConversation(ctx, request)
 	responseSHA256, usageSHA256, servedModel, usage, recordErr := providerCallDigests(result, nil, callErr)
 	callErr = errors.Join(callErr, recordErr)
@@ -200,7 +218,7 @@ func (recorder *ExternalProviderRecorder) StreamConversation(ctx context.Context
 	if err != nil {
 		return agentsdk.ConversationModelResult{}, fmt.Errorf("digest external Provider stream request: %w", err)
 	}
-	token := recorder.begin(fixtureCallGenerate, request.Purpose, requestSHA256)
+	token := recorder.begin(fixtureCallGenerate, request.Purpose, requestSHA256, recorder.requestProfile(request.ReasoningEffort, recorder.limiter.ConversationModelMaxOutputTokens(), false, 0))
 	deltaDigests := make([]string, 0, 8)
 	var firstTokenMicros int64
 	result, callErr := recorder.streaming.StreamConversation(ctx, request, func(delta string) error {
@@ -225,7 +243,11 @@ func (recorder *ExternalProviderRecorder) StreamConversationStep(ctx context.Con
 	if err != nil {
 		return agentsdk.ConversationStepResult{}, fmt.Errorf("digest external Provider step request: %w", err)
 	}
-	token := recorder.begin(fixtureCallStep, "execution", requestSHA256)
+	maxOutputTokens := recorder.limiter.ConversationModelMaxOutputTokens()
+	if request.MaxOutputTokens > 0 {
+		maxOutputTokens = min(maxOutputTokens, request.MaxOutputTokens)
+	}
+	token := recorder.begin(fixtureCallStep, "execution", requestSHA256, recorder.requestProfile(request.ReasoningEffort, maxOutputTokens, request.RequireToolCall, len(request.Tools)))
 	eventDigests := make([]string, 0, 8)
 	var firstTokenMicros int64
 	result, callErr := recorder.agent.StreamConversationStep(ctx, request, func(event agentsdk.ConversationModelEvent) error {
@@ -245,12 +267,22 @@ func (recorder *ExternalProviderRecorder) StreamConversationStep(ctx context.Con
 	return result, callErr
 }
 
-func (recorder *ExternalProviderRecorder) begin(kind, purpose, requestSHA256 string) externalProviderCallToken {
+func (recorder *ExternalProviderRecorder) requestProfile(effort string, maxOutputTokens int, requireToolCall bool, toolCount int) ExternalProviderCallRecord {
+	effort = strings.ToLower(strings.TrimSpace(effort))
+	if effort == "" {
+		effort = strings.ToLower(strings.TrimSpace(recorder.capabilities.ConversationModelDefaultReasoningEffort()))
+	}
+	return ExternalProviderCallRecord{ReasoningEffort: effort, MaxOutputTokens: maxOutputTokens, RequireToolCall: requireToolCall, ToolCount: toolCount}
+}
+
+func (recorder *ExternalProviderRecorder) begin(kind, purpose, requestSHA256 string, profile ExternalProviderCallRecord) externalProviderCallToken {
 	recorder.mu.Lock()
 	defer recorder.mu.Unlock()
 	index := len(recorder.records)
 	recorder.records = append(recorder.records, ExternalProviderCallRecord{
 		Sequence: index + 1, Kind: kind, Purpose: purpose, RequestSHA256: requestSHA256,
+		ReasoningEffort: profile.ReasoningEffort, MaxOutputTokens: profile.MaxOutputTokens,
+		RequireToolCall: profile.RequireToolCall, ToolCount: profile.ToolCount,
 	})
 	recorder.active++
 	return externalProviderCallToken{index: index, started: time.Now()}
@@ -268,6 +300,10 @@ func (recorder *ExternalProviderRecorder) finish(token externalProviderCallToken
 	record.Kind = recorder.records[token.index].Kind
 	record.Purpose = recorder.records[token.index].Purpose
 	record.RequestSHA256 = recorder.records[token.index].RequestSHA256
+	record.ReasoningEffort = recorder.records[token.index].ReasoningEffort
+	record.MaxOutputTokens = recorder.records[token.index].MaxOutputTokens
+	record.RequireToolCall = recorder.records[token.index].RequireToolCall
+	record.ToolCount = recorder.records[token.index].ToolCount
 	if callErr == nil {
 		record.Succeeded = true
 	} else {
@@ -478,11 +514,24 @@ func validateExternalProviderCallBatch(batch ExternalProviderCallBatch) error {
 	for index, call := range batch.Calls {
 		succeeded := call.Succeeded && call.ErrorCode == "" && validSHA256(call.ResponseSHA256)
 		failed := !call.Succeeded && call.ErrorCode != "" && call.ResponseSHA256 == ""
-		if call.Sequence != index+1 || call.Kind != fixtureCallGenerate && call.Kind != fixtureCallStep || strings.TrimSpace(call.Purpose) == "" || !validSHA256(call.RequestSHA256) || !validSHA256(call.UsageSHA256) || call.InputTokens < 0 || call.OutputTokens < 0 || call.CacheReadTokens < 0 || call.CacheWriteTokens < 0 || call.CacheReadTokens > call.InputTokens || call.CostMicros < 0 || call.DurationMicros < 1 || call.FirstTokenMicros < 0 || call.FirstTokenMicros > call.DurationMicros || !(succeeded || failed) {
+		callMode := call.Kind == fixtureCallGenerate && !call.RequireToolCall && call.ToolCount == 0 || call.Kind == fixtureCallStep && call.ToolCount >= 0 && call.ToolCount <= 128 && (!call.RequireToolCall || call.ToolCount > 0)
+		if call.Sequence != index+1 || !callMode || call.ReasoningEffort != "" && !validProviderReasoningEffort(call.ReasoningEffort) || call.MaxOutputTokens < 1 || strings.TrimSpace(call.Purpose) == "" || !validSHA256(call.RequestSHA256) || !validSHA256(call.UsageSHA256) || call.InputTokens < 0 || call.OutputTokens < 0 || call.CacheReadTokens < 0 || call.CacheWriteTokens < 0 || call.CacheReadTokens > call.InputTokens || call.CostMicros < 0 || call.DurationMicros < 1 || call.FirstTokenMicros < 0 || call.FirstTokenMicros > call.DurationMicros || !(succeeded || failed) {
 			return fmt.Errorf("external Provider call record %d is invalid", index)
 		}
 	}
 	return nil
+}
+
+func validProviderReasoningEffort(value string) bool {
+	if value == "" || len(value) > 32 || strings.TrimSpace(value) != value {
+		return false
+	}
+	for _, character := range value {
+		if !(character >= 'a' && character <= 'z' || character >= '0' && character <= '9' || character == '_' || character == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 func providerRecordDigest(value any) (string, error) {

@@ -44,6 +44,9 @@ func (*externalRecorderFixtureModel) ConversationModelExternalEndpointSHA256() s
 	return validDigest()
 }
 
+func (*externalRecorderFixtureModel) ConversationModelNoToolReasoningEffort() string { return "high" }
+func (*externalRecorderFixtureModel) ConversationModelNoToolMaxOutputTokens() int    { return 1024 }
+
 func (*externalRecorderNonStreamingModel) ConversationModelFactoryVersion() string {
 	return "external-recorder-test.v1"
 }
@@ -72,6 +75,7 @@ func TestExternalProviderRecorderBuildsRedactedImmutableBatch(t *testing.T) {
 		Messages:      []agentsdk.ConversationStepMessage{{Role: "user", Content: "private-step-prompt"}},
 		ModelIdentity: recorder.ConversationModelIdentity(), ReasoningEffort: "high", IdempotencyKey: "private-step-key",
 		MaxOutputBytes: 4096, MaxOutputTokens: 8192, MaxArgumentBytes: 4096, MaxToolCalls: 4,
+		Tools: []agentsdk.ConversationToolDefinition{{Key: "read"}}, RequireToolCall: true,
 	}
 	if _, err = recorder.StreamConversationStep(t.Context(), step, func(agentsdk.ConversationModelEvent) error { return nil }); err != nil {
 		t.Fatal(err)
@@ -83,6 +87,17 @@ func TestExternalProviderRecorderBuildsRedactedImmutableBatch(t *testing.T) {
 	}
 	if batch.Version != ExternalProviderCallBatchVersion || batch.ServedModel != "frontier" || len(batch.Calls) != 3 || !validSHA256(batch.SHA256) || !batch.Calls[0].Succeeded || !batch.Calls[1].Succeeded || !batch.Calls[2].Succeeded || batch.Calls[0].ServedModel != batch.ServedModel || batch.Calls[1].ServedModel != batch.ServedModel || batch.Calls[2].ServedModel != batch.ServedModel || batch.Calls[1].FirstTokenMicros < 1 || batch.Calls[2].FirstTokenMicros < 1 {
 		t.Fatalf("batch=%+v", batch)
+	}
+	for index, call := range batch.Calls[:2] {
+		if call.ReasoningEffort != "high" || call.MaxOutputTokens != 8192 || call.RequireToolCall || call.ToolCount != 0 {
+			t.Fatalf("call %d did not retain the explicit request profile: %+v", index, call)
+		}
+	}
+	if call := batch.Calls[2]; call.ReasoningEffort != "high" || call.MaxOutputTokens != 8192 || !call.RequireToolCall || call.ToolCount != 1 {
+		t.Fatalf("step call did not retain its Tool profile: %+v", call)
+	}
+	if recorder.ConversationModelNoToolReasoningEffort() != "high" || recorder.ConversationModelNoToolMaxOutputTokens() != 1024 {
+		t.Fatal("recorder did not preserve the model step policy")
 	}
 	if batch.Calls[0].InputTokens != 11 || batch.Calls[0].OutputTokens != 3 || batch.Calls[1].InputTokens != 13 || batch.Calls[1].OutputTokens != 4 || batch.Calls[2].InputTokens != 17 || batch.Calls[2].OutputTokens != 2 {
 		t.Fatalf("normalized usage was not recorded: %+v", batch.Calls)

@@ -307,6 +307,7 @@ func bindProviderCacheCallBatches(suite Suite, endpointSHA256 string, observatio
 		model := models[stabilityGroupKey{caseID: observation.CaseID, arm: observation.Arm}]
 		call := ExternalProviderCallRecord{
 			Sequence: 1, Kind: fixtureCallStep, Purpose: "provider_cache", RequestSHA256: validDigest(),
+			ReasoningEffort: model.ReasoningEffort, MaxOutputTokens: 4096,
 			ResponseSHA256: validDigest(), UsageSHA256: validDigest(), ServedModel: model.Model, InputTokens: observation.InputTokens,
 			OutputTokens: 1, CacheReadTokens: observation.CacheReadTokens, CacheWriteTokens: observation.CacheWriteTokens,
 			CostMicros: observation.ProviderCostMicros, Succeeded: observation.ProviderSucceeded,

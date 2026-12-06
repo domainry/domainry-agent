@@ -110,7 +110,9 @@ func TestDriverExecutesProductionHTTPModelAndCollectsExternalEvidence(t *testing
 			t.Error("production model request has no idempotency key")
 		}
 		var payload struct {
-			Stream bool `json:"stream"`
+			Stream          bool   `json:"stream"`
+			ReasoningEffort string `json:"reasoning_effort"`
+			MaxTokens       int    `json:"max_tokens"`
 		}
 		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 			t.Errorf("decode production model request: %v", err)
@@ -119,12 +121,15 @@ func TestDriverExecutesProductionHTTPModelAndCollectsExternalEvidence(t *testing
 		}
 		if !payload.Stream {
 			writer.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(writer, `{"model":"served","choices":[{"index":0,"message":{"role":"assistant","content":"feedback source recorded"},"finish_reason":"stop"}],"usage":{"prompt_tokens":24,"completion_tokens":4,"cost_micros":10}}`)
+			fmt.Fprint(writer, `{"model":"served","choices":[{"index":0,"message":{"role":"assistant","content":"requirement change source recorded"},"finish_reason":"stop"}],"usage":{"prompt_tokens":24,"completion_tokens":4,"cost_micros":10}}`)
 			return
+		}
+		if payload.ReasoningEffort != "low" || payload.MaxTokens != 1024 {
+			t.Errorf("unexpected frozen no-Tool budget: effort=%q max_tokens=%d", payload.ReasoningEffort, payload.MaxTokens)
 		}
 		streamingRequests.Add(1)
 		writer.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(writer, "data: {\"model\":\"served\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"feedback source recorded\"},\"finish_reason\":\"\"}]}\n\n")
+		fmt.Fprint(writer, "data: {\"model\":\"served\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"requirement change source recorded\"},\"finish_reason\":\"\"}]}\n\n")
 		fmt.Fprint(writer, "data: {\"model\":\"served\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n")
 		fmt.Fprint(writer, "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":24,\"completion_tokens\":4,\"cost_micros\":10}}\n\n")
 		fmt.Fprint(writer, "data: [DONE]\n\n")
@@ -133,13 +138,14 @@ func TestDriverExecutesProductionHTTPModelAndCollectsExternalEvidence(t *testing
 	config := modeladapter.ConversationModelConfig{
 		Provider: modeladapter.ConversationProviderCompatible, Protocol: modeladapter.ConversationProtocolChat,
 		URL: server.URL, Model: "http-evaluation-model", MaxOutputTokens: 8192, ContextTokenLimit: 128_000, Client: server.Client(),
+		ReasoningEfforts: []string{"high", "low"}, DefaultReasoningEffort: "high", NoToolReasoningEffort: "low", NoToolMaxOutputTokens: 1024,
 	}
 	probe, err := modeladapter.NewConversationModel(config)
 	if err != nil {
 		t.Fatal(err)
 	}
 	identity := probe.ConversationModelIdentity()
-	modelSpec := agenteval.Model{Provider: identity.Provider, Protocol: identity.Protocol, Model: identity.Model, Fingerprint: identity.Fingerprint}
+	modelSpec := agenteval.Model{Provider: identity.Provider, Protocol: identity.Protocol, Model: identity.Model, Fingerprint: identity.Fingerprint, ReasoningEffort: "high"}
 	source, err := coreadapters.NewExternalEvaluationModelSource(coreadapters.ExternalModelFactoryFunc(func(context.Context, agenteval.RunRequest) (agentsdk.ConversationModel, error) {
 		model, modelErr := modeladapter.NewConversationModel(config)
 		if modelErr != nil {
@@ -151,11 +157,11 @@ func TestDriverExecutesProductionHTTPModelAndCollectsExternalEvidence(t *testing
 		t.Fatal(err)
 	}
 	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "pg-live-runtime", TenantID: "pg-live-tenant", UserID: "pg-live-user"}
-	adapter, err := coreadapters.NewFeedbackImprovementAdapter(authority)
+	adapter, err := coreadapters.NewRequirementChangeAdapter(authority)
 	if err != nil {
 		t.Fatal(err)
 	}
-	driver, err := New(t.TempDir(), postgres.DSN(), map[string]coreadapters.Adapter{"feedback_improvement": adapter}, source)
+	driver, err := New(t.TempDir(), postgres.DSN(), map[string]coreadapters.Adapter{"requirement_change": adapter}, source)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,7 +174,7 @@ func TestDriverExecutesProductionHTTPModelAndCollectsExternalEvidence(t *testing
 	}
 	var scenario agenteval.Scenario
 	for _, candidate := range plan.Cases {
-		if candidate.Category == "feedback_improvement" {
+		if candidate.Category == "requirement_change" {
 			scenario = candidate
 			break
 		}
@@ -189,7 +195,7 @@ func TestDriverExecutesProductionHTTPModelAndCollectsExternalEvidence(t *testing
 		t.Fatalf("streaming HTTP requests=%d want=2", streamingRequests.Load())
 	}
 	for _, batch := range providerCalls {
-		if batch == nil || batch.Scope.Workload != agenteval.ProviderWorkloadExecution || len(batch.Calls) != 1 || !batch.Calls[0].Succeeded || batch.Calls[0].InputTokens != 24 || batch.Calls[0].OutputTokens != 4 || batch.Calls[0].FirstTokenMicros < 1 {
+		if batch == nil || batch.Scope.Workload != agenteval.ProviderWorkloadExecution || len(batch.Calls) != 1 || !batch.Calls[0].Succeeded || batch.Calls[0].InputTokens != 24 || batch.Calls[0].OutputTokens != 4 || batch.Calls[0].FirstTokenMicros < 1 || batch.Calls[0].ReasoningEffort != "low" || batch.Calls[0].MaxOutputTokens != 1024 || batch.Calls[0].RequireToolCall || batch.Calls[0].ToolCount != 0 {
 			t.Fatalf("external Provider batch=%+v", batch)
 		}
 	}

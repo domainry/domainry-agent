@@ -290,6 +290,7 @@ func testCompactionVariant(suite Suite, caseID, arm, runSuffix string, model Mod
 		duration := max(int64(1), call.durationMicros)
 		providerCalls[index] = ExternalProviderCallRecord{
 			Sequence: index + 1, Kind: fixtureCallGenerate, Purpose: call.purpose,
+			ReasoningEffort: model.ReasoningEffort, MaxOutputTokens: 4096,
 			RequestSHA256: validDigest(), ResponseSHA256: validDigest(), UsageSHA256: validDigest(), ServedModel: model.Model,
 			InputTokens: call.input, OutputTokens: call.output, CostMicros: call.cost, Succeeded: true, DurationMicros: duration,
 		}

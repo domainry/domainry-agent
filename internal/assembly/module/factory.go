@@ -64,6 +64,8 @@ type Options struct {
 	ConversationDisableProtocolContinuation                bool
 	ConversationReasoningEfforts                           []string
 	ConversationDefaultReasoningEffort                     string
+	ConversationNoToolReasoningEffort                      string
+	ConversationNoToolMaxOutputTokens                      int
 	ConversationProvider                                   agentsdk.ConversationModel
 	InteractiveProvider                                    agentsdk.InteractiveRunner
 	ConversationOptions                                    ConversationOptions
@@ -77,6 +79,8 @@ type Options struct {
 	TaskModelDisableProtocolContinuation                   bool
 	TaskModelReasoningEfforts                              []string
 	TaskModelDefaultReasoningEffort                        string
+	TaskModelNoToolReasoningEffort                         string
+	TaskModelNoToolMaxOutputTokens                         int
 	TaskModelProvider                                      agentsdk.ConversationModel
 	TaskAttachmentStorage                                  agentsdk.TaskAttachmentStorage
 	ReleaseManifestPath                                    string
@@ -129,6 +133,8 @@ func OptionsFromEnvironment() Options {
 		ConversationDisableProtocolContinuation: model.DisableProtocolContinuation,
 		ConversationReasoningEfforts:            append([]string(nil), model.ReasoningEfforts...),
 		ConversationDefaultReasoningEffort:      model.DefaultReasoningEffort,
+		ConversationNoToolReasoningEffort:       model.NoToolReasoningEffort,
+		ConversationNoToolMaxOutputTokens:       model.NoToolMaxOutputTokens,
 		ConversationOptions:                     conversation,
 		ReleaseManifestPath:                     strings.TrimSpace(os.Getenv("AGENT_RELEASE_MANIFEST_FILE")),
 		ReleaseSourceManifestPath:               strings.TrimSpace(os.Getenv("AGENT_RELEASE_SOURCE_MANIFEST_FILE")),
@@ -148,6 +154,8 @@ func OptionsFromEnvironment() Options {
 		TaskModelDisableProtocolContinuation:    strings.EqualFold(strings.TrimSpace(os.Getenv("AGENT_TASK_MODEL_PROTOCOL_CONTINUATION")), "false"),
 		TaskModelReasoningEfforts:               taskEfforts,
 		TaskModelDefaultReasoningEffort:         os.Getenv("AGENT_TASK_MODEL_REASONING_EFFORT"),
+		TaskModelNoToolReasoningEffort:          os.Getenv("AGENT_TASK_MODEL_NO_TOOL_REASONING_EFFORT"),
+		TaskModelNoToolMaxOutputTokens:          positiveEnvironmentInteger("AGENT_TASK_MODEL_NO_TOOL_MAX_OUTPUT_TOKENS"),
 	}
 }
 
@@ -251,7 +259,7 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 		return nil, fmt.Errorf("compile Model Adapter Factory registry: %w", err)
 	}
 	conversationModel := f.options.ConversationProvider
-	conversationModelConfig := provider.ConversationModelConfig{Provider: f.options.ConversationProviderName, Protocol: f.options.ConversationProtocol, BaseURL: f.options.ConversationBaseURL, URL: f.options.ConversationURL, APIKey: f.options.ConversationAPIKey, Model: f.options.ConversationModel, MaxOutputTokens: f.options.ConversationMaxOutputTokens, ContextTokenLimit: f.options.ConversationContextTokenLimit, ImageInput: f.options.ConversationImageInput, StructuredOutput: f.options.ConversationStructuredOutput, DisableProtocolContinuation: f.options.ConversationDisableProtocolContinuation, ReasoningEfforts: append([]string(nil), f.options.ConversationReasoningEfforts...), DefaultReasoningEffort: f.options.ConversationDefaultReasoningEffort, Client: f.options.Client}
+	conversationModelConfig := provider.ConversationModelConfig{Provider: f.options.ConversationProviderName, Protocol: f.options.ConversationProtocol, BaseURL: f.options.ConversationBaseURL, URL: f.options.ConversationURL, APIKey: f.options.ConversationAPIKey, Model: f.options.ConversationModel, MaxOutputTokens: f.options.ConversationMaxOutputTokens, ContextTokenLimit: f.options.ConversationContextTokenLimit, ImageInput: f.options.ConversationImageInput, StructuredOutput: f.options.ConversationStructuredOutput, DisableProtocolContinuation: f.options.ConversationDisableProtocolContinuation, ReasoningEfforts: append([]string(nil), f.options.ConversationReasoningEfforts...), DefaultReasoningEffort: f.options.ConversationDefaultReasoningEffort, NoToolReasoningEffort: f.options.ConversationNoToolReasoningEffort, NoToolMaxOutputTokens: f.options.ConversationNoToolMaxOutputTokens, Client: f.options.Client}
 	if conversationModel == nil && conversationModelConfig.Configured() {
 		conversationModel, err = modelFactories.NewModelAdapter(conversationModelConfig)
 		if err != nil {
@@ -259,7 +267,7 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 		}
 	}
 	taskModel := f.options.TaskModelProvider
-	taskModelConfig := provider.ConversationModelConfig{Provider: f.options.TaskModelProviderName, Protocol: f.options.TaskModelProtocol, BaseURL: f.options.TaskModelBaseURL, URL: f.options.TaskModelURL, APIKey: f.options.TaskModelAPIKey, Model: f.options.TaskModelName, MaxOutputTokens: f.options.TaskModelMaxOutputTokens, ContextTokenLimit: f.options.TaskModelContextTokenLimit, ImageInput: f.options.TaskModelImageInput, StructuredOutput: f.options.TaskModelStructuredOutput, DisableProtocolContinuation: f.options.TaskModelDisableProtocolContinuation, ReasoningEfforts: append([]string(nil), f.options.TaskModelReasoningEfforts...), DefaultReasoningEffort: f.options.TaskModelDefaultReasoningEffort, Client: f.options.Client}
+	taskModelConfig := provider.ConversationModelConfig{Provider: f.options.TaskModelProviderName, Protocol: f.options.TaskModelProtocol, BaseURL: f.options.TaskModelBaseURL, URL: f.options.TaskModelURL, APIKey: f.options.TaskModelAPIKey, Model: f.options.TaskModelName, MaxOutputTokens: f.options.TaskModelMaxOutputTokens, ContextTokenLimit: f.options.TaskModelContextTokenLimit, ImageInput: f.options.TaskModelImageInput, StructuredOutput: f.options.TaskModelStructuredOutput, DisableProtocolContinuation: f.options.TaskModelDisableProtocolContinuation, ReasoningEfforts: append([]string(nil), f.options.TaskModelReasoningEfforts...), DefaultReasoningEffort: f.options.TaskModelDefaultReasoningEffort, NoToolReasoningEffort: f.options.TaskModelNoToolReasoningEffort, NoToolMaxOutputTokens: f.options.TaskModelNoToolMaxOutputTokens, Client: f.options.Client}
 	if taskModel == nil && taskModelConfig.Configured() {
 		taskModel, err = modelFactories.NewModelAdapter(taskModelConfig)
 		if err != nil {

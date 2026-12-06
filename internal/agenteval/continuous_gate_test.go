@@ -463,6 +463,7 @@ func bindExternalProviderBatches(suite *Suite, identity ModelFamilyIdentity) ([]
 			for callIndex := range calls {
 				calls[callIndex] = ExternalProviderCallRecord{
 					Sequence: callIndex + 1, Kind: fixtureCallStep, Purpose: "execution",
+					ReasoningEffort: run.Model.ReasoningEffort, MaxOutputTokens: 4096,
 					RequestSHA256: validDigest(), ResponseSHA256: validDigest(), UsageSHA256: validDigest(), ServedModel: run.Model.Model,
 					Succeeded: true, DurationMicros: 1_000_000, FirstTokenMicros: 10_000,
 				}

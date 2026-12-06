@@ -25,8 +25,9 @@ type conversationModelTokenEstimatorNameProvider interface {
 }
 
 type conversationModelRegistration struct {
-	model   agentsdk.ConversationModel
-	control enterpriseconversation.ModelControlDescriptor
+	model      agentsdk.ConversationModel
+	control    enterpriseconversation.ModelControlDescriptor
+	stepBudget conversationStepBudgetPolicy
 }
 
 // conversationModelRegistry is compiled once during service startup. Its map
@@ -111,6 +112,11 @@ func compileConversationModelRegistryWithResources(defaultModel, planningModel a
 		if limiter, ok := model.(agentsdk.ConversationModelOutputLimiter); ok {
 			maxOutputTokens = limiter.ConversationModelMaxOutputTokens()
 		}
+		stepBudget, budgetErr := compileConversationStepBudgetPolicy(model, descriptor, maxOutputTokens)
+		if budgetErr != nil {
+			diagnostics = append(diagnostics, fmt.Errorf("models.%s.step_budget: %w", key, budgetErr))
+			continue
+		}
 		_, supportsReplyStream := model.(agentsdk.ConversationStreamingModel)
 		_, supportsToolUse := model.(agentsdk.ConversationAgentModel)
 		resourcePolicy, resourceErr := compileConversationModelResourcePolicy(resources[key], defaultMaxConcurrent)
@@ -137,7 +143,7 @@ func compileConversationModelRegistryWithResources(defaultModel, planningModel a
 			}
 			control.BillingPrice = compiledPrice
 		}
-		compiled[key] = conversationModelRegistration{model: model, control: control}
+		compiled[key] = conversationModelRegistration{model: model, control: control, stepBudget: stepBudget}
 		controls = append(controls, control)
 	}
 	priceKeys := make([]string, 0, len(prices))
@@ -232,6 +238,14 @@ func compileConversationModelIdentity(descriptor agentsdk.ConversationModelDescr
 	if model != nil && reflect.TypeOf(model) != nil {
 		modelType = reflect.TypeOf(model).String()
 	}
+	stepPolicy := struct {
+		NoToolReasoningEffort string `json:"no_tool_reasoning_effort,omitempty"`
+		NoToolMaxOutputTokens int    `json:"no_tool_max_output_tokens,omitempty"`
+	}{}
+	if provider, ok := model.(conversationModelNoToolStepPolicyProvider); ok {
+		stepPolicy.NoToolReasoningEffort = strings.ToLower(strings.TrimSpace(provider.ConversationModelNoToolReasoningEffort()))
+		stepPolicy.NoToolMaxOutputTokens = provider.ConversationModelNoToolMaxOutputTokens()
+	}
 	descriptor.Identity = agentsdk.ConversationModelIdentity{
 		Provider: "host", Protocol: "conversation", Model: descriptor.Key,
 		Fingerprint: mustConversationDigest(struct {
@@ -239,7 +253,8 @@ func compileConversationModelIdentity(descriptor agentsdk.ConversationModelDescr
 			FactoryVersion string                                 `json:"factory_version"`
 			ModelType      string                                 `json:"model_type"`
 			Capabilities   agentsdk.ConversationModelCapabilities `json:"capabilities"`
-		}{descriptor.Key, factoryVersion, modelType, descriptor.Capabilities}),
+			StepPolicy     any                                    `json:"step_policy"`
+		}{descriptor.Key, factoryVersion, modelType, descriptor.Capabilities, stepPolicy}),
 	}
 	return descriptor, nil
 }

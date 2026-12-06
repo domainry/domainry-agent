@@ -15,6 +15,8 @@ type capabilityTestModel struct {
 	identity     agentsdk.ConversationModelIdentity
 	capabilities agentsdk.ConversationModelCapabilities
 	defaultLevel string
+	noToolLevel  string
+	noToolMax    int
 }
 
 type unmeteredContextModel struct{}
@@ -35,6 +37,8 @@ func (m *capabilityTestModel) ConversationModelCapabilities() agentsdk.Conversat
 	return m.capabilities
 }
 func (m *capabilityTestModel) ConversationModelDefaultReasoningEffort() string { return m.defaultLevel }
+func (m *capabilityTestModel) ConversationModelNoToolReasoningEffort() string  { return m.noToolLevel }
+func (m *capabilityTestModel) ConversationModelNoToolMaxOutputTokens() int     { return m.noToolMax }
 func (m *capabilityTestModel) GenerateConversation(context.Context, agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
 	return agentsdk.ConversationModelResult{}, nil
 }
@@ -101,6 +105,47 @@ func TestConversationModelSelectionFreezesCapabilitiesAndIgnoresMutableSource(t 
 	tampered.Capabilities.ContextTokenLimit = 128000
 	if _, err = service.selectConversationTaskModel(t.Context(), &tampered); conversationModelFailureCode(err, "") != "model_changed" {
 		t.Fatalf("tampered frozen selection was accepted: %v", err)
+	}
+}
+
+func TestConversationStepBudgetPolicyNarrowsOnlyInitialNoToolSteps(t *testing.T) {
+	model := &capabilityTestModel{
+		identity:     agentsdk.ConversationModelIdentity{Provider: "fixture", Protocol: "responses", Model: "reasoner", Fingerprint: "step-budget-v1"},
+		capabilities: agentsdk.ConversationModelCapabilities{ReasoningEfforts: []string{"high", "low"}},
+		defaultLevel: "high", noToolLevel: "low", noToolMax: 256,
+	}
+	service := bindConversationServiceForTest(&ConversationService{model: model})
+	bindConversationModelControlPlaneForTest(t, service, model, nil)
+	policy, err := service.conversationStepBudgetPolicy("default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noTool, err := policy.forStep(agentsdk.ConversationStepRequest{}, "high", 4096)
+	if err != nil || noTool.reasoningEffort != "low" || noTool.maxOutputTokens != 256 {
+		t.Fatalf("no-Tool step did not use the narrow policy: %+v err=%v", noTool, err)
+	}
+	tool, err := policy.forStep(agentsdk.ConversationStepRequest{Tools: []agentsdk.ConversationToolDefinition{{Key: "read"}}}, "high", 4096)
+	if err != nil || tool.reasoningEffort != "high" || tool.maxOutputTokens != 1024 {
+		t.Fatalf("Tool step did not retain the default policy: %+v err=%v", tool, err)
+	}
+	selectedLow, err := policy.forStep(agentsdk.ConversationStepRequest{Tools: []agentsdk.ConversationToolDefinition{{Key: "read"}}}, "low", 4096)
+	if err != nil || selectedLow.reasoningEffort != "low" || selectedLow.maxOutputTokens != 1024 {
+		t.Fatalf("Agent-selected default reasoning was ignored: %+v err=%v", selectedLow, err)
+	}
+	correction, err := policy.forStep(agentsdk.ConversationStepRequest{OutputCorrection: &agentsdk.ConversationOutputCorrection{Kind: agentsdk.ConversationOutputCorrectionInteractiveContract}}, "high", 4096)
+	if err != nil || correction.reasoningEffort != "high" || correction.maxOutputTokens != 1024 {
+		t.Fatalf("correction step did not retain the default policy: %+v err=%v", correction, err)
+	}
+}
+
+func TestConversationModelRegistryRejectsInvalidNoToolStepBudget(t *testing.T) {
+	model := &capabilityTestModel{
+		identity:     agentsdk.ConversationModelIdentity{Provider: "fixture", Protocol: "responses", Model: "reasoner", Fingerprint: "step-budget-invalid"},
+		capabilities: agentsdk.ConversationModelCapabilities{ReasoningEfforts: []string{"high"}},
+		defaultLevel: "high", noToolLevel: "low", noToolMax: 2048,
+	}
+	if _, err := compileConversationModelRegistry(model, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "models.default.step_budget") {
+		t.Fatalf("invalid no-Tool step budget compiled: %v", err)
 	}
 }
 

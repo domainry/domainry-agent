@@ -28,7 +28,8 @@ func (m *ConversationModel) ConversationModelIdentity() agentsdk.ConversationMod
 		m.config.Provider, m.config.Protocol, m.config.URL, m.config.Model,
 		strconv.Itoa(m.config.MaxOutputTokens), strconv.Itoa(capabilities.ContextTokenLimit),
 		strconv.FormatBool(capabilities.ImageInput), strconv.FormatBool(capabilities.StructuredOutput),
-		strconv.FormatBool(capabilities.ProtocolContinuation), m.config.DefaultReasoningEffort, m.config.ToolChoiceMode, "conversation-step-v6",
+		strconv.FormatBool(capabilities.ProtocolContinuation), m.config.DefaultReasoningEffort,
+		m.config.NoToolReasoningEffort, strconv.Itoa(m.config.NoToolMaxOutputTokens), m.config.ToolChoiceMode, "conversation-step-v7",
 	}
 	parts = append(parts, capabilities.ReasoningEfforts...)
 	var identity strings.Builder
@@ -67,6 +68,19 @@ func (m *ConversationModel) ConversationModelCapabilities() agentsdk.Conversatio
 
 func (m *ConversationModel) ConversationModelDefaultReasoningEffort() string {
 	return m.config.DefaultReasoningEffort
+}
+
+// ConversationModelNoToolReasoningEffort and
+// ConversationModelNoToolMaxOutputTokens expose an optional, identity-bound
+// step policy to the Application. The Adapter never applies these values on
+// its own: the selected values must be frozen in ConversationStepRequest so
+// recovery, accounting and Provider evidence all observe the same contract.
+func (m *ConversationModel) ConversationModelNoToolReasoningEffort() string {
+	return m.config.NoToolReasoningEffort
+}
+
+func (m *ConversationModel) ConversationModelNoToolMaxOutputTokens() int {
+	return m.config.NoToolMaxOutputTokens
 }
 
 func validReasoningEffort(value string) bool {
