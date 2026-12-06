@@ -147,6 +147,9 @@ func TestDeliveryArtifactsUseArtifactReadAccessAndExactSavedVersions(t *testing.
 			if err := read(); err != nil {
 				t.Fatal("artifact read grant did not release saved result", err)
 			}
+			if repo.reads != 1 {
+				t.Fatalf("saved Artifact replay repeated exact revision reads: tool=%s reads=%d", key, repo.reads)
+			}
 			if host.reads != 0 || host.executionChecks != 0 {
 				t.Fatal("artifact bypassed read authorization or checked producer execution")
 			}

@@ -84,6 +84,14 @@ func (audit *conversationSourceAudit) artifactToolResult(ctx context.Context, ow
 		}
 	}
 	var roots []agentsdk.ConversationRunReference
+	checkLoaded := func(meta agentsdk.ConversationArtifact, record persistence.ConversationArtifactRecord) error {
+		if meta.Version < 1 || mustConversationDigest(record.Artifact) != mustConversationDigest(meta) || record.Sources == nil || record.Sources.Version != 1 || len(record.Sources.Omitted) != 0 {
+			return conversationFailure("conflict", "artifact_result_invalid")
+		}
+		part, err := audit.sources(ctx, record.Sources)
+		roots = mergeConversationSources(roots, part)
+		return err
+	}
 	check := func(meta agentsdk.ConversationArtifact) (persistence.ConversationArtifactRecord, error) {
 		// Agent owns current artifact authorization and owner-scoped access;
 		// reading never acquires a mutation lease or repeats the operation.
@@ -95,12 +103,7 @@ func (audit *conversationSourceAudit) artifactToolResult(ctx context.Context, ow
 		if err != nil {
 			return record, err
 		}
-		if meta.Version < 1 || mustConversationDigest(record.Artifact) != mustConversationDigest(meta) || record.Sources == nil || record.Sources.Version != 1 || len(record.Sources.Omitted) != 0 {
-			return record, conversationFailure("conflict", "artifact_result_invalid")
-		}
-		part, err := audit.sources(ctx, record.Sources)
-		roots = mergeConversationSources(roots, part)
-		return record, err
+		return record, checkLoaded(meta, record)
 	}
 	switch definition.Key {
 	case "artifact_create", "artifact_edit":
@@ -205,7 +208,7 @@ func (audit *conversationSourceAudit) artifactToolResult(ctx context.Context, ow
 		if err != nil {
 			return nil, err
 		}
-		if _, err = check(record.Artifact); err != nil {
+		if err = checkLoaded(record.Artifact, record); err != nil {
 			return nil, err
 		}
 	}
