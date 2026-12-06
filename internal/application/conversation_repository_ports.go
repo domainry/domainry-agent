@@ -81,6 +81,7 @@ type conversationSourceRepositoryPorts struct {
 	sources        persistence.ConversationSourceRepository
 	authorities    persistence.ConversationSourceAuthorityRepository
 	releases       persistence.ConversationSourceReleaseRepository
+	releaseBatch   dataaccess.ConversationSourceReleaseBatchReader
 	results        persistence.ConversationResultRepository
 	contracts      persistence.ConversationContractPublicationRepository
 	provenance     persistence.ConversationProvenanceRepository
@@ -183,6 +184,7 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		sources:        conversationRepositoryPort[persistence.ConversationSourceRepository](repo),
 		authorities:    conversationRepositoryPort[persistence.ConversationSourceAuthorityRepository](repo),
 		releases:       conversationRepositoryPort[persistence.ConversationSourceReleaseRepository](repo),
+		releaseBatch:   conversationRepositoryPort[dataaccess.ConversationSourceReleaseBatchReader](repo),
 		results:        conversationRepositoryPort[persistence.ConversationResultRepository](repo),
 		contracts:      conversationRepositoryPort[persistence.ConversationContractPublicationRepository](repo),
 		provenance:     conversationRepositoryPort[persistence.ConversationProvenanceRepository](repo),
@@ -249,6 +251,9 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		if ports.sources.sources != nil && (ports.sources.snapshotBatch == nil || ports.sources.authorityBatch == nil) {
 			diagnostics = append(diagnostics, fmt.Errorf("source:v1 requires source-snapshot-batch:v1 and source-authority-batch:v1"))
 		}
+		if ports.sources.releases != nil && ports.sources.releaseBatch == nil {
+			diagnostics = append(diagnostics, fmt.Errorf("source-release:v1 requires source-release-batch:v1"))
+		}
 		if ports.sources.contracts != nil && ports.sources.contractBatch == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("contract-publication:v1 requires contract-publication-batch:v1"))
 		}
@@ -293,7 +298,7 @@ func compileConversationRepositoryCapabilityDescriptor(ports *conversationReposi
 		{"monitoring:v1", ports.core.monitoring}, {"outcome-inspection:v1", ports.execution.outcomes}, {"peer-harness-admission:v1", ports.collaboration.peerHarness}, {"personal-mutation:v1", ports.content.personalMutations},
 		{"prepared-effect-batch:v1", ports.core.preparedEffects}, {"provenance:v1", ports.sources.provenance}, {"result:v1", ports.sources.results}, {"run-interruption:v1", ports.core.interruptions},
 		{"run-runtime-validation:v1", ports.core.runtimeValidator}, {"run:v1", ports.core.runs}, {"scheduled-task:v1", ports.tasks.scheduled},
-		{"source-authority-batch:v1", ports.sources.authorityBatch}, {"source-authority:v1", ports.sources.authorities}, {"source-release:v1", ports.sources.releases}, {"source-snapshot-batch:v1", ports.sources.snapshotBatch}, {"source:v1", ports.sources.sources},
+		{"source-authority-batch:v1", ports.sources.authorityBatch}, {"source-authority:v1", ports.sources.authorities}, {"source-release-batch:v1", ports.sources.releaseBatch}, {"source-release:v1", ports.sources.releases}, {"source-snapshot-batch:v1", ports.sources.snapshotBatch}, {"source:v1", ports.sources.sources},
 		{"task-agreement:v1", ports.tasks.agreements}, {"task-completion:v1", ports.tasks.completions}, {"task-control:v1", ports.tasks.controls}, {"task-harness-admission:v1", ports.tasks.harness}, {"task-mutation:v1", ports.tasks.mutations}, {"task-plan:v1", ports.tasks.plans}, {"task-read:v1", ports.tasks.reads}, {"task-worker:v1", ports.tasks.workers},
 		{"tool-confirmation-batch:v1", ports.execution.toolConfirmations}, {"tool-rejection-batch:v1", ports.execution.toolRejections}, {"work-accounting:v1", ports.tasks.workAccounting}, {"work-budget:v1", ports.tasks.workBudget},
 	}

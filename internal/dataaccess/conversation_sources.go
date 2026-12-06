@@ -49,6 +49,24 @@ type ConversationSourceAuthorityBatchReader interface {
 	ConversationSourceAuthorities(context.Context, []ConversationSourceAuthorityQuery) ([]ConversationSourceAuthorityResult, error)
 }
 
+type ConversationSourceReleaseQuery struct {
+	Reference agentsdk.ConversationRunReference
+	Reader    agentsdk.ConversationAuthority
+}
+
+type ConversationSourceReleaseResult struct {
+	Query    ConversationSourceReleaseQuery
+	Releases []persistence.ConversationSourceRelease
+	Err      error
+}
+
+// ConversationSourceReleaseBatchReader resolves the current reader-visible
+// publication candidates for a whole source frontier in one backend query.
+// Results preserve input order and the single-item 32-release bound.
+type ConversationSourceReleaseBatchReader interface {
+	ConversationSourceReleasesBatch(context.Context, []ConversationSourceReleaseQuery) ([]ConversationSourceReleaseResult, error)
+}
+
 // ConversationContractPublicationQuery identifies one immutable dependency
 // contract revision together with the actor whose current audience must still
 // be valid. Reader is deliberately part of the query: an immutable agreement

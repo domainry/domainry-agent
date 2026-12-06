@@ -9,6 +9,7 @@ import (
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/modulehost"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	"github.com/domainry/domainry-orm/query"
 )
 
@@ -333,4 +334,82 @@ func (s *ConversationStore) ConversationSourceReleases(ctx context.Context, ref 
 	return items, nil
 }
 
+type conversationSourceReleaseBatchItem struct {
+	releaseID string
+	release   persistence.ConversationSourceRelease
+}
+
+func (s *ConversationStore) ConversationSourceReleasesBatch(ctx context.Context, requests []dataaccess.ConversationSourceReleaseQuery) ([]dataaccess.ConversationSourceReleaseResult, error) {
+	if len(requests) > conversationSourceSnapshotBatchLimit {
+		return nil, conversationError("bad_request", "source_limit_exceeded")
+	}
+	results := make([]dataaccess.ConversationSourceReleaseResult, len(requests))
+	keys := make([]conversationSourceBatchKey, len(requests))
+	valid := make([]bool, len(requests))
+	unique := make([]conversationSourceBatchKey, 0, len(requests))
+	seen := make(map[conversationSourceBatchKey]bool, len(requests))
+	for index, request := range requests {
+		results[index].Query = request
+		key, err := conversationSourceReferenceKey(request.Reference, request.Reader)
+		if err != nil {
+			results[index].Err = err
+			continue
+		}
+		keys[index], valid[index] = key, true
+		if !seen[key] {
+			seen[key] = true
+			unique = append(unique, key)
+		}
+	}
+	if len(unique) == 0 {
+		return results, nil
+	}
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationSourceReleaseTable).
+		Columns(conversationSourceReleaseColumns...).
+		Where(conversationSourceBatchPredicate(unique)).
+		OrderBy(query.Ascending("owner_key"), query.Ascending("conversation_id"), query.Ascending("run_id"), query.Ascending("release_id")).Build()
+	if err != nil {
+		return nil, fmt.Errorf("build Conversation Source release batch query: %w", err)
+	}
+	rows, err := s.store.Database().QueryContext(ctx, statement, args...)
+	if err != nil {
+		return nil, fmt.Errorf("read Conversation Source release batch: %w", err)
+	}
+	byKey := make(map[conversationSourceBatchKey][]conversationSourceReleaseBatchItem, len(unique))
+	for rows.Next() {
+		owner, releaseID, release, scanErr := scanConversationSourceRelease(rows)
+		if scanErr != nil {
+			return nil, errors.Join(fmt.Errorf("scan Conversation Source release batch: %w", scanErr), rows.Close())
+		}
+		key := conversationSourceBatchKey{owner: owner, conversationID: release.Reference.ConversationID, runID: release.Reference.RunID}
+		if !seen[key] {
+			return nil, errors.Join(conversationError("conflict", "source_release_projection_drift"), rows.Close())
+		}
+		byKey[key] = append(byKey[key], conversationSourceReleaseBatchItem{releaseID: releaseID, release: release})
+	}
+	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, fmt.Errorf("finish Conversation Source release batch: %w", err)
+	}
+	for index, request := range requests {
+		results[index].Releases = []persistence.ConversationSourceRelease{}
+		if !valid[index] {
+			continue
+		}
+		for _, item := range byKey[keys[index]] {
+			before := item.release.Reference.BeforeStep
+			if before != 0 && (request.Reference.BeforeStep == 0 || before < request.Reference.BeforeStep) {
+				continue
+			}
+			results[index].Releases = append(results[index].Releases, item.release)
+			if len(results[index].Releases) > 32 {
+				results[index].Releases = nil
+				results[index].Err = conversationError("unavailable", "source_limit_exceeded")
+				break
+			}
+		}
+	}
+	return results, nil
+}
+
 var _ persistence.ConversationSourceReleaseRepository = (*ConversationStore)(nil)
+var _ dataaccess.ConversationSourceReleaseBatchReader = (*ConversationStore)(nil)

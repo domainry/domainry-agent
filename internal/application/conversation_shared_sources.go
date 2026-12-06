@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
 
@@ -18,9 +19,72 @@ type conversationSourceReleaseKey struct{}
 type conversationSourceParentKey struct{}
 
 type conversationPublishedSourceKey struct{}
+type conversationSourceAuthorityCacheKey struct{}
+type conversationSourceAuthorityCache map[dataaccess.ConversationSourceAuthorityQuery]dataaccess.ConversationSourceAuthorityResult
+
 type conversationPublishedSource struct {
 	purpose, delegationID string
 	roots                 []sdk.ConversationRunReference
+}
+
+func (s *conversationCollaborationUseCases) sourceAuthorityBatch(ctx context.Context, queries []dataaccess.ConversationSourceAuthorityQuery) (context.Context, []dataaccess.ConversationSourceAuthorityResult, error) {
+	results := make([]dataaccess.ConversationSourceAuthorityResult, len(queries))
+	cache, _ := ctx.Value(conversationSourceAuthorityCacheKey{}).(conversationSourceAuthorityCache)
+	next := make(conversationSourceAuthorityCache, len(cache)+len(queries))
+	for query, result := range cache {
+		next[query] = result
+	}
+	pending := make([]dataaccess.ConversationSourceAuthorityQuery, 0, len(queries))
+	seen := make(map[dataaccess.ConversationSourceAuthorityQuery]bool, len(queries))
+	for _, query := range queries {
+		if _, loaded := next[query]; loaded || seen[query] {
+			continue
+		}
+		seen[query] = true
+		pending = append(pending, query)
+	}
+	if len(pending) > 0 {
+		reader := s.sourceAuthorities
+		if reader == nil {
+			reader = s.repositoryCapabilities().sources.authorityBatch
+		}
+		if reader == nil {
+			if point := s.repositoryCapabilities().sources.authorities; point != nil {
+				if len(pending) != 1 {
+					return ctx, nil, conversationFailure("unavailable", "source_read_unavailable")
+				}
+				query := pending[0]
+				authority, err := point.ConversationSourceAuthority(ctx, query.Reference, query.Authority)
+				next[query] = dataaccess.ConversationSourceAuthorityResult{Query: query, Authority: authority, Err: err}
+			} else {
+				for _, query := range pending {
+					next[query] = dataaccess.ConversationSourceAuthorityResult{Query: query, Authority: query.Authority}
+				}
+			}
+		} else {
+			loaded, err := reader.ConversationSourceAuthorities(ctx, pending)
+			if err != nil {
+				return ctx, nil, err
+			}
+			if len(loaded) != len(pending) {
+				return ctx, nil, conversationFailure("unavailable", "source_read_unavailable")
+			}
+			for index, result := range loaded {
+				if result.Query != pending[index] {
+					return ctx, nil, conversationFailure("unavailable", "source_read_unavailable")
+				}
+				next[pending[index]] = result
+			}
+		}
+	}
+	for index, query := range queries {
+		result, loaded := next[query]
+		if !loaded {
+			return ctx, nil, conversationFailure("unavailable", "source_read_unavailable")
+		}
+		results[index] = result
+	}
+	return context.WithValue(ctx, conversationSourceAuthorityCacheKey{}, next), results, nil
 }
 
 func (scope conversationPublishedSource) contains(ref sdk.ConversationRunReference) bool {
@@ -44,14 +108,21 @@ func (s *conversationCollaborationUseCases) publishedReferenceContext(ctx contex
 	// ownership alone never substitutes a different original role. Check this
 	// before grants: withdrawal of someone else's publication cannot remove
 	// the reader's ordinary access to its own exact original-role result.
-	if repo := s.repositoryCapabilities().sources.authorities; repo != nil {
-		original, err := repo.ConversationSourceAuthority(ctx, ref, reader)
+	if s.repositoryCapabilities().sources.authorities != nil {
+		query := dataaccess.ConversationSourceAuthorityQuery{Reference: ref, Authority: reader}
+		var results []dataaccess.ConversationSourceAuthorityResult
+		var err error
+		ctx, results, err = s.sourceAuthorityBatch(ctx, []dataaccess.ConversationSourceAuthorityQuery{query})
 		if err != nil {
+			return ctx, err
+		}
+		result := results[0]
+		if result.Err != nil {
 			var coded *sdk.Error
-			if !errors.As(err, &coded) || coded.Class != "not_found" {
-				return ctx, err
+			if !errors.As(result.Err, &coded) || coded.Class != "not_found" {
+				return ctx, result.Err
 			}
-		} else if original == reader {
+		} else if result.Authority == reader {
 			candidate, err := s.sourceReleaseContext(ctx, scope.purpose, scope.delegationID, reader, reader, []sdk.ConversationRunReference{ref})
 			if err != nil {
 				return ctx, err
@@ -121,33 +192,18 @@ func (s *conversationCollaborationUseCases) sourceReleaseContext(ctx context.Con
 		queries[index] = dataaccess.ConversationSourceAuthorityQuery{Reference: ref, Authority: producer}
 	}
 	originals := make([]sdk.ConversationAuthority, len(roots))
-	if s.sourceAuthorities != nil && len(queries) > 0 {
-		results, err := s.sourceAuthorities.ConversationSourceAuthorities(ctx, queries)
+	if len(queries) > 0 {
+		var results []dataaccess.ConversationSourceAuthorityResult
+		var err error
+		ctx, results, err = s.sourceAuthorityBatch(ctx, queries)
 		if err != nil {
 			return ctx, err
 		}
-		if len(results) != len(queries) {
-			return ctx, conversationFailure("unavailable", "source_read_unavailable")
-		}
 		for index, result := range results {
-			if result.Query != queries[index] {
-				return ctx, conversationFailure("unavailable", "source_read_unavailable")
-			}
 			if result.Err != nil {
 				return ctx, result.Err
 			}
 			originals[index] = result.Authority
-		}
-	} else {
-		for index, ref := range roots {
-			originals[index] = producer
-			if repo := s.repositoryCapabilities().sources.authorities; repo != nil {
-				original, err := repo.ConversationSourceAuthority(ctx, ref, producer)
-				if err != nil {
-					return ctx, err
-				}
-				originals[index] = original
-			}
 		}
 	}
 	for index, ref := range roots {
@@ -217,9 +273,22 @@ func (audit *conversationSourceAudit) publishedSourceContext(ctx context.Context
 	if repo == nil {
 		return ctx, false, nil
 	}
-	releases, err := repo.ConversationSourceReleases(ctx, ref, audit.a)
-	if err != nil {
+	query := dataaccess.ConversationSourceReleaseQuery{Reference: ref, Reader: audit.a}
+	if err := audit.preloadReleases(ctx, []dataaccess.ConversationSourceReleaseQuery{query}); err != nil {
 		return ctx, false, err
+	}
+	var releases []persistence.ConversationSourceRelease
+	if result, loaded := audit.releases[query]; loaded {
+		if result.Err != nil {
+			return ctx, false, result.Err
+		}
+		releases = result.Releases
+	} else {
+		var err error
+		releases, err = repo.ConversationSourceReleases(ctx, ref, audit.a)
+		if err != nil {
+			return ctx, false, err
+		}
 	}
 	var denied error
 	for _, release := range releases {

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
 
 func (s *conversationCollaborationUseCases) authorizeParticipantDeliverySharing(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) error {
@@ -52,26 +53,84 @@ func (s *conversationCollaborationUseCases) authorizeParticipantDeliverySharing(
 		}
 		before = history.NextBefore
 	}
+	references := make([]sdk.ConversationRunReference, 0, len(roots))
 	for ref := range roots {
-		rootCtx := context.WithValue(deliverySourceContext(ctx, d.ID), conversationPublishedSourceKey{}, conversationPublishedSource{purpose: "delivery", delegationID: d.ID, roots: []sdk.ConversationRunReference{ref}})
-		// Own roots can be explicitly published by this granting role. A
-		// different user's root retains its existing actual publication.
-		if source := s.repositoryCapabilities().sources.authorities; source != nil {
-			if _, err := source.ConversationSourceAuthority(ctx, ref, a); err == nil {
-				rootCtx, err = s.sourceReleaseContext(rootCtx, "delivery", d.ID, a, a, []sdk.ConversationRunReference{ref})
-				if err != nil {
-					return err
-				}
-			} else {
-				var coded *sdk.Error
-				if !errors.As(err, &coded) || coded.Class != "not_found" {
-					return err
-				}
-			}
+		references = append(references, ref)
+	}
+	references = mergeConversationSources(references)
+	ownRoots := make([]sdk.ConversationRunReference, 0, len(references))
+	externalRoots := append([]sdk.ConversationRunReference(nil), references...)
+	if s.repositoryCapabilities().sources.authorities != nil && len(references) > 0 {
+		queries := make([]dataaccess.ConversationSourceAuthorityQuery, len(references))
+		for index, ref := range references {
+			queries[index] = dataaccess.ConversationSourceAuthorityQuery{Reference: ref, Authority: a}
 		}
-		if err := s.checkRunSources(rootCtx, ref, a); err != nil {
+		var results []dataaccess.ConversationSourceAuthorityResult
+		var err error
+		ctx, results, err = s.sourceAuthorityBatch(ctx, queries)
+		if err != nil {
 			return err
 		}
+		externalRoots = externalRoots[:0]
+		for index, result := range results {
+			if result.Err == nil {
+				ownRoots = append(ownRoots, references[index])
+				continue
+			}
+			var coded *sdk.Error
+			if !errors.As(result.Err, &coded) || coded.Class != "not_found" {
+				return result.Err
+			}
+			externalRoots = append(externalRoots, references[index])
+		}
+	}
+	audit := s.sourceAudit(a)
+	releaseQueries := make([]dataaccess.ConversationSourceReleaseQuery, len(externalRoots))
+	for index, ref := range externalRoots {
+		releaseQueries[index] = dataaccess.ConversationSourceReleaseQuery{Reference: ref, Reader: a}
+	}
+	if err := audit.preloadReleases(ctx, releaseQueries); err != nil {
+		return err
+	}
+	publisherQueries := make([]dataaccess.ConversationSourceAuthorityQuery, 0)
+	for _, query := range releaseQueries {
+		result, loaded := audit.releases[query]
+		if !loaded || result.Err != nil {
+			continue
+		}
+		for _, release := range result.Releases {
+			if release.Publisher != nil {
+				publisherQueries = append(publisherQueries, dataaccess.ConversationSourceAuthorityQuery{Reference: release.Reference, Authority: *release.Publisher})
+			}
+		}
+	}
+	if len(publisherQueries) > 0 {
+		var err error
+		ctx, _, err = s.sourceAuthorityBatch(ctx, publisherQueries)
+		if err != nil {
+			return err
+		}
+	}
+	authorizeRoots := func(values []sdk.ConversationRunReference, own bool) error {
+		if len(values) == 0 {
+			return nil
+		}
+		rootCtx := context.WithValue(deliverySourceContext(ctx, d.ID), conversationPublishedSourceKey{}, conversationPublishedSource{purpose: "delivery", delegationID: d.ID, roots: values})
+		if own {
+			var err error
+			rootCtx, err = s.sourceReleaseContext(rootCtx, "delivery", d.ID, a, a, values)
+			if err != nil {
+				return err
+			}
+		}
+		_, err := audit.sources(rootCtx, &sdk.ConversationSources{Version: 1, Runs: values})
+		return err
+	}
+	if err := authorizeRoots(ownRoots, true); err != nil {
+		return err
+	}
+	if err := authorizeRoots(externalRoots, false); err != nil {
+		return err
 	}
 	return nil
 }

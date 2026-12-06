@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -48,6 +49,7 @@ type conversationSourceAudit struct {
 	productReads   map[string][]agentsdk.ConversationRunReference
 	preloaded      map[sourceSnapshotKey]sourceSnapshotEntry
 	contracts      map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult
+	releases       map[dataaccess.ConversationSourceReleaseQuery]dataaccess.ConversationSourceReleaseResult
 	toolRecords    map[string]sourceToolAuthorizationEntry
 }
 
@@ -56,7 +58,41 @@ func (s *conversationContextUseCases) sourceAudit(a agentsdk.ConversationAuthori
 	if len(conversationID) > 0 {
 		consumer = conversationID[0]
 	}
-	return &conversationSourceAudit{collaboration: map[string]agentsdk.ConversationCollaborationAccess{}, s: s.ConversationService, a: a, conversationID: consumer, cache: map[string]sourceAuditEntry{}, reading: map[agentsdk.ConversationRunReference]bool{}, records: map[string]bool{}, productReads: map[string][]agentsdk.ConversationRunReference{}, preloaded: map[sourceSnapshotKey]sourceSnapshotEntry{}, contracts: map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult{}, toolRecords: map[string]sourceToolAuthorizationEntry{}}
+	return &conversationSourceAudit{collaboration: map[string]agentsdk.ConversationCollaborationAccess{}, s: s.ConversationService, a: a, conversationID: consumer, cache: map[string]sourceAuditEntry{}, reading: map[agentsdk.ConversationRunReference]bool{}, records: map[string]bool{}, productReads: map[string][]agentsdk.ConversationRunReference{}, preloaded: map[sourceSnapshotKey]sourceSnapshotEntry{}, contracts: map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult{}, releases: map[dataaccess.ConversationSourceReleaseQuery]dataaccess.ConversationSourceReleaseResult{}, toolRecords: map[string]sourceToolAuthorizationEntry{}}
+}
+
+func (audit *conversationSourceAudit) preloadReleases(ctx context.Context, queries []dataaccess.ConversationSourceReleaseQuery) error {
+	reader := audit.s.repositoryCapabilities().sources.releaseBatch
+	if reader == nil || len(queries) == 0 {
+		return nil
+	}
+	pending := make([]dataaccess.ConversationSourceReleaseQuery, 0, len(queries))
+	seen := make(map[dataaccess.ConversationSourceReleaseQuery]bool, len(queries))
+	for _, query := range queries {
+		if _, loaded := audit.releases[query]; loaded || seen[query] {
+			continue
+		}
+		seen[query] = true
+		pending = append(pending, query)
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	results, err := reader.ConversationSourceReleasesBatch(ctx, pending)
+	if err != nil {
+		return fmt.Errorf("read Conversation Source release batch: %w", err)
+	}
+	if len(results) != len(pending) {
+		return conversationFailure("unavailable", "source_read_unavailable")
+	}
+	for index, result := range results {
+		if result.Query != pending[index] {
+			return conversationFailure("unavailable", "source_read_unavailable")
+		}
+		result.Releases = append([]persistence.ConversationSourceRelease(nil), result.Releases...)
+		audit.releases[pending[index]] = result
+	}
+	return nil
 }
 
 // preload loads one authorization frontier in a single persistence batch.

@@ -258,6 +258,20 @@ func (r *sameUserRoleSourceGraph) ConversationSourceAuthority(_ context.Context,
 	return snapshot.Authority, nil
 }
 
+func (r *sameUserRoleSourceGraph) ConversationSourceAuthorities(_ context.Context, queries []dataaccess.ConversationSourceAuthorityQuery) ([]dataaccess.ConversationSourceAuthorityResult, error) {
+	results := make([]dataaccess.ConversationSourceAuthorityResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		snapshot, ok := r.snapshots[query.Reference.RunID]
+		if !ok {
+			results[index].Err = conversationFailure("not_found", "run_not_found")
+			continue
+		}
+		results[index].Authority = snapshot.Authority
+	}
+	return results, nil
+}
+
 func TestSourceReleaseSameUserGraphRestoresEachRunsOriginalRoleWithoutWideningScope(t *testing.T) {
 	reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "same-user", RoleKey: "reader-role"}
 	producer := reader

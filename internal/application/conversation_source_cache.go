@@ -17,6 +17,7 @@ func (audit *conversationSourceAudit) childSourceAudit() *conversationSourceAudi
 	child.productReads = audit.productReads
 	child.preloaded = audit.preloaded
 	child.contracts = audit.contracts
+	child.releases = audit.releases
 	child.toolRecords = audit.toolRecords
 	return child
 }
