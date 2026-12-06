@@ -49,6 +49,24 @@ func TestAdmittedDependencyLayerUsesOneBatchForOneTenAndOneHundredEdges(t *testi
 	}
 }
 
+func TestDependencyPreloadUsesBoundedCollectionCalls(t *testing.T) {
+	service, _, _, reader, _ := contractPublicationServiceFixture()
+	probe := &dependencyContractBatchProbe{}
+	service.contractSources = probe
+	dependencies := make([]sdk.ConversationTaskDependency, 300)
+	for index := range dependencies {
+		dependencies[index] = sdk.ConversationTaskDependency{ConversationDependencyInput: sdk.ConversationDependencyInput{
+			DelegationID: fmt.Sprintf("dependency-preload-%03d", index), AgreementRevision: 1, BriefVersion: 1,
+		}}
+	}
+	if err := service.sourceAudit(reader).preloadDependencies(t.Context(), dependencies); err != nil {
+		t.Fatal(err)
+	}
+	if probe.calls != 2 || len(probe.widths) != 2 || probe.widths[0] != 256 || probe.widths[1] != 44 {
+		t.Fatalf("calls=%d widths=%v", probe.calls, probe.widths)
+	}
+}
+
 type dependencySourceTestRepository struct {
 	*contractPublicationTestRepository
 	upstream sdk.ConversationDelegation
@@ -115,6 +133,7 @@ func TestAdmittedDependencyGraphUsesOriginalVersionsAndExactDuplicateEvidence(t 
 		a.DelegationID: {Agreement: sdk.ConversationAgreementRevision{Revision: 1, Brief: sdk.ConversationTaskBrief{Version: 1}}},
 		b.DelegationID: {Agreement: sdk.ConversationAgreementRevision{Revision: 1, Brief: sdk.ConversationTaskBrief{Version: 1}, Dependencies: []sdk.ConversationTaskDependency{a}}},
 	}, upstreams: map[string]sdk.ConversationDelegation{
+		a.DelegationID: {ID: a.DelegationID, AgreementRevision: 1},
 		b.DelegationID: {ID: b.DelegationID, AgreementRevision: 2, Dependencies: []sdk.ConversationTaskDependency{{ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: "unadopted-later-dependency"}}}},
 	}}
 	s.repo = r

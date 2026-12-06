@@ -82,24 +82,11 @@ func (s *conversationCollaborationUseCases) contractPublicationLayer(ctx context
 	for index, edge := range edges {
 		queries[index] = dataaccess.ConversationContractPublicationQuery{DelegationID: edge.DelegationID, Revision: max(1, edge.AgreementRevision), Reader: reader}
 	}
-	results, err := batch.ConversationContractPublications(ctx, queries)
+	records, err := newConversationContractPublicationBatch(batch).Load(ctx, queries)
 	if err != nil {
-		return nil, err
+		return nil, dependencySourceError(err)
 	}
-	if len(results) != len(queries) {
-		return nil, conversationFailure("unavailable", "dependency_source_unavailable")
-	}
-	out := make([]persistence.ConversationContractPublicationRecord, len(results))
-	for index, result := range results {
-		if result.Query != queries[index] {
-			return nil, conversationFailure("unavailable", "dependency_source_unavailable")
-		}
-		if result.Err != nil {
-			return nil, dependencySourceError(result.Err)
-		}
-		out[index] = result.Record
-	}
-	return out, nil
+	return records, nil
 }
 
 // Older admissions may repeat the same edge because omitted and empty Fields
@@ -167,7 +154,8 @@ func (audit *conversationSourceAudit) preloadDependencies(ctx context.Context, d
 	if len(dependencies) == 0 || audit.s.contractSources == nil {
 		return nil
 	}
-	queries := make([]dataaccess.ConversationContractPublicationQuery, 0, len(dependencies))
+	const batchLimit = 256
+	queries := make([]dataaccess.ConversationContractPublicationQuery, 0, min(len(dependencies), batchLimit))
 	seen := make(map[dataaccess.ConversationContractPublicationQuery]bool, len(dependencies))
 	for _, edge := range dependencies {
 		if edge.DelegationID == "" {
@@ -180,21 +168,22 @@ func (audit *conversationSourceAudit) preloadDependencies(ctx context.Context, d
 		seen[item] = true
 		queries = append(queries, item)
 	}
-	if len(queries) == 0 {
-		return nil
-	}
-	results, err := audit.s.contractSources.ConversationContractPublications(ctx, queries)
-	if err != nil {
-		return err
-	}
-	if len(results) != len(queries) {
-		return conversationFailure("unavailable", "dependency_source_unavailable")
-	}
-	for index, result := range results {
-		if result.Query != queries[index] {
+	for start := 0; start < len(queries); start += batchLimit {
+		end := min(start+batchLimit, len(queries))
+		results, err := audit.s.contractSources.ConversationContractPublications(ctx, queries[start:end])
+		if err != nil {
+			return err
+		}
+		if len(results) != end-start {
 			return conversationFailure("unavailable", "dependency_source_unavailable")
 		}
-		audit.contracts[queries[index]] = result
+		for index, result := range results {
+			query := queries[start+index]
+			if result.Query != query {
+				return conversationFailure("unavailable", "dependency_source_unavailable")
+			}
+			audit.contracts[query] = result
+		}
 	}
 	return nil
 }

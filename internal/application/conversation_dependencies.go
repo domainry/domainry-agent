@@ -4,6 +4,8 @@ import (
 	"context"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	"github.com/domainry/domainry-agent/internal/execution"
 )
 
@@ -79,16 +81,37 @@ func (s *conversationCollaborationUseCases) ConversationAgreementHistory(ctx con
 	if err != nil {
 		return out, err
 	}
+	publicationRecords := make([]persistence.ConversationContractPublicationRecord, len(out.Items))
+	if len(out.Items) > 0 && s.repositoryCapabilities().sources.contracts != nil {
+		batch := s.contractSources
+		if batch == nil {
+			batch = s.repositoryCapabilities().sources.contractBatch
+		}
+		if batch == nil {
+			return sdk.ConversationAgreementHistory{}, conversationFailure("unavailable", "dependency_source_unavailable")
+		}
+		queries := make([]dataaccess.ConversationContractPublicationQuery, len(out.Items))
+		for index, item := range out.Items {
+			queries[index] = dataaccess.ConversationContractPublicationQuery{DelegationID: id, Revision: item.Revision, Reader: a}
+		}
+		publicationRecords, err = newConversationContractPublicationBatch(batch).Load(ctx, queries)
+		if err != nil {
+			return sdk.ConversationAgreementHistory{}, err
+		}
+	}
 	audit := s.sourceAudit(a)
+	dependencies := make([]sdk.ConversationTaskDependency, 0)
 	for _, item := range out.Items {
+		dependencies = append(dependencies, item.Dependencies...)
+	}
+	if err = audit.preloadDependencies(ctx, dependencies); err != nil {
+		return sdk.ConversationAgreementHistory{}, err
+	}
+	for index, item := range out.Items {
 		itemCtx := ctx
 		refs := []sdk.ConversationRunReference{}
-		if publications := s.repositoryCapabilities().sources.contracts; publications != nil {
-			record, recordErr := publications.ConversationContractPublicationRecord(ctx, id, item.Revision, a)
-			if recordErr != nil {
-				return sdk.ConversationAgreementHistory{}, recordErr
-			}
-			refs = directContractSourceReferences(record)
+		if len(publicationRecords) > 0 {
+			refs = directContractSourceReferences(publicationRecords[index])
 		}
 		if len(refs) > 0 {
 			itemCtx = context.WithValue(ctx, conversationPublishedSourceKey{}, conversationPublishedSource{purpose: "contract", delegationID: id, roots: refs})

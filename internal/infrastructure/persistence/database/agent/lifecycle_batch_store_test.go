@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentstate "github.com/domainry/domainry-agent-sdk/state"
 	"github.com/domainry/domainry-agent/internal/dataaccess"
+	ormdialect "github.com/domainry/domainry-orm/dialect"
 	"github.com/domainry/domainry-orm/query"
 )
 
@@ -41,6 +43,37 @@ func lifecycleStateCandidates(size int, now time.Time) ([]agentstate.AgentStateR
 		}
 	}
 	return states, candidates
+}
+
+func TestLifecycleCorrelatedSubqueriesDoNotBindProjectionConstants(t *testing.T) {
+	baseRenderer, err := ormdialect.New(ormdialect.Postgres)
+	if err != nil {
+		t.Fatal(err)
+	}
+	renderer := baseRenderer.WithSchema("lifecycle_query_test")
+	now := time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)
+	statement, args, err := buildConversationLifecycleCandidateQuery(renderer, "tenant-lifecycle", agentpersistence.LifecycleQuery{
+		Now: now, Retention: 24 * time.Hour, StatusRetention: map[string]time.Duration{"archived": 24 * time.Hour}, Limit: 100,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(args) < 4 || args[3] != agentRunKindConversation || strings.Contains(statement, "NOT EXISTS (SELECT $") || !strings.Contains(statement, `SELECT "lifecycle_active_run"."run_id"`) {
+		t.Fatalf("candidate query has unstable correlated projection: statement=%s args=%#v", statement, args)
+	}
+
+	statement, args, err = buildConversationLifecycleTaskPlanDelete(renderer, []lifecycleConversationKey{{owner: "owner", id: "conversation"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(statement, "EXISTS (SELECT $") || !strings.Contains(statement, `SELECT "lifecycle_task"."task_id"`) {
+		t.Fatalf("task plan query has unstable correlated projection: statement=%s args=%#v", statement, args)
+	}
+	for index, arg := range args {
+		if _, ok := arg.(string); !ok {
+			t.Fatalf("task plan query argument %d is not an identity/status string: %#v", index, arg)
+		}
+	}
 }
 
 func TestLifecycleStateDeleteBatchDeletesOneTenAndOneHundredWithOneCollectionCall(t *testing.T) {

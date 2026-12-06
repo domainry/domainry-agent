@@ -26,13 +26,13 @@ type lifecycleConversationRow struct {
 	raw               []byte
 }
 
-func (s LifecycleStore) listConversationLifecycleCandidates(ctx context.Context, tenantID string, queryValue agentpersistence.LifecycleQuery) ([]agentpersistence.LifecycleCandidate, error) {
+func buildConversationLifecycleCandidateQuery(renderer query.Renderer, tenantID string, queryValue agentpersistence.LifecycleQuery) (string, []any, error) {
 	retention := queryValue.Retention
 	if value := queryValue.StatusRetention["archived"]; value > 0 {
 		retention = value
 	}
-	active := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Alias("lifecycle_active_run").
-		Projections(query.Project(query.Value(1))).
+	active := query.NewSelectBuilder(renderer, agentRunTable).Alias("lifecycle_active_run").
+		Projections(query.Project(query.QualifiedColumn("lifecycle_active_run", "run_id"))).
 		Where(query.And(
 			agentRunKindPredicate(agentRunKindConversation),
 			query.EqualExpressions(query.QualifiedColumn("lifecycle_active_run", "owner_key"), query.TableColumn("_agent_conversations", "owner_key")),
@@ -44,7 +44,7 @@ func (s LifecycleStore) listConversationLifecycleCandidates(ctx context.Context,
 			),
 		))
 	columns := append([]string{"owner_key"}, conversationProjectionColumns...)
-	builder := query.NewSelectBuilder(s.store.Renderer(), "_agent_conversations").Columns(columns...).
+	builder := query.NewSelectBuilder(renderer, "_agent_conversations").Columns(columns...).
 		Where(query.And(
 			query.Equal("authority_tenant_id", tenantID), query.Equal("archived", 1),
 			query.LessThanOrEqual("updated_at", queryValue.Now.Add(-retention).UTC().UnixMilli()),
@@ -53,7 +53,11 @@ func (s LifecycleStore) listConversationLifecycleCandidates(ctx context.Context,
 	if queryValue.Limit > 0 {
 		builder.Limit(queryValue.Limit)
 	}
-	statement, args, err := builder.Build()
+	return builder.Build()
+}
+
+func (s LifecycleStore) listConversationLifecycleCandidates(ctx context.Context, tenantID string, queryValue agentpersistence.LifecycleQuery) ([]agentpersistence.LifecycleCandidate, error) {
+	statement, args, err := buildConversationLifecycleCandidateQuery(s.store.Renderer(), tenantID, queryValue)
 	if err != nil {
 		return nil, fmt.Errorf("build Conversation lifecycle candidate batch: %w", err)
 	}
@@ -131,6 +135,19 @@ func lifecycleConversationKeysQualifiedPredicate(keys []lifecycleConversationKey
 		)
 	}
 	return query.Or(predicates...)
+}
+
+func buildConversationLifecycleTaskPlanDelete(renderer query.Renderer, eligible []lifecycleConversationKey) (string, []any, error) {
+	taskPlanSource := query.NewSelectBuilder(renderer, conversationTaskTable).Alias("lifecycle_task").
+		Projections(query.Project(query.QualifiedColumn("lifecycle_task", "task_id"))).
+		Where(query.And(
+			query.EqualValue(query.QualifiedColumn("lifecycle_task", "record_kind"), conversationTaskKindTask),
+			query.EqualExpressions(query.QualifiedColumn("lifecycle_task", "owner_key"), query.TableColumn(conversationItemTable, "owner_key")),
+			query.EqualExpressions(query.QualifiedColumn("lifecycle_task", "task_id"), query.TableColumn(conversationItemTable, "subject_id")),
+			lifecycleConversationKeysQualifiedPredicate(eligible, "lifecycle_task", "source_conversation_id"),
+		))
+	return query.NewDeleteBuilder(renderer, conversationItemTable).
+		Where(query.And(query.Equal("item_kind", conversationItemTaskPlan), query.ExistsSubquery(taskPlanSource))).Build()
 }
 
 func (s LifecycleStore) conversationLifecyclePayloads(ctx context.Context, rows []lifecycleConversationRow) ([]json.RawMessage, error) {
@@ -486,16 +503,7 @@ func (s LifecycleStore) deleteConversationLifecycleCandidates(ctx context.Contex
 			return 0, fmt.Errorf("execute Conversation lifecycle %s delete batch: %w", table, err)
 		}
 	}
-	taskPlanSource := query.NewSelectBuilder(s.store.Renderer(), conversationTaskTable).Alias("lifecycle_task").
-		Projections(query.Project(query.Value(1))).
-		Where(query.And(
-			query.EqualValue(query.QualifiedColumn("lifecycle_task", "record_kind"), conversationTaskKindTask),
-			query.EqualExpressions(query.QualifiedColumn("lifecycle_task", "owner_key"), query.TableColumn(conversationItemTable, "owner_key")),
-			query.EqualExpressions(query.QualifiedColumn("lifecycle_task", "task_id"), query.TableColumn(conversationItemTable, "subject_id")),
-			lifecycleConversationKeysQualifiedPredicate(eligible, "lifecycle_task", "source_conversation_id"),
-		))
-	statement, args, err = query.NewDeleteBuilder(s.store.Renderer(), conversationItemTable).
-		Where(query.And(query.Equal("item_kind", conversationItemTaskPlan), query.ExistsSubquery(taskPlanSource))).Build()
+	statement, args, err = buildConversationLifecycleTaskPlanDelete(s.store.Renderer(), eligible)
 	if err != nil {
 		return 0, fmt.Errorf("build Conversation lifecycle task plan delete batch: %w", err)
 	}
