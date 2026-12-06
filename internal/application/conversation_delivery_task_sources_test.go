@@ -16,15 +16,17 @@ type taskReceiptRepository struct {
 	persistence.ConversationTaskReadRepository
 	persistence.ConversationHistoryRepository
 	persistence.ConversationArtifactRepository
-	artifact    persistence.ConversationArtifactRecord
-	task        sdk.ConversationTask
-	message     sdk.ConversationMessage
-	snapshots   map[string]persistence.ConversationSourceSnapshot
-	missing     bool
-	wrongRun    bool
-	sourceRefs  []sdk.ConversationRunReference
-	batchReads  int
-	singleReads int
+	artifact               persistence.ConversationArtifactRecord
+	task                   sdk.ConversationTask
+	message                sdk.ConversationMessage
+	snapshots              map[string]persistence.ConversationSourceSnapshot
+	missing                bool
+	wrongRun               bool
+	sourceRefs             []sdk.ConversationRunReference
+	batchReads             int
+	singleReads            int
+	conversationBatchReads int
+	snapshotBatchReads     int
 }
 
 func (r *taskReceiptRepository) ArtifactRecord(_ context.Context, id string, version int64, a sdk.ConversationAuthority) (persistence.ConversationArtifactRecord, error) {
@@ -39,6 +41,20 @@ func (r *taskReceiptRepository) Get(ctx context.Context, id string, a sdk.Conver
 	// Explicitly exercise the same-delegation raw-data permission boundary.
 	c.DelegationID = "released"
 	return c, err
+}
+
+func (r *taskReceiptRepository) ConversationRecords(_ context.Context, queries []dataaccess.ConversationRecordQuery) ([]dataaccess.ConversationRecordResult, error) {
+	r.conversationBatchReads++
+	results := make([]dataaccess.ConversationRecordResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		if query.Authority != r.a || query.ConversationID != "producer" {
+			results[index].Err = invalidPersonalReceipt()
+			continue
+		}
+		results[index].Conversation = sdk.Conversation{ID: query.ConversationID, DelegationID: "released"}
+	}
+	return results, nil
 }
 func (r *taskReceiptRepository) ConversationTask(_ context.Context, id string, a sdk.ConversationAuthority) (sdk.ConversationTask, error) {
 	r.singleReads++
@@ -77,6 +93,35 @@ func (r *taskReceiptRepository) ConversationSourceSnapshot(_ context.Context, re
 	}
 	r.sourceRefs = append(r.sourceRefs, ref)
 	return r.snapshots[ref.RunID], nil
+}
+
+func (r *taskReceiptRepository) ConversationSourceSnapshots(_ context.Context, queries []dataaccess.ConversationSourceSnapshotQuery) ([]dataaccess.ConversationSourceSnapshotResult, error) {
+	r.snapshotBatchReads++
+	results := make([]dataaccess.ConversationSourceSnapshotResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		if query.Authority != r.a || query.Reference.ConversationID != "producer" {
+			results[index].Err = invalidPersonalReceipt()
+			continue
+		}
+		r.sourceRefs = append(r.sourceRefs, query.Reference)
+		snapshot := r.snapshots[query.Reference.RunID]
+		snapshot.Authority = r.a
+		snapshot.Run.ID = query.Reference.RunID
+		snapshot.Run.ConversationID = query.Reference.ConversationID
+		if query.Reference.RunID == "execution-run" {
+			taskID := r.task.ID
+			if r.wrongRun {
+				taskID = "another-task"
+			}
+			snapshot.Run.Status = "completed"
+			snapshot.Run.Attempt = 1
+			snapshot.Run.Steps = []sdk.ConversationStepView{{Number: 0, Status: "completed"}}
+			snapshot.Run.BackgroundTask = &sdk.ConversationTaskExecution{TaskID: taskID}
+		}
+		results[index].Snapshot = snapshot
+	}
+	return results, nil
 }
 func (r *taskReceiptRepository) HistoryMessage(_ context.Context, conversation, id string, a sdk.ConversationAuthority) (sdk.ConversationMessage, error) {
 	if a != r.a || conversation != "producer" || id != r.message.ID {
@@ -117,7 +162,7 @@ func TestTaskDeliveryReceiptsSeparateControlsFromCurrentExecutionAndSources(t *t
 			repo := &taskReceiptRepository{personalReceiptRepository: &personalReceiptRepository{a: a, record: record}, task: task, snapshots: map[string]persistence.ConversationSourceSnapshot{}, message: sdk.ConversationMessage{ID: "answer", ConversationID: "producer", RunID: "execution-run", Role: "assistant", BackgroundTaskID: task.ID, Content: "Original answer"}}
 			policy := &deliveryArtifactPolicy{denied: map[string]bool{key: true}, disabled: map[string]bool{}}
 			executor := &deliveryReadTestHost{}
-			s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolHost: &profileToolHost{base: executor, allowed: map[string]bool{}}, ToolAvailability: policy, PersonalAuthorizer: policy, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}})
+			s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, sourceSnapshots: repo, options: ConversationOptions{ToolHost: &profileToolHost{base: executor, allowed: map[string]bool{}}, ToolAvailability: policy, PersonalAuthorizer: policy, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}})
 			owner := sdk.ConversationRunReference{ConversationID: "producer", RunID: "run"}
 			base := context.WithValue(t.Context(), conversationAgentContextKey{}, &sdk.ConversationAgentSnapshot{})
 			ctx := deliverySourceContext(base, "released")
@@ -131,6 +176,12 @@ func TestTaskDeliveryReceiptsSeparateControlsFromCurrentExecutionAndSources(t *t
 			}
 			if repo.batchReads == 0 || repo.singleReads != 0 {
 				t.Fatalf("Task receipt batch_reads=%d single_reads=%d", repo.batchReads, repo.singleReads)
+			}
+			if repo.conversationBatchReads == 0 {
+				t.Fatal("Task receipt did not use the Conversation record batch")
+			}
+			if repo.snapshotBatchReads == 0 {
+				t.Fatal("Task receipt did not preload Run snapshots as a batch")
 			}
 			for _, ref := range repo.sourceRefs {
 				if ref.RunID == owner.RunID && ref.BeforeStep != record.Step+1 {

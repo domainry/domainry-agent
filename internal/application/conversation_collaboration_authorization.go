@@ -109,18 +109,17 @@ func (s *conversationCollaborationUseCases) authorizeCollaborationConversation(c
 	if err != nil {
 		return err
 	}
+	return s.authorizeCollaborationConversationRecord(ctx, c, operation, a)
+}
+
+func (s *conversationCollaborationUseCases) authorizeCollaborationConversationRecord(ctx context.Context, c sdk.Conversation, operation string, a sdk.ConversationAuthority) error {
+	if s.repositoryCapabilities().collaboration.collaboration == nil {
+		return nil
+	}
 	if c.DelegationID == "" {
 		return nil
 	}
-	repo, err := s.collaborationRepository()
-	if err != nil {
-		return err
-	}
-	d, err := repo.ConversationDelegation(ctx, c.DelegationID, a)
-	if err != nil {
-		return err
-	}
-	return s.authorizeCollaboration(ctx, operation, &d, a)
+	return s.authorizeCollaborationID(withConversationCollaborationAuthorizationCache(ctx), c.DelegationID, operation, a)
 }
 
 func (audit *conversationSourceAudit) collaborationResult(ctx context.Context, d sdk.ConversationDelegationDetail) error {

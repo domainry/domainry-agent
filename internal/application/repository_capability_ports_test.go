@@ -58,6 +58,9 @@ func TestCompileConversationRepositoryPortsReportsAllRequiredCapabilities(t *tes
 			t.Errorf("required capability diagnostics omitted %s: %v", capability, err)
 		}
 	}
+	if !strings.Contains(err.Error(), "conversation-base:v1 requires conversation-record-batch:v1") {
+		t.Errorf("required capability diagnostics omitted Conversation record batch: %v", err)
+	}
 }
 
 func TestCompileConversationRepositoryPortsRequiresArtifactRecordBatch(t *testing.T) {

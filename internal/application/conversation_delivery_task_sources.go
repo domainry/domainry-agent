@@ -198,22 +198,7 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 	} else {
 		return nil, conversationFailure("unavailable", "tasks_unavailable")
 	}
-	roots := []sdk.ConversationRunReference{{ConversationID: owner.ConversationID, RunID: owner.RunID, BeforeStep: record.Step + 2}}
-	readRun := func(ref sdk.ConversationRunReference) error {
-		if ref.RunID == "" {
-			return nil
-		}
-		if ref.ConversationID == owner.ConversationID && ref.RunID == owner.RunID {
-			// The task's source may be the run which created/read it. Its input
-			// depends only on the prefix before this call, not on this receipt.
-			ref.BeforeStep = record.Step + 1
-		}
-		part, err := audit.run(ctx, ref)
-		if err == nil {
-			roots = mergeConversationSources(roots, part)
-		}
-		return err
-	}
+	normalizedViews := make([]sdk.ConversationTaskDetail, len(views))
 	for index, saved := range views {
 		current := currentTasks[index]
 		if compact, ok := compactViews[saved.ID]; ok {
@@ -233,6 +218,83 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 		if update, ok := updates[saved.ID]; ok && (update.ExpectedRevision+1 != saved.AgreementRevision || mustConversationDigest(update.Brief) != mustConversationDigest(saved.Brief)) {
 			return nil, fmt.Errorf("task update agreement: %w", invalidPersonalReceipt())
 		}
+		normalizedViews[index] = saved
+	}
+	conversationIDs := make([]string, 0, len(currentTasks)*2)
+	conversationSeen := make(map[string]bool, len(currentTasks)*2)
+	for _, task := range currentTasks {
+		for _, id := range []string{task.SourceConversationID, conversationTaskExecutionConversation(task)} {
+			if !conversationSeen[id] {
+				conversationSeen[id] = true
+				conversationIDs = append(conversationIDs, id)
+			}
+		}
+	}
+	conversationQueries := make([]dataaccess.ConversationRecordQuery, len(conversationIDs))
+	for index, id := range conversationIDs {
+		conversationQueries[index] = dataaccess.ConversationRecordQuery{ConversationID: id, Authority: audit.a}
+	}
+	var conversationRecords []sdk.Conversation
+	if batchReader := audit.s.repositoryCapabilities().core.conversations; batchReader != nil {
+		var err error
+		conversationRecords, err = newConversationRecordBatch(batchReader).Load(ctx, conversationQueries)
+		if err != nil {
+			return nil, err
+		}
+	} else if len(conversationQueries) == 1 {
+		conversation, err := audit.s.repo.Get(ctx, conversationQueries[0].ConversationID, audit.a)
+		if err != nil {
+			return nil, err
+		}
+		conversationRecords = []sdk.Conversation{conversation}
+	} else {
+		return nil, conversationFailure("unavailable", "conversation_read_unavailable")
+	}
+	conversations := make(map[string]sdk.Conversation, len(conversationRecords))
+	for _, conversation := range conversationRecords {
+		conversations[conversation.ID] = conversation
+	}
+	runReferences := make([]sdk.ConversationRunReference, 0, len(currentTasks)*2)
+	for index, current := range currentTasks {
+		if current.SourceRunID != "" {
+			ref := sdk.ConversationRunReference{ConversationID: current.SourceConversationID, RunID: current.SourceRunID}
+			if ref.ConversationID == owner.ConversationID && ref.RunID == owner.RunID {
+				ref.BeforeStep = record.Step + 1
+			}
+			runReferences = append(runReferences, ref)
+		}
+		executionRunID := normalizedViews[index].ExecutionRunID
+		executionSteps := normalizedViews[index].Progress.Steps
+		if executionRunID != "" {
+			runReferences = append(runReferences, sdk.ConversationRunReference{
+				ConversationID: conversationTaskExecutionConversation(current),
+				RunID:          executionRunID,
+				BeforeStep:     executionSteps + 1,
+			})
+		}
+	}
+	runReferences = mergeConversationSources(runReferences)
+	if err := audit.preloadGraph(ctx, runReferences); err != nil {
+		return nil, err
+	}
+	roots := []sdk.ConversationRunReference{{ConversationID: owner.ConversationID, RunID: owner.RunID, BeforeStep: record.Step + 2}}
+	readRun := func(ref sdk.ConversationRunReference) error {
+		if ref.RunID == "" {
+			return nil
+		}
+		if ref.ConversationID == owner.ConversationID && ref.RunID == owner.RunID {
+			// The task's source may be the run which created/read it. Its input
+			// depends only on the prefix before this call, not on this receipt.
+			ref.BeforeStep = record.Step + 1
+		}
+		part, err := audit.run(ctx, ref)
+		if err == nil {
+			roots = mergeConversationSources(roots, part)
+		}
+		return err
+	}
+	for index, saved := range normalizedViews {
+		current := currentTasks[index]
 		if err := audit.s.authorizeCollaborationTask(ctx, current, "execution_read", audit.a); err != nil {
 			return nil, err
 		}
@@ -255,10 +317,11 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 		// Even same-delegation raw task input/details require execution_read.
 		// Do not use the narrower provenance-only delivery permission here.
 		for _, id := range []string{current.SourceConversationID, conversationTaskExecutionConversation(current)} {
-			if _, err := audit.s.repo.Get(ctx, id, audit.a); err != nil {
-				return nil, err
+			conversation, found := conversations[id]
+			if !found {
+				return nil, conversationFailure("not_found", "not_found")
 			}
-			if err := audit.s.authorizeCollaborationConversation(ctx, id, "execution_read", audit.a); err != nil {
+			if err := audit.s.authorizeCollaborationConversationRecord(ctx, conversation, "execution_read", audit.a); err != nil {
 				return nil, err
 			}
 		}
@@ -274,9 +337,23 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 		}
 		if saved.ExecutionRunID != "" {
 			id := conversationTaskExecutionConversation(current)
-			run, err := audit.s.repo.Run(ctx, id, saved.ExecutionRunID, audit.a)
-			if err != nil {
-				return nil, err
+			executionRef := sdk.ConversationRunReference{ConversationID: id, RunID: saved.ExecutionRunID, BeforeStep: saved.Progress.Steps + 1}
+			var run sdk.ConversationRun
+			if audit.s.sourceSnapshots != nil {
+				entry, loaded := audit.preloaded[sourceSnapshotKey{reference: executionRef, authority: audit.evidenceAuthority(executionRef)}]
+				if !loaded {
+					return nil, fmt.Errorf("Task execution snapshot %s/%s before step %d: %w", executionRef.ConversationID, executionRef.RunID, executionRef.BeforeStep, conversationFailure("unavailable", "source_read_unavailable"))
+				}
+				if entry.err != nil {
+					return nil, fmt.Errorf("read Task execution snapshot %s/%s: %w", executionRef.ConversationID, executionRef.RunID, entry.err)
+				}
+				run = entry.snapshot.Run
+			} else {
+				var err error
+				run, err = audit.s.repo.Run(ctx, id, saved.ExecutionRunID, audit.a)
+				if err != nil {
+					return nil, err
+				}
 			}
 			if run.BackgroundTask == nil || run.BackgroundTask.TaskID != saved.ID {
 				return nil, fmt.Errorf("task execution identity: %w", invalidPersonalReceipt())
@@ -284,7 +361,7 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 			if saved.Progress.Steps > len(run.Steps) {
 				return nil, fmt.Errorf("task execution progress: %w", invalidPersonalReceipt())
 			}
-			if err := readRun(sdk.ConversationRunReference{ConversationID: id, RunID: saved.ExecutionRunID, BeforeStep: saved.Progress.Steps + 1}); err != nil {
+			if err := readRun(executionRef); err != nil {
 				return nil, err
 			}
 			if saved.Result != nil {

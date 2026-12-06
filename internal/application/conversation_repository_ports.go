@@ -47,6 +47,7 @@ type conversationPeerHarnessRepository interface {
 }
 
 type conversationCoreRepositoryPorts struct {
+	conversations    dataaccess.ConversationRecordBatchReader
 	runs             enterpriseconversation.RunRepository
 	commits          harnessports.CommitDecisionStore
 	preparedEffects  harnessports.PreparedEffectStore
@@ -54,6 +55,7 @@ type conversationCoreRepositoryPorts struct {
 	capacity         persistence.ConversationCapacityRepository
 	deletion         persistence.ConversationDeletionRepository
 	history          persistence.ConversationHistoryRepository
+	historyMessages  dataaccess.ConversationHistoryMessageBatchReader
 	followUps        persistence.ConversationFollowUpEventRepository
 	runtimeValidator activeHarnessRuntimeValidator
 	interruptions    conversationRunInterruptionRepository
@@ -154,6 +156,7 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 	}
 	ports := &conversationRepositoryPorts{base: repo}
 	ports.core = conversationCoreRepositoryPorts{
+		conversations:    conversationRepositoryPort[dataaccess.ConversationRecordBatchReader](repo),
 		runs:             conversationRepositoryPort[enterpriseconversation.RunRepository](repo),
 		commits:          conversationRepositoryPort[harnessports.CommitDecisionStore](repo),
 		preparedEffects:  conversationRepositoryPort[harnessports.PreparedEffectStore](repo),
@@ -161,6 +164,7 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		capacity:         conversationRepositoryPort[persistence.ConversationCapacityRepository](repo),
 		deletion:         conversationRepositoryPort[persistence.ConversationDeletionRepository](repo),
 		history:          conversationRepositoryPort[persistence.ConversationHistoryRepository](repo),
+		historyMessages:  conversationRepositoryPort[dataaccess.ConversationHistoryMessageBatchReader](repo),
 		followUps:        conversationRepositoryPort[persistence.ConversationFollowUpEventRepository](repo),
 		runtimeValidator: conversationRepositoryPort[activeHarnessRuntimeValidator](repo),
 		interruptions:    conversationRepositoryPort[conversationRunInterruptionRepository](repo),
@@ -255,6 +259,12 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		if ports.sources.sources != nil && (ports.sources.snapshotBatch == nil || ports.sources.authorityBatch == nil) {
 			diagnostics = append(diagnostics, fmt.Errorf("source:v1 requires source-snapshot-batch:v1 and source-authority-batch:v1"))
 		}
+		if ports.core.conversations == nil {
+			diagnostics = append(diagnostics, fmt.Errorf("conversation-base:v1 requires conversation-record-batch:v1"))
+		}
+		if ports.core.history != nil && ports.core.historyMessages == nil {
+			diagnostics = append(diagnostics, fmt.Errorf("history:v1 requires history-message-batch:v1"))
+		}
 		if ports.sources.releases != nil && ports.sources.releaseBatch == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("source-release:v1 requires source-release-batch:v1"))
 		}
@@ -294,14 +304,14 @@ func compileConversationRepositoryCapabilityDescriptor(ports *conversationReposi
 	}{
 		{"agent-ancestry:v1", ports.collaboration.agentAncestry}, {"agent-discovery:v1", ports.collaboration.agentDiscovery},
 		{"artifact-mutation:v1", ports.content.artifactMutations}, {"artifact-record-batch:v1", ports.content.artifactRecords}, {"artifact:v1", ports.content.artifacts}, {"attachment:v1", ports.content.attachments},
-		{"business-event-task:v1", ports.tasks.businessEvents}, {"capacity:v1", ports.core.capacity}, {"code-execution:v1", ports.execution.code},
+		{"business-event-task:v1", ports.tasks.businessEvents}, {"capacity:v1", ports.core.capacity}, {"code-execution:v1", ports.execution.code}, {"conversation-record-batch:v1", ports.core.conversations},
 		{"collaboration:v1", ports.collaboration.collaboration}, {"commit-decision:v1", ports.core.commits}, {"confirmation-batch:v1", ports.execution.confirmationBatch},
 		{"contract-publication-batch:v1", ports.sources.contractBatch}, {"contract-publication:v1", ports.sources.contracts},
 		{"delegation-execution:v1", ports.collaboration.delegationExecution}, {"delegation-participant:v1", ports.collaboration.delegationParticipants}, {"delegation-transfer:v1", ports.collaboration.delegationTransfers},
 		{"deletion:v1", ports.core.deletion}, {"delivery-publication:v1", ports.collaboration.deliveryPublication}, {"delivery-verification:v1", ports.collaboration.deliveryVerification},
 		{"disagreement:v1", ports.collaboration.disagreements}, {"execution-call-batch:v1", ports.execution.callBatch}, {"execution-history:v1", ports.execution.history}, {"execution-publication-owner:v1", ports.execution.publicationOwner},
 		{"execution-read:v1", ports.execution.read}, {"execution-sharing:v1", ports.execution.sharing}, {"execution-snapshot:v1", ports.execution.snapshot}, {"execution:v1", ports.execution.execution},
-		{"external-agent:v1", ports.collaboration.externalAgents}, {"follow-up:v1", ports.core.followUps}, {"fork:v1", ports.content.forks}, {"history:v1", ports.core.history},
+		{"external-agent:v1", ports.collaboration.externalAgents}, {"follow-up:v1", ports.core.followUps}, {"fork:v1", ports.content.forks}, {"history-message-batch:v1", ports.core.historyMessages}, {"history:v1", ports.core.history},
 		{"improvement:v1", ports.content.improvements}, {"input-admission:v1", ports.execution.inputAdmission}, {"input-invalidation:v1", ports.execution.inputInvalidation},
 		{"interaction:v1", ports.execution.interactions}, {"memory-candidate-recovery:v1", ports.content.memoryCandidateRecovery}, {"memory-evidence:v1", ports.content.memoryEvidence},
 		{"memory-management:v1", ports.core.memoryManagement}, {"memory-personal:v1", ports.content.memory}, {"memory-source-batch:v1", ports.content.memorySources},

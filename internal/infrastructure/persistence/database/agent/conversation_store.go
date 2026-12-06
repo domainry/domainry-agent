@@ -213,16 +213,20 @@ func conversationBindingProjection(c agentsdk.Conversation) (string, string) {
 }
 
 func setConversationInsertProjection(builder *query.InsertBuilder, owner, clientID, requestHash, bindingHash string, c agentsdk.Conversation) *query.InsertBuilder {
+	return builder.Columns(conversationInsertColumns...).Values(conversationInsertProjectionValues(owner, clientID, requestHash, bindingHash, c)...)
+}
+
+func conversationInsertProjectionValues(owner, clientID, requestHash, bindingHash string, c agentsdk.Conversation) []any {
 	bindingKind, bindingKey := conversationBindingProjection(c)
 	forkConversationID, forkRunID, forkBoundaryEventSeq, forkCreatedAt := conversationForkProjection(c)
-	return builder.Columns(conversationInsertColumns...).Values(
+	return []any{
 		owner, c.ID, clientID, requestHash, bindingKind, bindingKey, bindingHash,
 		c.RuntimeID, c.TenantID, c.UserID, c.DelegationID, c.AgentID,
 		forkConversationID, forkRunID, forkBoundaryEventSeq, forkCreatedAt,
 		c.Title, strings.ToLower(c.Title), c.TitleOrigin, c.TitleStatus, c.MemoryEnabled,
 		c.MemoryPreference.Mode, c.MemoryPreference.RetrievalMode, c.MemoryPreference.ProjectOnly, c.MemoryPreference.ProjectID,
 		c.CreatedAt.UnixMilli(), c.UpdatedAt.UnixMilli(), boolNumber(c.Archived), c.Revision, c.LastSeq, c.ActiveRunID, c.SummaryID,
-	)
+	}
 }
 
 func readConversationProjection(ctx context.Context, db conversationDB, renderer modulehost.Dialect, predicate query.Predicate) (agentsdk.Conversation, string, error) {
