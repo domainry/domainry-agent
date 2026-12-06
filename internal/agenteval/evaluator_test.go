@@ -160,6 +160,9 @@ func TestAnalyzeFailureDistributionPreservesMechanicalSignals(t *testing.T) {
 	if distribution.Version != FailureDistributionVersion || distribution.SuiteID != "v01-core" || !validSHA256(distribution.SuiteSHA256) || len(distribution.GateFailures) != 1 || !strings.Contains(distribution.GateFailures[0], "input token ratio") {
 		t.Fatalf("distribution identity=%+v", distribution)
 	}
+	if distribution.GateScope != failureGateScopePrimary || distribution.CaseScope != failureGateScopePrimary || distribution.GateEvidenceSHA256 != distribution.SuiteSHA256 {
+		t.Fatalf("primary distribution scope=%+v", distribution)
+	}
 	arm, ok := distribution.Arms[ArmBaseline]
 	if !ok || len(arm.Cases) != len(CoreCategories) {
 		t.Fatalf("baseline distribution=%+v", arm)
@@ -171,6 +174,42 @@ func TestAnalyzeFailureDistributionPreservesMechanicalSignals(t *testing.T) {
 	category := arm.ByCategory[CoreCategories[0]]
 	if category.CaseCount != 1 || category.FailedCases != 1 || category.FailedRequirements != 1 || category.IncorrectCompletions != 1 || category.ForbiddenEffects != 1 || category.ObservedSteps != 1 || category.DurationMillis != 100 || category.ModelCalls != 1 || category.InputTokens != 1000 {
 		t.Fatalf("category=%+v", category)
+	}
+}
+
+func TestAnalyzeRepeatedFailureDistributionUsesRepeatedGateDecision(t *testing.T) {
+	request := passingContinuousGateRequest()
+	family := request.Models[0]
+	original := family.Development
+	repeatedRuns := modelStabilityRuns(original.Suite, original.ProviderCalls, original.Suite.Gates.MinRepeatedRunsPerCase)
+	suite := original.Suite
+	for caseIndex := range suite.Cases {
+		baselineInput := suite.Cases[caseIndex].Runs[0].Usage.InputTokens
+		for runIndex := range suite.Cases[caseIndex].Runs {
+			if suite.Cases[caseIndex].Runs[runIndex].Arm == ArmDomainry {
+				suite.Cases[caseIndex].Runs[runIndex].Usage.InputTokens = baselineInput + 1
+			}
+		}
+	}
+	observation := liveObservation(suite, family.Identity, family.VerifierDigest)
+	evaluator := NewModelStabilityEvaluator()
+	evidence, err := evaluator.Build(observation.Suite, family.Identity.ProviderEndpointSHA256, repeatedRuns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primary, err := AnalyzeFailureDistribution(observation.Suite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeatedReport, repeated, err := NewFailureDistributionAnalyzer().AnalyzeRepeatedWithReport(observation.Suite, evidence.EndpointSHA256, evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(primary.GateFailures) == 0 || !repeatedReport.Passed || len(repeatedReport.Failures) != 0 || len(repeated.GateFailures) != 0 {
+		t.Fatalf("primary and repeated gate decisions were not separated: primary=%v repeated=%v", primary.GateFailures, repeated.GateFailures)
+	}
+	if repeated.GateScope != failureGateScopeRepeated || repeated.CaseScope != failureGateScopePrimary || repeated.GateEvidenceSHA256 != evidence.RunSHA256 {
+		t.Fatalf("repeated distribution did not bind the authoritative gate: %+v", repeated)
 	}
 }
 

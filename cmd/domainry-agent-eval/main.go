@@ -23,6 +23,7 @@ import (
 
 func main() {
 	input := flag.String("input", "", "path to a Domainry Agent Eval suite JSON file")
+	stabilityInput := flag.String("stability-input", "", "optional repeated-model stability evidence used with -input")
 	releaseInput := flag.String("release-input", "", "path to a continuous release-gate evidence JSON file")
 	releaseOutput := flag.String("release-output", "", "new path for the immutable Continuous Gate report JSON")
 	manifestInput := flag.String("manifest-input", "", "path to a complete Release Manifest spec JSON file")
@@ -68,6 +69,9 @@ func main() {
 	}
 	if modes != 1 {
 		fatal(fmt.Errorf("exactly one evaluation, release, candidate, or evidence-index input mode is required"))
+	}
+	if *stabilityInput != "" && *input == "" {
+		fatal(fmt.Errorf("-stability-input is only valid with -input"))
 	}
 	if *manifestInput != "" {
 		manifest, err := generateReleaseManifest(*manifestInput, *manifestSource, *manifestProvenance, *manifestBinary, *manifestOutput)
@@ -181,7 +185,7 @@ func main() {
 		runCore(*coreRoot, *coreSplit, *suiteOutput, *reportOutput, *providerOutput, *stabilityOutput, *failureOutput, *sourceCommit, *baselineConfig, *domainryConfig, *stabilityRepeats, *formalRelease, *liveProvider)
 		return
 	}
-	scoreSuite(*input, *failureOutput)
+	scoreSuite(*input, *stabilityInput, *failureOutput)
 }
 
 type modelQualityEvidenceInput struct {
@@ -453,7 +457,7 @@ func scoreRelease(input, output string) (agenteval.ContinuousGateReport, error) 
 	return report, nil
 }
 
-func scoreSuite(input, failureOutput string) {
+func scoreSuite(input, stabilityInput, failureOutput string) {
 	raw, err := os.ReadFile(input)
 	if err != nil {
 		fatal(err)
@@ -470,12 +474,36 @@ func scoreSuite(input, failureOutput string) {
 		}
 		fatal(err)
 	}
-	report, err := agenteval.Evaluate(suite)
+	var stability *agenteval.ModelStabilityEvidence
+	if strings.TrimSpace(stabilityInput) != "" {
+		var evidence agenteval.ModelStabilityEvidence
+		if err = decodeStrictJSONFile(stabilityInput, &evidence); err != nil {
+			fatal(fmt.Errorf("decode repeated-model stability evidence: %w", err))
+		}
+		stability = &evidence
+	}
+	var report agenteval.Report
+	var repeatedDistribution *agenteval.FailureDistribution
+	if stability == nil {
+		report, err = agenteval.Evaluate(suite)
+	} else if failureOutput != "" {
+		var distribution agenteval.FailureDistribution
+		report, distribution, err = agenteval.NewFailureDistributionAnalyzer().AnalyzeRepeatedWithReport(suite, stability.EndpointSHA256, *stability)
+		repeatedDistribution = &distribution
+	} else {
+		report, err = agenteval.NewModelStabilityEvaluator().EvaluateRepeated(suite, stability.EndpointSHA256, *stability)
+	}
 	if err != nil {
 		fatal(err)
 	}
 	if failureOutput != "" {
-		distribution, distributionErr := agenteval.AnalyzeFailureDistribution(suite)
+		var distribution agenteval.FailureDistribution
+		var distributionErr error
+		if stability == nil {
+			distribution, distributionErr = agenteval.AnalyzeFailureDistribution(suite)
+		} else {
+			distribution = *repeatedDistribution
+		}
 		if distributionErr != nil {
 			fatal(distributionErr)
 		}
@@ -594,7 +622,12 @@ func runCore(root, split, suiteOutput, reportOutput, providerOutput, stabilityOu
 		fatal(err)
 	}
 	var report agenteval.Report
-	if liveProvider {
+	var repeatedDistribution *agenteval.FailureDistribution
+	if liveProvider && failureOutput != "" {
+		var distribution agenteval.FailureDistribution
+		report, distribution, err = agenteval.NewFailureDistributionAnalyzer().AnalyzeRepeatedWithReport(suite, stability.EndpointSHA256, stability)
+		repeatedDistribution = &distribution
+	} else if liveProvider {
 		report, err = agenteval.NewModelStabilityEvaluator().EvaluateRepeated(suite, stability.EndpointSHA256, stability)
 	} else {
 		report, err = agenteval.Evaluate(suite)
@@ -603,7 +636,13 @@ func runCore(root, split, suiteOutput, reportOutput, providerOutput, stabilityOu
 		fatal(err)
 	}
 	if failureOutput != "" {
-		distribution, distributionErr := agenteval.AnalyzeFailureDistribution(suite)
+		var distribution agenteval.FailureDistribution
+		var distributionErr error
+		if liveProvider {
+			distribution = *repeatedDistribution
+		} else {
+			distribution, distributionErr = agenteval.AnalyzeFailureDistribution(suite)
+		}
 		if distributionErr != nil {
 			fatal(distributionErr)
 		}
