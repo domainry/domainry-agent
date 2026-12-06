@@ -96,41 +96,10 @@ func (audit *conversationSourceAudit) planToolRecord(ctx context.Context, owner 
 		return nil, err
 	}
 	roots := []sdk.ConversationRunReference{{ConversationID: owner.ConversationID, RunID: owner.RunID, BeforeStep: record.Step + 2}}
-	for _, step := range stored.Steps {
-		for _, ref := range step.Evidence {
-			results := audit.s.repositoryCapabilities().sources.results
-			if results == nil {
-				return nil, conversationFailure("unavailable", "result_read_unavailable")
-			}
-			source, readErr := results.ConversationResult(ctx, ref, producer)
-			if readErr != nil {
-				return nil, readErr
-			}
-			if source.Result == nil || source.State != "completed" || source.Step != ref.Step || source.Call.ID != ref.CallID || mustConversationDigest(source.Result) != ref.SHA256 {
-				return nil, conversationFailure("conflict", "result_reference_changed")
-			}
-			part, readErr := audit.record(ctx, sdk.ConversationRunReference{ConversationID: ref.ConversationID, RunID: ref.RunID}, source)
-			if readErr != nil {
-				return nil, readErr
-			}
-			roots = mergeConversationSources(roots, part)
-		}
-		for _, ref := range step.Artifacts {
-			reader, readErr := audit.s.artifactAccess(ctx, audit.a, "artifact_read", map[string]any{"id": ref.ID, "version": ref.Version})
-			if readErr != nil {
-				return nil, readErr
-			}
-			artifact, readErr := reader.ArtifactRecord(ctx, ref.ID, ref.Version, audit.a)
-			if readErr != nil {
-				return nil, readErr
-			}
-			if artifact.Artifact.Version != ref.Version || artifact.Artifact.SHA256 != ref.SHA256 {
-				return nil, conversationFailure("conflict", "plan_artifact_changed")
-			}
-			if readErr = audit.artifactSources(ctx, artifact); readErr != nil {
-				return nil, readErr
-			}
-		}
+	part, err := newConversationPlanSourceBatch(audit, producer).Authorize(ctx, stored)
+	if err != nil {
+		return nil, err
 	}
+	roots = mergeConversationSources(roots, part)
 	return roots, ctx.Err()
 }
