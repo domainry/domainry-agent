@@ -9,6 +9,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	agentharness "github.com/domainry/domainry-agent/internal/harness"
 )
 
@@ -65,11 +66,24 @@ func TestHistoryProjectionBatchesPriorTurnsAndSeparatesPrincipalInput(t *testing
 
 type archivedExecutionLinkRepository struct {
 	persistence.ConversationRepository
-	runs map[string]agentsdk.ConversationRun
+	runs                                map[string]agentsdk.ConversationRun
+	batchCalls, batchItems, singleCalls int
 }
 
 func (r *archivedExecutionLinkRepository) Run(_ context.Context, conversationID, runID string, _ agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error) {
-	return r.runs[conversationID+"\x00"+runID], nil
+	r.singleCalls++
+	return agentsdk.ConversationRun{}, fmt.Errorf("single Run read must not be used for archived execution links")
+}
+
+func (r *archivedExecutionLinkRepository) ConversationSourceSnapshots(_ context.Context, queries []dataaccess.ConversationSourceSnapshotQuery) ([]dataaccess.ConversationSourceSnapshotResult, error) {
+	r.batchCalls++
+	r.batchItems += len(queries)
+	results := make([]dataaccess.ConversationSourceSnapshotResult, len(queries))
+	for index, query := range queries {
+		results[index] = dataaccess.ConversationSourceSnapshotResult{Query: query}
+		results[index].Snapshot.Run = r.runs[query.Reference.ConversationID+"\x00"+query.Reference.RunID]
+	}
+	return results, nil
 }
 
 func TestExecutionLinksAndHistoryRemainTypedDataBeforePrincipalInput(t *testing.T) {
@@ -143,26 +157,32 @@ func TestArchivedExecutionLinksRecoverExactFactsWithoutCopyingValues(t *testing.
 				Citations: []agentsdk.ConversationCitation{{Operation: "get_record", ObjectKey: "deployment", RecordID: "record-42", Excerpt: secret}},
 			}}}},
 		},
-		"conversation-1\x00run-filler": {ID: "run-filler", ConversationID: "conversation-1", UserSeq: 3},
 	}}
-	service := bindConversationServiceForTest(&ConversationService{repo: repo})
+	references := make([]agentsdk.ConversationRunReference, 0, 100)
+	for index := 0; index < 99; index++ {
+		runID := fmt.Sprintf("run-filler-%03d", index)
+		repo.runs["conversation-1\x00"+runID] = agentsdk.ConversationRun{ID: runID, ConversationID: "conversation-1", UserSeq: int64(index + 3)}
+		references = append(references, agentsdk.ConversationRunReference{ConversationID: "conversation-1", RunID: runID})
+	}
+	references = append(references, agentsdk.ConversationRunReference{ConversationID: "conversation-1", RunID: "run-source"})
+	service := bindConversationServiceForTest(&ConversationService{repo: repo, sourceSnapshots: repo})
 	claim := persistence.ConversationClaim{Authority: authority, Run: agentsdk.ConversationRun{ID: "current-run", ConversationID: "conversation-1"}}
 	message, err := service.conversationArchivedExecutionLinkMessage(t.Context(), claim, agentsdk.ConversationSummary{
 		ID: "summary-1", ConversationID: "conversation-1", ThroughSeq: 4,
-		Sources: &agentsdk.ConversationSources{Version: 1, Runs: []agentsdk.ConversationRunReference{
-			{ConversationID: "conversation-1", RunID: "run-filler"},
-			{ConversationID: "conversation-1", RunID: "run-source"},
-		}},
+		Sources: &agentsdk.ConversationSources{Version: 1, Runs: references},
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if repo.batchCalls != 1 || repo.batchItems != 100 || repo.singleCalls != 0 {
+		t.Fatalf("batch_calls=%d batch_items=%d single_calls=%d", repo.batchCalls, repo.batchItems, repo.singleCalls)
 	}
 	for _, required := range []string{`"context_type":"archived_execution_index"`, `"run_id":"run-source"`, `"user_seq":1`, `"tools":["get_record"]`, `"object_key":"deployment"`, `"record_id":"record-42"`} {
 		if !strings.Contains(message.Content, required) {
 			t.Fatalf("archived locator missing %q: %s", required, message.Content)
 		}
 	}
-	for _, forbidden := range []string{secret, `"run_id":"run-filler"`, `"arguments"`, `"excerpt"`} {
+	for _, forbidden := range []string{secret, `"run_id":"run-filler-000"`, `"arguments"`, `"excerpt"`} {
 		if strings.Contains(message.Content, forbidden) {
 			t.Fatalf("archived locator leaked %q: %s", forbidden, message.Content)
 		}

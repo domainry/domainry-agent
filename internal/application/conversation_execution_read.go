@@ -88,16 +88,21 @@ func (s *conversationExecutionUseCases) conversationArchivedExecutionLinkMessage
 	}
 	locators := make([]conversationArchivedExecutionLocator, 0, len(summary.Sources.Runs))
 	seenRuns := map[string]bool{}
+	references := make([]agentsdk.ConversationRunReference, 0, len(summary.Sources.Runs))
 	for _, reference := range summary.Sources.Runs {
 		key := reference.ConversationID + "\x00" + reference.RunID
 		if reference.ConversationID == "" || reference.RunID == "" || seenRuns[key] {
 			continue
 		}
 		seenRuns[key] = true
-		run, err := s.repo.Run(ctx, reference.ConversationID, reference.RunID, claim.Authority)
-		if err != nil {
-			return agentsdk.ConversationModelMessage{}, err
-		}
+		references = append(references, reference)
+	}
+	snapshots, err := newConversationRunSnapshotBatch(s.sourceSnapshots, claim.Authority).Load(ctx, references)
+	if err != nil {
+		return agentsdk.ConversationModelMessage{}, err
+	}
+	for index, snapshot := range snapshots {
+		reference, run := references[index], snapshot.Run
 		locator := conversationArchivedExecutionLocator{ConversationID: reference.ConversationID, RunID: reference.RunID, UserSeq: run.UserSeq}
 		seenTools, seenEvidence := map[string]bool{}, map[string]bool{}
 		for _, step := range run.Steps {
