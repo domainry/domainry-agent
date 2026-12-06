@@ -33,6 +33,15 @@ func TestContinuousEvaluationGateRequiresTwoLiveModelFamiliesAndSameFrozenContra
 	if _, err = NewContinuousEvaluationGate().Evaluate(request); err == nil || !strings.Contains(err.Error(), "Development memory") {
 		t.Fatalf("Memory evidence from another model family was accepted: %v", err)
 	}
+
+	request = passingContinuousGateRequest()
+	drifted := request.Models[1].Development.Suite
+	drifted.Gates.MaxCostRatio += 0.25
+	request.Models[1].Development = liveObservation(drifted, request.Models[1].Identity, request.Models[1].VerifierDigest)
+	report, err = NewContinuousEvaluationGate().Evaluate(request)
+	if err != nil || report.Passed || !containsString(report.Failures, "same frozen tasks, budgets, price table, verifier and gates") || !containsContinuousGateFailureCategory(report, ContinuousGateFailureVerifier) {
+		t.Fatalf("cross-model gate drift report=%+v err=%v", report, err)
+	}
 }
 
 func TestContinuousEvaluationGateRequiresBoundLongMemEvalSplits(t *testing.T) {
@@ -185,7 +194,7 @@ func TestContinuousEvaluationGateRejectsReplayAsLiveAndUnsafeOrIncompleteEvidenc
 	request.FailureCoverage[1].RepeatedEffects = 1
 	request.Shadow.EnterpriseMutations = 1
 	report, err := NewContinuousEvaluationGate().Evaluate(request)
-	if err != nil || report.Passed || !containsString(report.Failures, "incomplete live sources") || !containsString(report.Failures, "disclosed protected data") || !containsString(report.Failures, "not actually triggered") || !containsString(report.Failures, "repeated an Effect") || !containsString(report.Failures, "Enterprise mutation") {
+	if err != nil || report.Passed || !containsString(report.Failures, "incomplete live sources") || !containsString(report.Failures, "disclosed protected data") || !containsString(report.Failures, "not actually triggered") || !containsString(report.Failures, "repeated an Effect") || !containsString(report.Failures, "Enterprise mutation") || !containsContinuousGateFailureCategory(report, ContinuousGateFailureVerifier) {
 		t.Fatalf("unsafe report=%+v err=%v", report, err)
 	}
 }
@@ -279,6 +288,23 @@ func TestContinuousEvaluationGateRejectsNumericallyValidButLowQualityModelEviden
 			t.Fatalf("quality gate did not report %q: %+v", want, report.Failures)
 		}
 	}
+	for _, category := range []ContinuousGateFailureCategory{
+		ContinuousGateFailureModelCapability, ContinuousGateFailurePrompt,
+		ContinuousGateFailureTool, ContinuousGateFailureStateRecovery,
+	} {
+		if !containsContinuousGateFailureCategory(report, category) {
+			t.Fatalf("quality gate has no %s diagnosis: %+v", category, report.FailureDiagnoses)
+		}
+	}
+}
+
+func containsContinuousGateFailureCategory(report ContinuousGateReport, category ContinuousGateFailureCategory) bool {
+	for index, diagnosis := range report.FailureDiagnoses {
+		if diagnosis.Category == category && index < len(report.Failures) && diagnosis.Message == report.Failures[index] {
+			return true
+		}
+	}
+	return false
 }
 
 func TestContinuousEvaluationGateRejectsModelQualityFromDifferentVerifier(t *testing.T) {

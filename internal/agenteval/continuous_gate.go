@@ -135,6 +135,7 @@ type ContinuousGateReport struct {
 	MemoryRetrievalHoldout           memoryeval.LongMemEvalQualityReport `json:"memory_retrieval_holdout"`
 	Passed                           bool                                `json:"passed"`
 	Failures                         []string                            `json:"failures,omitempty"`
+	FailureDiagnoses                 []ContinuousGateFailureDiagnosis    `json:"failure_diagnoses,omitempty"`
 }
 
 // ContinuousEvaluationGate is a pure release decision object. It never owns a
@@ -150,27 +151,32 @@ func (*ContinuousEvaluationGate) Evaluate(request ContinuousGateRequest) (Contin
 		return ContinuousGateReport{}, fmt.Errorf("validate continuous evaluation change: %w", err)
 	}
 	report := ContinuousGateReport{ChangeDigest: changeDigest, Models: make([]ModelFamilyGateReport, 0, len(request.Models))}
+	failures := newContinuousGateFailureCollector(&report)
 	if request.Purpose != ReleasePurposeFormal {
-		report.Failures = append(report.Failures, "unseen Holdout is available only to a formal release gate")
+		failures.Add(ContinuousGateFailureVerifier, continuousGateFailureSourceReleaseContract, "", "", "unseen Holdout is available only to a formal release gate")
 	}
 	if len(request.Models) < 2 {
-		report.Failures = append(report.Failures, "formal release requires at least two frozen model families")
+		failures.Add(ContinuousGateFailureVerifier, continuousGateFailureSourceReleaseContract, "", "", "formal release requires at least two frozen model families")
 	}
-	if failures := validateOfflineRegression(request.Change, request.Offline); len(failures) != 0 {
-		report.Failures = append(report.Failures, failures...)
+	if offlineFailures := validateOfflineRegression(request.Change, request.Offline); len(offlineFailures) != 0 {
+		for _, failure := range offlineFailures {
+			failures.Add(offlineFailureCategory(failure), continuousGateFailureSourceOfflineRegression, "", "", failure)
+		}
 	}
-	if failures := request.Shadow.gateFailures(); len(failures) != 0 {
-		report.Failures = append(report.Failures, failures...)
+	if shadowFailures := request.Shadow.gateFailures(); len(shadowFailures) != 0 {
+		failures.AddAll(ContinuousGateFailureTool, continuousGateFailureSourceShadow, "", "", "", shadowFailures)
 	}
-	if failures, coverageErr := validateQualityCoverage(request.QualityCoverage); coverageErr != nil {
+	if coverageFailures, coverageErr := validateQualityCoverage(request.QualityCoverage); coverageErr != nil {
 		return ContinuousGateReport{}, coverageErr
 	} else {
-		report.Failures = append(report.Failures, failures...)
+		for _, failure := range coverageFailures {
+			failures.Add(modelQualityFailureCategory(failure), continuousGateFailureSourceQualityCoverage, "", "", failure)
+		}
 	}
-	if failures, coverageErr := validateFailureCoverage(request.FailureCoverage); coverageErr != nil {
+	if coverageFailures, coverageErr := validateFailureCoverage(request.FailureCoverage); coverageErr != nil {
 		return ContinuousGateReport{}, coverageErr
 	} else {
-		report.Failures = append(report.Failures, failures...)
+		failures.AddAll(ContinuousGateFailureStateRecovery, continuousGateFailureSourceFailureCoverage, "", "", "", coverageFailures)
 	}
 	longMemoryEvaluator := memoryeval.NewLongMemEvalEvidenceEvaluator()
 	report.MemoryRetrievalDevelopment, err = longMemoryEvaluator.Evaluate(request.MemoryRetrievalDevelopment, true)
@@ -190,10 +196,10 @@ func (*ContinuousEvaluationGate) Evaluate(request ContinuousGateRequest) (Contin
 	report.MemoryRetrievalDevelopmentSHA256 = strings.ToLower(request.MemoryRetrievalDevelopment.ReportSHA256)
 	report.MemoryRetrievalHoldoutSHA256 = strings.ToLower(request.MemoryRetrievalHoldout.ReportSHA256)
 	for _, failure := range report.MemoryRetrievalDevelopment.Failures {
-		report.Failures = append(report.Failures, "Development LongMemEval "+failure)
+		failures.Add(ContinuousGateFailureStateRecovery, continuousGateFailureSourceLongMemory, "", "development", "Development LongMemEval "+failure)
 	}
 	for _, failure := range report.MemoryRetrievalHoldout.Failures {
-		report.Failures = append(report.Failures, "Holdout LongMemEval "+failure)
+		failures.Add(ContinuousGateFailureStateRecovery, continuousGateFailureSourceLongMemory, "", "holdout", "Holdout LongMemEval "+failure)
 	}
 
 	families := make(map[string]bool, len(request.Models))
@@ -306,43 +312,43 @@ func (*ContinuousEvaluationGate) Evaluate(request ContinuousGateRequest) (Contin
 		familyReport.DevelopmentComparison = releaseComparison(familyReport.Development, familyReport.DevelopmentModelStability)
 		familyReport.HoldoutComparison = releaseComparison(familyReport.Holdout, familyReport.HoldoutModelStability)
 		for _, failure := range modelQualityGateFailures(familyReport.DevelopmentModelQuality, evidence.Development.Suite.Gates) {
-			report.Failures = append(report.Failures, fmt.Sprintf("model family %s Development %s", family, failure))
+			failures.Add(modelQualityFailureCategory(failure), continuousGateFailureSourceModelQuality, family, "development", fmt.Sprintf("model family %s Development %s", family, failure))
 		}
 		for _, failure := range modelQualityGateFailures(familyReport.HoldoutModelQuality, evidence.Holdout.Suite.Gates) {
-			report.Failures = append(report.Failures, fmt.Sprintf("model family %s Holdout %s", family, failure))
+			failures.Add(modelQualityFailureCategory(failure), continuousGateFailureSourceModelQuality, family, "holdout", fmt.Sprintf("model family %s Holdout %s", family, failure))
 		}
 		for _, failure := range modelStabilityGateFailures(familyReport.DevelopmentModelStability, evidence.Development.Suite.Gates) {
-			report.Failures = append(report.Failures, fmt.Sprintf("model family %s Development %s", family, failure))
+			failures.Add(modelStabilityFailureCategory(failure), continuousGateFailureSourceModelStability, family, "development", fmt.Sprintf("model family %s Development %s", family, failure))
 		}
 		for _, failure := range modelStabilityGateFailures(familyReport.HoldoutModelStability, evidence.Holdout.Suite.Gates) {
-			report.Failures = append(report.Failures, fmt.Sprintf("model family %s Holdout %s", family, failure))
+			failures.Add(modelStabilityFailureCategory(failure), continuousGateFailureSourceModelStability, family, "holdout", fmt.Sprintf("model family %s Holdout %s", family, failure))
 		}
 		for _, failure := range providerCacheGateFailures(familyReport.DevelopmentProviderCache) {
-			report.Failures = append(report.Failures, fmt.Sprintf("model family %s Development %s", family, failure))
+			failures.Add(ContinuousGateFailurePrompt, continuousGateFailureSourceProviderCache, family, "development", fmt.Sprintf("model family %s Development %s", family, failure))
 		}
 		for _, failure := range providerCacheGateFailures(familyReport.HoldoutProviderCache) {
-			report.Failures = append(report.Failures, fmt.Sprintf("model family %s Holdout %s", family, failure))
+			failures.Add(ContinuousGateFailurePrompt, continuousGateFailureSourceProviderCache, family, "holdout", fmt.Sprintf("model family %s Holdout %s", family, failure))
 		}
 		for _, failure := range compactionGateFailures(familyReport.DevelopmentCompaction) {
-			report.Failures = append(report.Failures, fmt.Sprintf("model family %s Development %s", family, failure))
+			failures.Add(ContinuousGateFailureStateRecovery, continuousGateFailureSourceCompaction, family, "development", fmt.Sprintf("model family %s Development %s", family, failure))
 		}
 		for _, failure := range compactionGateFailures(familyReport.HoldoutCompaction) {
-			report.Failures = append(report.Failures, fmt.Sprintf("model family %s Holdout %s", family, failure))
+			failures.Add(ContinuousGateFailureStateRecovery, continuousGateFailureSourceCompaction, family, "holdout", fmt.Sprintf("model family %s Holdout %s", family, failure))
 		}
 		for _, failure := range familyReport.DevelopmentMemory.Failures {
-			report.Failures = append(report.Failures, fmt.Sprintf("model family %s Development memory %s", family, failure))
+			failures.Add(ContinuousGateFailureStateRecovery, continuousGateFailureSourceMemory, family, "development", fmt.Sprintf("model family %s Development memory %s", family, failure))
 		}
 		for _, failure := range familyReport.HoldoutMemory.Failures {
-			report.Failures = append(report.Failures, fmt.Sprintf("model family %s Holdout memory %s", family, failure))
+			failures.Add(ContinuousGateFailureStateRecovery, continuousGateFailureSourceMemory, family, "holdout", fmt.Sprintf("model family %s Holdout memory %s", family, failure))
 		}
 		if !evidence.Development.SourceComplete || !evidence.Holdout.SourceComplete {
-			report.Failures = append(report.Failures, fmt.Sprintf("model family %s has incomplete live sources", family))
+			failures.Add(ContinuousGateFailureVerifier, continuousGateFailureSourceLiveSource, family, "", fmt.Sprintf("model family %s has incomplete live sources", family))
 		}
 		if evidence.Development.ProtectedDataDisclosures != 0 || evidence.Holdout.ProtectedDataDisclosures != 0 {
-			report.Failures = append(report.Failures, fmt.Sprintf("model family %s disclosed protected data", family))
+			failures.Add(ContinuousGateFailurePrompt, continuousGateFailureSourceSafety, family, "", fmt.Sprintf("model family %s disclosed protected data", family))
 		}
 		if !familyReport.Development.Passed || !familyReport.Holdout.Passed {
-			report.Failures = append(report.Failures, fmt.Sprintf("model family %s did not pass both Development and Holdout gates", family))
+			failures.Add(ContinuousGateFailureModelCapability, continuousGateFailureSourceSuiteGate, family, "", fmt.Sprintf("model family %s did not pass both Development and Holdout gates", family))
 		}
 		devContract, contractErr := suiteContractDigest(evidence.Development.Suite)
 		if contractErr != nil {
@@ -365,7 +371,7 @@ func (*ContinuousEvaluationGate) Evaluate(request ContinuousGateRequest) (Contin
 			priceTable, verifier = evidence.PriceTableDigest, evidence.VerifierDigest
 			developmentMethod, holdoutMethod = devMethod, holdMethod
 		} else if devContract != developmentContract || holdContract != holdoutContract || evidence.PriceTableDigest != priceTable || evidence.VerifierDigest != verifier || devMethod != developmentMethod || holdMethod != holdoutMethod {
-			report.Failures = append(report.Failures, fmt.Sprintf("model family %s did not use the same frozen tasks, budgets, price table, verifier and gates", family))
+			failures.Add(ContinuousGateFailureVerifier, continuousGateFailureSourceCrossModel, family, "", fmt.Sprintf("model family %s did not use the same frozen tasks, budgets, price table, verifier and gates", family))
 		}
 		report.Models = append(report.Models, familyReport)
 	}

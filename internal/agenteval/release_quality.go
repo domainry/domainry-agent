@@ -130,6 +130,17 @@ func validateContinuousGateReportIdentity(report ContinuousGateReport) error {
 	if !validSHA256(report.ChangeDigest) || len(report.Models) == 0 || report.Passed != (len(report.Failures) == 0) {
 		return fmt.Errorf("Continuous Gate report identity or pass decision is invalid")
 	}
+	if len(report.FailureDiagnoses) != len(report.Failures) {
+		return fmt.Errorf("Continuous Gate failure diagnoses do not cover every failure")
+	}
+	for index, diagnosis := range report.FailureDiagnoses {
+		if err := diagnosis.Validate(); err != nil {
+			return fmt.Errorf("Continuous Gate failure diagnosis %d: %w", index, err)
+		}
+		if diagnosis.Message != report.Failures[index] {
+			return fmt.Errorf("Continuous Gate failure diagnosis %d does not match its failure", index)
+		}
+	}
 	seen := make(map[string]struct{}, len(report.Models))
 	memoryDevelopment := make([]releaseReportBinding[string], 0, len(report.Models))
 	memoryHoldout := make([]releaseReportBinding[string], 0, len(report.Models))

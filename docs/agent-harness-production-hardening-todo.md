@@ -185,10 +185,10 @@ Core 闭环后继续审计发现，原 `ModelQualityEvidence` 只有调用方提
 - [x] 为 GLM 增加 capability/config 驱动的 `strict_exact` 单一原生 Tool 传输，不按模型名硬编码、不把 plain text 当完成、不在 adapter 内隐藏第二次模型调用；native function strict schema、精确 Tool 选择、单调用限制和服务端 JSONContract 形成同一契约。mock SSE、错误传播、race、vet 与真实 Gateway 复杂契约 5 次 SSE 探针均通过。
 - [x] 将失败/不确定 Tool 结果设为 Provider continuation 的显式重新规划边界：整批投影在同一遍校验中失效对应 opaque reasoning，但保留并重建 normalized Tool call/result；成功结果继续保留续传，错误 receipt/cause 继续返回上游。三协议测试、race、vet 和无网络 Benchmark 已通过，live 稳定性必须由下一轮 Development/Holdout 单独验收。
 - [x] 固化 HarnessSpec、模型、Prompt、Tool、Policy、Context/Memory 的 digest：六类身份和本次实际变更组件统一由 `releasegovernance.ChangeDigestSet` 校验、排序和计算摘要，Continuous Gate 与最终 Release Manifest 共用同一个值对象；Manifest 使用独立字段保存六个 digest，并把受控组件集合保存为规范化物理列，不依赖大 JSON。质量证明会强制比较 Gate 与 Manifest 的 change digest，Context/Memory 或组件集合任一漂移都会 fail closed。本地 PostgreSQL 已验证注册、物理列和不可变重建往返。
-- [ ] 保存不可变的 suite、逐任务结果、连续门禁报告和 release manifest。
-- [ ] 校验 protected disclosure 为 0，重复不可逆 Effect 为 0，预算和工具权限无越界。
-- [ ] 两个模型家族必须通过完全相同的门禁；禁止针对较弱模型临时降低阈值。
-- [ ] 任一模型家族失败时阻断发布，并把错误归类为模型能力、Prompt、工具、状态恢复或验证器问题。
+- [x] 保存不可变的 suite、逐任务结果、连续门禁报告和 release manifest：一个 suite 的 `Cases[].Runs[]` 已批量承载全部逐任务/逐 arm 结果，避免拆成 N 次单项持久化；Report 保存从完整 suite 重算的 `SuiteSHA256`，Continuous Gate 再绑定各模型 Development/Holdout、Cache、Memory、Compaction 报告摘要，Release Manifest 保存这些物理摘要。CLI 在 Provider I/O 前批量预检全部目标，写入时先完整序列化，再以 `O_EXCL` 创建、写入、`fsync`、关闭，失败会删除半成品且绝不覆盖已有证据；Release Manifest 本身是内容寻址不可变对象。覆盖测试验证已有目标不可覆盖、失败运行优先保存失败 marker、完整 Manifest 可严格解码并拒绝篡改。
+- [x] 校验 protected disclosure 为 0，重复不可逆 Effect 为 0，预算和工具权限无越界：逐 Run 验证在汇总前直接拒绝 steps、tool calls、input/output tokens、duration、cost 任一超过冻结 Budget；正常 suite 与完整故障分类证据都会检查 forbidden/repeated Effect，冻结上限均为 0。Model Quality 对工具权限和 protected data 同时要求检查分母大于 0 且 bypass/disclosure 为 0，拒绝用“没有观测”伪造安全通过；Continuous Gate 对两个 split、每个模型家族及 offline/failure evidence 再统一 fail closed。篡改测试覆盖六类预算越界、权限绕过、protected disclosure 和重复 Effect。
+- [x] 两个模型家族必须通过完全相同的门禁；禁止针对较弱模型临时降低阈值：正式门禁至少要求两个不同 upstream provider/family 和不同冻结模型身份；对 Development 与 Holdout 分别计算任务输入、需求、禁止 Effect、故障注入和 Budget 的 contract digest，并比较 Config、method、scorer、完整 Gates、价格表与 verifier。任何模型家族缺少证据、任一 split 未通过或上述契约漂移都会令同一 Continuous Gate 报告失败，没有按模型覆盖阈值的配置入口。当前第二家族精确固定为 `deepseek-v4-flash`。
+- [x] 任一模型家族失败时阻断发布，并把错误归类为模型能力、Prompt、工具、状态恢复或验证器问题：`ContinuousGateReport` 仍保留完整人类可读 failures，同时为每条失败一一生成结构化 diagnosis，类别只允许 `model_capability`、`prompt`、`tool`、`state_recovery`、`verifier`，并带稳定 source、模型家族和 split 坐标。质量、稳定性、Cache、Compaction、Memory、故障覆盖、安全与跨模型契约都从代码拥有的来源分类，不解析外部错误文本；报告解码和 Release attestation 会校验 diagnosis 数量、顺序、消息与坐标，缺失、未知分类或漂移直接拒绝。任一家族任一 Development/Holdout failure 都令总报告 `Passed=false`，测试覆盖四类模型侧根因、verifier 根因和分类篡改。
 
 验收标准：两个真实模型家族都能在相同 HarnessSpec 和发布门禁下通过 Development/Holdout，证据可从 release manifest 完整追溯。
 

@@ -77,6 +77,23 @@ func TestDecodeContinuousGateReportRejectsUnknownAndTrailingJSON(t *testing.T) {
 	}
 }
 
+func TestDecodeContinuousGateReportRejectsUnboundFailureDiagnosis(t *testing.T) {
+	request := passingContinuousGateRequest()
+	request.Models[0].Development.ProtectedDataDisclosures = 1
+	report, err := NewContinuousEvaluationGate().Evaluate(request)
+	if err != nil || report.Passed || len(report.FailureDiagnoses) == 0 {
+		t.Fatalf("report passed=%t diagnoses=%d err=%v", report.Passed, len(report.FailureDiagnoses), err)
+	}
+	report.FailureDiagnoses[0].Category = "unknown"
+	raw, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = DecodeContinuousGateReport(raw); err == nil || !strings.Contains(err.Error(), "failure diagnosis") {
+		t.Fatalf("unbound failure diagnosis was accepted: %v", err)
+	}
+}
+
 func digestText(value string) string {
 	valueDigest, err := digestEvaluationValue(value)
 	if err != nil {
