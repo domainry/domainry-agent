@@ -79,9 +79,10 @@ func (record *conversationMessageRecord) decode() error {
 	return nil
 }
 
-func scanConversationMessageRecord(row interface{ Scan(...any) error }) (conversationMessageRecord, error) {
+func scanConversationMessageRecord(row interface{ Scan(...any) error }, leading ...any) (conversationMessageRecord, error) {
 	var record conversationMessageRecord
-	if err := row.Scan(record.scanDestinations()...); err != nil {
+	destinations := append(append([]any(nil), leading...), record.scanDestinations()...)
+	if err := row.Scan(destinations...); err != nil {
 		return conversationMessageRecord{}, err
 	}
 	if err := record.decode(); err != nil {

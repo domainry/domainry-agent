@@ -64,17 +64,37 @@ func (conversationInteractionProjectionHandler) HandlerKey() string {
 }
 
 func (handler conversationInteractionProjectionHandler) ApplyHarnessProjections(ctx context.Context, executor modulehost.Executor, mutations []harness.ProjectionMutation) error {
-	if handler.store == nil || len(mutations) != 1 {
+	if handler.store == nil || len(mutations) == 0 || len(mutations) > 500 {
 		return fmt.Errorf("conversation Interaction projection batch is invalid")
 	}
 	tx, ok := executor.(*sql.Tx)
 	if !ok {
 		return fmt.Errorf("conversation Interaction projection requires the Harness SQL transaction")
 	}
-	mutation := mutations[0]
-	if mutation.HandlerKey != enterpriseconversation.InteractionProjectionHandlerKey || mutation.Payload.Version() != 1 {
-		return fmt.Errorf("conversation Interaction projection contract is invalid")
+	expirations := make([]enterpriseconversation.InteractionExpireProjection, len(mutations))
+	allExpirations := true
+	for index, mutation := range mutations {
+		if mutation.HandlerKey != enterpriseconversation.InteractionProjectionHandlerKey || mutation.Payload.Version() != 1 {
+			return fmt.Errorf("conversation Interaction projection contract is invalid")
+		}
+		if mutation.Payload.Contract() != enterpriseconversation.InteractionExpireProjectionContract {
+			allExpirations = false
+			continue
+		}
+		if err := json.Unmarshal(mutation.Payload.Payload(), &expirations[index]); err != nil {
+			return fmt.Errorf("decode conversation Interaction expiry projection at index %d: %w", index, err)
+		}
+		if !expirations[index].Valid() {
+			return fmt.Errorf("conversation Interaction expiry projection at index %d is invalid", index)
+		}
 	}
+	if allExpirations {
+		return handler.store.expireProjectedInteractions(ctx, tx, expirations)
+	}
+	if len(mutations) != 1 {
+		return fmt.Errorf("conversation Interaction projection batch mixes incompatible contracts")
+	}
+	mutation := mutations[0]
 	switch mutation.Payload.Contract() {
 	case enterpriseconversation.InteractionWaitProjectionContract:
 		var projection enterpriseconversation.InteractionWaitProjection
@@ -127,15 +147,6 @@ func (handler conversationInteractionProjectionHandler) ApplyHarnessProjections(
 		}
 		_, err := handler.store.transitionRun(ctx, tx, projection.Scope.ConversationID, projection.Scope.RunID, projection.Actor, false)
 		return err
-	case enterpriseconversation.InteractionExpireProjectionContract:
-		var projection enterpriseconversation.InteractionExpireProjection
-		if err := json.Unmarshal(mutation.Payload.Payload(), &projection); err != nil {
-			return fmt.Errorf("decode conversation Interaction expiry projection: %w", err)
-		}
-		if !projection.Valid() {
-			return fmt.Errorf("conversation Interaction expiry projection is invalid")
-		}
-		return handler.store.expireProjectedInteraction(ctx, tx, projection)
 	default:
 		return fmt.Errorf("conversation Interaction projection contract is invalid")
 	}

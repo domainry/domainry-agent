@@ -51,7 +51,7 @@ type conversationInteractionScanner interface {
 	Scan(...any) error
 }
 
-func scanConversationInteractionRecord(scanner conversationInteractionScanner) (persistence.ConversationInteractionRecord, error) {
+func scanConversationInteractionRecord(scanner conversationInteractionScanner, leading ...any) (persistence.ConversationInteractionRecord, error) {
 	var record persistence.ConversationInteractionRecord
 	var payload conversationInteractionPayload
 	var conversationID, runID, callID, kind, interactionID, runtimeID, status string
@@ -60,11 +60,12 @@ func scanConversationInteractionRecord(scanner conversationInteractionScanner) (
 	var responsePresent bool
 	var step, revision, respondedAt, responseExpectedRevision, expiresAt, createdAt int64
 	var raw []byte
-	if err := scanner.Scan(
+	destinations := append(append([]any(nil), leading...),
 		&conversationID, &runID, &step, &callID, &kind, &interactionID, &runtimeID, &status, &revision,
 		&toolKey, &toolVersion, &actionKey, &attentionKey, &attentionScope, &argumentsHash, &definitionHash, &respondedBy, &respondedAt,
 		&responsePresent, &responseClientID, &responseDecision, &responseScope, &responseExpectedRevision, &expiresAt, &createdAt, &raw,
-	); err != nil {
+	)
+	if err := scanner.Scan(destinations...); err != nil {
 		return record, err
 	}
 	if err := unmarshalDurableJSON(raw, &payload); err != nil {
@@ -823,114 +824,22 @@ func (s *ConversationStore) expireInteraction(ctx context.Context, tx *sql.Tx, o
 	return s.saveRun(ctx, tx, v, old)
 }
 
-func (s *ConversationStore) expireProjectedInteraction(ctx context.Context, tx *sql.Tx, projection enterpriseconversation.InteractionExpireProjection) error {
-	c, err := s.get(ctx, tx, projection.Scope.ConversationID, projection.Scope.Authority)
-	if err != nil {
-		return err
-	}
-	old, err := s.runRow(ctx, tx, projection.Scope.ConversationID, projection.Scope.RunID, projection.Scope.Authority)
-	if err != nil {
-		return err
-	}
-	record, found, err := s.readInteractionRecord(ctx, tx, query.And(
-		conversationScope(projection.Scope.Authority, projection.Scope.ConversationID),
-		query.Equal("run_id", projection.Scope.RunID), query.Equal("interaction_id", projection.InteractionID),
-	))
-	if err != nil {
-		return err
-	}
-	i := record.Interaction
-	if !found || i.Status != "pending" || i.Revision != projection.ExpectedRevision || !i.ExpiresAt.Equal(projection.ExpectedExpiresAt) || i.ExpiresAt.After(time.Now()) ||
-		old.Run.Interaction == nil || old.Run.Interaction.ID != i.ID || !old.Run.Waiting() {
-		return conversationError("conflict", "interaction_expiry_changed")
-	}
-	return s.expireInteraction(ctx, tx, old, c, record)
-}
-
 func (s *ConversationStore) ExpireInteractions(ctx context.Context, runtimeID string, limit int) (int, error) {
-	if runtimeID == "" || limit < 1 || limit > 100 {
-		return 0, conversationError("bad_request", "query_invalid")
-	}
-	now := time.Now().UTC()
-	q, args, err := query.NewSelectBuilder(s.store.Renderer(), interactionTable).Columns("owner_key", "conversation_id", "run_id", "interaction_id", "revision", "expires_at").Where(query.And(query.Equal("runtime_id", runtimeID), query.Equal("status", "pending"), query.GreaterThan("expires_at", 0), query.LessThanOrEqual("expires_at", now.UnixMilli()))).OrderBy(query.Ascending("expires_at")).Limit(limit).Build()
+	batch, err := newConversationInteractionExpiryCandidateBatch(s, runtimeID, limit, time.Now().UTC())
 	if err != nil {
 		return 0, err
 	}
-	rows, err := s.store.Database().QueryContext(ctx, q, args...)
+	requests, err := batch.CommitRequests(ctx)
 	if err != nil {
 		return 0, err
 	}
-	type candidate struct {
-		owner, conversation, run, interaction string
-		revision, expires                     int64
+	if len(requests) == 0 {
+		return 0, nil
 	}
-	items := []candidate{}
-	for rows.Next() {
-		var item candidate
-		if err = rows.Scan(&item.owner, &item.conversation, &item.run, &item.interaction, &item.revision, &item.expires); err != nil {
-			break
-		}
-		items = append(items, item)
+	if _, err = s.harnessCommits.CommitDecisionBatch(ctx, requests); err != nil {
+		return 0, fmt.Errorf("commit expired Conversation Interaction batch: %w", err)
 	}
-	if err == nil {
-		err = rows.Err()
-	}
-	err = errorsJoinClose(err, rows) // Release SQLite's connection before opening transactions.
-	if err != nil {
-		return 0, err
-	}
-	count := 0
-	kernel := harness.NewStateMachineKernel()
-	for _, item := range items {
-		statement, statementArgs, buildErr := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Columns(conversationRunColumns...).Where(query.And(agentRunKindPredicate(agentRunKindConversation), query.Equal("owner_key", item.owner), query.Equal("conversation_id", item.conversation), query.Equal("run_id", item.run), query.Equal("runtime_id", runtimeID))).Build()
-		if buildErr != nil {
-			return count, buildErr
-		}
-		row, loadErr := scanConversationRun(s.store.Database().QueryRowContext(ctx, statement, statementArgs...))
-		if errors.Is(loadErr, sql.ErrNoRows) {
-			continue
-		}
-		if loadErr != nil {
-			return count, loadErr
-		}
-		i := row.Run.Interaction
-		if i == nil || i.ID != item.interaction || i.Revision != item.revision || i.Status != "pending" || i.ExpiresAt.UnixMilli() != item.expires || i.ExpiresAt.After(now) || !row.Run.Waiting() {
-			continue
-		}
-		scopeKey := enterpriseconversation.RunScopeKey(row.Authority, item.conversation)
-		committed, found, loadErr := s.LoadCommittedState(ctx, enterpriseconversation.RunNamespace, scopeKey, harness.RunID(item.run))
-		if loadErr != nil {
-			return count, loadErr
-		}
-		if !found || committed.State.Status() != harness.RunStateWaiting {
-			return count, conversationError("conflict", "interaction_kernel_state_changed")
-		}
-		failure, failureErr := harness.NewEffectFailure(harness.FailureClassTerminal, "interaction_expired")
-		if failureErr != nil {
-			return count, failureErr
-		}
-		decision, decisionErr := kernel.Advance(committed.State, harness.FailSignal{Sequence: committed.State.Sequence() + 1, OccurredAt: max(now.UnixMilli(), committed.State.UpdatedAtUnixMilli()), Cause: failure})
-		if decisionErr != nil {
-			return count, decisionErr
-		}
-		projection := enterpriseconversation.InteractionExpireProjection{
-			Scope:         enterpriseconversation.InteractionProjectionScope{Authority: row.Authority, ConversationID: item.conversation, RunID: item.run},
-			InteractionID: item.interaction, ExpectedRevision: item.revision, ExpectedExpiresAt: time.UnixMilli(item.expires).UTC(),
-		}
-		payload, freezeErr := harness.FreezeInputSnapshot(enterpriseconversation.InteractionExpireProjectionContract, 1, projection)
-		if freezeErr != nil {
-			return count, freezeErr
-		}
-		_, err = s.CommitDecision(ctx, harness.CommitRequest{
-			RunNamespace: enterpriseconversation.RunNamespace, ScopeKey: scopeKey, ExpectedRevision: committed.Revision, Fence: committed.Fence, Decision: decision,
-			Projections: []harness.ProjectionMutation{{HandlerKey: enterpriseconversation.InteractionProjectionHandlerKey, IdempotencyKey: item.run + ":interaction:expire:" + item.interaction, Payload: payload}},
-		})
-		if err != nil {
-			return count, err
-		}
-		count++
-	}
-	return count, nil
+	return len(requests), nil
 }
 
 var _ persistence.ConversationInteractionRepository = (*ConversationStore)(nil)
