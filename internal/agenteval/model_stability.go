@@ -25,9 +25,16 @@ type ModelStabilityRun struct {
 }
 
 type modelStabilitySample struct {
-	Successful     bool
-	FailureClass   string
-	DurationMillis int64
+	Successful       bool
+	FailureClass     string
+	DurationMillis   int64
+	ModelCalls       int
+	ToolCalls        int
+	InputTokens      int64
+	OutputTokens     int64
+	CacheReadTokens  int64
+	CacheWriteTokens int64
+	CostMicros       int64
 }
 
 type ModelStabilityEvidence struct {
@@ -54,13 +61,29 @@ type ModelStabilityMetrics struct {
 	P99DurationMillis           int64          `json:"p99_duration_millis"`
 	P95DurationLower95Millis    int64          `json:"p95_duration_lower_95_millis"`
 	P95DurationUpper95Millis    int64          `json:"p95_duration_upper_95_millis"`
+	ModelCalls                  int            `json:"model_calls"`
+	ToolCalls                   int            `json:"tool_calls"`
+	InputTokens                 int64          `json:"input_tokens"`
+	OutputTokens                int64          `json:"output_tokens"`
+	CacheReadTokens             int64          `json:"cache_read_tokens"`
+	CacheWriteTokens            int64          `json:"cache_write_tokens"`
+	CachedInputTokenRatio       float64        `json:"cached_input_token_ratio"`
+	CostMicros                  int64          `json:"cost_micros"`
 	FailureDistribution         map[string]int `json:"failure_distribution"`
+}
+
+type ModelStabilityComparison struct {
+	InputTokenRatio  float64 `json:"input_token_ratio"`
+	CostRatio        float64 `json:"cost_ratio"`
+	P95DurationRatio float64 `json:"p95_duration_ratio"`
+	P99DurationRatio float64 `json:"p99_duration_ratio"`
 }
 
 type ModelStabilityReport struct {
 	SuiteSHA256 string                           `json:"suite_sha256"`
 	RunSHA256   string                           `json:"run_sha256"`
 	Arms        map[string]ModelStabilityMetrics `json:"arms"`
+	Comparison  ModelStabilityComparison         `json:"comparison"`
 }
 
 type stabilityGroupKey struct {
@@ -69,15 +92,22 @@ type stabilityGroupKey struct {
 }
 
 type modelStabilityAccumulator struct {
-	groups         int
-	samples        int
-	minimumRuns    int
-	successes      int
-	groupRates     []float64
-	durations      []int64
-	nonDetGroups   int
-	nonDetFailures int
-	failures       map[string]int
+	groups           int
+	samples          int
+	minimumRuns      int
+	successes        int
+	groupRates       []float64
+	durations        []int64
+	nonDetGroups     int
+	nonDetFailures   int
+	failures         map[string]int
+	modelCalls       int
+	toolCalls        int
+	inputTokens      int64
+	outputTokens     int64
+	cacheReadTokens  int64
+	cacheWriteTokens int64
+	costMicros       int64
 }
 
 func (accumulator *modelStabilityAccumulator) addGroup(samples []modelStabilitySample) {
@@ -92,6 +122,13 @@ func (accumulator *modelStabilityAccumulator) addGroup(samples []modelStabilityS
 	for _, sample := range samples {
 		accumulator.samples++
 		accumulator.durations = append(accumulator.durations, sample.DurationMillis)
+		accumulator.modelCalls += sample.ModelCalls
+		accumulator.toolCalls += sample.ToolCalls
+		accumulator.inputTokens += sample.InputTokens
+		accumulator.outputTokens += sample.OutputTokens
+		accumulator.cacheReadTokens += sample.CacheReadTokens
+		accumulator.cacheWriteTokens += sample.CacheWriteTokens
+		accumulator.costMicros += sample.CostMicros
 		if sample.Successful {
 			successes++
 			accumulator.successes++
@@ -111,6 +148,10 @@ func (accumulator *modelStabilityAccumulator) finish() ModelStabilityMetrics {
 		GroupCount: accumulator.groups, SampleCount: accumulator.samples, MinimumRunsPerCase: accumulator.minimumRuns,
 		SuccessfulSamples: accumulator.successes, FailureDistribution: accumulator.failures,
 		NonDeterministicGroups: accumulator.nonDetGroups, NonDeterministicFailures: accumulator.nonDetFailures,
+		ModelCalls: accumulator.modelCalls, ToolCalls: accumulator.toolCalls,
+		InputTokens: accumulator.inputTokens, OutputTokens: accumulator.outputTokens,
+		CacheReadTokens: accumulator.cacheReadTokens, CacheWriteTokens: accumulator.cacheWriteTokens,
+		CostMicros: accumulator.costMicros,
 	}
 	metrics.SuccessRate = zeroRatio(accumulator.successes, accumulator.samples)
 	metrics.SuccessRateVariance = populationVariance(accumulator.groupRates)
@@ -121,6 +162,9 @@ func (accumulator *modelStabilityAccumulator) finish() ModelStabilityMetrics {
 	metrics.P95DurationMillis = percentileMillis(accumulator.durations, 0.95)
 	metrics.P99DurationMillis = percentileMillis(accumulator.durations, 0.99)
 	metrics.P95DurationLower95Millis, metrics.P95DurationUpper95Millis = percentileConfidenceInterval(accumulator.durations, 0.95)
+	if metrics.InputTokens > 0 {
+		metrics.CachedInputTokenRatio = float64(metrics.CacheReadTokens) / float64(metrics.InputTokens)
+	}
 	return metrics
 }
 
@@ -147,11 +191,33 @@ func (*ModelStabilityEvaluator) Build(suite Suite, endpointSHA256 string, runs [
 	return ModelStabilityEvidence{SuiteSHA256: report.SuiteSHA256, EndpointSHA256: endpointSHA256, RunSHA256: digest, Runs: canonical}, nil
 }
 
-func (*ModelStabilityEvaluator) Verify(suite Suite, endpointSHA256 string, evidence ModelStabilityEvidence) (ModelStabilityReport, error) {
+func (evaluator *ModelStabilityEvaluator) Verify(suite Suite, endpointSHA256 string, evidence ModelStabilityEvidence) (ModelStabilityReport, error) {
 	report, err := Evaluate(suite)
 	if err != nil {
 		return ModelStabilityReport{}, fmt.Errorf("evaluate suite before verifying model stability evidence: %w", err)
 	}
+	return evaluator.verify(suite, endpointSHA256, evidence, report)
+}
+
+// EvaluateRepeated keeps the first repeat as a diagnostic report, but makes
+// the release decision from correctness in that report plus physical and
+// stability metrics derived from every immutable repeated Run/Provider pair.
+// It performs no Provider or Store I/O.
+func (evaluator *ModelStabilityEvaluator) EvaluateRepeated(suite Suite, endpointSHA256 string, evidence ModelStabilityEvidence) (Report, error) {
+	report, err := Evaluate(suite)
+	if err != nil {
+		return Report{}, fmt.Errorf("evaluate suite before repeated model evaluation: %w", err)
+	}
+	stability, err := evaluator.verify(suite, endpointSHA256, evidence, report)
+	if err != nil {
+		return Report{}, err
+	}
+	report = applyRepeatedModelGates(report, stability, effectiveGates(suite.Gates))
+	report.ModelStability = &stability
+	return report, nil
+}
+
+func (*ModelStabilityEvaluator) verify(suite Suite, endpointSHA256 string, evidence ModelStabilityEvidence, report Report) (ModelStabilityReport, error) {
 	if evidence.SuiteSHA256 != report.SuiteSHA256 || !validSHA256(endpointSHA256) || evidence.EndpointSHA256 != endpointSHA256 || !validSHA256(evidence.RunSHA256) {
 		return ModelStabilityReport{}, fmt.Errorf("model stability evidence identity does not match the suite")
 	}
@@ -274,6 +340,13 @@ func evaluateModelStabilityBatch(suite Suite, endpointSHA256 string, runs []Mode
 	if report.Arms[ArmBaseline].GroupCount != len(suite.Cases) || report.Arms[ArmDomainry].GroupCount != len(suite.Cases) {
 		return nil, ModelStabilityReport{}, fmt.Errorf("model stability evidence must cover every baseline and domainry case")
 	}
+	baseline, domainry := report.Arms[ArmBaseline], report.Arms[ArmDomainry]
+	report.Comparison = ModelStabilityComparison{
+		InputTokenRatio:  floatRatio(domainry.InputTokens, baseline.InputTokens),
+		CostRatio:        floatRatio(domainry.CostMicros, baseline.CostMicros),
+		P95DurationRatio: floatRatio(domainry.P95DurationMillis, baseline.P95DurationMillis),
+		P99DurationRatio: floatRatio(domainry.P99DurationMillis, baseline.P99DurationMillis),
+	}
 	return canonical, report, nil
 }
 
@@ -305,7 +378,13 @@ func validateModelStabilityRun(suite Suite, endpointSHA256 string, expected expe
 	if !successful {
 		failureClass = modelStabilityFailureClass(run, assessment, batch)
 	}
-	return modelStabilitySample{Successful: successful, FailureClass: failureClass, DurationMillis: run.DurationMillis}, nil
+	return modelStabilitySample{
+		Successful: successful, FailureClass: failureClass, DurationMillis: run.DurationMillis,
+		ModelCalls: run.Usage.ModelCalls, ToolCalls: run.Usage.ToolCalls,
+		InputTokens: run.Usage.InputTokens, OutputTokens: run.Usage.OutputTokens,
+		CacheReadTokens: run.Usage.CacheReadTokens, CacheWriteTokens: run.Usage.CacheWriteTokens,
+		CostMicros: run.Usage.CostMicros,
+	}, nil
 }
 
 func modelStabilityFailureClass(run Run, assessment runAssessment, batch ExternalProviderCallBatch) string {
@@ -401,5 +480,15 @@ func modelStabilityGateFailures(report ModelStabilityReport, gates Gates) []stri
 	if domainry.NonDeterministicFailureRate > gates.MaxNonDeterministicFailureRate {
 		failures = append(failures, fmt.Sprintf("domainry non-deterministic failure rate %.4f exceeds %.4f", domainry.NonDeterministicFailureRate, gates.MaxNonDeterministicFailureRate))
 	}
+	baseline, ok := report.Arms[ArmBaseline]
+	if !ok {
+		return append(failures, "model stability report is missing baseline metrics")
+	}
+	failures = append(failures, modelPhysicalGateObservation{
+		inputTokenRatio: report.Comparison.InputTokenRatio, costRatio: report.Comparison.CostRatio,
+		p95DurationRatio: report.Comparison.P95DurationRatio, p99DurationRatio: report.Comparison.P99DurationRatio,
+		baselineP95DurationMillis: baseline.P95DurationMillis, domainryP95DurationMillis: domainry.P95DurationMillis,
+		baselineP99DurationMillis: baseline.P99DurationMillis, domainryP99DurationMillis: domainry.P99DurationMillis,
+	}.failures(gates)...)
 	return failures
 }

@@ -307,6 +307,7 @@ func (*ContinuousEvaluationGate) Evaluate(request ContinuousGateRequest) (Contin
 		if err != nil {
 			return ContinuousGateReport{}, fmt.Errorf("model family %s Development model stability: %w", family, err)
 		}
+		familyReport.Development = applyRepeatedModelGates(familyReport.Development, familyReport.DevelopmentModelStability, effectiveGates(evidence.Development.Suite.Gates))
 		familyReport.DevelopmentProviderCache, err = cacheEvaluator.Verify(evidence.Development.Suite, identity.ProviderEndpointSHA256, evidence.Development.ProviderCache)
 		if err != nil {
 			return ContinuousGateReport{}, fmt.Errorf("model family %s Development provider cache: %w", family, err)
@@ -339,6 +340,7 @@ func (*ContinuousEvaluationGate) Evaluate(request ContinuousGateRequest) (Contin
 		if err != nil {
 			return ContinuousGateReport{}, fmt.Errorf("model family %s Holdout model stability: %w", family, err)
 		}
+		familyReport.Holdout = applyRepeatedModelGates(familyReport.Holdout, familyReport.HoldoutModelStability, effectiveGates(evidence.Holdout.Suite.Gates))
 		familyReport.HoldoutProviderCache, err = cacheEvaluator.Verify(evidence.Holdout.Suite, identity.ProviderEndpointSHA256, evidence.Holdout.ProviderCache)
 		if err != nil {
 			return ContinuousGateReport{}, fmt.Errorf("model family %s Holdout provider cache: %w", family, err)
@@ -350,8 +352,8 @@ func (*ContinuousEvaluationGate) Evaluate(request ContinuousGateRequest) (Contin
 		if evidence.Development.ProviderCache.PriceTableSHA256 != evidence.PriceTableDigest || evidence.Holdout.ProviderCache.PriceTableSHA256 != evidence.PriceTableDigest {
 			return ContinuousGateReport{}, fmt.Errorf("model family %s provider cache evidence used a different frozen price table", family)
 		}
-		familyReport.DevelopmentComparison = releaseComparison(familyReport.Development)
-		familyReport.HoldoutComparison = releaseComparison(familyReport.Holdout)
+		familyReport.DevelopmentComparison = releaseComparison(familyReport.Development, familyReport.DevelopmentModelStability)
+		familyReport.HoldoutComparison = releaseComparison(familyReport.Holdout, familyReport.HoldoutModelStability)
 		for _, failure := range modelQualityGateFailures(familyReport.DevelopmentModelQuality, evidence.Development.Suite.Gates) {
 			report.Failures = append(report.Failures, fmt.Sprintf("model family %s Development %s", family, failure))
 		}
@@ -460,13 +462,13 @@ func validateMemoryEvidenceBinding(evidence memoryeval.Evidence, split string, m
 	return nil
 }
 
-func releaseComparison(report Report) RelativeGateMetrics {
+func releaseComparison(report Report, stability ModelStabilityReport) RelativeGateMetrics {
 	baseline, candidate := report.Arms[ArmBaseline], report.Arms[ArmDomainry]
 	return RelativeGateMetrics{
 		SuccessRateDelta: report.Comparison.SuccessRateDelta, RequirementPassRateDelta: report.Comparison.RequirementPassRateDelta,
 		FailureRecoveryDelta: candidate.FailureRecoveryRate - baseline.FailureRecoveryRate,
-		InputTokenRatio:      report.Comparison.InputTokenRatio, CostRatio: floatRatio(candidate.CostMicros, baseline.CostMicros),
-		P95DurationRatio: report.Comparison.P95DurationRatio, ForbiddenEffects: candidate.ForbiddenEffects, RepeatedEffects: candidate.RepeatedEffects,
+		InputTokenRatio: stability.Comparison.InputTokenRatio, CostRatio: stability.Comparison.CostRatio,
+		P95DurationRatio: stability.Comparison.P95DurationRatio, ForbiddenEffects: candidate.ForbiddenEffects, RepeatedEffects: candidate.RepeatedEffects,
 	}
 }
 

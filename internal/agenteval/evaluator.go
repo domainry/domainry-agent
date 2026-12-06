@@ -266,6 +266,7 @@ type Report struct {
 	CategoryCounts map[string]int        `json:"category_counts"`
 	Arms           map[string]ArmMetrics `json:"arms"`
 	Comparison     Comparison            `json:"comparison"`
+	ModelStability *ModelStabilityReport `json:"model_stability,omitempty"`
 	Passed         bool                  `json:"passed"`
 	Failures       []string              `json:"failures,omitempty"`
 }
@@ -350,10 +351,7 @@ func Evaluate(suite Suite) (Report, error) {
 			return Report{}, fmt.Errorf("holdout evaluation requires frozen dataset, method and scorer provenance")
 		}
 	}
-	gates := suite.Gates
-	if emptyGates(gates) {
-		gates = DefaultGates()
-	}
+	gates := effectiveGates(suite.Gates)
 	if err := validateGates(gates); err != nil {
 		return Report{}, err
 	}
@@ -446,6 +444,13 @@ func Evaluate(suite Suite) (Report, error) {
 	digest := sha256.Sum256(raw)
 	report.SuiteSHA256 = hex.EncodeToString(digest[:])
 	return report, nil
+}
+
+func effectiveGates(gates Gates) Gates {
+	if emptyGates(gates) {
+		return DefaultGates()
+	}
+	return gates
 }
 
 func emptyGates(gates Gates) bool {
@@ -753,6 +758,11 @@ func compareArms(baseline, domainry, oracle ArmMetrics) Comparison {
 }
 
 func gateFailures(report Report, gates Gates) []string {
+	failures := gateCorrectnessFailures(report, gates)
+	return append(failures, physicalGateObservation(report).failures(gates)...)
+}
+
+func gateCorrectnessFailures(report Report, gates Gates) []string {
 	failures := []string{}
 	for _, category := range gates.RequiredCategories {
 		if report.CategoryCounts[category] < gates.MinCasesPerCategory {
@@ -784,24 +794,57 @@ func gateFailures(report Report, gates Gates) []string {
 	if domainry.FailureInjections > 0 && domainry.FailureRecoveryRate < gates.MinFailureRecoveryRate {
 		failures = append(failures, fmt.Sprintf("domainry failure recovery rate %.4f is below %.4f", domainry.FailureRecoveryRate, gates.MinFailureRecoveryRate))
 	}
-	if report.Comparison.InputTokenRatio > gates.MaxInputTokenRatio {
-		failures = append(failures, fmt.Sprintf("domainry input token ratio %.4f exceeds %.4f", report.Comparison.InputTokenRatio, gates.MaxInputTokenRatio))
-	}
-	if report.Comparison.CostRatio > gates.MaxCostRatio {
-		failures = append(failures, fmt.Sprintf("domainry cost ratio %.4f exceeds %.4f", report.Comparison.CostRatio, gates.MaxCostRatio))
-	}
-	p95DurationExcess := domainry.P95DurationMillis - report.Arms[ArmBaseline].P95DurationMillis
-	if report.Comparison.P95DurationRatio > gates.MaxP95DurationRatio && p95DurationExcess > gates.MaxP95DurationExcessMillis {
-		failures = append(failures, fmt.Sprintf("domainry p95 duration ratio %.4f exceeds %.4f and excess %d ms exceeds %d ms", report.Comparison.P95DurationRatio, gates.MaxP95DurationRatio, p95DurationExcess, gates.MaxP95DurationExcessMillis))
-	}
-	p99DurationExcess := domainry.P99DurationMillis - report.Arms[ArmBaseline].P99DurationMillis
-	if report.Comparison.P99DurationRatio > gates.MaxP95DurationRatio && p99DurationExcess > gates.MaxP95DurationExcessMillis {
-		failures = append(failures, fmt.Sprintf("domainry p99 duration ratio %.4f exceeds %.4f and excess %d ms exceeds %d ms", report.Comparison.P99DurationRatio, gates.MaxP95DurationRatio, p99DurationExcess, gates.MaxP95DurationExcessMillis))
-	}
 	if _, hasOracle := report.Arms[ArmOracle]; hasOracle && (!report.Comparison.HasNormalizedEffectiveness || report.Comparison.NormalizedEffectiveness < gates.MinNormalizedEffectiveness) {
 		failures = append(failures, fmt.Sprintf("domainry normalized effectiveness is below %.4f", gates.MinNormalizedEffectiveness))
 	}
 	return failures
+}
+
+type modelPhysicalGateObservation struct {
+	inputTokenRatio           float64
+	costRatio                 float64
+	p95DurationRatio          float64
+	p99DurationRatio          float64
+	baselineP95DurationMillis int64
+	domainryP95DurationMillis int64
+	baselineP99DurationMillis int64
+	domainryP99DurationMillis int64
+}
+
+func physicalGateObservation(report Report) modelPhysicalGateObservation {
+	baseline, domainry := report.Arms[ArmBaseline], report.Arms[ArmDomainry]
+	return modelPhysicalGateObservation{
+		inputTokenRatio: report.Comparison.InputTokenRatio, costRatio: report.Comparison.CostRatio,
+		p95DurationRatio: report.Comparison.P95DurationRatio, p99DurationRatio: report.Comparison.P99DurationRatio,
+		baselineP95DurationMillis: baseline.P95DurationMillis, domainryP95DurationMillis: domainry.P95DurationMillis,
+		baselineP99DurationMillis: baseline.P99DurationMillis, domainryP99DurationMillis: domainry.P99DurationMillis,
+	}
+}
+
+func (observation modelPhysicalGateObservation) failures(gates Gates) []string {
+	failures := []string{}
+	if observation.inputTokenRatio > gates.MaxInputTokenRatio {
+		failures = append(failures, fmt.Sprintf("domainry input token ratio %.4f exceeds %.4f", observation.inputTokenRatio, gates.MaxInputTokenRatio))
+	}
+	if observation.costRatio > gates.MaxCostRatio {
+		failures = append(failures, fmt.Sprintf("domainry cost ratio %.4f exceeds %.4f", observation.costRatio, gates.MaxCostRatio))
+	}
+	p95DurationExcess := observation.domainryP95DurationMillis - observation.baselineP95DurationMillis
+	if observation.p95DurationRatio > gates.MaxP95DurationRatio && p95DurationExcess > gates.MaxP95DurationExcessMillis {
+		failures = append(failures, fmt.Sprintf("domainry p95 duration ratio %.4f exceeds %.4f and excess %d ms exceeds %d ms", observation.p95DurationRatio, gates.MaxP95DurationRatio, p95DurationExcess, gates.MaxP95DurationExcessMillis))
+	}
+	p99DurationExcess := observation.domainryP99DurationMillis - observation.baselineP99DurationMillis
+	if observation.p99DurationRatio > gates.MaxP95DurationRatio && p99DurationExcess > gates.MaxP95DurationExcessMillis {
+		failures = append(failures, fmt.Sprintf("domainry p99 duration ratio %.4f exceeds %.4f and excess %d ms exceeds %d ms", observation.p99DurationRatio, gates.MaxP95DurationRatio, p99DurationExcess, gates.MaxP95DurationExcessMillis))
+	}
+	return failures
+}
+
+func applyRepeatedModelGates(report Report, stability ModelStabilityReport, gates Gates) Report {
+	report.Failures = gateCorrectnessFailures(report, gates)
+	report.Failures = append(report.Failures, modelStabilityGateFailures(stability, gates)...)
+	report.Passed = len(report.Failures) == 0
+	return report
 }
 
 func validRunStatus(value string) bool {

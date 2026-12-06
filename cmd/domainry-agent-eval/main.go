@@ -586,7 +586,12 @@ func runCore(root, split, suiteOutput, reportOutput, providerOutput, stabilityOu
 	if err != nil {
 		fatal(err)
 	}
-	report, err := agenteval.Evaluate(suite)
+	var report agenteval.Report
+	if liveProvider {
+		report, err = agenteval.NewModelStabilityEvaluator().EvaluateRepeated(suite, stability.EndpointSHA256, stability)
+	} else {
+		report, err = agenteval.Evaluate(suite)
+	}
 	if err != nil {
 		fatal(err)
 	}

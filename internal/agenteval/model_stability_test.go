@@ -34,6 +34,17 @@ func TestModelStabilityEvaluatorBuildsEvidenceFromRepeatedRuns(t *testing.T) {
 	if domainry.P95DurationLower95Millis > domainry.P95DurationMillis || domainry.P95DurationUpper95Millis < domainry.P95DurationMillis {
 		t.Fatalf("p95 confidence interval does not contain p95: %+v", domainry)
 	}
+	primary, err := Evaluate(suite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	primaryDomainry := primary.Arms[ArmDomainry]
+	if domainry.ModelCalls != primaryDomainry.ModelCalls*5 || domainry.ToolCalls != primaryDomainry.ToolCalls*5 || domainry.InputTokens != primaryDomainry.InputTokens*5 || domainry.OutputTokens != primaryDomainry.OutputTokens*5 || domainry.CacheReadTokens != primaryDomainry.CacheReadTokens*5 || domainry.CacheWriteTokens != primaryDomainry.CacheWriteTokens*5 || domainry.CostMicros != primaryDomainry.CostMicros*5 {
+		t.Fatalf("repeated physical metrics were not aggregated from durable Runs: stability=%+v primary=%+v", domainry, primaryDomainry)
+	}
+	if report.Comparison.InputTokenRatio != 0.8 || report.Comparison.CostRatio != 0.8 || report.Comparison.P95DurationRatio <= 0 || report.Comparison.P99DurationRatio <= 0 {
+		t.Fatalf("unexpected repeated physical comparison: %+v", report.Comparison)
+	}
 
 	reversed := append([]ModelStabilityRun(nil), runs...)
 	slices.Reverse(reversed)
@@ -51,6 +62,61 @@ func TestModelStabilityEvaluatorBuildsEvidenceFromRepeatedRuns(t *testing.T) {
 	tampered.Runs[0].ProviderCall.Calls[0].DurationMicros++
 	if _, err = evaluator.Verify(suite, endpointSHA256, tampered); err == nil || !strings.Contains(err.Error(), "digest") {
 		t.Fatalf("tampered evidence was not rejected: %v", err)
+	}
+}
+
+func TestModelStabilityEvaluatorUsesRepeatedPhysicalEvidenceForLiveGate(t *testing.T) {
+	request := passingContinuousGateRequest()
+	family := &request.Models[0]
+	original := family.Development
+	repeatedRuns := modelStabilityRuns(original.Suite, original.ProviderCalls, original.Suite.Gates.MinRepeatedRunsPerCase)
+	suite := original.Suite
+	for caseIndex := range suite.Cases {
+		baselineInput := suite.Cases[caseIndex].Runs[0].Usage.InputTokens
+		for runIndex := range suite.Cases[caseIndex].Runs {
+			if suite.Cases[caseIndex].Runs[runIndex].Arm == ArmDomainry {
+				suite.Cases[caseIndex].Runs[runIndex].Usage.InputTokens = baselineInput + 1
+			}
+		}
+	}
+	observation := liveObservation(suite, family.Identity, family.VerifierDigest)
+	evidence, err := NewModelStabilityEvaluator().Build(observation.Suite, family.Identity.ProviderEndpointSHA256, repeatedRuns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	observation.ModelStability = evidence
+	family.Development = observation
+
+	report, err := NewContinuousEvaluationGate().Evaluate(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	development := report.Models[0].Development
+	stability := report.Models[0].DevelopmentModelStability
+	if !report.Passed || !development.Passed {
+		t.Fatalf("aggregate repeated evidence should pass the release gate: report=%+v development=%+v", report.Failures, development.Failures)
+	}
+	if development.Comparison.InputTokenRatio <= 1 || stability.Comparison.InputTokenRatio >= 1 || report.Models[0].DevelopmentComparison.InputTokenRatio != stability.Comparison.InputTokenRatio {
+		t.Fatalf("gate did not retain primary diagnostics and use repeated physical evidence: primary=%+v repeated=%+v release=%+v", development.Comparison, stability.Comparison, report.Models[0].DevelopmentComparison)
+	}
+}
+
+func TestModelStabilityEvaluatorRejectsRepeatedPhysicalRegression(t *testing.T) {
+	observation := passingContinuousGateRequest().Models[0].Development
+	suite := observation.Suite
+	suite.Gates.MaxInputTokenRatio = 0.5
+	runs := modelStabilityRuns(suite, observation.ProviderCalls, suite.Gates.MinRepeatedRunsPerCase)
+	evaluator := NewModelStabilityEvaluator()
+	evidence, err := evaluator.Build(suite, observation.ModelStability.EndpointSHA256, runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := evaluator.EvaluateRepeated(suite, observation.ModelStability.EndpointSHA256, evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Passed || report.ModelStability == nil || !containsString(report.Failures, "input token ratio") {
+		t.Fatalf("repeated physical regression did not fail: %+v", report)
 	}
 }
 
