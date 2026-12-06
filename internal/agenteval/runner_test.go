@@ -3,6 +3,7 @@ package agenteval
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -30,6 +31,27 @@ func (driver *fixtureDriver) Run(_ context.Context, request RunRequest) (DriverR
 }
 
 type fixtureChecker struct{}
+
+type managedFixtureDriver struct {
+	fixtureDriver
+	runErr       error
+	closeErr     error
+	closeCalls   int
+	closeContext error
+}
+
+func (driver *managedFixtureDriver) Run(ctx context.Context, request RunRequest) (DriverResult, error) {
+	if driver.runErr != nil {
+		return DriverResult{}, driver.runErr
+	}
+	return driver.fixtureDriver.Run(ctx, request)
+}
+
+func (driver *managedFixtureDriver) Close(ctx context.Context) error {
+	driver.closeCalls++
+	driver.closeContext = ctx.Err()
+	return driver.closeErr
+}
 
 func (fixtureChecker) Check(_ context.Context, request CheckRequest) ([]RequirementCheck, error) {
 	fact, err := findFact(request.Facts, "fixture", request.Case.ID+"-"+request.Arm.Arm)
@@ -80,6 +102,19 @@ func TestExecuteRejectsDriverIdentityDrift(t *testing.T) {
 	_, err := Execute(t.Context(), passingPlan(), &fixtureDriver{drift: true}, fixtureChecker{})
 	if err == nil || !strings.Contains(err.Error(), "drifted from its frozen identity") {
 		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestExecuteClosesManagedDriverOnceAndJoinsExecutionAndCleanupErrors(t *testing.T) {
+	runErr := errors.New("injected managed Driver execution failure")
+	closeErr := errors.New("injected managed Driver cleanup failure")
+	driver := &managedFixtureDriver{runErr: runErr, closeErr: closeErr}
+	_, err := Execute(t.Context(), passingPlan(), driver, fixtureChecker{})
+	if !errors.Is(err, runErr) || !errors.Is(err, closeErr) {
+		t.Fatalf("err=%v", err)
+	}
+	if driver.closeCalls != 1 || driver.closeContext != nil {
+		t.Fatalf("close calls=%d context error=%v", driver.closeCalls, driver.closeContext)
 	}
 }
 

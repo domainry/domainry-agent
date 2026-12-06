@@ -26,10 +26,7 @@ type isolationAdapter struct {
 }
 
 func (adapter *isolationAdapter) Seed(ctx context.Context, environment *coreadapters.Environment, request coreadapters.SeedRequest) (*coreadapters.SeedSnapshot, error) {
-	if _, err := environment.Database.ExecContext(ctx, "CREATE TABLE evaluation_seed (id TEXT PRIMARY KEY)"); err != nil {
-		return nil, err
-	}
-	if _, err := environment.Database.ExecContext(ctx, "INSERT INTO evaluation_seed (id) VALUES ('frozen')"); err != nil {
+	if _, err := environment.Database.ExecContext(ctx, "INSERT INTO _schema_migrations (owner, name, checksum, applied_at, version, dirty) VALUES ('evaluation-seed', 'frozen', 'frozen', 1, 1000000, false)"); err != nil {
 		return nil, err
 	}
 	adapter.mu.Lock()
@@ -44,7 +41,7 @@ func (adapter *isolationAdapter) Seed(ctx context.Context, environment *coreadap
 
 func (adapter *isolationAdapter) Run(ctx context.Context, environment *coreadapters.Environment, _ agenteval.RunRequest, _ json.RawMessage) (agenteval.DriverResult, error) {
 	var count int
-	if err := environment.Database.QueryRowContext(ctx, "SELECT COUNT(*) FROM evaluation_seed WHERE id = 'frozen'").Scan(&count); err != nil {
+	if err := environment.Database.QueryRowContext(ctx, "SELECT COUNT(*) FROM _schema_migrations WHERE owner = 'evaluation-seed'").Scan(&count); err != nil {
 		return agenteval.DriverResult{}, err
 	}
 	if count != 1 || !strings.HasPrefix(environment.DatabaseSchema, "domainry_eval_") || environment.DatabasePath != "" {
@@ -56,7 +53,7 @@ func (adapter *isolationAdapter) Run(ctx context.Context, environment *coreadapt
 	return agenteval.DriverResult{}, nil
 }
 
-func TestDriverUsesOnePostgreSQLDatabaseWithIsolatedCleanedSchemas(t *testing.T) {
+func TestDriverReusesOnePostgreSQLSchemaWithSetBasedResetAndCleansItOnce(t *testing.T) {
 	postgres := databasetest.OpenPostgreSQL(t)
 	adapter := &isolationAdapter{}
 	driver, err := New(t.TempDir(), postgres.DSN(), map[string]coreadapters.Adapter{"isolation": adapter}, coreadapters.NewSimulatedEvaluationModelSource())
@@ -71,15 +68,54 @@ func TestDriverUsesOnePostgreSQLDatabaseWithIsolatedCleanedSchemas(t *testing.T)
 	if _, err = driver.Run(t.Context(), request); err != nil {
 		t.Fatal(err)
 	}
-	if len(adapter.schemas) != 2 || adapter.schemas[0] == adapter.schemas[1] {
+	if len(adapter.schemas) != 2 || adapter.schemas[0] != adapter.schemas[1] {
 		t.Fatalf("schemas=%v", adapter.schemas)
 	}
+	if err = driver.Close(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	var remaining int
-	if err = postgres.Database().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM pg_namespace WHERE nspname = ANY($1)", adapter.schemas).Scan(&remaining); err != nil {
+	if err = postgres.Database().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM pg_namespace WHERE nspname = $1", adapter.schemas[0]).Scan(&remaining); err != nil {
 		t.Fatal(err)
 	}
 	if remaining != 0 {
 		t.Fatalf("PostgreSQL evaluation left %d schemas behind: %v", remaining, adapter.schemas)
+	}
+}
+
+func TestCoreDriverReusesOneSchemaAcrossFullDevelopmentSuite(t *testing.T) {
+	postgres := databasetest.OpenPostgreSQL(t)
+	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "pg-core-runtime", TenantID: "pg-core-tenant", UserID: "pg-core-user"}
+	driver, err := NewCoreDriver(t.TempDir(), postgres.DSN(), authority, coreadapters.NewSimulatedEvaluationModelSource())
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := agenteval.NewCoreDevelopmentPlan(agenteval.CorePlanOptions{
+		SourceCommit: "postgres-core-corpus-test", BaselineConfigVersion: "baseline-v01", DomainryConfigVersion: "domainry-v01",
+		Model:  agenteval.Model{Provider: "fixture", Protocol: "responses", Model: "frontier", Fingerprint: "frontier-v1", ReasoningEffort: "high"},
+		Budget: agenteval.Budget{MaxSteps: 12, MaxToolCalls: 8, MaxInputTokens: 64_000, MaxOutputTokens: 8_000, TimeoutMillis: 60_000},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	suite, err := agenteval.Execute(t.Context(), plan, driver, agenteval.CoreChecker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := agenteval.Evaluate(suite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.CaseCount != len(agenteval.CoreCategories) || report.Arms[agenteval.ArmDomainry].SuccessfulCases != len(agenteval.CoreCategories) {
+		t.Fatalf("report=%+v", report)
+	}
+	var remaining int
+	schema := "domainry_eval_" + driver.nonce
+	if err = postgres.Database().QueryRowContext(t.Context(), "SELECT COUNT(*) FROM pg_namespace WHERE nspname = $1", schema).Scan(&remaining); err != nil {
+		t.Fatal(err)
+	}
+	if remaining != 0 {
+		t.Fatalf("PostgreSQL evaluation left reusable schema %s behind", schema)
 	}
 }
 
@@ -90,6 +126,11 @@ func TestDriverRejectsSeedDriftBetweenArms(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if closeErr := driver.Close(context.Background()); closeErr != nil {
+			t.Errorf("close PostgreSQL evaluation Driver: %v", closeErr)
+		}
+	})
 	request := postgresDriverRequest()
 	if _, err = driver.Run(t.Context(), request); err != nil {
 		t.Fatal(err)
@@ -165,6 +206,11 @@ func TestDriverExecutesProductionHTTPModelAndCollectsExternalEvidence(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if closeErr := driver.Close(context.Background()); closeErr != nil {
+			t.Errorf("close PostgreSQL evaluation Driver: %v", closeErr)
+		}
+	})
 	plan, err := agenteval.NewCoreDevelopmentPlan(agenteval.CorePlanOptions{
 		SourceCommit: "test-commit", BaselineConfigVersion: "baseline-v1", DomainryConfigVersion: "domainry-v1", Model: modelSpec,
 		Budget: agenteval.Budget{MaxSteps: 12, MaxToolCalls: 8, MaxInputTokens: 64_000, MaxOutputTokens: 8_000, TimeoutMillis: 60_000},

@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 // Plan is the source-owned, pre-execution definition of an evaluation. Inputs
@@ -76,6 +78,15 @@ type Driver interface {
 	Run(context.Context, RunRequest) (DriverResult, error)
 }
 
+// ManagedDriver owns disposable resources shared by every Run in one suite.
+// Execute closes it exactly once after the complete suite or the first error,
+// using a cleanup context that is not canceled with the caller. Close errors
+// remain part of the returned error chain instead of being logged or dropped.
+type ManagedDriver interface {
+	Driver
+	Close(context.Context) error
+}
+
 // Checker is the only boundary allowed to produce requirement decisions. The
 // driver supplies execution results and sealed facts but cannot grade itself.
 type Checker interface {
@@ -95,12 +106,21 @@ func ExecuteWithProviderEvidence(ctx context.Context, plan Plan, driver Driver, 
 	return suite, providerCalls, nil
 }
 
-func execute(ctx context.Context, plan Plan, repeat int, driver Driver, checker Checker, providerCalls *[]ExternalProviderCallBatch) (Suite, error) {
+func execute(ctx context.Context, plan Plan, repeat int, driver Driver, checker Checker, providerCalls *[]ExternalProviderCallBatch) (suite Suite, returnErr error) {
 	if repeat < 0 {
 		return Suite{}, fmt.Errorf("agent evaluation repeat must not be negative")
 	}
 	if driver == nil {
 		return Suite{}, fmt.Errorf("agent evaluation driver is required")
+	}
+	if managed, ok := driver.(ManagedDriver); ok {
+		defer func() {
+			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
+			defer cancel()
+			if err := managed.Close(cleanupCtx); err != nil {
+				returnErr = errors.Join(returnErr, fmt.Errorf("close agent evaluation Driver: %w", err))
+			}
+		}()
 	}
 	if checker == nil {
 		return Suite{}, fmt.Errorf("agent evaluation checker is required")
@@ -119,7 +139,7 @@ func execute(ctx context.Context, plan Plan, repeat int, driver Driver, checker 
 	if !arms[ArmBaseline] || !arms[ArmDomainry] {
 		return Suite{}, fmt.Errorf("agent evaluation plan requires baseline and domainry arms")
 	}
-	suite := Suite{
+	suite = Suite{
 		Version: plan.Version, ID: plan.ID, Split: plan.Split, DatasetVersion: plan.DatasetVersion, ConfigVersion: plan.ConfigVersion,
 		SourceCommit: plan.SourceCommit, Frozen: plan.Frozen, Provenance: plan.Provenance, Gates: plan.Gates, Cases: make([]Case, 0, len(plan.Cases)),
 	}
