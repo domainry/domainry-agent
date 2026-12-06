@@ -6,23 +6,25 @@ import (
 	"strings"
 )
 
-const BuildProvenanceVersion = 1
+const BuildProvenanceVersion = 2
 
 type BuildProvenanceSpec struct {
-	Version              int      `json:"version"`
-	SourceManifestDigest string   `json:"source_manifest_digest"`
-	SourceCommit         string   `json:"source_commit"`
-	MainPackage          string   `json:"main_package"`
-	GoVersion            string   `json:"go_version"`
-	GOOS                 string   `json:"goos"`
-	GOARCH               string   `json:"goarch"`
-	CGOEnabled           bool     `json:"cgo_enabled"`
-	BuildFlags           []string `json:"build_flags"`
-	BuildCommandDigest   string   `json:"build_command_digest"`
-	SourceFileCount      int      `json:"source_file_count"`
-	SourceBytes          int64    `json:"source_bytes"`
-	BinarySHA256         string   `json:"binary_sha256"`
-	BinaryBytes          int64    `json:"binary_bytes"`
+	Version               int      `json:"version"`
+	SourceManifestDigest  string   `json:"source_manifest_digest"`
+	SourceCommit          string   `json:"source_commit"`
+	MainPackage           string   `json:"main_package"`
+	GoVersion             string   `json:"go_version"`
+	GOOS                  string   `json:"goos"`
+	GOARCH                string   `json:"goarch"`
+	CGOEnabled            bool     `json:"cgo_enabled"`
+	BuildFlags            []string `json:"build_flags"`
+	BuildCommandDigest    string   `json:"build_command_digest"`
+	DependencyGraphDigest string   `json:"dependency_graph_digest"`
+	DependencyCount       int      `json:"dependency_count"`
+	SourceFileCount       int      `json:"source_file_count"`
+	SourceBytes           int64    `json:"source_bytes"`
+	BinarySHA256          string   `json:"binary_sha256"`
+	BinaryBytes           int64    `json:"binary_bytes"`
 }
 
 type buildProvenanceWire struct {
@@ -55,6 +57,7 @@ func NewBuildProvenance(spec BuildProvenanceSpec) (BuildProvenance, error) {
 	}
 	if spec.Version != BuildProvenanceVersion || !validDigest(spec.SourceManifestDigest) || spec.SourceCommit == "" || spec.MainPackage == "" ||
 		spec.GoVersion == "" || spec.GOOS == "" || spec.GOARCH == "" || spec.CGOEnabled || !validDigest(spec.BuildCommandDigest) ||
+		!validDigest(spec.DependencyGraphDigest) || spec.DependencyCount < 0 ||
 		spec.SourceFileCount < 1 || spec.SourceBytes < 1 || !validDigest(spec.BinarySHA256) || spec.BinaryBytes < 1 {
 		return BuildProvenance{}, fmt.Errorf("release Build Provenance identity is incomplete")
 	}

@@ -17,7 +17,8 @@ func (ReleaseManifestVerifier) Verify(manifest releasegovernance.Manifest, sourc
 	if err := releasegovernance.ValidateSourceManifestBinding(manifest, source); err != nil {
 		return err
 	}
-	if err := (ProductionBuildPolicy{}).Validate(source, provenance); err != nil {
+	policy := ProductionBuildPolicy{}
+	if err := policy.Validate(source, provenance); err != nil {
 		return err
 	}
 	if manifest.Spec().BuildProvenanceDigest != provenance.Digest() {
@@ -32,6 +33,9 @@ func (ReleaseManifestVerifier) Verify(manifest releasegovernance.Manifest, sourc
 	binaryPath = filepath.Clean(binaryPath)
 	if binaryPath == "." || binaryPath == "" {
 		return fmt.Errorf("Release Manifest binary path is required")
+	}
+	if err := policy.ValidateBinaryDependencies(provenance, binaryPath); err != nil {
+		return err
 	}
 	file, err := hashSourceFile(sourcePath{absolute: binaryPath, relative: filepath.Base(binaryPath), category: "source"})
 	if err != nil {

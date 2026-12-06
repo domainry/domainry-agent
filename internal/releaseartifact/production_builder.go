@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"debug/buildinfo"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -14,6 +15,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
+	"sort"
 	"strings"
 	"sync"
 
@@ -31,6 +34,11 @@ var productionBuildFlags = []string{"-trimpath", "-buildvcs=false", "-mod=readon
 // ProductionBuildPolicy is the single source of truth for the build command
 // identity accepted by the builder, Release Manifest verifier and startup.
 type ProductionBuildPolicy struct{}
+
+type ProductionDependencyIdentity struct {
+	Digest string
+	Count  int
+}
 
 func (ProductionBuildPolicy) Flags() []string {
 	return append([]string(nil), productionBuildFlags...)
@@ -64,19 +72,100 @@ func (policy ProductionBuildPolicy) Validate(source releasegovernance.SourceMani
 	return nil
 }
 
-// HermeticBuildCommandRunner fixes the build-affecting tenant and CGO
-// switches for both go-list input discovery and go-build execution.
-type HermeticBuildCommandRunner struct{}
+func (ProductionBuildPolicy) ValidateBinaryDependencies(provenance releasegovernance.BuildProvenance, binaryPath string) error {
+	identity, err := InspectProductionBinaryDependencies(binaryPath)
+	if err != nil {
+		return err
+	}
+	spec := provenance.Spec()
+	if identity.Digest != spec.DependencyGraphDigest || identity.Count != spec.DependencyCount {
+		return fmt.Errorf("Production binary dependency graph does not match Build Provenance")
+	}
+	return nil
+}
 
-func (HermeticBuildCommandRunner) Run(ctx context.Context, directory, name string, arguments ...string) ([]byte, error) {
+func InspectProductionBinaryDependencies(binaryPath string) (ProductionDependencyIdentity, error) {
+	binaryPath = filepath.Clean(strings.TrimSpace(binaryPath))
+	if binaryPath == "" || binaryPath == "." {
+		return ProductionDependencyIdentity{}, fmt.Errorf("Production binary path is required for dependency inspection")
+	}
+	info, err := buildinfo.ReadFile(binaryPath)
+	if err != nil {
+		return ProductionDependencyIdentity{}, fmt.Errorf("read Production binary dependency graph: %w", err)
+	}
+	return productionDependencyIdentity(info)
+}
+
+type productionDependency struct {
+	Path    string `json:"path"`
+	Version string `json:"version"`
+	Sum     string `json:"sum"`
+}
+
+func productionDependencyIdentity(info *debug.BuildInfo) (ProductionDependencyIdentity, error) {
+	if info == nil {
+		return ProductionDependencyIdentity{}, fmt.Errorf("Production binary build information is required")
+	}
+	dependencies := make([]productionDependency, len(info.Deps))
+	for index, module := range info.Deps {
+		if module == nil || module.Replace != nil {
+			return ProductionDependencyIdentity{}, fmt.Errorf("Production dependency %d is missing or replaced", index)
+		}
+		dependency := productionDependency{
+			Path: strings.TrimSpace(module.Path), Version: strings.TrimSpace(module.Version), Sum: strings.TrimSpace(module.Sum),
+		}
+		if dependency.Path == "" || dependency.Version == "" || !validProductionModuleSum(dependency.Sum) {
+			return ProductionDependencyIdentity{}, fmt.Errorf("Production dependency %d identity is incomplete", index)
+		}
+		dependencies[index] = dependency
+	}
+	sort.Slice(dependencies, func(left, right int) bool { return dependencies[left].Path < dependencies[right].Path })
+	for index := 1; index < len(dependencies); index++ {
+		if dependencies[index].Path == dependencies[index-1].Path {
+			return ProductionDependencyIdentity{}, fmt.Errorf("Production dependency graph contains duplicate module %q", dependencies[index].Path)
+		}
+	}
+	raw, err := json.Marshal(dependencies)
+	if err != nil {
+		return ProductionDependencyIdentity{}, fmt.Errorf("encode Production dependency graph: %w", err)
+	}
+	return ProductionDependencyIdentity{Digest: releasegovernance.SourceFileDigest(raw), Count: len(dependencies)}, nil
+}
+
+func validProductionModuleSum(value string) bool {
+	if !strings.HasPrefix(value, "h1:") {
+		return false
+	}
+	digest, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(value, "h1:"))
+	return err == nil && len(digest) == sha256.Size
+}
+
+type ProductionCommandRunner interface {
+	CommandRunner
+	WithBuildCaches(moduleCache, buildCache string) ProductionCommandRunner
+}
+
+// HermeticBuildCommandRunner fixes the build-affecting tenant and CGO
+// switches and binds one private module/build cache to the complete build.
+type HermeticBuildCommandRunner struct {
+	moduleCache string
+	buildCache  string
+}
+
+func (HermeticBuildCommandRunner) WithBuildCaches(moduleCache, buildCache string) ProductionCommandRunner {
+	return HermeticBuildCommandRunner{moduleCache: filepath.Clean(moduleCache), buildCache: filepath.Clean(buildCache)}
+}
+
+func (runner HermeticBuildCommandRunner) Run(ctx context.Context, directory, name string, arguments ...string) ([]byte, error) {
 	command := exec.CommandContext(ctx, name, arguments...)
 	command.Dir = directory
 	command.Env = environmentWithout(
-		"GOWORK", "CGO_ENABLED", "GOENV", "GOFLAGS", "GOEXPERIMENT", "GOOS", "GOARCH", "GOTOOLCHAIN",
+		"GOWORK", "CGO_ENABLED", "GOENV", "GOFLAGS", "GOEXPERIMENT", "GOOS", "GOARCH", "GOTOOLCHAIN", "GOMODCACHE", "GOCACHE",
 		"GO386", "GOAMD64", "GOARM", "GOARM64", "GOMIPS", "GOMIPS64", "GOPPC64", "GORISCV64", "GOWASM",
 	)
 	command.Env = append(command.Env,
-		"GOWORK=off", "CGO_ENABLED=0", "GOENV=off", "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH, "GOTOOLCHAIN=local",
+		"GOWORK=off", "CGO_ENABLED=0", "GOENV=off", "GOFLAGS=-mod=readonly", "GOOS="+runtime.GOOS, "GOARCH="+runtime.GOARCH, "GOTOOLCHAIN=local",
+		"GOMODCACHE="+runner.moduleCache, "GOCACHE="+runner.buildCache,
 	)
 	output, err := command.Output()
 	if err != nil {
@@ -90,24 +179,19 @@ func (HermeticBuildCommandRunner) Run(ctx context.Context, directory, name strin
 }
 
 type ProductionBuilder struct {
-	runner  CommandRunner
-	sources *SourceManifestBuilder
+	runner  ProductionCommandRunner
 	policy  ProductionBuildPolicy
 	workers int
 }
 
-func NewProductionBuilder(runner CommandRunner, workers int) (*ProductionBuilder, error) {
+func NewProductionBuilder(runner ProductionCommandRunner, workers int) (*ProductionBuilder, error) {
 	if runner == nil {
 		return nil, fmt.Errorf("Production build command runner is required")
 	}
 	if workers < 1 {
 		workers = min(runtime.GOMAXPROCS(0), 8)
 	}
-	sources, err := NewSourceManifestBuilder(runner, workers)
-	if err != nil {
-		return nil, err
-	}
-	return &ProductionBuilder{runner: runner, sources: sources, policy: ProductionBuildPolicy{}, workers: workers}, nil
+	return &ProductionBuilder{runner: runner, policy: ProductionBuildPolicy{}, workers: workers}, nil
 }
 
 type ProductionCandidate struct {
@@ -123,7 +207,7 @@ type ProductionCandidate struct {
 // it while copying, runs one go-build against only that snapshot, and then
 // publishes the binary + source + provenance as one candidate directory.
 func (builder *ProductionBuilder) Build(ctx context.Context, root, mainPackage, candidateDirectory string) (_ ProductionCandidate, returnErr error) {
-	if builder == nil || builder.runner == nil || builder.sources == nil {
+	if builder == nil || builder.runner == nil {
 		return ProductionCandidate{}, fmt.Errorf("Production builder is unavailable")
 	}
 	root, err := filepath.Abs(strings.TrimSpace(root))
@@ -146,7 +230,35 @@ func (builder *ProductionBuilder) Build(ctx context.Context, root, mainPackage, 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return ProductionCandidate{}, fmt.Errorf("inspect Production candidate directory: %w", err)
 	}
-	source, err := builder.sources.Build(ctx, root, mainPackage)
+	moduleCache, err := os.MkdirTemp("", "domainry-agent-module-cache-")
+	if err != nil {
+		return ProductionCandidate{}, fmt.Errorf("create Production module cache: %w", err)
+	}
+	buildCache, err := os.MkdirTemp("", "domainry-agent-build-cache-")
+	if err != nil {
+		return ProductionCandidate{}, errors.Join(fmt.Errorf("create Production build cache: %w", err), removeProductionBuildDirectory(moduleCache, "module cache"))
+	}
+	runner := builder.runner.WithBuildCaches(moduleCache, buildCache)
+	if runner == nil {
+		return ProductionCandidate{}, errors.Join(
+			fmt.Errorf("Production scoped command runner is unavailable"),
+			removeProductionBuildDirectory(moduleCache, "module cache"), removeProductionBuildDirectory(buildCache, "build cache"),
+		)
+	}
+	defer func() {
+		returnErr = errors.Join(returnErr, cleanupProductionBuildCaches(ctx, runner, root, moduleCache, buildCache))
+	}()
+	if _, err = runner.Run(ctx, root, "go", "mod", "download"); err != nil {
+		return ProductionCandidate{}, fmt.Errorf("download Production dependency graph into isolated module cache: %w", err)
+	}
+	if _, err = runner.Run(ctx, root, "go", "mod", "verify"); err != nil {
+		return ProductionCandidate{}, fmt.Errorf("verify Production dependency graph in isolated module cache: %w", err)
+	}
+	sources, err := NewSourceManifestBuilder(runner, builder.workers)
+	if err != nil {
+		return ProductionCandidate{}, err
+	}
+	source, err := sources.Build(ctx, root, mainPackage)
 	if err != nil {
 		return ProductionCandidate{}, fmt.Errorf("build Production Source Manifest: %w", err)
 	}
@@ -182,7 +294,7 @@ func (builder *ProductionBuilder) Build(ctx context.Context, root, mainPackage, 
 	binaryPath := filepath.Join(stage, ProductionBinaryName)
 	arguments := append([]string{"build"}, builder.policy.Flags()...)
 	arguments = append(arguments, "-o", binaryPath, source.MainPackage())
-	if _, err = builder.runner.Run(ctx, snapshotDirectory, "go", arguments...); err != nil {
+	if _, err = runner.Run(ctx, snapshotDirectory, "go", arguments...); err != nil {
 		return ProductionCandidate{}, fmt.Errorf("build Production binary from source snapshot: %w", err)
 	}
 	buildInfo, err := buildinfo.ReadFile(binaryPath)
@@ -191,6 +303,10 @@ func (builder *ProductionBuilder) Build(ctx context.Context, root, mainPackage, 
 	}
 	if strings.TrimSpace(buildInfo.GoVersion) != source.Spec().GoVersion {
 		return ProductionCandidate{}, fmt.Errorf("Production binary Go toolchain %q does not match Source Manifest %q", buildInfo.GoVersion, source.Spec().GoVersion)
+	}
+	dependencyIdentity, err := productionDependencyIdentity(buildInfo)
+	if err != nil {
+		return ProductionCandidate{}, err
 	}
 	binary, err := hashSourceFile(sourcePath{absolute: binaryPath, relative: ProductionBinaryName, category: "source"})
 	if err != nil {
@@ -209,6 +325,7 @@ func (builder *ProductionBuilder) Build(ctx context.Context, root, mainPackage, 
 		Version: releasegovernance.BuildProvenanceVersion, SourceManifestDigest: source.Digest(), SourceCommit: source.SourceCommit(),
 		MainPackage: source.MainPackage(), GoVersion: sourceSpec.GoVersion, GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, CGOEnabled: false,
 		BuildFlags: builder.policy.Flags(), BuildCommandDigest: commandDigest,
+		DependencyGraphDigest: dependencyIdentity.Digest, DependencyCount: dependencyIdentity.Count,
 		SourceFileCount: len(sourceSpec.Files), SourceBytes: sourceBytes, BinarySHA256: binary.SHA256, BinaryBytes: binary.Bytes,
 	})
 	if err != nil {
@@ -248,19 +365,40 @@ func (builder *ProductionBuilder) Build(ctx context.Context, root, mainPackage, 
 
 func productionCommandDigest(mainPackage string) (string, error) {
 	raw, err := json.Marshal(struct {
-		Command     string   `json:"command"`
-		Flags       []string `json:"flags"`
-		Output      string   `json:"output"`
-		MainPackage string   `json:"main_package"`
-		Environment []string `json:"environment"`
+		DependencyPreparation []string `json:"dependency_preparation"`
+		Command               string   `json:"command"`
+		Flags                 []string `json:"flags"`
+		Output                string   `json:"output"`
+		MainPackage           string   `json:"main_package"`
+		Environment           []string `json:"environment"`
 	}{
-		Command: "go build", Flags: productionBuildFlags, Output: ProductionBinaryName, MainPackage: mainPackage,
-		Environment: []string{"GOWORK=off", "CGO_ENABLED=0", "GOENV=off", "GOOS=" + runtime.GOOS, "GOARCH=" + runtime.GOARCH, "GOTOOLCHAIN=local"},
+		DependencyPreparation: []string{"go mod download", "go mod verify"},
+		Command:               "go build", Flags: productionBuildFlags, Output: ProductionBinaryName, MainPackage: mainPackage,
+		Environment: []string{"GOWORK=off", "CGO_ENABLED=0", "GOENV=off", "GOFLAGS=-mod=readonly", "GOOS=" + runtime.GOOS, "GOARCH=" + runtime.GOARCH, "GOTOOLCHAIN=local", "GOMODCACHE=isolated", "GOCACHE=isolated"},
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode Production build command identity: %w", err)
 	}
 	return releasegovernance.SourceFileDigest(raw), nil
+}
+
+func removeProductionBuildDirectory(path, label string) error {
+	if err := os.RemoveAll(path); err != nil {
+		return fmt.Errorf("remove Production %s: %w", label, err)
+	}
+	return nil
+}
+
+func cleanupProductionBuildCaches(ctx context.Context, runner ProductionCommandRunner, root, moduleCache, buildCache string) error {
+	_, cleanErr := runner.Run(context.WithoutCancel(ctx), root, "go", "clean", "-modcache")
+	if cleanErr != nil {
+		cleanErr = fmt.Errorf("clean Production module cache: %w", cleanErr)
+	}
+	return errors.Join(
+		cleanErr,
+		removeProductionBuildDirectory(moduleCache, "module cache"),
+		removeProductionBuildDirectory(buildCache, "build cache"),
+	)
 }
 
 func (builder *ProductionBuilder) copySourceSnapshot(ctx context.Context, root, target string, manifest releasegovernance.SourceManifest) error {
@@ -396,6 +534,9 @@ func (ProductionCandidateVerifier) Verify(directory string) error {
 	}
 	policy := ProductionBuildPolicy{}
 	if err = policy.Validate(source, provenance); err != nil {
+		return err
+	}
+	if err = policy.ValidateBinaryDependencies(provenance, filepath.Join(directory, ProductionBinaryName)); err != nil {
 		return err
 	}
 	binary, err := hashSourceFile(sourcePath{absolute: filepath.Join(directory, ProductionBinaryName), relative: ProductionBinaryName, category: "source"})

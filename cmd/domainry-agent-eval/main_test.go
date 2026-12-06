@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -152,8 +153,26 @@ func TestPersistFailedCoreRunWritesFailureMarkerBeforePrimaryEvidence(t *testing
 
 func TestGenerateReleaseManifestWritesImmutableCompleteArtifact(t *testing.T) {
 	digest := func(value string) string { return string(harness.NewDigest([]byte(value))) }
+	directory := t.TempDir()
+	input, sourcePath, provenancePath, evidenceIndexPath, binaryPath, output := filepath.Join(directory, "manifest-spec.json"), filepath.Join(directory, "source-manifest.json"), filepath.Join(directory, "build-provenance.json"), filepath.Join(directory, "evidence-index.json"), filepath.Join(directory, "domainry-agent"), filepath.Join(directory, "release-manifest.json")
+	fixtureSource := filepath.Join(directory, "main.go")
+	if err := os.WriteFile(fixtureSource, []byte("package main\nfunc main() {}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	command := exec.CommandContext(t.Context(), "go", "build", "-trimpath", "-buildvcs=false", "-o", binaryPath, fixtureSource)
+	if commandOutput, err := command.CombinedOutput(); err != nil {
+		t.Fatalf("build manifest fixture: %v: %s", err, commandOutput)
+	}
+	binaryRaw, err := os.ReadFile(binaryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dependencyIdentity, err := releaseartifact.InspectProductionBinaryDependencies(binaryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	source, err := releasegovernance.NewSourceManifest(releasegovernance.SourceManifestSpec{
-		Version: releasegovernance.SourceManifestVersion, SourceCommit: "commit-1", MainPackage: "./cmd/domainry-agent", GoVersion: "go1.26.0",
+		Version: releasegovernance.SourceManifestVersion, SourceCommit: "commit-1", MainPackage: "./cmd/domainry-agent", GoVersion: runtime.Version(),
 		Files: []releasegovernance.SourceFile{{Path: "go.mod", Category: "module", SHA256: releasegovernance.SourceFileDigest([]byte("module")), Bytes: 6}},
 	})
 	if err != nil {
@@ -167,7 +186,8 @@ func TestGenerateReleaseManifestWritesImmutableCompleteArtifact(t *testing.T) {
 	provenance, err := releasegovernance.NewBuildProvenance(releasegovernance.BuildProvenanceSpec{
 		Version: releasegovernance.BuildProvenanceVersion, SourceManifestDigest: source.Digest(), SourceCommit: source.SourceCommit(), MainPackage: source.MainPackage(), GoVersion: source.Spec().GoVersion,
 		GOOS: runtime.GOOS, GOARCH: runtime.GOARCH, BuildFlags: policy.Flags(), BuildCommandDigest: commandDigest,
-		SourceFileCount: 1, SourceBytes: 6, BinarySHA256: releasegovernance.SourceFileDigest([]byte("binary")), BinaryBytes: 6,
+		DependencyGraphDigest: dependencyIdentity.Digest, DependencyCount: dependencyIdentity.Count,
+		SourceFileCount: 1, SourceBytes: 6, BinarySHA256: releasegovernance.SourceFileDigest(binaryRaw), BinaryBytes: int64(len(binaryRaw)),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +200,7 @@ func TestGenerateReleaseManifestWritesImmutableCompleteArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := releasegovernance.ManifestSpec{
-		Version: "release-1", AgentBinaryCommit: "commit-1", AgentBinaryDigest: releasegovernance.SourceFileDigest([]byte("binary")), AgentSourceDigest: source.Digest(), BuildProvenanceDigest: provenance.Digest(), HarnessVersion: "harness-v1", SDKVersion: "sdk-v1",
+		Version: "release-1", AgentBinaryCommit: "commit-1", AgentBinaryDigest: releasegovernance.SourceFileDigest(binaryRaw), AgentSourceDigest: source.Digest(), BuildProvenanceDigest: provenance.Digest(), HarnessVersion: "harness-v1", SDKVersion: "sdk-v1",
 		SchemaDigest: digest("schema"), HarnessSpecDigest: digest("spec"), ModelConfigDigest: digest("model"), PromptDigest: digest("prompt"),
 		ToolCatalogDigest: digest("tools"), PolicyDigest: digest("policy"), ContextMemoryDigest: digest("context-memory"), ChangedComponents: []string{"model"}, TaskSetDigest: digest("tasks"), PriceTableDigest: digest("prices"), ModelTapeDigest: digest("tape"), EvidenceIndexDigest: evidenceIndex.Digest,
 		EvaluationReports: releasegovernance.EvaluationReports{
@@ -194,8 +214,6 @@ func TestGenerateReleaseManifestWritesImmutableCompleteArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	directory := t.TempDir()
-	input, sourcePath, provenancePath, evidenceIndexPath, binaryPath, output := filepath.Join(directory, "manifest-spec.json"), filepath.Join(directory, "source-manifest.json"), filepath.Join(directory, "build-provenance.json"), filepath.Join(directory, "evidence-index.json"), filepath.Join(directory, "domainry-agent"), filepath.Join(directory, "release-manifest.json")
 	if err = os.WriteFile(input, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -218,9 +236,6 @@ func TestGenerateReleaseManifestWritesImmutableCompleteArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err = os.WriteFile(evidenceIndexPath, evidenceIndexRaw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err = os.WriteFile(binaryPath, []byte("binary"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	manifest, err := generateReleaseManifest(input, sourcePath, provenancePath, evidenceIndexPath, binaryPath, output)
