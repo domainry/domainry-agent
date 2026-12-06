@@ -30,6 +30,11 @@ func (*codeModeHost) AuthorizeConversationSourceRecords(ctx context.Context, ids
 func (*codeModeHost) AuthorizeConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
 	return agentsdk.ConversationToolAuthorization{Granted: request.Authority.Known, Revision: "code-test-policy"}, nil
 }
+func (*codeModeHost) AuthorizeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
+	return authorizeConversationToolsFixture(requests, func(request agentsdk.ConversationToolRequest) agentsdk.ConversationToolAuthorization {
+		return agentsdk.ConversationToolAuthorization{Granted: request.Authority.Known, Revision: "code-test-policy"}
+	})
+}
 func (h *codeModeHost) InvokeConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
 	h.mu.Lock()
 	h.invokes++
@@ -156,6 +161,15 @@ func (*confirmedCodeHost) AuthorizeConversationTool(_ context.Context, request a
 		authorization.ConfirmationRequired = true
 	}
 	return authorization, nil
+}
+func (*confirmedCodeHost) AuthorizeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
+	return authorizeConversationToolsFixture(requests, func(request agentsdk.ConversationToolRequest) agentsdk.ConversationToolAuthorization {
+		authorization := agentsdk.ConversationToolAuthorization{Granted: request.Authority.Known, Revision: "confirmation-policy"}
+		if request.Call.ID != "" && request.Definition.Key == "write_item" && request.Confirmation == nil {
+			authorization.ConfirmationRequired = true
+		}
+		return authorization
+	})
 }
 func (*confirmedCodeHost) AuthorizeConversationInteraction(context.Context, agentsdk.ConversationAuthority, agentsdk.ConversationInteraction) (agentsdk.ConversationToolAuthorization, error) {
 	return agentsdk.ConversationToolAuthorization{Granted: true, Revision: "confirmation-policy"}, nil
@@ -316,6 +330,11 @@ func (*uncertainCodeHost) AuthorizeConversationSourceRecords(ctx context.Context
 }
 func (*uncertainCodeHost) AuthorizeConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
 	return agentsdk.ConversationToolAuthorization{Granted: request.Authority.Known, Revision: "uncertain-policy"}, nil
+}
+func (*uncertainCodeHost) AuthorizeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
+	return authorizeConversationToolsFixture(requests, func(request agentsdk.ConversationToolRequest) agentsdk.ConversationToolAuthorization {
+		return agentsdk.ConversationToolAuthorization{Granted: request.Authority.Known, Revision: "uncertain-policy"}
+	})
 }
 func (h *uncertainCodeHost) InvokeConversationTool(_ context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
 	h.mu.Lock()

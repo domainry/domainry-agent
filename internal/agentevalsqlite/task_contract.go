@@ -296,6 +296,14 @@ func (taskContractAuthorizer) AuthorizeConversationTool(context.Context, agentsd
 	return agentsdk.ConversationToolAuthorization{Granted: true, Revision: "task-contract-eval-v1"}, nil
 }
 
+func (taskContractAuthorizer) AuthorizeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
+	authorizations := make([]agentsdk.ConversationToolAuthorization, len(requests))
+	for index := range authorizations {
+		authorizations[index] = agentsdk.ConversationToolAuthorization{Granted: true, Revision: "task-contract-eval-v1"}
+	}
+	return authorizations, make([]error, len(requests)), nil
+}
+
 func (taskContractAuthorizer) AuthorizeConversationInteraction(context.Context, agentsdk.ConversationAuthority, agentsdk.ConversationInteraction) (agentsdk.ConversationToolAuthorization, error) {
 	return agentsdk.ConversationToolAuthorization{Granted: true, Revision: "task-contract-eval-v1"}, nil
 }

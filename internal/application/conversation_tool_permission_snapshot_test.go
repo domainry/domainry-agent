@@ -15,6 +15,14 @@ func (p userToolGrantPolicy) AuthorizeConversationTool(_ context.Context, in sdk
 	return sdk.ConversationToolAuthorization{Granted: in.Authority.Known && p[in.Authority.UserID][in.Definition.Key]}, nil
 }
 
+func (p userToolGrantPolicy) AuthorizeConversationTools(_ context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolAuthorization, []error, error) {
+	authorizations := make([]sdk.ConversationToolAuthorization, len(requests))
+	for index, request := range requests {
+		authorizations[index] = sdk.ConversationToolAuthorization{Granted: request.Authority.Known && p[request.Authority.UserID][request.Definition.Key]}
+	}
+	return authorizations, make([]error, len(requests)), nil
+}
+
 func TestPermissionScopedCatalogDoesNotExposeOtherUsersToolDefinitions(t *testing.T) {
 	policy := userToolGrantPolicy{"alice": {"time_now": true}, "bob": {"calculate": true}}
 	h := &PersonalConversationHost{repo: privatePeerSources{}, authorizer: policy}

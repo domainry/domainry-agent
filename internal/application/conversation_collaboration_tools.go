@@ -78,13 +78,22 @@ func (h *collaborationToolHost) ConversationTools(ctx context.Context, a agentsd
 	if err != nil {
 		return nil, err
 	}
-	for _, d := range h.collaborationTools() {
-		auth, err := h.AuthorizeConversationTool(ctx, agentsdk.ConversationToolRequest{Authority: a, Definition: d})
-		if err != nil {
-			return nil, err
+	definitions := h.collaborationTools()
+	permissions := make([]agentsdk.ConversationToolDefinition, len(definitions))
+	for index, definition := range definitions {
+		permission, found := collaborationTool(definition.Key)
+		if !found {
+			return nil, fmt.Errorf("resolve collaboration Tool permission %q: %w", definition.Key, conversationFailure("unavailable", "tool_registration_invalid"))
 		}
-		if auth.Granted {
-			out = append(out, d)
+		permissions[index] = permission
+	}
+	authorizations, err := newConversationToolAuthorizationCollection(h.service.options.PersonalAuthorizer).Authorize(ctx, a, permissions)
+	if err != nil {
+		return nil, err
+	}
+	for index, authorization := range authorizations {
+		if authorization.Granted {
+			out = append(out, definitions[index])
 		}
 	}
 	return out, nil

@@ -159,6 +159,24 @@ type conversationEffectSingleHost struct {
 	invocations    []agentsdk.ConversationToolRequest
 }
 
+type conversationEffectCatalogBatchAuthorizer struct {
+	host       *conversationEffectSingleHost
+	batchCalls int
+}
+
+func (authorizer *conversationEffectCatalogBatchAuthorizer) AuthorizeConversationTool(ctx context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
+	return authorizer.host.AuthorizeConversationTool(ctx, request)
+}
+
+func (authorizer *conversationEffectCatalogBatchAuthorizer) AuthorizeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
+	authorizer.batchCalls++
+	authorizations := make([]agentsdk.ConversationToolAuthorization, len(requests))
+	for index := range authorizations {
+		authorizations[index] = agentsdk.ConversationToolAuthorization{Granted: true}
+	}
+	return authorizations, make([]error, len(requests)), nil
+}
+
 type conversationEffectRetryHost struct {
 	conversationEffectSingleHost
 	failures int
@@ -618,6 +636,7 @@ func TestConversationInteractionNeverEntersToolEffectRuntime(t *testing.T) {
 func TestConversationCodingUsesGenericEffectLifecycle(t *testing.T) {
 	productDefinition := conversationEffectDefinition()
 	host := &conversationEffectSingleHost{definition: productDefinition}
+	personalAuthorizer := &conversationEffectCatalogBatchAuthorizer{host: host}
 	coding := &conversationCodingEffectRuntime{}
 	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	claim := persistence.ConversationClaim{
@@ -628,7 +647,7 @@ func TestConversationCodingUsesGenericEffectLifecycle(t *testing.T) {
 		runtimeID: authority.RuntimeID,
 		repo:      &conversationEffectExecutionRepository{},
 		options: ConversationOptions{
-			ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{productDefinition}, PersonalAuthorizer: host,
+			ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{productDefinition}, PersonalAuthorizer: personalAuthorizer,
 			CodingRuntime: coding, ExternalCallTimeout: time.Second,
 		},
 	})
@@ -650,7 +669,7 @@ func TestConversationCodingUsesGenericEffectLifecycle(t *testing.T) {
 	if host.invokeCalls != 0 || len(coding.requests) != 1 || coding.requests[0].Tool != definition.Key || coding.requests[0].Reconcile || coding.requests[0].IdempotencyKey == "" {
 		t.Fatalf("Coding routing product invokes=%d requests=%+v", host.invokeCalls, coding.requests)
 	}
-	if expected := len(agentsdk.ConversationCodingTools()) + 2; host.authorizeCalls != expected {
-		t.Fatalf("Coding authorization calls=%d want catalog(%d)+prepare+execute", host.authorizeCalls, len(agentsdk.ConversationCodingTools()))
+	if host.authorizeCalls != 2 || personalAuthorizer.batchCalls != 1 {
+		t.Fatalf("Coding authorization singular/batch calls=%d/%d want 2/1", host.authorizeCalls, personalAuthorizer.batchCalls)
 	}
 }

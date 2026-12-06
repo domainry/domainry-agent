@@ -21,6 +21,12 @@ func (skillIntegrationAuthorizer) AuthorizeConversationTool(context.Context, age
 	return agentsdk.ConversationToolAuthorization{Granted: true, Revision: "skill-integration-policy"}, nil
 }
 
+func (skillIntegrationAuthorizer) AuthorizeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
+	return authorizeConversationToolsFixture(requests, func(agentsdk.ConversationToolRequest) agentsdk.ConversationToolAuthorization {
+		return agentsdk.ConversationToolAuthorization{Granted: true, Revision: "skill-integration-policy"}
+	})
+}
+
 type skillIntegrationModel struct {
 	mu       sync.Mutex
 	calls    int

@@ -65,28 +65,29 @@ func (h *PersonalConversationHost) repositoryCapabilities() *conversationReposit
 }
 
 func (h *PersonalConversationHost) ConversationTools(ctx context.Context, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
-	out := []agentsdk.ConversationToolDefinition{}
+	definitions := []agentsdk.ConversationToolDefinition{}
 	for _, definition := range append(agentPersonalConversationTools(), agentsdk.ArtifactConversationTools()...) {
-		if !h.supportsPersonalTool(definition) {
+		if h.supportsPersonalTool(definition) {
+			definitions = append(definitions, definition)
+		}
+	}
+	authorizations, err := newConversationToolAuthorizationCollection(h.authorizer).Authorize(ctx, a, definitions)
+	if err != nil {
+		return nil, err
+	}
+	granted := make(map[string]bool, len(definitions))
+	for index, definition := range definitions {
+		granted[definition.Key] = authorizations[index].Granted
+	}
+	out := make([]agentsdk.ConversationToolDefinition, 0, len(definitions))
+	for _, definition := range definitions {
+		if !granted[definition.Key] {
 			continue
 		}
-		auth, err := h.authorizer.AuthorizeConversationTool(ctx, agentsdk.ConversationToolRequest{Authority: a, Definition: definition})
-		if err != nil {
-			return nil, err
+		if (definition.Key == "artifact_edit" || definition.Key == "artifact_export") && !granted["artifact_read"] {
+			continue
 		}
-		if auth.Granted {
-			if definition.Key == "artifact_edit" || definition.Key == "artifact_export" {
-				read, _ := artifactTool("artifact_read")
-				decision, err := h.authorizer.AuthorizeConversationTool(ctx, agentsdk.ConversationToolRequest{Authority: a, Definition: read})
-				if err != nil {
-					return nil, err
-				}
-				if !decision.Granted {
-					continue
-				}
-			}
-			out = append(out, definition)
-		}
+		out = append(out, definition)
 	}
 	return out, nil
 }

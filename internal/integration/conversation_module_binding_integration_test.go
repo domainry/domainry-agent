@@ -265,6 +265,10 @@ func (h *earlyConversationHost) AuthorizeConversationTool(context.Context, agent
 	h.checks.Add(1)
 	return agentsdk.ConversationToolAuthorization{}, nil
 }
+func (h *earlyConversationHost) AuthorizeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
+	h.checks.Add(1)
+	return make([]agentsdk.ConversationToolAuthorization, len(requests)), make([]error, len(requests)), nil
+}
 func (h *earlyConversationHost) ConversationToolAvailable(context.Context, agentsdk.ConversationAuthority, string) (bool, error) {
 	h.checks.Add(1)
 	return false, nil

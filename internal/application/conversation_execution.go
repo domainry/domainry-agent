@@ -371,31 +371,29 @@ func (s *conversationExecutionUseCases) registeredExecutionCatalog(ctx context.C
 		validatedDefinitions = append(validatedDefinitions, definition)
 	}
 	definitions = validatedDefinitions
+	auxiliaryDefinitions := make([]agentsdk.ConversationToolDefinition, 0, 1+len(agentsdk.ConversationCodingTools()))
 	codeAllowed := s.options.CodeRuntime != nil
 	codeDefinition := agentsdk.ConversationCodeTool()
 	if codeAllowed {
 		codeAllowed = s.toolProtocols.ProfileSelects(s.profile, codeDefinition.Key)
 	}
 	if codeAllowed {
-		decision, authErr := s.authorizeConversationTool(ctx, s.options.PersonalAuthorizer, agentsdk.ConversationToolRequest{Authority: a, Definition: codeDefinition})
-		if authErr != nil {
-			return nil, nil, authErr
-		}
-		if decision.Granted {
-			definitions = append(definitions, codeDefinition)
-		}
+		auxiliaryDefinitions = append(auxiliaryDefinitions, codeDefinition)
 	}
 	codingAllowed := s.options.CodingRuntime != nil
 	for _, definition := range agentsdk.ConversationCodingTools() {
 		if !codingAllowed || !s.toolProtocols.ProfileSelects(s.profile, definition.Key) {
 			continue
 		}
-		decision, authErr := s.authorizeConversationTool(ctx, s.options.PersonalAuthorizer, agentsdk.ConversationToolRequest{Authority: a, Definition: definition})
-		if authErr != nil {
-			return nil, nil, authErr
-		}
-		if decision.Granted {
-			definitions = append(definitions, definition)
+		auxiliaryDefinitions = append(auxiliaryDefinitions, definition)
+	}
+	auxiliaryAuthorizations, err := newConversationToolAuthorizationCollection(s.options.PersonalAuthorizer).Authorize(ctx, a, auxiliaryDefinitions)
+	if err != nil {
+		return nil, nil, err
+	}
+	for index, authorization := range auxiliaryAuthorizations {
+		if authorization.Granted {
+			definitions = append(definitions, auxiliaryDefinitions[index])
 		}
 	}
 	if selected := selectedConversationAgent(ctx); selected != nil {

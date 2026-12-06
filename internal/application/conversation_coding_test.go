@@ -16,6 +16,15 @@ func (p *codingTestPolicy) AuthorizeConversationTool(_ context.Context, request 
 	return sdk.ConversationToolAuthorization{Granted: true, Revision: "policy-7"}, nil
 }
 
+func (p *codingTestPolicy) AuthorizeConversationTools(_ context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolAuthorization, []error, error) {
+	p.requests = append(p.requests, requests...)
+	authorizations := make([]sdk.ConversationToolAuthorization, len(requests))
+	for index := range authorizations {
+		authorizations[index] = sdk.ConversationToolAuthorization{Granted: true, Revision: "policy-7"}
+	}
+	return authorizations, make([]error, len(requests)), nil
+}
+
 type codingTestHost struct{ policy *codingTestPolicy }
 
 func (h codingTestHost) ConversationTools(context.Context, sdk.ConversationAuthority) ([]sdk.ConversationToolDefinition, error) {

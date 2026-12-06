@@ -22,6 +22,12 @@ func (personalReadAuthorizer) AuthorizeConversationTool(_ context.Context, in ag
 	return agentsdk.ConversationToolAuthorization{Granted: in.Authority.Known, Revision: "read-test"}, nil
 }
 
+func (personalReadAuthorizer) AuthorizeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
+	return authorizeConversationToolsFixture(requests, func(request agentsdk.ConversationToolRequest) agentsdk.ConversationToolAuthorization {
+		return agentsdk.ConversationToolAuthorization{Granted: request.Authority.Known, Revision: "read-test"}
+	})
+}
+
 func TestPersonalHostWithoutResponsePolicyDoesNotAdvertiseQuestions(t *testing.T) {
 	host, err := application.NewPersonalConversationHost(conversationRepository(t), personalReadAuthorizer{}, "UTC")
 	if err != nil {
