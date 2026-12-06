@@ -334,11 +334,6 @@ func (s *ConversationStore) ConversationSourceReleases(ctx context.Context, ref 
 	return items, nil
 }
 
-type conversationSourceReleaseBatchItem struct {
-	releaseID string
-	release   persistence.ConversationSourceRelease
-}
-
 func (s *ConversationStore) ConversationSourceReleasesBatch(ctx context.Context, requests []dataaccess.ConversationSourceReleaseQuery) ([]dataaccess.ConversationSourceReleaseResult, error) {
 	if len(requests) > conversationSourceSnapshotBatchLimit {
 		return nil, conversationError("bad_request", "source_limit_exceeded")
@@ -364,10 +359,35 @@ func (s *ConversationStore) ConversationSourceReleasesBatch(ctx context.Context,
 	if len(unique) == 0 {
 		return results, nil
 	}
+	minimumBefore := make(map[conversationSourceBatchKey]int, len(unique))
+	for index, request := range requests {
+		if !valid[index] || request.Reference.BeforeStep < 1 {
+			continue
+		}
+		current := minimumBefore[keys[index]]
+		if current == 0 || request.Reference.BeforeStep < current {
+			minimumBefore[keys[index]] = request.Reference.BeforeStep
+		}
+	}
+	predicates := make([]query.Predicate, 0, len(unique))
+	for _, key := range unique {
+		prefix := query.Equal("before_step", 0)
+		if before := minimumBefore[key]; before > 0 {
+			prefix = query.Or(prefix, query.GreaterThanOrEqual("before_step", before))
+		}
+		predicates = append(predicates, query.And(
+			query.Equal("owner_key", key.owner),
+			query.Equal("conversation_id", key.conversationID),
+			query.Equal("run_id", key.runID),
+			prefix,
+		))
+	}
+	maxRows := len(requests) * 33
 	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), conversationSourceReleaseTable).
 		Columns(conversationSourceReleaseColumns...).
-		Where(conversationSourceBatchPredicate(unique)).
-		OrderBy(query.Ascending("owner_key"), query.Ascending("conversation_id"), query.Ascending("run_id"), query.Ascending("release_id")).Build()
+		Where(query.Or(predicates...)).
+		OrderBy(query.Ascending("owner_key"), query.Ascending("conversation_id"), query.Ascending("run_id"), query.Ascending("release_id")).
+		Limit(maxRows + 1).Build()
 	if err != nil {
 		return nil, fmt.Errorf("build Conversation Source release batch query: %w", err)
 	}
@@ -375,17 +395,22 @@ func (s *ConversationStore) ConversationSourceReleasesBatch(ctx context.Context,
 	if err != nil {
 		return nil, fmt.Errorf("read Conversation Source release batch: %w", err)
 	}
-	byKey := make(map[conversationSourceBatchKey][]conversationSourceReleaseBatchItem, len(unique))
+	byKey := make(map[conversationSourceBatchKey][]persistence.ConversationSourceRelease, len(unique))
+	rowCount := 0
 	for rows.Next() {
-		owner, releaseID, release, scanErr := scanConversationSourceRelease(rows)
+		owner, _, release, scanErr := scanConversationSourceRelease(rows)
 		if scanErr != nil {
 			return nil, errors.Join(fmt.Errorf("scan Conversation Source release batch: %w", scanErr), rows.Close())
+		}
+		rowCount++
+		if rowCount > maxRows {
+			return nil, errors.Join(conversationError("unavailable", "source_limit_exceeded"), rows.Close())
 		}
 		key := conversationSourceBatchKey{owner: owner, conversationID: release.Reference.ConversationID, runID: release.Reference.RunID}
 		if !seen[key] {
 			return nil, errors.Join(conversationError("conflict", "source_release_projection_drift"), rows.Close())
 		}
-		byKey[key] = append(byKey[key], conversationSourceReleaseBatchItem{releaseID: releaseID, release: release})
+		byKey[key] = append(byKey[key], release)
 	}
 	if err = errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, fmt.Errorf("finish Conversation Source release batch: %w", err)
@@ -395,12 +420,12 @@ func (s *ConversationStore) ConversationSourceReleasesBatch(ctx context.Context,
 		if !valid[index] {
 			continue
 		}
-		for _, item := range byKey[keys[index]] {
-			before := item.release.Reference.BeforeStep
+		for _, release := range byKey[keys[index]] {
+			before := release.Reference.BeforeStep
 			if before != 0 && (request.Reference.BeforeStep == 0 || before < request.Reference.BeforeStep) {
 				continue
 			}
-			results[index].Releases = append(results[index].Releases, item.release)
+			results[index].Releases = append(results[index].Releases, release)
 			if len(results[index].Releases) > 32 {
 				results[index].Releases = nil
 				results[index].Err = conversationError("unavailable", "source_limit_exceeded")

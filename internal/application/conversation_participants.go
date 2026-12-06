@@ -155,10 +155,8 @@ func (s *conversationCollaborationUseCases) updateDelegationParticipants(ctx con
 			return out, err
 		}
 		audit := s.sourceAudit(a)
-		for _, ref := range mergeConversationSources(roots) {
-			if _, err := audit.run(publicationCtx, ref); err != nil {
-				return out, err
-			}
+		if _, err := audit.sources(publicationCtx, &sdk.ConversationSources{Version: 1, Runs: mergeConversationSources(roots)}); err != nil {
+			return out, err
 		}
 		break
 	}
@@ -199,10 +197,8 @@ func (s *conversationCollaborationUseCases) projectParticipantDelegation(ctx con
 		roots = scope.roots
 	}
 	audit := s.sourceAudit(a)
-	for _, ref := range mergeConversationSources(roots) {
-		if _, err := audit.run(contractCtx, ref); err != nil {
-			return out, err
-		}
+	if _, err := audit.sources(contractCtx, &sdk.ConversationSources{Version: 1, Runs: mergeConversationSources(roots)}); err != nil {
+		return out, err
 	}
 	for _, edge := range d.Dependencies {
 		if _, err := audit.dependency(ctx, edge); err != nil {

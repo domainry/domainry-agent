@@ -117,10 +117,8 @@ func (s *conversationCollaborationUseCases) prepareDeliveryPublication(ctx conte
 	if err != nil {
 		return out, err
 	}
-	for _, ref := range mergeConversationSources(refs) {
-		if err = s.checkRunSources(ctx, ref, a); err != nil {
-			return out, err
-		}
+	if err = s.checkRunSourcesBatch(ctx, refs, a); err != nil {
+		return out, err
 	}
 	receipts := append(conditionAssessmentReceipts(record.Delivery.Conditions), completionCheckReceipts(record.Verification.Checks)...)
 	if err = s.checkCompletionReceipts(ctx, receipts, a, ""); err != nil {

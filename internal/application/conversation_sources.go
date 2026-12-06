@@ -1015,15 +1015,36 @@ func sourceAccessCode(err error) string {
 }
 
 func (s *conversationContextUseCases) sourceAccessContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	return s.externalCallContext(ctx, 20*time.Second)
+	ctx, cancel := s.externalCallContext(ctx, 20*time.Second)
+	return withConversationCollaborationAuthorizationCache(ctx), cancel
 }
 
 func (s *conversationContextUseCases) checkRunSources(ctx context.Context, ref agentsdk.ConversationRunReference, a agentsdk.ConversationAuthority) error {
+	return s.checkRunSourcesBatch(ctx, []agentsdk.ConversationRunReference{ref}, a)
+}
+
+func (s *conversationContextUseCases) checkRunSourcesBatch(ctx context.Context, refs []agentsdk.ConversationRunReference, a agentsdk.ConversationAuthority) (returnErr error) {
 	if s.repositoryCapabilities().sources.sources == nil {
 		return nil
 	}
+	refs = mergeConversationSources(refs)
+	if len(refs) == 0 {
+		return ctx.Err()
+	}
 	ctx, cancel := s.sourceAccessContext(ctx)
 	defer cancel()
-	_, err := s.sourceAudit(a, ref.ConversationID).run(ctx, ref)
-	return err
+	ctx, finish := s.beginSourceAuthorizationEvaluation(ctx)
+	defer func() { returnErr = errors.Join(returnErr, finish()) }()
+	audit := s.sourceAudit(a)
+	if err := audit.preloadGraph(ctx, refs); err != nil {
+		return err
+	}
+	for _, ref := range refs {
+		child := audit.childSourceAudit()
+		child.conversationID = ref.ConversationID
+		if _, err := child.run(ctx, ref); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
 }

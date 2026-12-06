@@ -332,18 +332,25 @@ func (audit *conversationSourceAudit) deliveryAudit(ctx context.Context, id stri
 }
 
 func (s *conversationCollaborationUseCases) authorizeCollaborationID(ctx context.Context, id, operation string, a sdk.ConversationAuthority) error {
-	if err := s.authorize(a); err != nil {
-		return err
+	load := func() error {
+		if err := s.authorize(a); err != nil {
+			return err
+		}
+		repo, err := s.collaborationRepository()
+		if err != nil {
+			return err
+		}
+		d, err := repo.ConversationDelegation(ctx, id, a)
+		if err != nil {
+			return err
+		}
+		return s.authorizeCollaboration(ctx, operation, &d, a)
 	}
-	repo, err := s.collaborationRepository()
-	if err != nil {
-		return err
+	cache, _ := ctx.Value(conversationCollaborationAuthorizationCacheKey{}).(*conversationCollaborationAuthorizationCache)
+	if cache == nil {
+		return load()
 	}
-	d, err := repo.ConversationDelegation(ctx, id, a)
-	if err != nil {
-		return err
-	}
-	return s.authorizeCollaboration(ctx, operation, &d, a)
+	return cache.authorize(ctx, conversationCollaborationAuthorizationQuery{delegationID: id, operation: operation, authority: a}, load)
 }
 func peerMessageRequiresCommunication(message sdk.ConversationAgentMessage) bool {
 	return message.FromUserID != "" || message.Kind == "message" || message.Kind == "question" || message.Kind == "reply" || message.Kind == "" && message.FromAgentID != ""

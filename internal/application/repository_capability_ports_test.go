@@ -18,6 +18,11 @@ type conversationArtifactCapabilityProbe struct {
 	persistence.ConversationArtifactRepository
 }
 
+type conversationSourceReleaseCapabilityProbe struct {
+	persistence.ConversationRepository
+	persistence.ConversationSourceReleaseRepository
+}
+
 func TestCompileConversationRepositoryPortsRejectsTypedNil(t *testing.T) {
 	var probe *conversationBaseCapabilityProbe
 	var repo persistence.ConversationRepository = probe
@@ -49,6 +54,13 @@ func TestCompileConversationRepositoryPortsRequiresArtifactRecordBatch(t *testin
 	_, err := compileConversationRepositoryPorts(&conversationArtifactCapabilityProbe{}, true)
 	if !errors.Is(err, errConversationRepositoryPortsInvalid) || !strings.Contains(err.Error(), "artifact:v1 requires artifact-record-batch:v1") {
 		t.Fatalf("Artifact batch capability error=%v", err)
+	}
+}
+
+func TestCompileConversationRepositoryPortsRequiresSourceReleaseBatch(t *testing.T) {
+	_, err := compileConversationRepositoryPorts(&conversationSourceReleaseCapabilityProbe{}, true)
+	if !errors.Is(err, errConversationRepositoryPortsInvalid) || !strings.Contains(err.Error(), "source-release:v1 requires source-release-batch:v1") {
+		t.Fatalf("Source release batch capability error=%v", err)
 	}
 }
 

@@ -102,10 +102,8 @@ func (s *conversationCollaborationUseCases) prepareContractPublication(ctx conte
 	if err != nil {
 		return out, err
 	}
-	for _, ref := range refs {
-		if err = s.checkRunSources(ctx, ref, a); err != nil {
-			return out, err
-		}
+	if err = s.checkRunSourcesBatch(ctx, refs, a); err != nil {
+		return out, err
 	}
 	for _, reader := range []sdk.ConversationAuthority{a, subjects.Executor} {
 		audit := s.sourceAudit(reader)

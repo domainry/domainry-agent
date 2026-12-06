@@ -161,10 +161,8 @@ func (s *conversationCollaborationUseCases) authorizeDelegationResume(ctx contex
 	if scope, ok := sourceCtx.Value(conversationPublishedSourceKey{}).(conversationPublishedSource); ok {
 		roots = scope.roots
 	}
-	for _, ref := range mergeConversationSources(roots) {
-		if err = s.checkRunSources(sourceCtx, ref, executor); err != nil {
-			return err
-		}
+	if err = s.checkRunSourcesBatch(sourceCtx, roots, executor); err != nil {
+		return err
 	}
 	audit := s.sourceAudit(executor, d.ConversationID)
 	for _, edge := range d.Dependencies {

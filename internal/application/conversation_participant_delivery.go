@@ -9,6 +9,7 @@ import (
 )
 
 func (s *conversationCollaborationUseCases) authorizeParticipantDeliverySharing(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) error {
+	ctx = withConversationCollaborationAuthorizationCache(ctx)
 	if err := s.authorizeCollaboration(ctx, "delivery_read", &d, a); err != nil {
 		return err
 	}
@@ -145,11 +146,9 @@ func (s *conversationCollaborationUseCases) projectParticipantDelivery(ctx conte
 	}
 	deliveryCtx := context.WithValue(deliverySourceContext(ctx, d.ID), conversationPublishedSourceKey{}, conversationPublishedSource{purpose: "delivery", delegationID: d.ID, roots: record.SourceReferences()})
 	audit := s.sourceAudit(a)
-	for _, ref := range mergeConversationSources(record.SourceReferences()) {
-		if _, err := audit.run(deliveryCtx, ref); err != nil {
-			out.DeliveryOmitted = true
-			return nil
-		}
+	if _, err := audit.sources(deliveryCtx, &sdk.ConversationSources{Version: 1, Runs: mergeConversationSources(record.SourceReferences())}); err != nil {
+		out.DeliveryOmitted = true
+		return nil
 	}
 	if d.Verification == nil {
 		if verifier := s.repositoryCapabilities().collaboration.deliveryVerification; verifier != nil {
