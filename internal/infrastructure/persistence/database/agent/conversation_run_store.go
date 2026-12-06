@@ -13,6 +13,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	"github.com/domainry/domainry-agent/internal/execution"
 	"github.com/domainry/domainry-agent/internal/harness"
@@ -55,6 +56,7 @@ type conversationRunDurablePayload struct {
 }
 
 var _ enterpriseconversation.RunRepository = (*ConversationStore)(nil)
+var _ dataaccess.ConversationRunProgressBatchAppender = (*ConversationStore)(nil)
 
 var conversationRunSnapshotColumns = []string{
 	"payload_json", "harness_envelope_json", "request_hash", "lease_owner", "fencing_token", "lease_expires_at", "event_seq",
@@ -761,6 +763,60 @@ func (s *ConversationStore) AppendEvent(ctx context.Context, claim agentpersiste
 		}
 		return s.saveRun(ctx, tx, v, old)
 	})
+}
+
+func (s *ConversationStore) AppendConversationRunProgressBatch(ctx context.Context, claim agentpersistence.ConversationClaim, items []dataaccess.ConversationRunProgressAppend) error {
+	if len(items) == 0 || len(items) > 64 {
+		return conversationError("bad_request", "run_progress_batch_invalid")
+	}
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		old, err := s.claimed(ctx, tx, claim)
+		if err != nil {
+			return fmt.Errorf("load claimed Conversation Run for progress batch: %w", err)
+		}
+		updated := old
+		if err = s.appendConversationRunProgressEvents(ctx, tx, &updated, items); err != nil {
+			return err
+		}
+		if err = s.saveRun(ctx, tx, updated, old); err != nil {
+			return fmt.Errorf("save Conversation Run progress batch: %w", err)
+		}
+		return nil
+	})
+}
+
+// appendConversationRunProgressEvents validates every transition against the
+// same in-memory projection before issuing one multi-row INSERT. No item calls
+// AppendEvent, and saveRun performs the single fenced Run CAS for the batch.
+func (s *ConversationStore) appendConversationRunProgressEvents(ctx context.Context, tx *sql.Tx, row *conversationRunRow, items []dataaccess.ConversationRunProgressAppend) error {
+	columns := []string{"owner_key", "conversation_id", "item_kind", "item_key", "reference_id", "run_id", "seq", "created_at", "payload_json"}
+	columns = append(columns, conversationCompactionProjectionColumns...)
+	insert := query.NewInsertBuilder(s.store.Renderer(), conversationItemTable).Columns(columns...)
+	for index, item := range items {
+		data := map[string]any{
+			"attempt": item.Attempt, "progress_key": item.ProgressKey, "status": item.Status,
+			"detail": item.Detail, "call_id": item.CallID, "updated_at": item.UpdatedAt.UTC(),
+		}
+		if err := projectConversationExecutionEvent(&row.Run, "run.progress", data); err != nil {
+			return fmt.Errorf("project Conversation Run progress item %d: %w", index, err)
+		}
+		createdAt := time.Now().UTC()
+		row.EventSeq++
+		row.Run.LastEventSeq, row.Run.UpdatedAt = row.EventSeq, createdAt
+		event := agentsdk.ConversationEvent{RunID: row.Run.ID, Seq: row.EventSeq, Type: "run.progress", Data: data, CreatedAt: createdAt}
+		itemKey := conversationRunEventItemKey(row.Run.ID, event.Seq)
+		values := []any{conversationOwner(row.Authority), row.Run.ConversationID, conversationItemRunEvent, itemKey, itemKey, row.Run.ID, event.Seq, createdAt.UnixMilli(), conversationJSONParam(event)}
+		values = append(values, (conversationCompactionProjection{}).values()...)
+		insert.Values(values...)
+	}
+	statement, arguments, err := insert.Build()
+	if err != nil {
+		return fmt.Errorf("build Conversation Run progress batch insert: %w", err)
+	}
+	if _, err = tx.ExecContext(ctx, statement, arguments...); err != nil {
+		return fmt.Errorf("insert Conversation Run progress batch: %w", err)
+	}
+	return nil
 }
 
 func (s *ConversationStore) AppendDelta(ctx context.Context, claim agentpersistence.ConversationClaim, offset int, delta string) error {

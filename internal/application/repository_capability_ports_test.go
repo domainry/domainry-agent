@@ -58,6 +58,7 @@ func TestCompileConversationRepositoryPortsReportsAllRequiredCapabilities(t *tes
 		"run:v1",
 		"commit-decision:v1",
 		"prepared-effect-batch:v1",
+		"run-progress-batch:v1",
 	} {
 		if !strings.Contains(err.Error(), "required capability "+capability+" is missing") {
 			t.Errorf("required capability diagnostics omitted %s: %v", capability, err)

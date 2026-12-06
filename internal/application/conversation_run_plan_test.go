@@ -10,6 +10,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	persistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	agentharness "github.com/domainry/domainry-agent/internal/harness"
 	toolsdk "github.com/domainry/domainry-tools-sdk"
@@ -256,12 +257,28 @@ func TestConversationRunPlanNormalizesTrustedAttentionIdentity(t *testing.T) {
 
 type runProgressRepository struct {
 	persistence.ConversationRepository
-	events []map[string]any
+	events     []map[string]any
+	batchCalls int
+	batchErr   error
 }
 
 func (r *runProgressRepository) AppendEvent(_ context.Context, _ persistence.ConversationClaim, kind string, data map[string]any) error {
 	if kind == "run.progress" {
 		r.events = append(r.events, data)
+	}
+	return nil
+}
+
+func (r *runProgressRepository) AppendConversationRunProgressBatch(_ context.Context, _ persistence.ConversationClaim, items []dataaccess.ConversationRunProgressAppend) error {
+	r.batchCalls++
+	if r.batchErr != nil {
+		return r.batchErr
+	}
+	for _, item := range items {
+		r.events = append(r.events, map[string]any{
+			"attempt": item.Attempt, "progress_key": item.ProgressKey, "status": item.Status,
+			"detail": item.Detail, "call_id": item.CallID, "updated_at": item.UpdatedAt,
+		})
 	}
 	return nil
 }
@@ -715,7 +732,8 @@ func TestConversationRunPlanModelStopSkipsUnusedOptionalToolThenCompletesSummary
 		{Key: "write", Status: "planned", Optional: true, Binding: agentsdk.ConversationRunPlanBinding{Kind: "tool", Tools: []string{"create"}}},
 		{Key: "answer", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: "model"}},
 	}}
-	service := bindConversationServiceForTest(&ConversationService{repo: &runProgressRepository{}})
+	repo := &runProgressRepository{}
+	service := bindConversationServiceForTest(&ConversationService{repo: repo})
 	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{Plan: plan}}
 
 	if err := service.finishConversationRunPlanForModelStop(t.Context(), claim); err != nil {
@@ -723,6 +741,25 @@ func TestConversationRunPlanModelStopSkipsUnusedOptionalToolThenCompletesSummary
 	}
 	if plan.Steps[1].Status != "skipped" || plan.Steps[2].Status != "completed" {
 		t.Fatalf("terminal model result did not settle the remaining plan honestly: %+v", plan.Steps)
+	}
+	if repo.batchCalls != 1 || len(repo.events) != 3 {
+		t.Fatalf("model stop used %d batches for %d transitions, want one batch with three transitions", repo.batchCalls, len(repo.events))
+	}
+}
+
+func TestConversationRunPlanModelStopPreservesBatchCauseAndDoesNotMutatePlan(t *testing.T) {
+	want := errors.New("progress batch failed")
+	plan := &agentsdk.ConversationRunPlan{Steps: []agentsdk.ConversationRunPlanStep{
+		{Key: "optional", Status: "planned", Optional: true, Binding: agentsdk.ConversationRunPlanBinding{Kind: "tool", Tools: []string{"lookup"}}},
+		{Key: "answer", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: "model"}},
+	}}
+	repo := &runProgressRepository{batchErr: want}
+	service := bindConversationServiceForTest(&ConversationService{repo: repo})
+	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{Plan: plan}}
+
+	err := service.finishConversationRunPlanForModelStop(t.Context(), claim)
+	if !errors.Is(err, want) || repo.batchCalls != 1 || len(repo.events) != 0 || plan.Steps[0].Status != "planned" || plan.Steps[1].Status != "planned" {
+		t.Fatalf("batch failure was not atomic: err=%v calls=%d events=%d steps=%+v", err, repo.batchCalls, len(repo.events), plan.Steps)
 	}
 }
 

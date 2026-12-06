@@ -64,6 +64,7 @@ type conversationCoreRepositoryPorts struct {
 
 type conversationExecutionRepositoryPorts struct {
 	execution         persistence.ConversationExecutionRepository
+	runProgressBatch  dataaccess.ConversationRunProgressBatchAppender
 	code              persistence.ConversationCodeExecutionRepository
 	read              persistence.ConversationExecutionReadRepository
 	callBatch         dataaccess.ConversationExecutionCallBatchReader
@@ -173,6 +174,7 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 	}
 	ports.execution = conversationExecutionRepositoryPorts{
 		execution:         conversationRepositoryPort[persistence.ConversationExecutionRepository](repo),
+		runProgressBatch:  conversationRepositoryPort[dataaccess.ConversationRunProgressBatchAppender](repo),
 		code:              conversationRepositoryPort[persistence.ConversationCodeExecutionRepository](repo),
 		read:              conversationRepositoryPort[persistence.ConversationExecutionReadRepository](repo),
 		callBatch:         conversationRepositoryPort[dataaccess.ConversationExecutionCallBatchReader](repo),
@@ -264,6 +266,9 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		if ports.core.conversations == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("conversation-base:v1 requires conversation-record-batch:v1"))
 		}
+		if ports.execution.runProgressBatch == nil {
+			diagnostics = append(diagnostics, fmt.Errorf("required capability run-progress-batch:v1 is missing"))
+		}
 		if ports.core.history != nil && ports.core.historyMessages == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("history:v1 requires history-message-batch:v1"))
 		}
@@ -315,7 +320,7 @@ func compileConversationRepositoryCapabilityDescriptor(ports *conversationReposi
 		{"delegation-execution:v1", ports.collaboration.delegationExecution}, {"delegation-participant:v1", ports.collaboration.delegationParticipants}, {"delegation-transfer:v1", ports.collaboration.delegationTransfers},
 		{"deletion:v1", ports.core.deletion}, {"delivery-publication:v1", ports.collaboration.deliveryPublication}, {"delivery-verification:v1", ports.collaboration.deliveryVerification},
 		{"disagreement:v1", ports.collaboration.disagreements}, {"execution-call-batch:v1", ports.execution.callBatch}, {"execution-history:v1", ports.execution.history}, {"execution-publication-owner:v1", ports.execution.publicationOwner},
-		{"execution-read:v1", ports.execution.read}, {"execution-sharing:v1", ports.execution.sharing}, {"execution-snapshot:v1", ports.execution.snapshot}, {"execution:v1", ports.execution.execution},
+		{"execution-read:v1", ports.execution.read}, {"execution-sharing:v1", ports.execution.sharing}, {"execution-snapshot:v1", ports.execution.snapshot}, {"execution:v1", ports.execution.execution}, {"run-progress-batch:v1", ports.execution.runProgressBatch},
 		{"external-agent:v1", ports.collaboration.externalAgents}, {"follow-up:v1", ports.core.followUps}, {"fork:v1", ports.content.forks}, {"history-message-batch:v1", ports.core.historyMessages}, {"history:v1", ports.core.history},
 		{"improvement:v1", ports.content.improvements}, {"input-admission:v1", ports.execution.inputAdmission}, {"input-invalidation:v1", ports.execution.inputInvalidation},
 		{"interaction:v1", ports.execution.interactions}, {"memory-candidate-recovery:v1", ports.content.memoryCandidateRecovery}, {"memory-evidence:v1", ports.content.memoryEvidence},

@@ -13,6 +13,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	persistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	agentharness "github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-foundation/logging"
@@ -776,14 +777,20 @@ func (s *conversationExecutionUseCases) finalizeConversationRunPlan(ctx context.
 		return code, err
 	}
 	updates, finalCode := conversationRunPlanTerminalUpdates(current.Plan, code)
+	if len(updates) == 0 {
+		return finalCode, nil
+	}
+	batch := newConversationRunProgressBatch(s.ConversationService, claim, len(updates))
 	for _, update := range updates {
-		now := time.Now().UTC()
-		if err = s.repo.AppendEvent(ctx, claim, "run.progress", map[string]any{
-			"attempt": claim.Run.Attempt, "progress_key": update.key, "status": update.status,
-			"detail": update.detail, "call_id": update.callID, "updated_at": now,
+		if err = batch.Add(dataaccess.ConversationRunProgressAppend{
+			Attempt: claim.Run.Attempt, ProgressKey: update.key, Status: update.status,
+			Detail: update.detail, CallID: update.callID, UpdatedAt: time.Now().UTC(),
 		}); err != nil {
 			return finalCode, err
 		}
+	}
+	if err = batch.Append(ctx); err != nil {
+		return finalCode, err
 	}
 	return finalCode, nil
 }
@@ -871,17 +878,18 @@ func (s *conversationExecutionUseCases) appendConversationRunProgress(ctx contex
 		if !allowed {
 			continue
 		}
+		type pendingProgressUpdate struct {
+			index int
+			item  dataaccess.ConversationRunProgressAppend
+		}
+		pending := make([]pendingProgressUpdate, 0, index+2)
 		if status == "started" {
 			for previous := 0; previous < index; previous++ {
 				prior := &plan.Steps[previous]
 				if kind != "model" && prior.Optional && prior.Status == "planned" {
-					now := time.Now().UTC()
-					if err := s.repo.AppendEvent(ctx, claim, "run.progress", map[string]any{
-						"attempt": claim.Run.Attempt, "progress_key": prior.Key, "status": agentsdk.ConversationRunProgressSkipped, "updated_at": now,
-					}); err != nil {
-						return err
-					}
-					prior.Status, prior.UpdatedAt = agentsdk.ConversationRunProgressSkipped, now
+					pending = append(pending, pendingProgressUpdate{index: previous, item: dataaccess.ConversationRunProgressAppend{
+						Attempt: claim.Run.Attempt, ProgressKey: prior.Key, Status: agentsdk.ConversationRunProgressSkipped, UpdatedAt: time.Now().UTC(),
+					}})
 					continue
 				}
 				if !runPlanTerminalStatus(prior.Status) {
@@ -890,18 +898,29 @@ func (s *conversationExecutionUseCases) appendConversationRunProgress(ctx contex
 			}
 		}
 		now := time.Now().UTC()
-		if err := s.repo.AppendEvent(ctx, claim, "run.progress", map[string]any{
-			"attempt": claim.Run.Attempt, "progress_key": step.Key, "status": status, "detail": strings.TrimSpace(detail), "updated_at": now,
-			"call_id": callID,
-		}); err != nil {
+		pending = append(pending, pendingProgressUpdate{index: index, item: dataaccess.ConversationRunProgressAppend{
+			Attempt: claim.Run.Attempt, ProgressKey: step.Key, Status: status, Detail: strings.TrimSpace(detail), UpdatedAt: now, CallID: callID,
+		}})
+		batch := newConversationRunProgressBatch(s.ConversationService, claim, len(pending))
+		for _, update := range pending {
+			if err := batch.Add(update.item); err != nil {
+				return err
+			}
+		}
+		if err := batch.Append(ctx); err != nil {
 			return err
 		}
-		step.Status, step.UpdatedAt = status, now
-		if kind != "model" && step.CallID == "" {
-			step.CallID = callID
-		}
-		if strings.TrimSpace(detail) != "" {
-			step.Detail = strings.TrimSpace(detail)
+		for _, update := range pending {
+			updated := &plan.Steps[update.index]
+			updated.Status, updated.UpdatedAt = update.item.Status, update.item.UpdatedAt
+			if update.index == index {
+				if kind != "model" && updated.CallID == "" {
+					updated.CallID = callID
+				}
+				if update.item.Detail != "" {
+					updated.Detail = update.item.Detail
+				}
+			}
 		}
 		plan.UpdatedAt = now
 		return nil
@@ -949,37 +968,54 @@ func (s *conversationExecutionUseCases) finishConversationRunPlanForModelStop(ct
 	if plan == nil {
 		return nil
 	}
-	for {
-		var next *agentsdk.ConversationRunPlanStep
-		for index := range plan.Steps {
-			if !runPlanTerminalStatus(plan.Steps[index].Status) {
-				next = &plan.Steps[index]
-				break
-			}
-		}
-		if next == nil {
-			return nil
-		}
-		if next.Optional && next.Status == agentsdk.ConversationRunProgressPlanned {
-			now := time.Now().UTC()
-			if err := s.repo.AppendEvent(ctx, claim, "run.progress", map[string]any{
-				"attempt": claim.Run.Attempt, "progress_key": next.Key,
-				"status": agentsdk.ConversationRunProgressSkipped, "updated_at": now,
-			}); err != nil {
-				return err
-			}
-			next.Status, next.UpdatedAt = agentsdk.ConversationRunProgressSkipped, now
-			plan.UpdatedAt = now
+	type pendingProgressUpdate struct {
+		index int
+		item  dataaccess.ConversationRunProgressAppend
+	}
+	pending := make([]pendingProgressUpdate, 0, len(plan.Steps)*2)
+	for index := range plan.Steps {
+		step := &plan.Steps[index]
+		if runPlanTerminalStatus(step.Status) {
 			continue
 		}
-		if next.Binding.Kind != agentsdk.ConversationRunPlanBindingModel {
+		if step.Optional && step.Status == agentsdk.ConversationRunProgressPlanned {
+			pending = append(pending, pendingProgressUpdate{index: index, item: dataaccess.ConversationRunProgressAppend{
+				Attempt: claim.Run.Attempt, ProgressKey: step.Key, Status: agentsdk.ConversationRunProgressSkipped, UpdatedAt: time.Now().UTC(),
+			}})
+			continue
+		}
+		if step.Binding.Kind != agentsdk.ConversationRunPlanBindingModel {
 			return conversationFailure("conflict", "run_plan_incomplete")
 		}
-		if err := s.appendConversationRunProgress(ctx, claim, "model", "", "", "", agentsdk.ConversationRunProgressStarted, ""); err != nil {
-			return err
+		switch step.Status {
+		case agentsdk.ConversationRunProgressPlanned:
+			pending = append(pending, pendingProgressUpdate{index: index, item: dataaccess.ConversationRunProgressAppend{
+				Attempt: claim.Run.Attempt, ProgressKey: step.Key, Status: agentsdk.ConversationRunProgressStarted, UpdatedAt: time.Now().UTC(),
+			}})
+		case agentsdk.ConversationRunProgressStarted:
+		default:
+			return conversationFailure("conflict", "run_plan_incomplete")
 		}
-		if err := s.appendConversationRunProgress(ctx, claim, "model", "", "", "", agentsdk.ConversationRunProgressCompleted, ""); err != nil {
+		pending = append(pending, pendingProgressUpdate{index: index, item: dataaccess.ConversationRunProgressAppend{
+			Attempt: claim.Run.Attempt, ProgressKey: step.Key, Status: agentsdk.ConversationRunProgressCompleted, UpdatedAt: time.Now().UTC(),
+		}})
+	}
+	if len(pending) == 0 {
+		return nil
+	}
+	batch := newConversationRunProgressBatch(s.ConversationService, claim, len(pending))
+	for _, update := range pending {
+		if err := batch.Add(update.item); err != nil {
 			return err
 		}
 	}
+	if err := batch.Append(ctx); err != nil {
+		return err
+	}
+	for _, update := range pending {
+		step := &plan.Steps[update.index]
+		step.Status, step.UpdatedAt = update.item.Status, update.item.UpdatedAt
+		plan.UpdatedAt = update.item.UpdatedAt
+	}
+	return nil
 }
