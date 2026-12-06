@@ -79,7 +79,7 @@ func (policy *BackgroundRunAdmissionPolicy) Decide(request BackgroundRunAdmissio
 	}
 	runIdentity, err := stableBackgroundDigest(struct {
 		RuntimeID      string `json:"runtime_id"`
-		TenantID    string `json:"tenant_id"`
+		TenantID       string `json:"tenant_id"`
 		UserID         string `json:"user_id"`
 		RoleKey        string `json:"role_key"`
 		TaskID         string `json:"task_id"`

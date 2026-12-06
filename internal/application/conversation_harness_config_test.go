@@ -33,13 +33,13 @@ func TestConversationHarnessConfigLoaderCopiesMutableRawConfiguration(t *testing
 
 func TestConversationHarnessConfigCompilerAggregatesStableDiagnostics(t *testing.T) {
 	loaded, err := newConversationHarnessConfigLoader().Load(ConversationOptions{
-		ReleaseDigest:         "invalid",
-		ContextBytes:          1,
-		RunPlanningTimeout:    -time.Second,
-		InteractionTTL:        -time.Second,
-		MaxSteps:              -1,
-		MaxQueuedPerUser:      1,
-		MaxRunningPerUser:     1,
+		ReleaseDigest:      "invalid",
+		ContextBytes:       1,
+		RunPlanningTimeout: -time.Second,
+		InteractionTTL:     -time.Second,
+		MaxSteps:           -1,
+		MaxQueuedPerUser:   1,
+		MaxRunningPerUser:  1,
 		MaxQueuedPerTenant: 1,
 	})
 	if err != nil {

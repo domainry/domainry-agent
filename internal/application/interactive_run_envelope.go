@@ -23,7 +23,7 @@ type interactiveTaskRunAdmissionState interface {
 
 func interactiveHarnessRunID(authority agentpersistence.AgentInteractiveAuthority, sessionID, idempotencyKey string) (harness.RunID, error) {
 	raw, err := json.Marshal(struct {
-		TenantID    string `json:"tenant_id"`
+		TenantID       string `json:"tenant_id"`
 		UserID         string `json:"user_id"`
 		RoleKey        string `json:"role_key"`
 		SessionID      string `json:"session_id"`

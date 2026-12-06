@@ -71,7 +71,7 @@ func (s *conversationExecutionUseCases) frozenConversationModelRetryPolicy() (ha
 func conversationHarnessRunID(authority agentsdk.ConversationAuthority, conversationID, clientMessageID string) (harness.RunID, error) {
 	raw, err := json.Marshal(struct {
 		RuntimeID       string `json:"runtime_id"`
-		TenantID     string `json:"tenant_id"`
+		TenantID        string `json:"tenant_id"`
 		ActorID         string `json:"actor_id"`
 		ConversationID  string `json:"conversation_id"`
 		ClientMessageID string `json:"client_message_id"`

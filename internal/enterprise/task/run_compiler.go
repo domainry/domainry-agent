@@ -34,7 +34,7 @@ func NewRunCompiler() *RunCompiler { return &RunCompiler{} }
 
 type runInputV1 struct {
 	TaskRunID       string         `json:"task_run_id"`
-	TenantID     string         `json:"tenant_id"`
+	TenantID        string         `json:"tenant_id"`
 	ProcessID       string         `json:"process_id,omitempty"`
 	NodeInstanceID  string         `json:"node_instance_id,omitempty"`
 	IdempotencyKey  string         `json:"idempotency_key"`

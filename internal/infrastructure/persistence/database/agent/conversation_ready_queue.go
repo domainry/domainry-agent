@@ -16,10 +16,10 @@ const conversationReadyQueueAlias = "ready_run"
 // conversationClaimCandidate is the hot scheduling projection. In particular,
 // it intentionally excludes the cold value snapshot and Harness envelope.
 type conversationClaimCandidate struct {
-	scopeKey, runID, conversationID                   string
+	scopeKey, runID, conversationID                string
 	ownerKey, runtimeID, tenantID, userID, roleKey string
-	status, kernelStatus, agentID                     string
-	fence                                             int64
+	status, kernelStatus, agentID                  string
+	fence                                          int64
 }
 
 var conversationClaimCandidateColumns = []string{

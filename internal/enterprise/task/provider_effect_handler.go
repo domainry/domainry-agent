@@ -45,12 +45,12 @@ var (
 // payload into every Journal record.
 type ProviderEffectReference struct {
 	TaskRunID, TenantID, ProcessID, NodeInstanceID string
-	TaskKey, TaskVersion                              string
-	RunAttempt, ProviderAttempt                       int
-	Identity                                          agentsdk.ExecutionIdentity
-	PreviousEvidence                                  []agentmodel.AgentAuthorizationEvidence
-	BusinessIdempotencyKey                            string
-	ProviderAttemptIdempotencyKey                     string
+	TaskKey, TaskVersion                           string
+	RunAttempt, ProviderAttempt                    int
+	Identity                                       agentsdk.ExecutionIdentity
+	PreviousEvidence                               []agentmodel.AgentAuthorizationEvidence
+	BusinessIdempotencyKey                         string
+	ProviderAttemptIdempotencyKey                  string
 }
 
 // ProviderEffectInput is an owned execution snapshot returned by the

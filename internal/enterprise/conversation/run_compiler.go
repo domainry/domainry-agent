@@ -80,7 +80,7 @@ func NewRunCompiler() *RunCompiler { return &RunCompiler{} }
 type runInputV1 struct {
 	ConversationID  string         `json:"conversation_id"`
 	RuntimeID       string         `json:"runtime_id"`
-	TenantID     string         `json:"tenant_id"`
+	TenantID        string         `json:"tenant_id"`
 	ActorID         string         `json:"actor_id"`
 	ClientMessageID string         `json:"client_message_id"`
 	ContentDigest   harness.Digest `json:"content_digest"`

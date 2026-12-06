@@ -32,9 +32,9 @@ func (hostileTaskModelFailure) ConversationModelFailureDetails() agentsdk.Conver
 }
 
 type recordingTaskModel struct {
-	request     agentsdk.ConversationModelRequest
+	request  agentsdk.ConversationModelRequest
 	tenantID string
-	actorID     string
+	actorID  string
 }
 
 type taskReadModel struct {
@@ -413,7 +413,7 @@ func TestModelTaskRunnerSendsImageAndPDFAsNativeModelInputs(t *testing.T) {
 
 	result, err := runner.Start(t.Context(), agentsdk.TaskRequest{
 		TaskRunID:                     "run-1",
-		TenantID:                   "tenant-1",
+		TenantID:                      "tenant-1",
 		Identity:                      agentsdk.ExecutionIdentity{Execution: agentsdk.PrincipalReference{UserID: "user-1"}},
 		IdempotencyKey:                "request-1",
 		ProviderAttemptIdempotencyKey: "request-1",

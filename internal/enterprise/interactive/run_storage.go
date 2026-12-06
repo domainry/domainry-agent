@@ -77,9 +77,9 @@ type RunClaim struct {
 
 type RunLease struct {
 	TenantID string `json:"tenant_id"`
-	RunID       string `json:"run_id"`
-	Owner       string `json:"owner"`
-	Fence       int64  `json:"fence"`
+	RunID    string `json:"run_id"`
+	Owner    string `json:"owner"`
+	Fence    int64  `json:"fence"`
 }
 
 func (lease RunLease) Valid() bool {

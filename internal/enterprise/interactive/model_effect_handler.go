@@ -32,7 +32,7 @@ var ErrModelEffectInvalid = errors.New("interactive Model Effect invalid")
 // reauthorize one admitted Interactive model call. Request/causation IDs and
 // credentials are deliberately excluded from the durable Effect input.
 type ModelEffectAuthority struct {
-	TenantID           string `json:"tenant_id"`
+	TenantID              string `json:"tenant_id"`
 	UserID                string `json:"user_id"`
 	RoleKey               string `json:"role_key"`
 	AuthorizationRevision string `json:"authorization_revision,omitempty"`

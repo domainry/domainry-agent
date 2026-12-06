@@ -32,14 +32,14 @@ var ErrProviderCancelEffectInvalid = errors.New("task provider Cancel Effect inv
 // reason itself stays in the Task projection; only its digest enters Journal.
 type ProviderCancelReference struct {
 	TaskRunID, TenantID, ExternalRunID string
-	RunAttempt, CancelAttempt             int
-	ProviderCancelIdempotencyKey          string
-	CancelRequestedAtUnixMilli            int64
-	CancelReasonDigest                    harness.Digest
+	RunAttempt, CancelAttempt          int
+	ProviderCancelIdempotencyKey       string
+	CancelRequestedAtUnixMilli         int64
+	CancelReasonDigest                 harness.Digest
 }
 
 type providerCancelAuthorizationWire struct {
-	TaskRunID, TenantID     string
+	TaskRunID, TenantID        string
 	CancelRequestedAtUnixMilli int64
 	CancelReasonDigest         harness.Digest
 }

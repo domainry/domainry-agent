@@ -110,7 +110,7 @@ func effectCacheKey(effect harness.PreparedEffect, descriptor harnessports.Effec
 	identity := request.CacheIdentity
 	raw, err := json.Marshal(struct {
 		ActorKey           string         `json:"actor_key"`
-		TenantKey       string         `json:"tenant_key"`
+		TenantKey          string         `json:"tenant_key"`
 		HandlerKey         string         `json:"handler_key"`
 		HandlerVersion     string         `json:"handler_version"`
 		ParametersDigest   harness.Digest `json:"parameters_digest"`

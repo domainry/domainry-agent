@@ -20,9 +20,9 @@ import (
 // RunExecutionLocator is a lossy local wake hint. Durable queue state remains
 // the source of truth, so a full process restart needs no in-memory replay.
 type RunExecutionLocator struct {
-	Source      string
+	Source   string
 	TenantID string
-	RunID       string
+	RunID    string
 }
 
 func (locator RunExecutionLocator) valid() bool {
