@@ -211,6 +211,20 @@ func TestAnalyzeRepeatedFailureDistributionUsesRepeatedGateDecision(t *testing.T
 	if repeated.GateScope != failureGateScopeRepeated || repeated.CaseScope != failureGateScopePrimary || repeated.GateEvidenceSHA256 != evidence.RunSHA256 {
 		t.Fatalf("repeated distribution did not bind the authoritative gate: %+v", repeated)
 	}
+	if repeated.Repeated == nil || repeated.Repeated.RunSHA256 != evidence.RunSHA256 || repeated.Repeated.SampleCount != len(evidence.Runs) || repeated.Repeated.SlowestPerArm != failureSlowestSamplesPerArm {
+		t.Fatalf("repeated sample diagnostics are incomplete: %+v", repeated.Repeated)
+	}
+	for _, arm := range []string{ArmBaseline, ArmDomainry} {
+		samples := repeated.Repeated.SlowestByArm[arm]
+		if len(samples) != failureSlowestSamplesPerArm {
+			t.Fatalf("slowest %s samples=%+v", arm, samples)
+		}
+		for index := 1; index < len(samples); index++ {
+			if samples[index-1].DurationMillis < samples[index].DurationMillis {
+				t.Fatalf("slowest %s samples are not descending: %+v", arm, samples)
+			}
+		}
+	}
 }
 
 func TestAnalyzeFailureDistributionIsDeterministic(t *testing.T) {

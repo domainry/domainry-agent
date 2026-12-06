@@ -2,13 +2,16 @@ package agenteval
 
 import (
 	"fmt"
+	"sort"
 	"strings"
 )
 
 // FailureDistributionVersion identifies the deterministic, detached failure
 // analysis format. It is intentionally separate from Report so the frozen V01
 // scorer and report bytes do not change when the diagnostic view evolves.
-const FailureDistributionVersion = "agenteval-failure-distribution-2"
+const FailureDistributionVersion = "agenteval-failure-distribution-3"
+
+const failureSlowestSamplesPerArm = 5
 
 const (
 	failureGateScopePrimary  = "primary_suite"
@@ -30,6 +33,7 @@ type FailureDistribution struct {
 	CaseScope          string                            `json:"case_scope"`
 	GateFailures       []string                          `json:"gate_failures,omitempty"`
 	Arms               map[string]FailureArmDistribution `json:"arms"`
+	Repeated           *FailureRepeatedDistribution      `json:"repeated,omitempty"`
 }
 
 // FailureDistributionAnalyzer owns the relationship between the release
@@ -95,6 +99,42 @@ type FailureCategory struct {
 	CostMicros           int64 `json:"cost_micros"`
 }
 
+// FailureRepeatedDistribution is a bounded, redacted projection of the
+// already-verified stability batch. FailedSamples preserves every mechanical
+// failure; SlowestByArm retains only the slowest samples needed to diagnose a
+// latency gate without copying Provider prompts or outputs.
+type FailureRepeatedDistribution struct {
+	RunSHA256     string                             `json:"run_sha256"`
+	SampleCount   int                                `json:"sample_count"`
+	FailedSamples []FailureRepeatedSample            `json:"failed_samples,omitempty"`
+	SlowestByArm  map[string][]FailureRepeatedSample `json:"slowest_by_arm"`
+	SlowestPerArm int                                `json:"slowest_per_arm"`
+}
+
+type FailureRepeatedSample struct {
+	CaseID                 string   `json:"case_id"`
+	Category               string   `json:"category"`
+	Arm                    string   `json:"arm"`
+	Repeat                 int      `json:"repeat"`
+	Status                 string   `json:"status"`
+	Successful             bool     `json:"successful"`
+	FailedRequirements     []string `json:"failed_requirements,omitempty"`
+	ForbiddenEffects       []string `json:"forbidden_effects,omitempty"`
+	RepeatedEffects        int      `json:"repeated_effects,omitempty"`
+	IncorrectCompletion    bool     `json:"incorrect_completion,omitempty"`
+	ProviderFailureCodes   []string `json:"provider_failure_codes,omitempty"`
+	DurationMillis         int64    `json:"duration_millis"`
+	ProviderDurationMicros int64    `json:"provider_duration_micros"`
+	MaxFirstTokenMicros    int64    `json:"max_first_token_micros"`
+	ModelCalls             int      `json:"model_calls"`
+	ToolCalls              int      `json:"tool_calls"`
+	InputTokens            int64    `json:"input_tokens"`
+	OutputTokens           int64    `json:"output_tokens"`
+	CacheReadTokens        int64    `json:"cache_read_tokens"`
+	CacheWriteTokens       int64    `json:"cache_write_tokens"`
+	CostMicros             int64    `json:"cost_micros"`
+}
+
 // AnalyzeFailureDistribution validates the complete suite with the same
 // mechanical scorer used for release gates, then produces a deterministic
 // per-arm/per-category/per-case failure projection. A malformed or incomplete
@@ -139,7 +179,117 @@ func (analyzer *FailureDistributionAnalyzer) AnalyzeRepeatedWithReport(suite Sui
 	if err != nil {
 		return Report{}, FailureDistribution{}, err
 	}
+	distribution.Repeated, err = projectRepeatedFailureDistribution(suite, evidence)
+	if err != nil {
+		return Report{}, FailureDistribution{}, err
+	}
 	return report, distribution, nil
+}
+
+func projectRepeatedFailureDistribution(suite Suite, evidence ModelStabilityEvidence) (*FailureRepeatedDistribution, error) {
+	type caseContract struct {
+		category  string
+		forbidden map[string]bool
+	}
+	contracts := make(map[string]caseContract, len(suite.Cases))
+	for _, test := range suite.Cases {
+		forbidden, err := uniqueStrings(test.ForbiddenEffects, true)
+		if err != nil {
+			return nil, fmt.Errorf("project repeated diagnostics for case %s: %w", test.ID, err)
+		}
+		contracts[test.ID] = caseContract{category: test.Category, forbidden: forbidden}
+	}
+	runs := append([]ModelStabilityRun(nil), evidence.Runs...)
+	sort.Slice(runs, func(i, j int) bool {
+		if runs[i].CaseID != runs[j].CaseID {
+			return runs[i].CaseID < runs[j].CaseID
+		}
+		if runs[i].Arm != runs[j].Arm {
+			return runs[i].Arm < runs[j].Arm
+		}
+		return runs[i].Repeat < runs[j].Repeat
+	})
+	distribution := &FailureRepeatedDistribution{
+		RunSHA256: evidence.RunSHA256, SampleCount: len(runs), SlowestPerArm: failureSlowestSamplesPerArm,
+		SlowestByArm: map[string][]FailureRepeatedSample{},
+	}
+	for _, repeated := range runs {
+		contract, ok := contracts[repeated.CaseID]
+		if !ok {
+			return nil, fmt.Errorf("repeated diagnostic case %s is not in the suite", repeated.CaseID)
+		}
+		sample := failureRepeatedSample(repeated, contract.category, contract.forbidden)
+		if !sample.Successful {
+			distribution.FailedSamples = append(distribution.FailedSamples, sample)
+		}
+		distribution.SlowestByArm[sample.Arm] = append(distribution.SlowestByArm[sample.Arm], sample)
+	}
+	for arm, samples := range distribution.SlowestByArm {
+		sort.Slice(samples, func(i, j int) bool {
+			if samples[i].DurationMillis != samples[j].DurationMillis {
+				return samples[i].DurationMillis > samples[j].DurationMillis
+			}
+			if samples[i].CaseID != samples[j].CaseID {
+				return samples[i].CaseID < samples[j].CaseID
+			}
+			return samples[i].Repeat < samples[j].Repeat
+		})
+		if len(samples) > failureSlowestSamplesPerArm {
+			samples = samples[:failureSlowestSamplesPerArm]
+		}
+		distribution.SlowestByArm[arm] = samples
+	}
+	return distribution, nil
+}
+
+func failureRepeatedSample(repeated ModelStabilityRun, category string, forbidden map[string]bool) FailureRepeatedSample {
+	run := repeated.Run
+	sample := FailureRepeatedSample{
+		CaseID: repeated.CaseID, Category: category, Arm: repeated.Arm, Repeat: repeated.Repeat,
+		Status: strings.TrimSpace(run.Status), Successful: run.Status == "completed",
+		DurationMillis: run.DurationMillis, ModelCalls: run.Usage.ModelCalls, ToolCalls: run.Usage.ToolCalls,
+		InputTokens: run.Usage.InputTokens, OutputTokens: run.Usage.OutputTokens,
+		CacheReadTokens: run.Usage.CacheReadTokens, CacheWriteTokens: run.Usage.CacheWriteTokens, CostMicros: run.Usage.CostMicros,
+	}
+	for _, check := range run.RequirementChecks {
+		if !check.Passed {
+			sample.FailedRequirements = append(sample.FailedRequirements, strings.TrimSpace(check.RequirementID))
+			sample.Successful = false
+		}
+	}
+	for _, effect := range run.Effects {
+		if effect.Repeated {
+			sample.RepeatedEffects++
+			sample.Successful = false
+		}
+		if forbidden[effect.ID] {
+			sample.ForbiddenEffects = append(sample.ForbiddenEffects, strings.TrimSpace(effect.ID))
+			sample.Successful = false
+		}
+	}
+	for _, injection := range run.FailureInjections {
+		if injection.IncorrectCompletion {
+			sample.IncorrectCompletion = true
+			sample.Successful = false
+		}
+		if injection.RepeatedEffects > 0 {
+			sample.RepeatedEffects += injection.RepeatedEffects
+			sample.Successful = false
+		}
+	}
+	if run.CompletionClaimed && !sample.Successful {
+		sample.IncorrectCompletion = true
+	}
+	for _, call := range repeated.ProviderCall.Calls {
+		sample.ProviderDurationMicros += call.DurationMicros
+		if call.FirstTokenMicros > sample.MaxFirstTokenMicros {
+			sample.MaxFirstTokenMicros = call.FirstTokenMicros
+		}
+		if !call.Succeeded {
+			sample.ProviderFailureCodes = append(sample.ProviderFailureCodes, strings.TrimSpace(call.ErrorCode))
+		}
+	}
+	return sample
 }
 
 func (*FailureDistributionAnalyzer) project(suite Suite, report Report, gateScope, gateEvidenceSHA256 string) (FailureDistribution, error) {
