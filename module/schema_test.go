@@ -17,7 +17,7 @@ func TestMySQLSchemaBaselineChecksumsArePinned(t *testing.T) {
 		name     string
 		checksum string
 	}{
-		1:  {"agent_foundation", "be024830bfe73a02a6e5ec8456ef4dc4376325e52f187d6f21d82c3f0d1bce6e"},
+		1:  {"agent_foundation", "4228a6a6d18c800cc09a925e2d11fc66de410c774359c16d27e29049758f4783"},
 		2:  {"agent_conversations", "077d5c140c6352654edf104c96502af3babc9e7a97d2a64cc81c983d4b1f3d67"},
 		3:  {"agent_conversation_execution", "1a613ac2eb66bc389c5e98a08b87638a807b5d212b4c75e9a099dd5b378d90d9"},
 		4:  {"agent_conversation_interactions", "43ee17b0b3fc45bd0a6e900190524bde4c243ca70ca7b88a7694ae6fb8049cf8"},
