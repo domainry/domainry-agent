@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -267,6 +268,14 @@ func (s *conversationCollaborationUseCases) CreateConversationDelegation(ctx con
 }
 
 func (s *conversationCollaborationUseCases) projectConversationDelegation(ctx context.Context, d agentsdk.ConversationDelegation, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
+	access, err := s.collaborationAccess(ctx, d, a)
+	if err != nil {
+		return agentsdk.ConversationDelegationDetail{}, err
+	}
+	return s.projectConversationDelegationWithAccess(ctx, d, access, a)
+}
+
+func (s *conversationCollaborationUseCases) projectConversationDelegationWithAccess(ctx context.Context, d agentsdk.ConversationDelegation, access agentsdk.ConversationCollaborationAccess, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
 	if repo := s.repositoryCapabilities().tasks.workBudget; repo != nil {
 		budget, usage, err := repo.ConversationWorkBudget(ctx, d.ID, a)
 		if err == nil {
@@ -279,15 +288,15 @@ func (s *conversationCollaborationUseCases) projectConversationDelegation(ctx co
 		}
 	}
 	if d.SubjectExited {
-		return s.projectUnavailableDelegation(ctx, d, a)
+		return s.projectUnavailableDelegationWithAccess(d, access, a)
 	}
-	out, err := s.projectConversationDelegationContent(ctx, d, a)
+	out, err := s.projectConversationDelegationContentWithAccess(ctx, d, access, a)
 	if err == nil || !collaborationDenied(err) {
 		return out, err
 	}
 	// A source denial must leave a recovery route for a currently authorized
 	// viewer. No source-derived text, tasks, messages or deliveries survive.
-	return s.projectUnavailableDelegation(ctx, d, a)
+	return s.projectUnavailableDelegationWithAccess(d, access, a)
 }
 
 func (s *conversationCollaborationUseCases) projectUnavailableDelegation(ctx context.Context, d agentsdk.ConversationDelegation, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
@@ -295,6 +304,10 @@ func (s *conversationCollaborationUseCases) projectUnavailableDelegation(ctx con
 	if accessErr != nil {
 		return agentsdk.ConversationDelegationDetail{}, accessErr
 	}
+	return s.projectUnavailableDelegationWithAccess(d, access, a)
+}
+
+func (s *conversationCollaborationUseCases) projectUnavailableDelegationWithAccess(d agentsdk.ConversationDelegation, access agentsdk.ConversationCollaborationAccess, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
 	if !access.View {
 		return agentsdk.ConversationDelegationDetail{}, conversationFailure("forbidden", "collaboration_access_denied")
 	}
@@ -315,6 +328,10 @@ func (s *conversationCollaborationUseCases) projectConversationDelegationContent
 	if accessErr != nil {
 		return agentsdk.ConversationDelegationDetail{}, accessErr
 	}
+	return s.projectConversationDelegationContentWithAccess(ctx, d, access, a)
+}
+
+func (s *conversationCollaborationUseCases) projectConversationDelegationContentWithAccess(ctx context.Context, d agentsdk.ConversationDelegation, access agentsdk.ConversationCollaborationAccess, a agentsdk.ConversationAuthority) (agentsdk.ConversationDelegationDetail, error) {
 	if !access.View {
 		return agentsdk.ConversationDelegationDetail{}, conversationFailure("forbidden", "collaboration_access_denied")
 	}
@@ -528,8 +545,18 @@ func (s *conversationCollaborationUseCases) ConversationDelegations(ctx context.
 	if len(items) > 100 {
 		out.Complete, items = false, items[:100]
 	}
-	for _, d := range items {
-		detail, err := s.projectConversationDelegation(ctx, d, a)
+	accesses, itemErrors, err := s.collaborationAccessCollection(ctx, items, a)
+	if err != nil {
+		return out, err
+	}
+	for index, d := range items {
+		if itemErrors[index] != nil {
+			if d.OwnerUserID != "" && d.OwnerUserID != a.UserID && collaborationDenied(itemErrors[index]) {
+				continue
+			}
+			return out, fmt.Errorf("authorize Conversation Delegation list item %d: %w", index, itemErrors[index])
+		}
+		detail, err := s.projectConversationDelegationWithAccess(ctx, d, accesses[index], a)
 		if err != nil {
 			if d.OwnerUserID != "" && d.OwnerUserID != a.UserID && collaborationDenied(err) {
 				continue

@@ -9,16 +9,34 @@ import (
 
 type executionBindingTestPolicy struct {
 	sharingSubjectTestPolicy
-	requests   []sdk.ConversationCollaborationAuthorizationRequest
-	deniedRole string
+	requests      []sdk.ConversationCollaborationAuthorizationRequest
+	deniedRole    string
+	singularCalls int
+	batchCalls    int
+	batchWidths   []int
 }
 
 func (p *executionBindingTestPolicy) AuthorizeConversationCollaboration(_ context.Context, in sdk.ConversationCollaborationAuthorizationRequest) (sdk.ConversationCollaborationAuthorization, error) {
+	p.singularCalls++
 	p.requests = append(p.requests, in)
 	if in.Authority.RoleKey == p.deniedRole {
 		return sdk.ConversationCollaborationAuthorization{}, nil
 	}
 	return sdk.ConversationCollaborationAuthorization{Allowed: in.Operations}, nil
+}
+
+func (p *executionBindingTestPolicy) AuthorizeConversationCollaborations(_ context.Context, requests []sdk.ConversationCollaborationAuthorizationRequest) ([]sdk.ConversationCollaborationAuthorization, []error, error) {
+	p.batchCalls++
+	p.batchWidths = append(p.batchWidths, len(requests))
+	decisions := make([]sdk.ConversationCollaborationAuthorization, len(requests))
+	itemErrors := make([]error, len(requests))
+	for index, request := range requests {
+		p.requests = append(p.requests, request)
+		if request.Authority.RoleKey != p.deniedRole {
+			decisions[index] = sdk.ConversationCollaborationAuthorization{Allowed: append([]string(nil), request.Operations...)}
+		}
+	}
+	return decisions, itemErrors, nil
 }
 
 type executionBindingTestHost struct{ discoveryHost }

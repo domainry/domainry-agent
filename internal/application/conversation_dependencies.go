@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"fmt"
+	"slices"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
@@ -170,13 +172,26 @@ func (s *conversationCollaborationUseCases) dependencyStates(ctx context.Context
 	if err != nil {
 		return nil, dependencySourceError(err)
 	}
+	delegations := make([]sdk.ConversationDelegation, len(publications))
+	items := make([]conversationCollaborationAuthorizationItem, len(publications))
+	for index, publication := range publications {
+		delegations[index] = publication.delegation
+		items[index] = conversationCollaborationAuthorizationItem{operations: []string{"view"}, delegation: &delegations[index]}
+	}
+	decisions, itemErrors, err := s.collaborationAuthorizationCollection(ctx, items, a)
+	if err != nil {
+		return nil, fmt.Errorf("authorize Conversation dependency state collection: %w", err)
+	}
 	for index, edge := range d.Dependencies {
 		upstream := publications[index].delegation
 		if upstream.SubjectExited {
 			return nil, conversationFailure("forbidden", "dependency_source_unavailable")
 		}
-		if err := s.authorizeCollaboration(ctx, "view", &upstream, a); err != nil {
-			return nil, err
+		if itemErrors[index] != nil {
+			return nil, fmt.Errorf("authorize Conversation dependency state item %d: %w", index, itemErrors[index])
+		}
+		if !slices.Contains(decisions[index].Allowed, "view") {
+			return nil, conversationFailure("forbidden", "collaboration_access_denied")
 		}
 		state := sdk.ConversationDependencyState{DelegationID: edge.DelegationID, CurrentBriefVersion: upstream.Brief.Version, CurrentAgreementRevision: max(1, upstream.AgreementRevision), State: "current"}
 		values, err := execution.DependencyProjection(upstream.Brief, upstream.StructuredInput, edge.Fields)

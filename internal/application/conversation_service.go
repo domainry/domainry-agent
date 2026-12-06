@@ -674,15 +674,21 @@ func (s *ConversationService) List(ctx context.Context, in agentsdk.Conversation
 	if err != nil {
 		return page, err
 	}
+	delegationIDs := make([]string, len(page.Items))
+	for index, conversation := range page.Items {
+		delegationIDs[index] = conversation.DelegationID
+	}
+	authorizationErrors, err := newConversationDelegationAuthorizationBatch(s, s.repositoryCapabilities().collaboration.delegations, a).Authorize(ctx, delegationIDs, "view")
+	if err != nil {
+		return agentsdk.ConversationPage{}, err
+	}
 	visible := make([]agentsdk.Conversation, 0, len(page.Items))
-	for _, c := range page.Items {
-		if c.DelegationID != "" {
-			if err := s.authorizeCollaborationConversation(ctx, c.ID, "view", a); err != nil {
-				if collaborationDenied(err) {
-					continue
-				}
-				return agentsdk.ConversationPage{}, err
+	for index, c := range page.Items {
+		if authorizationErrors[index] != nil {
+			if collaborationDenied(authorizationErrors[index]) {
+				continue
 			}
+			return agentsdk.ConversationPage{}, fmt.Errorf("authorize Conversation list item %d: %w", index, authorizationErrors[index])
 		}
 		visible = append(visible, c)
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
@@ -193,7 +194,7 @@ func (audit *conversationSourceAudit) preloadDependencies(ctx context.Context, d
 	return nil
 }
 
-func (audit *conversationSourceAudit) dependencyContext(ctx context.Context, ref sdk.ConversationDependencyInput) (context.Context, persistence.ConversationContractPublicationRecord, error) {
+func (audit *conversationSourceAudit) dependencyContext(ctx context.Context, ref sdk.ConversationDependencyInput, collaborationAuthorized bool) (context.Context, persistence.ConversationContractPublicationRecord, error) {
 	item := dataaccess.ConversationContractPublicationQuery{DelegationID: ref.DelegationID, Revision: max(1, ref.AgreementRevision), Reader: audit.a}
 	if loaded, ok := audit.contracts[item]; ok {
 		if loaded.Err != nil {
@@ -203,8 +204,10 @@ func (audit *conversationSourceAudit) dependencyContext(ctx context.Context, ref
 		if d.SubjectExited {
 			return ctx, persistence.ConversationContractPublicationRecord{}, conversationFailure("forbidden", "dependency_source_unavailable")
 		}
-		if err := audit.s.authorizeCollaboration(ctx, "view", &d, audit.a); err != nil {
-			return ctx, persistence.ConversationContractPublicationRecord{}, err
+		if !collaborationAuthorized {
+			if err := audit.s.authorizeCollaboration(ctx, "view", &d, audit.a); err != nil {
+				return ctx, persistence.ConversationContractPublicationRecord{}, err
+			}
 		}
 		if loaded.Record.Agreement.Revision != item.Revision || ref.BriefVersion > 0 && max(1, loaded.Record.Agreement.Brief.Version) != ref.BriefVersion {
 			return ctx, persistence.ConversationContractPublicationRecord{}, conversationFailure("forbidden", "dependency_source_unavailable")
@@ -224,9 +227,18 @@ func (audit *conversationSourceAudit) dependencies(ctx context.Context, edges []
 	if err := audit.preloadDependencies(ctx, edges); err != nil {
 		return nil, fmt.Errorf("preload Conversation dependency collection: %w", err)
 	}
+	authorizationErrors, err := audit.authorizePreloadedDependencies(ctx, edges)
+	if err != nil {
+		return nil, err
+	}
 	roots := make([]sdk.ConversationRunReference, 0)
 	for index, edge := range edges {
-		part, err := audit.preloadedDependency(ctx, edge)
+		query := dataaccess.ConversationContractPublicationQuery{DelegationID: edge.DelegationID, Revision: max(1, edge.AgreementRevision), Reader: audit.a}
+		authorizationErr, collaborationAuthorized := authorizationErrors[query]
+		if authorizationErr != nil {
+			return nil, fmt.Errorf("audit Conversation dependency collection item %d: %w", index, authorizationErr)
+		}
+		part, err := audit.preloadedDependency(ctx, edge, collaborationAuthorized)
 		if err != nil {
 			return nil, fmt.Errorf("audit Conversation dependency collection item %d: %w", index, err)
 		}
@@ -235,15 +247,67 @@ func (audit *conversationSourceAudit) dependencies(ctx context.Context, edges []
 	return roots, nil
 }
 
+// authorizePreloadedDependencies batches only current collaboration policy.
+// Contract publication preloading supplies resource facts but never grants
+// access; each returned decision remains bound to its exact Delegation.
+func (audit *conversationSourceAudit) authorizePreloadedDependencies(ctx context.Context, edges []sdk.ConversationTaskDependency) (map[dataaccess.ConversationContractPublicationQuery]error, error) {
+	results := make(map[dataaccess.ConversationContractPublicationQuery]error, len(edges))
+	seen := make(map[dataaccess.ConversationContractPublicationQuery]bool, len(edges))
+	queries := make([]dataaccess.ConversationContractPublicationQuery, 0, len(edges))
+	delegations := make([]sdk.ConversationDelegation, 0, len(edges))
+	for _, edge := range edges {
+		if edge.DelegationID == "" {
+			continue
+		}
+		query := dataaccess.ConversationContractPublicationQuery{DelegationID: edge.DelegationID, Revision: max(1, edge.AgreementRevision), Reader: audit.a}
+		if seen[query] {
+			continue
+		}
+		seen[query] = true
+		loaded, ok := audit.contracts[query]
+		if !ok || loaded.Err != nil {
+			continue
+		}
+		results[query] = nil
+		queries = append(queries, query)
+		delegations = append(delegations, loaded.Delegation)
+	}
+	if len(queries) == 0 {
+		return results, nil
+	}
+	items := make([]conversationCollaborationAuthorizationItem, len(delegations))
+	for index := range delegations {
+		items[index] = conversationCollaborationAuthorizationItem{operations: []string{"view"}, delegation: &delegations[index]}
+	}
+	for start := 0; start < len(items); start += conversationCollaborationAuthorizationCollectionLimit {
+		end := min(start+conversationCollaborationAuthorizationCollectionLimit, len(items))
+		decisions, itemErrors, err := audit.s.collaborationAuthorizationCollection(ctx, items[start:end], audit.a)
+		if err != nil {
+			return nil, fmt.Errorf("authorize Conversation dependency collection items %d:%d: %w", start, end, err)
+		}
+		for index, decision := range decisions {
+			query := queries[start+index]
+			if itemErrors[index] != nil {
+				results[query] = itemErrors[index]
+				continue
+			}
+			if !slices.Contains(decision.Allowed, "view") {
+				results[query] = conversationFailure("forbidden", "collaboration_access_denied")
+			}
+		}
+	}
+	return results, nil
+}
+
 func (audit *conversationSourceAudit) dependency(ctx context.Context, edge sdk.ConversationTaskDependency) ([]sdk.ConversationRunReference, error) {
 	return audit.dependencies(ctx, []sdk.ConversationTaskDependency{edge})
 }
 
-func (audit *conversationSourceAudit) preloadedDependency(ctx context.Context, edge sdk.ConversationTaskDependency) ([]sdk.ConversationRunReference, error) {
+func (audit *conversationSourceAudit) preloadedDependency(ctx context.Context, edge sdk.ConversationTaskDependency, collaborationAuthorized bool) ([]sdk.ConversationRunReference, error) {
 	if edge.DelegationID != "" {
 		var record persistence.ConversationContractPublicationRecord
 		var err error
-		ctx, record, err = audit.dependencyContext(ctx, edge.ConversationDependencyInput)
+		ctx, record, err = audit.dependencyContext(ctx, edge.ConversationDependencyInput, collaborationAuthorized)
 		if err != nil {
 			return nil, err
 		}

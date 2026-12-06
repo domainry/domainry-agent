@@ -15,6 +15,14 @@ func (allowCollaborationTestPolicy) AuthorizeConversationCollaboration(_ context
 	return sdk.ConversationCollaborationAuthorization{Allowed: append([]string{}, in.Operations...), Revision: "test-current-policy"}, nil
 }
 
+func (allowCollaborationTestPolicy) AuthorizeConversationCollaborations(_ context.Context, requests []sdk.ConversationCollaborationAuthorizationRequest) ([]sdk.ConversationCollaborationAuthorization, []error, error) {
+	decisions := make([]sdk.ConversationCollaborationAuthorization, len(requests))
+	for index, request := range requests {
+		decisions[index] = sdk.ConversationCollaborationAuthorization{Allowed: append([]string(nil), request.Operations...), Revision: "test-current-policy"}
+	}
+	return decisions, make([]error, len(requests)), nil
+}
+
 func TestCollaborationRequiresAnExplicitCurrentHostPolicy(t *testing.T) {
 	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime"})
 	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
@@ -34,6 +42,14 @@ type fixedCollaborationTestPolicy []string
 
 func (p fixedCollaborationTestPolicy) AuthorizeConversationCollaboration(_ context.Context, in sdk.ConversationCollaborationAuthorizationRequest) (sdk.ConversationCollaborationAuthorization, error) {
 	return sdk.ConversationCollaborationAuthorization{Allowed: append([]string{}, p...), Revision: "current"}, nil
+}
+
+func (p fixedCollaborationTestPolicy) AuthorizeConversationCollaborations(_ context.Context, requests []sdk.ConversationCollaborationAuthorizationRequest) ([]sdk.ConversationCollaborationAuthorization, []error, error) {
+	decisions := make([]sdk.ConversationCollaborationAuthorization, len(requests))
+	for index := range requests {
+		decisions[index] = sdk.ConversationCollaborationAuthorization{Allowed: append([]string(nil), p...), Revision: "current"}
+	}
+	return decisions, make([]error, len(requests)), nil
 }
 func TestCollaborationDeliverySourcePurposeCannotAuthorizeRawReplay(t *testing.T) {
 	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}

@@ -3,11 +3,31 @@ package application
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 )
+
+const conversationCollaborationAuthorizationCollectionLimit = 256
+
+type conversationCollaborationBatchAuthorizer interface {
+	AuthorizeConversationCollaborations(context.Context, []sdk.ConversationCollaborationAuthorizationRequest) ([]sdk.ConversationCollaborationAuthorization, []error, error)
+}
+
+type conversationCollaborationAuthorizationItem struct {
+	operations []string
+	delegation *sdk.ConversationDelegation
+}
+
+type preparedConversationCollaborationAuthorization struct {
+	request       sdk.ConversationCollaborationAuthorizationRequest
+	granted       []string
+	executor      bool
+	foreign       bool
+	subjectExited bool
+}
 
 func (s *conversationCollaborationUseCases) ConversationCollaborationAccess(ctx context.Context, a sdk.ConversationAuthority) (sdk.ConversationCollaborationAuthorization, error) {
 	return s.collaborationAuthorization(ctx, sdk.ConversationCollaborationOperations(), nil, a)
@@ -15,83 +35,173 @@ func (s *conversationCollaborationUseCases) ConversationCollaborationAccess(ctx 
 
 func (s *conversationCollaborationUseCases) collaborationAuthorization(ctx context.Context, operations []string, d *sdk.ConversationDelegation, a sdk.ConversationAuthority) (sdk.ConversationCollaborationAuthorization, error) {
 	var denied sdk.ConversationCollaborationAuthorization
-	if err := s.authorize(a); err != nil {
+	decisions, itemErrors, err := s.collaborationAuthorizationCollection(ctx, []conversationCollaborationAuthorizationItem{{operations: operations, delegation: d}}, a)
+	if err != nil {
 		return denied, err
 	}
-	for _, operation := range operations {
-		if sdk.ConversationCollaborationPermission(operation) == nil {
-			return denied, conversationFailure("forbidden", "collaboration_access_denied")
-		}
+	if itemErrors[0] != nil {
+		return denied, itemErrors[0]
+	}
+	return decisions[0], nil
+}
+
+// collaborationAuthorizationCollection owns the complete Agent + Runtime
+// authorization boundary for a same-authority resource collection. Local
+// participant/executor constraints are prepared per resource, Runtime policy
+// is evaluated once through a real batch port, and the two decisions are then
+// intersected in memory. It never loops over the singular Runtime method.
+func (s *conversationCollaborationUseCases) collaborationAuthorizationCollection(ctx context.Context, items []conversationCollaborationAuthorizationItem, a sdk.ConversationAuthority) ([]sdk.ConversationCollaborationAuthorization, []error, error) {
+	decisions := make([]sdk.ConversationCollaborationAuthorization, len(items))
+	itemErrors := make([]error, len(items))
+	if len(items) == 0 {
+		return decisions, itemErrors, nil
+	}
+	if len(items) > conversationCollaborationAuthorizationCollectionLimit {
+		return nil, nil, conversationFailure("bad_request", "collaboration_authorization_batch_too_large")
+	}
+	if err := s.authorize(a); err != nil {
+		return nil, nil, err
 	}
 	policy := s.options.CollaborationAuthorizer
 	if policy == nil {
-		return denied, conversationFailure("unavailable", "collaboration_authorization_unavailable")
+		return nil, nil, conversationFailure("unavailable", "collaboration_authorization_unavailable")
 	}
-	granted := []string{}
-	executor := false
-	if d != nil && d.OwnerUserID != "" && d.OwnerUserID != a.UserID {
-		granted = participantOperations(*d, a.UserID)
-		executor = delegationExecutor(*d, a)
-		needsPublisher := !executor && len(granted) > 0
-		if executor {
-			for _, op := range granted {
-				needsPublisher = needsPublisher || slices.Contains(operations, op) && !slices.Contains(delegationExecutorOperations(), op)
-			}
-		}
-		if needsPublisher {
-			if err := s.authorizeParticipantPublisher(ctx, *d, a); err != nil {
-				if !executor || !collaborationDenied(err) {
-					return denied, err
-				}
-				// Withdrawal of an additional grant removes that grant, while
-				// retaining the receiver's independent admitted responsibility.
-				granted = nil
-			}
-		}
-	}
-	in := sdk.ConversationCollaborationAuthorizationRequest{Authority: a, Operations: append([]string{}, operations...), OwnerUserID: a.UserID}
-	if d != nil {
-		if d.OwnerUserID != "" {
-			in.OwnerUserID = d.OwnerUserID
-		}
-		in.DelegationID = d.ID
-		in.FromAgentID = d.FromAgentID
-		in.ToAgentID = d.ToAgentID
-	}
+	agentID := ""
 	if peer, ok := ctx.Value(conversationPeerRequestKey{}).(conversationPeerRequest); ok && peer.ConversationID != "" {
 		c, err := s.repo.Get(ctx, peer.ConversationID, a)
 		if err != nil {
-			return denied, err
+			return nil, nil, err
 		}
-		in.AgentID = c.AgentID
-		if in.AgentID == "" {
-			in.AgentID = "default"
+		agentID = c.AgentID
+		if agentID == "" {
+			agentID = "default"
 		}
 	}
-	ctx, cancel := s.externalCallContext(ctx, 5*time.Second)
+	prepared := make([]preparedConversationCollaborationAuthorization, len(items))
+	requests := make([]sdk.ConversationCollaborationAuthorizationRequest, 0, len(items))
+	requestIndexes := make([]int, 0, len(items))
+	for index, item := range items {
+		value, err := s.prepareConversationCollaborationAuthorization(ctx, item, a, agentID)
+		if err != nil {
+			itemErrors[index] = err
+			continue
+		}
+		prepared[index] = value
+		requests = append(requests, value.request)
+		requestIndexes = append(requestIndexes, index)
+	}
+	if len(requests) == 0 {
+		return decisions, itemErrors, nil
+	}
+	callCtx, cancel := s.externalCallContext(ctx, 5*time.Second)
 	defer cancel()
-	decision, err := policy.AuthorizeConversationCollaboration(ctx, in)
-	if err != nil || ctx.Err() != nil {
-		return denied, conversationFailure("unavailable", "collaboration_authorization_unavailable")
-	}
-	if d != nil && d.OwnerUserID != "" && d.OwnerUserID != a.UserID {
-		if executor {
-			granted = append(append([]string{}, granted...), delegationExecutorOperations()...)
+	policyDecisions := make([]sdk.ConversationCollaborationAuthorization, len(requests))
+	policyErrors := make([]error, len(requests))
+	if len(requests) == 1 {
+		var policyErr error
+		policyDecisions[0], policyErr = policy.AuthorizeConversationCollaboration(callCtx, requests[0])
+		if policyErr != nil {
+			policyErrors[0] = policyErr
 		}
-		allowed := []string{}
-		for _, op := range decision.Allowed {
-			if slices.Contains(granted, op) {
-				allowed = append(allowed, op)
+	} else {
+		batch, ok := policy.(conversationCollaborationBatchAuthorizer)
+		if !ok {
+			return nil, nil, conversationFailure("unavailable", "collaboration_authorization_batch_unavailable")
+		}
+		var err error
+		policyDecisions, policyErrors, err = batch.AuthorizeConversationCollaborations(callCtx, requests)
+		if err != nil {
+			return nil, nil, collaborationAuthorizationUnavailable("authorize Conversation collaboration collection", err)
+		}
+		if len(policyDecisions) != len(requests) || policyErrors != nil && len(policyErrors) != len(requests) {
+			return nil, nil, conversationFailure("unavailable", "collaboration_authorization_batch_invalid")
+		}
+	}
+	if callErr := callCtx.Err(); callErr != nil {
+		return nil, nil, collaborationAuthorizationUnavailable("authorize Conversation collaboration collection", callErr)
+	}
+	for resultIndex, itemIndex := range requestIndexes {
+		if policyErrors != nil && policyErrors[resultIndex] != nil {
+			itemErrors[itemIndex] = collaborationAuthorizationUnavailable(fmt.Sprintf("authorize Conversation collaboration collection item %d", itemIndex), policyErrors[resultIndex])
+			continue
+		}
+		decisions[itemIndex] = finalizeConversationCollaborationAuthorization(prepared[itemIndex], policyDecisions[resultIndex])
+	}
+	return decisions, itemErrors, nil
+}
+
+func (s *conversationCollaborationUseCases) prepareConversationCollaborationAuthorization(ctx context.Context, item conversationCollaborationAuthorizationItem, a sdk.ConversationAuthority, agentID string) (preparedConversationCollaborationAuthorization, error) {
+	var prepared preparedConversationCollaborationAuthorization
+	for _, operation := range item.operations {
+		if sdk.ConversationCollaborationPermission(operation) == nil {
+			return prepared, conversationFailure("forbidden", "collaboration_access_denied")
+		}
+	}
+	prepared.request = sdk.ConversationCollaborationAuthorizationRequest{Authority: a, Operations: append([]string(nil), item.operations...), OwnerUserID: a.UserID, AgentID: agentID}
+	d := item.delegation
+	if d == nil {
+		return prepared, nil
+	}
+	if d.OwnerUserID != "" {
+		prepared.request.OwnerUserID = d.OwnerUserID
+	}
+	prepared.request.DelegationID = d.ID
+	prepared.request.FromAgentID = d.FromAgentID
+	prepared.request.ToAgentID = d.ToAgentID
+	prepared.foreign = d.OwnerUserID != "" && d.OwnerUserID != a.UserID
+	prepared.subjectExited = d.SubjectExited
+	if !prepared.foreign {
+		return prepared, nil
+	}
+	prepared.granted = participantOperations(*d, a.UserID)
+	prepared.executor = delegationExecutor(*d, a)
+	needsPublisher := !prepared.executor && len(prepared.granted) > 0
+	if prepared.executor {
+		for _, operation := range prepared.granted {
+			needsPublisher = needsPublisher || slices.Contains(item.operations, operation) && !slices.Contains(delegationExecutorOperations(), operation)
+		}
+	}
+	if needsPublisher {
+		if err := s.authorizeParticipantPublisher(ctx, *d, a); err != nil {
+			if !prepared.executor || !collaborationDenied(err) {
+				return preparedConversationCollaborationAuthorization{}, err
+			}
+			// Withdrawal of an additional grant removes that grant, while
+			// retaining the receiver's independent admitted responsibility.
+			prepared.granted = nil
+		}
+	}
+	return prepared, nil
+}
+
+func finalizeConversationCollaborationAuthorization(prepared preparedConversationCollaborationAuthorization, decision sdk.ConversationCollaborationAuthorization) sdk.ConversationCollaborationAuthorization {
+	if prepared.foreign {
+		granted := append([]string(nil), prepared.granted...)
+		if prepared.executor {
+			granted = append(granted, delegationExecutorOperations()...)
+		}
+		allowed := make([]string, 0, len(decision.Allowed))
+		for _, operation := range decision.Allowed {
+			if slices.Contains(granted, operation) {
+				allowed = append(allowed, operation)
 			}
 		}
 		decision.Allowed = allowed
 	}
-	if d != nil && d.SubjectExited {
+	if prepared.subjectExited {
 		decision.Allowed = slices.DeleteFunc(decision.Allowed, func(operation string) bool {
 			return operation != "view" && operation != "manage"
 		})
 	}
-	return decision, nil
+	return decision
+}
+
+func collaborationAuthorizationUnavailable(operation string, cause error) error {
+	failure := conversationFailure("unavailable", "collaboration_authorization_unavailable")
+	if cause == nil {
+		return failure
+	}
+	return fmt.Errorf("%s: %w", operation, errors.Join(failure, cause))
 }
 
 func delegationExecutorOperations() []string {
@@ -229,19 +339,42 @@ func collaborationUpdateOperation(in sdk.ConversationDelegationUpdate) string {
 }
 
 func (s *conversationCollaborationUseCases) collaborationAccess(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) (sdk.ConversationCollaborationAccess, error) {
-	var out sdk.ConversationCollaborationAccess
-	fields := map[string]*bool{"view": &out.View, "receive": &out.Receive, "manage": &out.Manage, "communicate": &out.Communicate, "execution_read": &out.ExecutionRead, "delivery_read": &out.DeliveryRead, "share": &out.Share}
 	operations := []string{"view", "receive", "manage", "communicate", "execution_read", "delivery_read", "share"}
 	decision, err := s.collaborationAuthorization(ctx, operations, &d, a)
 	if err != nil {
-		return out, err
+		return sdk.ConversationCollaborationAccess{}, err
 	}
+	return conversationCollaborationAccessFromDecision(decision), nil
+}
+
+func (s *conversationCollaborationUseCases) collaborationAccessCollection(ctx context.Context, delegations []sdk.ConversationDelegation, a sdk.ConversationAuthority) ([]sdk.ConversationCollaborationAccess, []error, error) {
+	accesses := make([]sdk.ConversationCollaborationAccess, len(delegations))
+	items := make([]conversationCollaborationAuthorizationItem, len(delegations))
+	operations := []string{"view", "receive", "manage", "communicate", "execution_read", "delivery_read", "share"}
+	for index := range delegations {
+		items[index] = conversationCollaborationAuthorizationItem{operations: operations, delegation: &delegations[index]}
+	}
+	decisions, itemErrors, err := s.collaborationAuthorizationCollection(ctx, items, a)
+	if err != nil {
+		return nil, nil, fmt.Errorf("authorize Conversation collaboration access collection: %w", err)
+	}
+	for index, decision := range decisions {
+		if itemErrors[index] == nil {
+			accesses[index] = conversationCollaborationAccessFromDecision(decision)
+		}
+	}
+	return accesses, itemErrors, nil
+}
+
+func conversationCollaborationAccessFromDecision(decision sdk.ConversationCollaborationAuthorization) sdk.ConversationCollaborationAccess {
+	var out sdk.ConversationCollaborationAccess
+	fields := map[string]*bool{"view": &out.View, "receive": &out.Receive, "manage": &out.Manage, "communicate": &out.Communicate, "execution_read": &out.ExecutionRead, "delivery_read": &out.DeliveryRead, "share": &out.Share}
 	for _, operation := range decision.Allowed {
 		if target, ok := fields[operation]; ok {
 			*target = true
 		}
 	}
-	return out, nil
+	return out
 }
 
 // The actual delegation supplies policy facts, including historical assignments.

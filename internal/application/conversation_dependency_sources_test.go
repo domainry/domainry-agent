@@ -70,7 +70,7 @@ func TestDependencyPreloadUsesBoundedCollectionCalls(t *testing.T) {
 func TestDependencyAuditUsesOneContractBatchForOneTenAndSixteenEdges(t *testing.T) {
 	for _, width := range []int{1, 10, 16} {
 		t.Run(fmt.Sprintf("width_%d", width), func(t *testing.T) {
-			service, _, _, reader, _ := contractPublicationServiceFixture()
+			service, _, policy, reader, _ := contractPublicationServiceFixture()
 			probe := &dependencyContractBatchProbe{}
 			service.contractSources = probe
 			edges := make([]sdk.ConversationTaskDependency, width)
@@ -87,8 +87,12 @@ func TestDependencyAuditUsesOneContractBatchForOneTenAndSixteenEdges(t *testing.
 				}
 			}
 			roots, err := service.sourceAudit(reader).dependencies(t.Context(), edges)
-			if err != nil || len(roots) != 0 || probe.calls != 1 || len(probe.widths) != 1 || probe.widths[0] != width {
-				t.Fatalf("roots=%d calls=%d widths=%v err=%v", len(roots), probe.calls, probe.widths, err)
+			wantBatch, wantSingular := 1, 0
+			if width == 1 {
+				wantBatch, wantSingular = 0, 1
+			}
+			if err != nil || len(roots) != 0 || probe.calls != 1 || len(probe.widths) != 1 || probe.widths[0] != width || policy.batchCalls != wantBatch || policy.singularCalls != wantSingular {
+				t.Fatalf("roots=%d publication_calls=%d publication_widths=%v collaboration_batch=%d collaboration_singular=%d err=%v", len(roots), probe.calls, probe.widths, policy.batchCalls, policy.singularCalls, err)
 			}
 		})
 	}
@@ -97,7 +101,7 @@ func TestDependencyAuditUsesOneContractBatchForOneTenAndSixteenEdges(t *testing.
 func TestDependencyStatesLoadsCurrentAggregatesAsOneBatch(t *testing.T) {
 	for _, width := range []int{1, 10, 16} {
 		t.Run(fmt.Sprintf("width_%d", width), func(t *testing.T) {
-			service, _, _, reader, _ := contractPublicationServiceFixture()
+			service, _, policy, reader, _ := contractPublicationServiceFixture()
 			probe := &dependencyContractBatchProbe{}
 			service.contractSources = probe
 			delegation := sdk.ConversationDelegation{Dependencies: make([]sdk.ConversationTaskDependency, width)}
@@ -113,8 +117,12 @@ func TestDependencyStatesLoadsCurrentAggregatesAsOneBatch(t *testing.T) {
 				}
 			}
 			states, err := service.dependencyStates(t.Context(), delegation, reader)
-			if err != nil || len(states) != width || probe.calls != 1 || len(probe.widths) != 1 || probe.widths[0] != width {
-				t.Fatalf("states=%d/%d calls=%d widths=%v err=%v", len(states), width, probe.calls, probe.widths, err)
+			wantBatch, wantSingular := 1, 0
+			if width == 1 {
+				wantBatch, wantSingular = 0, 1
+			}
+			if err != nil || len(states) != width || probe.calls != 1 || len(probe.widths) != 1 || probe.widths[0] != width || policy.batchCalls != wantBatch || policy.singularCalls != wantSingular {
+				t.Fatalf("states=%d/%d publication_calls=%d publication_widths=%v collaboration_batch=%d collaboration_singular=%d err=%v", len(states), width, probe.calls, probe.widths, policy.batchCalls, policy.singularCalls, err)
 			}
 		})
 	}

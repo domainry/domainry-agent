@@ -96,6 +96,7 @@ type conversationSourceRepositoryPorts struct {
 
 type conversationCollaborationRepositoryPorts struct {
 	collaboration          persistence.ConversationCollaborationRepository
+	delegations            dataaccess.ConversationDelegationBatchReader
 	delegationExecution    persistence.ConversationDelegationExecutionRepository
 	delegationParticipants persistence.ConversationDelegationParticipantRepository
 	delegationTransfers    persistence.ConversationDelegationTransferRepository
@@ -204,6 +205,7 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 	}
 	ports.collaboration = conversationCollaborationRepositoryPorts{
 		collaboration:          conversationRepositoryPort[persistence.ConversationCollaborationRepository](repo),
+		delegations:            conversationRepositoryPort[dataaccess.ConversationDelegationBatchReader](repo),
 		delegationExecution:    conversationRepositoryPort[persistence.ConversationDelegationExecutionRepository](repo),
 		delegationParticipants: conversationRepositoryPort[persistence.ConversationDelegationParticipantRepository](repo),
 		delegationTransfers:    conversationRepositoryPort[persistence.ConversationDelegationTransferRepository](repo),
@@ -299,6 +301,9 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		if ports.collaboration.collaboration != nil && ports.collaboration.peerHarness == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("collaboration:v1 requires peer-harness-admission:v1"))
 		}
+		if ports.collaboration.collaboration != nil && ports.collaboration.delegations == nil {
+			diagnostics = append(diagnostics, fmt.Errorf("collaboration:v1 requires delegation-read-batch:v1"))
+		}
 	}
 	if len(diagnostics) != 0 {
 		return nil, errors.Join(append([]error{errConversationRepositoryPortsInvalid}, diagnostics...)...)
@@ -317,7 +322,7 @@ func compileConversationRepositoryCapabilityDescriptor(ports *conversationReposi
 		{"business-event-task:v1", ports.tasks.businessEvents}, {"capacity:v1", ports.core.capacity}, {"code-execution:v1", ports.execution.code}, {"conversation-record-batch:v1", ports.core.conversations},
 		{"collaboration:v1", ports.collaboration.collaboration}, {"commit-decision:v1", ports.core.commits}, {"confirmation-batch:v1", ports.execution.confirmationBatch},
 		{"contract-publication-batch:v1", ports.sources.contractBatch}, {"contract-publication:v1", ports.sources.contracts},
-		{"delegation-execution:v1", ports.collaboration.delegationExecution}, {"delegation-participant:v1", ports.collaboration.delegationParticipants}, {"delegation-transfer:v1", ports.collaboration.delegationTransfers},
+		{"delegation-execution:v1", ports.collaboration.delegationExecution}, {"delegation-participant:v1", ports.collaboration.delegationParticipants}, {"delegation-read-batch:v1", ports.collaboration.delegations}, {"delegation-transfer:v1", ports.collaboration.delegationTransfers},
 		{"deletion:v1", ports.core.deletion}, {"delivery-publication:v1", ports.collaboration.deliveryPublication}, {"delivery-verification:v1", ports.collaboration.deliveryVerification},
 		{"disagreement:v1", ports.collaboration.disagreements}, {"execution-call-batch:v1", ports.execution.callBatch}, {"execution-history:v1", ports.execution.history}, {"execution-publication-owner:v1", ports.execution.publicationOwner},
 		{"execution-read:v1", ports.execution.read}, {"execution-sharing:v1", ports.execution.sharing}, {"execution-snapshot:v1", ports.execution.snapshot}, {"execution:v1", ports.execution.execution}, {"run-progress-batch:v1", ports.execution.runProgressBatch},
