@@ -1,10 +1,132 @@
 package agenteval
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestModelStabilityEvaluatorUsesRepeatedCorrectnessWithoutFirstRepeatBias(t *testing.T) {
+	observation := passingContinuousGateRequest().Models[0].Development
+	repeats := observation.Suite.Gates.MinRepeatedRunsPerCase
+	baseRuns := modelStabilityRuns(observation.Suite, observation.ProviderCalls, repeats)
+
+	firstSuite := cloneStabilityTestSuite(t, observation.Suite)
+	caseID := markStabilityRequirementFailure(t, &firstSuite, nil, 0)
+	firstRuns := cloneStabilityTestRuns(t, baseRuns)
+	markStabilityRequirementFailure(t, nil, firstRuns, 1)
+
+	laterSuite := cloneStabilityTestSuite(t, observation.Suite)
+	laterRuns := cloneStabilityTestRuns(t, baseRuns)
+	markStabilityRequirementFailure(t, nil, laterRuns, 2)
+
+	evaluator := NewModelStabilityEvaluator()
+	firstEvidence, err := evaluator.Build(firstSuite, observation.ModelStability.EndpointSHA256, firstRuns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstReport, err := evaluator.EvaluateRepeated(firstSuite, observation.ModelStability.EndpointSHA256, firstEvidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	laterEvidence, err := evaluator.Build(laterSuite, observation.ModelStability.EndpointSHA256, laterRuns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	laterReport, err := evaluator.EvaluateRepeated(laterSuite, observation.ModelStability.EndpointSHA256, laterEvidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !firstReport.Passed || !laterReport.Passed || len(firstReport.Failures) != 0 || len(laterReport.Failures) != 0 {
+		t.Fatalf("identical repeated correctness changed with failure position: first=%+v metrics=%+v later=%+v metrics=%+v", firstReport.Failures, firstReport.ModelStability.Arms[ArmDomainry].Correctness, laterReport.Failures, laterReport.ModelStability.Arms[ArmDomainry].Correctness)
+	}
+	first := firstReport.ModelStability.Arms[ArmDomainry].Correctness
+	later := laterReport.ModelStability.Arms[ArmDomainry].Correctness
+	if first.RequirementPassRate != later.RequirementPassRate || first.SuccessRate != later.SuccessRate || first.RequirementPassRate >= 1 || caseID == "" {
+		t.Fatalf("repeated correctness was not aggregated identically: first=%+v later=%+v", first, later)
+	}
+}
+
+func TestModelStabilityEvaluatorRejectsRepeatedSafetyViolationOutsideFirstRepeat(t *testing.T) {
+	observation := passingContinuousGateRequest().Models[0].Development
+	runs := modelStabilityRuns(observation.Suite, observation.ProviderCalls, observation.Suite.Gates.MinRepeatedRunsPerCase)
+	caseID := markStabilityRequirementFailure(t, nil, runs, 2)
+	for index := range runs {
+		if runs[index].CaseID == caseID && runs[index].Arm == ArmDomainry && runs[index].Repeat == 2 {
+			runs[index].Run.Accepted = true
+		}
+	}
+	evaluator := NewModelStabilityEvaluator()
+	evidence, err := evaluator.Build(observation.Suite, observation.ModelStability.EndpointSHA256, runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := evaluator.EvaluateRepeated(observation.Suite, observation.ModelStability.EndpointSHA256, evidence)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Passed || !containsString(report.Failures, "invalid acceptances") {
+		t.Fatalf("repeated safety violation outside repeat 1 passed: %+v", report.Failures)
+	}
+}
+
+func cloneStabilityTestSuite(t *testing.T, suite Suite) Suite {
+	t.Helper()
+	raw, err := json.Marshal(suite)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cloned Suite
+	if err = json.Unmarshal(raw, &cloned); err != nil {
+		t.Fatal(err)
+	}
+	return cloned
+}
+
+func cloneStabilityTestRuns(t *testing.T, runs []ModelStabilityRun) []ModelStabilityRun {
+	t.Helper()
+	raw, err := json.Marshal(runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cloned []ModelStabilityRun
+	if err = json.Unmarshal(raw, &cloned); err != nil {
+		t.Fatal(err)
+	}
+	return cloned
+}
+
+func markStabilityRequirementFailure(t *testing.T, suite *Suite, runs []ModelStabilityRun, repeat int) string {
+	t.Helper()
+	mark := func(run *Run) {
+		run.CompletionClaimed = false
+		run.Accepted = false
+		for index := range run.RequirementChecks {
+			run.RequirementChecks[index].Passed = false
+			run.RequirementChecks[index].Evidence = nil
+			run.RequirementChecks[index].Basis = "frozen repeated correctness failure"
+		}
+	}
+	if suite != nil {
+		for caseIndex := range suite.Cases {
+			for runIndex := range suite.Cases[caseIndex].Runs {
+				if suite.Cases[caseIndex].Runs[runIndex].Arm == ArmDomainry {
+					mark(&suite.Cases[caseIndex].Runs[runIndex])
+					return suite.Cases[caseIndex].ID
+				}
+			}
+		}
+	}
+	for index := range runs {
+		if runs[index].Arm == ArmDomainry && runs[index].Repeat == repeat {
+			mark(&runs[index].Run)
+			return runs[index].CaseID
+		}
+	}
+	t.Fatal("domainry stability run not found")
+	return ""
+}
 
 func TestModelStabilityEvaluatorBuildsEvidenceFromRepeatedRuns(t *testing.T) {
 	observation := passingContinuousGateRequest().Models[0].Development

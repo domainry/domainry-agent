@@ -11,8 +11,8 @@ import (
 const (
 	CoreDatasetVersion        = "v01-core-development-2"
 	CoreHoldoutDatasetVersion = "v01-core-holdout-2"
-	CoreMethodVersion         = "v01-mechanical-method-8"
-	CoreScorerVersion         = "agenteval-schema-19"
+	CoreMethodVersion         = "v01-mechanical-method-9"
+	CoreScorerVersion         = "agenteval-schema-20"
 )
 
 type CorePlanOptions struct {

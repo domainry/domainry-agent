@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-const SchemaVersion = 5
+const SchemaVersion = 6
 
 // Tail percentiles need enough observations to represent the tail instead of
 // turning one or two Provider calls into the release decision. One hundred
@@ -882,7 +882,17 @@ func (observation modelPhysicalGateObservation) failures(gates Gates) []string {
 }
 
 func applyRepeatedModelGates(report Report, stability ModelStabilityReport, gates Gates) Report {
-	report.Failures = gateCorrectnessFailures(report, gates)
+	// The first repeat remains useful as a concrete, inspectable diagnostic,
+	// but it is not a statistically privileged sample. Build every correctness
+	// gate from the same complete repeated batch used for stability and physical
+	// metrics so moving an identical failure between repeat 1 and repeat N cannot
+	// change the release decision.
+	repeated := Report{CategoryCounts: report.CategoryCounts, Arms: make(map[string]ArmMetrics, len(stability.Arms))}
+	for arm, metrics := range stability.Arms {
+		repeated.Arms[arm] = metrics.Correctness
+	}
+	repeated.Comparison = compareArms(repeated.Arms[ArmBaseline], repeated.Arms[ArmDomainry], repeated.Arms[ArmOracle])
+	report.Failures = gateCorrectnessFailures(repeated, gates)
 	report.Failures = append(report.Failures, modelStabilityGateFailures(stability, gates)...)
 	report.Passed = len(report.Failures) == 0
 	return report

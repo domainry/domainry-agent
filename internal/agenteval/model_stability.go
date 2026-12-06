@@ -35,6 +35,8 @@ type modelStabilitySample struct {
 	CacheReadTokens  int64
 	CacheWriteTokens int64
 	CostMicros       int64
+	Run              Run
+	Assessment       runAssessment
 }
 
 type ModelStabilityEvidence struct {
@@ -70,6 +72,7 @@ type ModelStabilityMetrics struct {
 	CachedInputTokenRatio       float64        `json:"cached_input_token_ratio"`
 	CostMicros                  int64          `json:"cost_micros"`
 	FailureDistribution         map[string]int `json:"failure_distribution"`
+	Correctness                 ArmMetrics     `json:"correctness"`
 }
 
 type ModelStabilityComparison struct {
@@ -108,6 +111,7 @@ type modelStabilityAccumulator struct {
 	cacheReadTokens  int64
 	cacheWriteTokens int64
 	costMicros       int64
+	correctness      armAccumulator
 }
 
 func (accumulator *modelStabilityAccumulator) addGroup(samples []modelStabilitySample) {
@@ -129,6 +133,7 @@ func (accumulator *modelStabilityAccumulator) addGroup(samples []modelStabilityS
 		accumulator.cacheReadTokens += sample.CacheReadTokens
 		accumulator.cacheWriteTokens += sample.CacheWriteTokens
 		accumulator.costMicros += sample.CostMicros
+		accumulator.correctness.add(sample.Run, sample.Assessment)
 		if sample.Successful {
 			successes++
 			accumulator.successes++
@@ -151,7 +156,8 @@ func (accumulator *modelStabilityAccumulator) finish() ModelStabilityMetrics {
 		ModelCalls: accumulator.modelCalls, ToolCalls: accumulator.toolCalls,
 		InputTokens: accumulator.inputTokens, OutputTokens: accumulator.outputTokens,
 		CacheReadTokens: accumulator.cacheReadTokens, CacheWriteTokens: accumulator.cacheWriteTokens,
-		CostMicros: accumulator.costMicros,
+		CostMicros:  accumulator.costMicros,
+		Correctness: accumulator.correctness.finish(),
 	}
 	metrics.SuccessRate = zeroRatio(accumulator.successes, accumulator.samples)
 	metrics.SuccessRateVariance = populationVariance(accumulator.groupRates)
@@ -384,6 +390,7 @@ func validateModelStabilityRun(suite Suite, endpointSHA256 string, expected expe
 		InputTokens: run.Usage.InputTokens, OutputTokens: run.Usage.OutputTokens,
 		CacheReadTokens: run.Usage.CacheReadTokens, CacheWriteTokens: run.Usage.CacheWriteTokens,
 		CostMicros: run.Usage.CostMicros,
+		Run:        run, Assessment: assessment,
 	}, nil
 }
 

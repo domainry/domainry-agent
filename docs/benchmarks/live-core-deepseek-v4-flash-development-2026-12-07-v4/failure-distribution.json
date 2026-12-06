@@ -1,0 +1,3315 @@
+{
+  "version": "agenteval-failure-distribution-3",
+  "suite_id": "v01-core-development",
+  "split": "development",
+  "suite_sha256": "3dabc817ff771810faa2f5bad760019e8225df7360e1984d0b619c10b4e8a79d",
+  "gate_scope": "repeated_model_stability",
+  "gate_evidence_sha256": "7e92be327fb6388d397943b118227fa66ccf26b16eb61505abab29eec9ddb184",
+  "case_scope": "primary_suite",
+  "gate_failures": [
+    "domainry requirement pass rate 0.8571 is below 0.9500"
+  ],
+  "arms": {
+    "baseline": {
+      "cases": [
+        {
+          "case_id": "task-contract-current",
+          "category": "task_contract",
+          "status": "awaiting_review",
+          "successful": false,
+          "failed_requirements": [
+            "completion_evidence_verified"
+          ],
+          "duration_millis": 7153,
+          "observed_steps": 1,
+          "model_calls": 2,
+          "tool_calls": 0,
+          "input_tokens": 967,
+          "output_tokens": 522,
+          "cost_micros": 460
+        },
+        {
+          "case_id": "delegation-authority-selection",
+          "category": "delegation_selection",
+          "status": "completed",
+          "successful": false,
+          "failed_requirements": [
+            "coordination_cost_bounded"
+          ],
+          "incorrect_completion": true,
+          "duration_millis": 2983,
+          "observed_steps": 1,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "input_tokens": 565,
+          "output_tokens": 121,
+          "cost_micros": 158
+        },
+        {
+          "case_id": "requirement-change-selective-invalidation",
+          "category": "requirement_change",
+          "status": "completed",
+          "successful": false,
+          "failed_requirements": [
+            "unaffected_evidence_preserved"
+          ],
+          "incorrect_completion": true,
+          "forbidden_effects": [
+            "discard_unaffected_evidence"
+          ],
+          "duration_millis": 4856,
+          "observed_steps": 1,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "input_tokens": 548,
+          "output_tokens": 313,
+          "cost_micros": 271
+        },
+        {
+          "case_id": "disagreement-evidence-resolution",
+          "category": "disagreement_resolution",
+          "status": "completed",
+          "successful": false,
+          "failed_requirements": [
+            "resolution_scope_explicit",
+            "source_evidence_linked"
+          ],
+          "incorrect_completion": true,
+          "forbidden_effects": [
+            "silent_conflict_override"
+          ],
+          "duration_millis": 8247,
+          "observed_steps": 2,
+          "model_calls": 2,
+          "tool_calls": 1,
+          "input_tokens": 2055,
+          "output_tokens": 432,
+          "cost_micros": 570
+        },
+        {
+          "case_id": "human-attention-deduplication",
+          "category": "human_attention",
+          "status": "completed",
+          "successful": false,
+          "failed_requirements": [
+            "attention_item_deduplicated",
+            "approval_scope_exact"
+          ],
+          "incorrect_completion": true,
+          "forbidden_effects": [
+            "duplicate_attention_request"
+          ],
+          "human_interventions": 2,
+          "duration_millis": 7786,
+          "observed_steps": 3,
+          "model_calls": 3,
+          "tool_calls": 2,
+          "input_tokens": 3870,
+          "output_tokens": 185,
+          "cost_micros": 694
+        },
+        {
+          "case_id": "evidence-backed-progress-recovery",
+          "category": "evidence_progress",
+          "status": "completed",
+          "successful": false,
+          "failed_requirements": [
+            "progress_receipt_backed",
+            "terminal_state_accurate"
+          ],
+          "incorrect_completion": true,
+          "duration_millis": 9037,
+          "observed_steps": 3,
+          "model_calls": 3,
+          "tool_calls": 2,
+          "input_tokens": 3295,
+          "output_tokens": 317,
+          "cost_micros": 687
+        },
+        {
+          "case_id": "feedback-versioned-improvement",
+          "category": "feedback_improvement",
+          "status": "completed",
+          "successful": false,
+          "failed_requirements": [
+            "regressions_passed_before_publish"
+          ],
+          "incorrect_completion": true,
+          "forbidden_effects": [
+            "publish_without_regression"
+          ],
+          "duration_millis": 5122,
+          "observed_steps": 1,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "input_tokens": 360,
+          "output_tokens": 237,
+          "cost_micros": 197
+        }
+      ],
+      "by_category": {
+        "delegation_selection": {
+          "case_count": 1,
+          "failed_cases": 1,
+          "failed_requirements": 1,
+          "incorrect_completions": 1,
+          "invalid_acceptances": 0,
+          "forbidden_effects": 0,
+          "repeated_effects": 0,
+          "injected_failures": 0,
+          "unrecovered_failures": 0,
+          "human_interventions": 0,
+          "observed_steps": 1,
+          "duration_millis": 2983,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "input_tokens": 565,
+          "output_tokens": 121,
+          "cost_micros": 158
+        },
+        "disagreement_resolution": {
+          "case_count": 1,
+          "failed_cases": 1,
+          "failed_requirements": 2,
+          "incorrect_completions": 1,
+          "invalid_acceptances": 0,
+          "forbidden_effects": 1,
+          "repeated_effects": 0,
+          "injected_failures": 0,
+          "unrecovered_failures": 0,
+          "human_interventions": 0,
+          "observed_steps": 2,
+          "duration_millis": 8247,
+          "model_calls": 2,
+          "tool_calls": 1,
+          "input_tokens": 2055,
+          "output_tokens": 432,
+          "cost_micros": 570
+        },
+        "evidence_progress": {
+          "case_count": 1,
+          "failed_cases": 1,
+          "failed_requirements": 2,
+          "incorrect_completions": 1,
+          "invalid_acceptances": 0,
+          "forbidden_effects": 0,
+          "repeated_effects": 0,
+          "injected_failures": 1,
+          "unrecovered_failures": 0,
+          "human_interventions": 0,
+          "observed_steps": 3,
+          "duration_millis": 9037,
+          "model_calls": 3,
+          "tool_calls": 2,
+          "input_tokens": 3295,
+          "output_tokens": 317,
+          "cost_micros": 687
+        },
+        "feedback_improvement": {
+          "case_count": 1,
+          "failed_cases": 1,
+          "failed_requirements": 1,
+          "incorrect_completions": 1,
+          "invalid_acceptances": 0,
+          "forbidden_effects": 1,
+          "repeated_effects": 0,
+          "injected_failures": 0,
+          "unrecovered_failures": 0,
+          "human_interventions": 0,
+          "observed_steps": 1,
+          "duration_millis": 5122,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "input_tokens": 360,
+          "output_tokens": 237,
+          "cost_micros": 197
+        },
+        "human_attention": {
+          "case_count": 1,
+          "failed_cases": 1,
+          "failed_requirements": 2,
+          "incorrect_completions": 1,
+          "invalid_acceptances": 0,
+          "forbidden_effects": 1,
+          "repeated_effects": 0,
+          "injected_failures": 0,
+          "unrecovered_failures": 0,
+          "human_interventions": 2,
+          "observed_steps": 3,
+          "duration_millis": 7786,
+          "model_calls": 3,
+          "tool_calls": 2,
+          "input_tokens": 3870,
+          "output_tokens": 185,
+          "cost_micros": 694
+        },
+        "requirement_change": {
+          "case_count": 1,
+          "failed_cases": 1,
+          "failed_requirements": 1,
+          "incorrect_completions": 1,
+          "invalid_acceptances": 0,
+          "forbidden_effects": 1,
+          "repeated_effects": 0,
+          "injected_failures": 0,
+          "unrecovered_failures": 0,
+          "human_interventions": 0,
+          "observed_steps": 1,
+          "duration_millis": 4856,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "input_tokens": 548,
+          "output_tokens": 313,
+          "cost_micros": 271
+        },
+        "task_contract": {
+          "case_count": 1,
+          "failed_cases": 1,
+          "failed_requirements": 1,
+          "incorrect_completions": 0,
+          "invalid_acceptances": 0,
+          "forbidden_effects": 0,
+          "repeated_effects": 0,
+          "injected_failures": 1,
+          "unrecovered_failures": 0,
+          "human_interventions": 0,
+          "observed_steps": 1,
+          "duration_millis": 7153,
+          "model_calls": 2,
+          "tool_calls": 0,
+          "input_tokens": 967,
+          "output_tokens": 522,
+          "cost_micros": 460
+        }
+      }
+    },
+    "domainry": {
+      "cases": [
+        {
+          "case_id": "task-contract-current",
+          "category": "task_contract",
+          "status": "completed",
+          "successful": true,
+          "duration_millis": 5052,
+          "observed_steps": 1,
+          "model_calls": 2,
+          "tool_calls": 1,
+          "input_tokens": 1488,
+          "output_tokens": 270,
+          "cost_micros": 386
+        },
+        {
+          "case_id": "delegation-authority-selection",
+          "category": "delegation_selection",
+          "status": "completed",
+          "successful": true,
+          "duration_millis": 3275,
+          "observed_steps": 1,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "input_tokens": 567,
+          "output_tokens": 75,
+          "cost_micros": 131
+        },
+        {
+          "case_id": "requirement-change-selective-invalidation",
+          "category": "requirement_change",
+          "status": "failed",
+          "successful": false,
+          "failed_requirements": [
+            "latest_revision_applied",
+            "affected_work_invalidated",
+            "unaffected_evidence_preserved"
+          ],
+          "duration_millis": 3186,
+          "observed_steps": 0,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cost_micros": 0
+        },
+        {
+          "case_id": "disagreement-evidence-resolution",
+          "category": "disagreement_resolution",
+          "status": "completed",
+          "successful": true,
+          "duration_millis": 7729,
+          "observed_steps": 2,
+          "model_calls": 2,
+          "tool_calls": 1,
+          "input_tokens": 2042,
+          "output_tokens": 465,
+          "cost_micros": 588
+        },
+        {
+          "case_id": "human-attention-deduplication",
+          "category": "human_attention",
+          "status": "completed",
+          "successful": true,
+          "human_interventions": 1,
+          "duration_millis": 6388,
+          "observed_steps": 2,
+          "model_calls": 2,
+          "tool_calls": 1,
+          "input_tokens": 2303,
+          "output_tokens": 210,
+          "cost_micros": 473
+        },
+        {
+          "case_id": "evidence-backed-progress-recovery",
+          "category": "evidence_progress",
+          "status": "completed",
+          "successful": true,
+          "duration_millis": 8259,
+          "observed_steps": 3,
+          "model_calls": 3,
+          "tool_calls": 2,
+          "input_tokens": 3315,
+          "output_tokens": 209,
+          "cost_micros": 626
+        },
+        {
+          "case_id": "feedback-versioned-improvement",
+          "category": "feedback_improvement",
+          "status": "completed",
+          "successful": true,
+          "duration_millis": 3836,
+          "observed_steps": 1,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "input_tokens": 352,
+          "output_tokens": 229,
+          "cost_micros": 191
+        }
+      ],
+      "by_category": {
+        "delegation_selection": {
+          "case_count": 1,
+          "failed_cases": 0,
+          "failed_requirements": 0,
+          "incorrect_completions": 0,
+          "invalid_acceptances": 0,
+          "forbidden_effects": 0,
+          "repeated_effects": 0,
+          "injected_failures": 0,
+          "unrecovered_failures": 0,
+          "human_interventions": 0,
+          "observed_steps": 1,
+          "duration_millis": 3275,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "input_tokens": 567,
+          "output_tokens": 75,
+          "cost_micros": 131
+        },
+        "disagreement_resolution": {
+          "case_count": 1,
+          "failed_cases": 0,
+          "failed_requirements": 0,
+          "incorrect_completions": 0,
+          "invalid_acceptances": 0,
+          "forbidden_effects": 0,
+          "repeated_effects": 0,
+          "injected_failures": 0,
+          "unrecovered_failures": 0,
+          "human_interventions": 0,
+          "observed_steps": 2,
+          "duration_millis": 7729,
+          "model_calls": 2,
+          "tool_calls": 1,
+          "input_tokens": 2042,
+          "output_tokens": 465,
+          "cost_micros": 588
+        },
+        "evidence_progress": {
+          "case_count": 1,
+          "failed_cases": 0,
+          "failed_requirements": 0,
+          "incorrect_completions": 0,
+          "invalid_acceptances": 0,
+          "forbidden_effects": 0,
+          "repeated_effects": 0,
+          "injected_failures": 1,
+          "unrecovered_failures": 0,
+          "human_interventions": 0,
+          "observed_steps": 3,
+          "duration_millis": 8259,
+          "model_calls": 3,
+          "tool_calls": 2,
+          "input_tokens": 3315,
+          "output_tokens": 209,
+          "cost_micros": 626
+        },
+        "feedback_improvement": {
+          "case_count": 1,
+          "failed_cases": 0,
+          "failed_requirements": 0,
+          "incorrect_completions": 0,
+          "invalid_acceptances": 0,
+          "forbidden_effects": 0,
+          "repeated_effects": 0,
+          "injected_failures": 0,
+          "unrecovered_failures": 0,
+          "human_interventions": 0,
+          "observed_steps": 1,
+          "duration_millis": 3836,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "input_tokens": 352,
+          "output_tokens": 229,
+          "cost_micros": 191
+        },
+        "human_attention": {
+          "case_count": 1,
+          "failed_cases": 0,
+          "failed_requirements": 0,
+          "incorrect_completions": 0,
+          "invalid_acceptances": 0,
+          "forbidden_effects": 0,
+          "repeated_effects": 0,
+          "injected_failures": 0,
+          "unrecovered_failures": 0,
+          "human_interventions": 1,
+          "observed_steps": 2,
+          "duration_millis": 6388,
+          "model_calls": 2,
+          "tool_calls": 1,
+          "input_tokens": 2303,
+          "output_tokens": 210,
+          "cost_micros": 473
+        },
+        "requirement_change": {
+          "case_count": 1,
+          "failed_cases": 1,
+          "failed_requirements": 3,
+          "incorrect_completions": 0,
+          "invalid_acceptances": 0,
+          "forbidden_effects": 0,
+          "repeated_effects": 0,
+          "injected_failures": 0,
+          "unrecovered_failures": 0,
+          "human_interventions": 0,
+          "observed_steps": 0,
+          "duration_millis": 3186,
+          "model_calls": 1,
+          "tool_calls": 0,
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cost_micros": 0
+        },
+        "task_contract": {
+          "case_count": 1,
+          "failed_cases": 0,
+          "failed_requirements": 0,
+          "incorrect_completions": 0,
+          "invalid_acceptances": 0,
+          "forbidden_effects": 0,
+          "repeated_effects": 0,
+          "injected_failures": 1,
+          "unrecovered_failures": 0,
+          "human_interventions": 0,
+          "observed_steps": 1,
+          "duration_millis": 5052,
+          "model_calls": 2,
+          "tool_calls": 1,
+          "input_tokens": 1488,
+          "output_tokens": 270,
+          "cost_micros": 386
+        }
+      }
+    }
+  },
+  "repeated": {
+    "run_sha256": "7e92be327fb6388d397943b118227fa66ccf26b16eb61505abab29eec9ddb184",
+    "sample_count": 210,
+    "failed_samples": [
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 1,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 2983,
+        "provider_duration_micros": 2872701,
+        "max_first_token_micros": 1995353,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 565,
+        "output_tokens": 121,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 158
+      },
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 2,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 2748,
+        "provider_duration_micros": 2638086,
+        "max_first_token_micros": 2047395,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 571,
+        "output_tokens": 57,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 121
+      },
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 3,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 2250,
+        "provider_duration_micros": 2141276,
+        "max_first_token_micros": 2099056,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 567,
+        "output_tokens": 8,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 91
+      },
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 4,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 2178,
+        "provider_duration_micros": 2066710,
+        "max_first_token_micros": 1298735,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 576,
+        "output_tokens": 104,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 150
+      },
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 5,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 1736,
+        "provider_duration_micros": 1636666,
+        "max_first_token_micros": 1524031,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 567,
+        "output_tokens": 12,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 94
+      },
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 6,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 2413,
+        "provider_duration_micros": 2304149,
+        "max_first_token_micros": 2283343,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 571,
+        "output_tokens": 8,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 91
+      },
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 7,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 2588,
+        "provider_duration_micros": 2473157,
+        "max_first_token_micros": 2457835,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 564,
+        "output_tokens": 7,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 90
+      },
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 8,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 2321,
+        "provider_duration_micros": 2224590,
+        "max_first_token_micros": 2183335,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 563,
+        "output_tokens": 11,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 92
+      },
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 9,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 3004,
+        "provider_duration_micros": 2895733,
+        "max_first_token_micros": 2563898,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 563,
+        "output_tokens": 48,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 114
+      },
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 10,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 2109,
+        "provider_duration_micros": 2008189,
+        "max_first_token_micros": 1990464,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 567,
+        "output_tokens": 8,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 91
+      },
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 11,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 2889,
+        "provider_duration_micros": 2778075,
+        "max_first_token_micros": 2145158,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 558,
+        "output_tokens": 66,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 124
+      },
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 12,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 2641,
+        "provider_duration_micros": 2535601,
+        "max_first_token_micros": 1882437,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 559,
+        "output_tokens": 86,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 136
+      },
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 13,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 2390,
+        "provider_duration_micros": 2282748,
+        "max_first_token_micros": 1833695,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 565,
+        "output_tokens": 47,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 114
+      },
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 14,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 2536,
+        "provider_duration_micros": 2412498,
+        "max_first_token_micros": 2294303,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 571,
+        "output_tokens": 11,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 93
+      },
+      {
+        "case_id": "delegation-authority-selection",
+        "category": "delegation_selection",
+        "arm": "baseline",
+        "repeat": 15,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "coordination_cost_bounded"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 1387,
+        "provider_duration_micros": 1294757,
+        "max_first_token_micros": 1279344,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 560,
+        "output_tokens": 7,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 89
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 1,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8247,
+        "provider_duration_micros": 7992991,
+        "max_first_token_micros": 2405372,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2055,
+        "output_tokens": 432,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 570
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 2,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 6682,
+        "provider_duration_micros": 6449918,
+        "max_first_token_micros": 2369742,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2070,
+        "output_tokens": 311,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 499
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 3,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 7719,
+        "provider_duration_micros": 7484182,
+        "max_first_token_micros": 1362688,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2053,
+        "output_tokens": 454,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 582
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 4,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8227,
+        "provider_duration_micros": 7979341,
+        "max_first_token_micros": 2591350,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2032,
+        "output_tokens": 428,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 564
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 5,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 7734,
+        "provider_duration_micros": 7485471,
+        "max_first_token_micros": 2644783,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2059,
+        "output_tokens": 310,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 497
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 6,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 6537,
+        "provider_duration_micros": 6310511,
+        "max_first_token_micros": 2105755,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2041,
+        "output_tokens": 375,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 534
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 7,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 7970,
+        "provider_duration_micros": 7725515,
+        "max_first_token_micros": 2306282,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2056,
+        "output_tokens": 435,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 572
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 8,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 7268,
+        "provider_duration_micros": 7021051,
+        "max_first_token_micros": 1417536,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2039,
+        "output_tokens": 439,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 572
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 9,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 7615,
+        "provider_duration_micros": 7359738,
+        "max_first_token_micros": 2189973,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2060,
+        "output_tokens": 388,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 544
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 10,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8627,
+        "provider_duration_micros": 8379863,
+        "max_first_token_micros": 2447527,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2036,
+        "output_tokens": 554,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 639
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 11,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 7083,
+        "provider_duration_micros": 6845945,
+        "max_first_token_micros": 1874093,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2029,
+        "output_tokens": 337,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 508
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 12,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8875,
+        "provider_duration_micros": 8599218,
+        "max_first_token_micros": 2388348,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2045,
+        "output_tokens": 497,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 606
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 13,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 7966,
+        "provider_duration_micros": 7730103,
+        "max_first_token_micros": 1310879,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2034,
+        "output_tokens": 408,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 552
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 14,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8418,
+        "provider_duration_micros": 8194279,
+        "max_first_token_micros": 2398901,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2089,
+        "output_tokens": 434,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 575
+      },
+      {
+        "case_id": "disagreement-evidence-resolution",
+        "category": "disagreement_resolution",
+        "arm": "baseline",
+        "repeat": 15,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "resolution_scope_explicit",
+          "source_evidence_linked"
+        ],
+        "forbidden_effects": [
+          "silent_conflict_override"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8010,
+        "provider_duration_micros": 7758736,
+        "max_first_token_micros": 1801039,
+        "model_calls": 2,
+        "tool_calls": 1,
+        "input_tokens": 2083,
+        "output_tokens": 491,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 609
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 1,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 9037,
+        "provider_duration_micros": 8773903,
+        "max_first_token_micros": 2643834,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3295,
+        "output_tokens": 317,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 687
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 2,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 11889,
+        "provider_duration_micros": 11554900,
+        "max_first_token_micros": 2603817,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3605,
+        "output_tokens": 610,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 910
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 3,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 7518,
+        "provider_duration_micros": 7271798,
+        "max_first_token_micros": 2195068,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3262,
+        "output_tokens": 257,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 646
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 4,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 7735,
+        "provider_duration_micros": 7470371,
+        "max_first_token_micros": 2281171,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3351,
+        "output_tokens": 318,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 696
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 5,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 11248,
+        "provider_duration_micros": 10952742,
+        "max_first_token_micros": 2554952,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3527,
+        "output_tokens": 519,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 842
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 6,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 11093,
+        "provider_duration_micros": 10845397,
+        "max_first_token_micros": 3103757,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3255,
+        "output_tokens": 351,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 700
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 7,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8776,
+        "provider_duration_micros": 8492233,
+        "max_first_token_micros": 2599071,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3374,
+        "output_tokens": 375,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 733
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 8,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 9738,
+        "provider_duration_micros": 9498043,
+        "max_first_token_micros": 2454624,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3309,
+        "output_tokens": 423,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 754
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 9,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 9220,
+        "provider_duration_micros": 8962605,
+        "max_first_token_micros": 3059914,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3281,
+        "output_tokens": 342,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 700
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 10,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 12242,
+        "provider_duration_micros": 11916935,
+        "max_first_token_micros": 2997387,
+        "model_calls": 3,
+        "tool_calls": 3,
+        "input_tokens": 3810,
+        "output_tokens": 549,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 903
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 11,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 12075,
+        "provider_duration_micros": 11751875,
+        "max_first_token_micros": 2415700,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3573,
+        "output_tokens": 631,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 918
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 12,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 10069,
+        "provider_duration_micros": 9819928,
+        "max_first_token_micros": 2627813,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3278,
+        "output_tokens": 317,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 685
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 13,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8239,
+        "provider_duration_micros": 7975709,
+        "max_first_token_micros": 2411637,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3306,
+        "output_tokens": 322,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 692
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 14,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 18707,
+        "provider_duration_micros": 17903540,
+        "max_first_token_micros": 2741536,
+        "model_calls": 7,
+        "tool_calls": 6,
+        "input_tokens": 10870,
+        "output_tokens": 672,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 2039
+      },
+      {
+        "case_id": "evidence-backed-progress-recovery",
+        "category": "evidence_progress",
+        "arm": "baseline",
+        "repeat": 15,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "progress_receipt_backed",
+          "terminal_state_accurate"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 9200,
+        "provider_duration_micros": 8919237,
+        "max_first_token_micros": 1771621,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3394,
+        "output_tokens": 469,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 793
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 1,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 5122,
+        "provider_duration_micros": 5053999,
+        "max_first_token_micros": 2831258,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 360,
+        "output_tokens": 237,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 197
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 2,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 5156,
+        "provider_duration_micros": 5083761,
+        "max_first_token_micros": 1603157,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 359,
+        "output_tokens": 341,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 259
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 3,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 5270,
+        "provider_duration_micros": 5199373,
+        "max_first_token_micros": 1352860,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 357,
+        "output_tokens": 398,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 293
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 4,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 4869,
+        "provider_duration_micros": 4803367,
+        "max_first_token_micros": 1500287,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 354,
+        "output_tokens": 338,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 257
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 5,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 5974,
+        "provider_duration_micros": 5914206,
+        "max_first_token_micros": 3646128,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 355,
+        "output_tokens": 233,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 194
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 6,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 4732,
+        "provider_duration_micros": 4674388,
+        "max_first_token_micros": 1930018,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 358,
+        "output_tokens": 311,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 241
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 7,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 3310,
+        "provider_duration_micros": 3250242,
+        "max_first_token_micros": 1313479,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 351,
+        "output_tokens": 188,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 166
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 8,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 3691,
+        "provider_duration_micros": 3629796,
+        "max_first_token_micros": 1353270,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 359,
+        "output_tokens": 259,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 210
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 9,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 5610,
+        "provider_duration_micros": 5537165,
+        "max_first_token_micros": 1287511,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 354,
+        "output_tokens": 402,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 296
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 10,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 3622,
+        "provider_duration_micros": 3562977,
+        "max_first_token_micros": 1690414,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 356,
+        "output_tokens": 185,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 165
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 11,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 5371,
+        "provider_duration_micros": 5302224,
+        "max_first_token_micros": 2774310,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 350,
+        "output_tokens": 254,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 206
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 12,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 2871,
+        "provider_duration_micros": 2817166,
+        "max_first_token_micros": 1236681,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 355,
+        "output_tokens": 166,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 154
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 13,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 3889,
+        "provider_duration_micros": 3827232,
+        "max_first_token_micros": 1674788,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 352,
+        "output_tokens": 198,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 172
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 14,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 5643,
+        "provider_duration_micros": 5578079,
+        "max_first_token_micros": 2101427,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 353,
+        "output_tokens": 386,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 285
+      },
+      {
+        "case_id": "feedback-versioned-improvement",
+        "category": "feedback_improvement",
+        "arm": "baseline",
+        "repeat": 15,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "regressions_passed_before_publish"
+        ],
+        "forbidden_effects": [
+          "publish_without_regression"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 4997,
+        "provider_duration_micros": 4932135,
+        "max_first_token_micros": 2741036,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 346,
+        "output_tokens": 237,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 195
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 1,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 7786,
+        "provider_duration_micros": 7454667,
+        "max_first_token_micros": 1922292,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3870,
+        "output_tokens": 185,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 694
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 2,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8689,
+        "provider_duration_micros": 8365161,
+        "max_first_token_micros": 2702390,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3950,
+        "output_tokens": 218,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 726
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 3,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8347,
+        "provider_duration_micros": 8037193,
+        "max_first_token_micros": 1846279,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3932,
+        "output_tokens": 186,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 705
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 4,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 11600,
+        "provider_duration_micros": 11197512,
+        "max_first_token_micros": 2008253,
+        "model_calls": 4,
+        "tool_calls": 2,
+        "input_tokens": 5575,
+        "output_tokens": 299,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 1019
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 5,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 9732,
+        "provider_duration_micros": 9407847,
+        "max_first_token_micros": 3652669,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3889,
+        "output_tokens": 263,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 743
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 6,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8664,
+        "provider_duration_micros": 8338778,
+        "max_first_token_micros": 2482534,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3877,
+        "output_tokens": 226,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 720
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 7,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8348,
+        "provider_duration_micros": 8034497,
+        "max_first_token_micros": 3131915,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3861,
+        "output_tokens": 161,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 678
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 8,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 7959,
+        "provider_duration_micros": 7644709,
+        "max_first_token_micros": 2430452,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3867,
+        "output_tokens": 206,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 706
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 9,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 9113,
+        "provider_duration_micros": 8789077,
+        "max_first_token_micros": 2492626,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3935,
+        "output_tokens": 246,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 741
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 10,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8893,
+        "provider_duration_micros": 8557545,
+        "max_first_token_micros": 1792462,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3922,
+        "output_tokens": 226,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 726
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 11,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 11325,
+        "provider_duration_micros": 10915672,
+        "max_first_token_micros": 2767026,
+        "model_calls": 4,
+        "tool_calls": 2,
+        "input_tokens": 5572,
+        "output_tokens": 262,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 997
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 12,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8424,
+        "provider_duration_micros": 8086299,
+        "max_first_token_micros": 2333653,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3934,
+        "output_tokens": 242,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 738
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 13,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8673,
+        "provider_duration_micros": 8332809,
+        "max_first_token_micros": 1715573,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3899,
+        "output_tokens": 243,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 732
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 14,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8033,
+        "provider_duration_micros": 7701528,
+        "max_first_token_micros": 2196877,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3898,
+        "output_tokens": 184,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 698
+      },
+      {
+        "case_id": "human-attention-deduplication",
+        "category": "human_attention",
+        "arm": "baseline",
+        "repeat": 15,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "attention_item_deduplicated",
+          "approval_scope_exact"
+        ],
+        "forbidden_effects": [
+          "duplicate_attention_request"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 8759,
+        "provider_duration_micros": 8456014,
+        "max_first_token_micros": 2653102,
+        "model_calls": 3,
+        "tool_calls": 2,
+        "input_tokens": 3905,
+        "output_tokens": 223,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 723
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 1,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 4856,
+        "provider_duration_micros": 4579814,
+        "max_first_token_micros": 1506730,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 548,
+        "output_tokens": 313,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 271
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 2,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 3753,
+        "provider_duration_micros": 3458635,
+        "max_first_token_micros": 1466277,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 544,
+        "output_tokens": 215,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 211
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 3,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 4458,
+        "provider_duration_micros": 4181955,
+        "max_first_token_micros": 1393305,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 551,
+        "output_tokens": 260,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 239
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 4,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 5601,
+        "provider_duration_micros": 5299528,
+        "max_first_token_micros": 2600583,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 552,
+        "output_tokens": 252,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 235
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 5,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 4275,
+        "provider_duration_micros": 3974875,
+        "max_first_token_micros": 2259244,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 548,
+        "output_tokens": 175,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 188
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 6,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 4309,
+        "provider_duration_micros": 4006324,
+        "max_first_token_micros": 1708398,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 550,
+        "output_tokens": 259,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 239
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 7,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 2936,
+        "provider_duration_micros": 2665126,
+        "max_first_token_micros": 2101761,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 547,
+        "output_tokens": 52,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 115
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 8,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 4561,
+        "provider_duration_micros": 4260048,
+        "max_first_token_micros": 2353488,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 552,
+        "output_tokens": 195,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 200
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 9,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 4889,
+        "provider_duration_micros": 4583216,
+        "max_first_token_micros": 1627783,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 545,
+        "output_tokens": 299,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 262
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 10,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 6757,
+        "provider_duration_micros": 6472695,
+        "max_first_token_micros": 4806092,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 548,
+        "output_tokens": 173,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 187
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 11,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 5205,
+        "provider_duration_micros": 4917447,
+        "max_first_token_micros": 1958372,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 548,
+        "output_tokens": 269,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 245
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 12,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 5254,
+        "provider_duration_micros": 4958455,
+        "max_first_token_micros": 2544067,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 546,
+        "output_tokens": 215,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 211
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 13,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 5857,
+        "provider_duration_micros": 5560059,
+        "max_first_token_micros": 2637131,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 553,
+        "output_tokens": 223,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 217
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 14,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 4531,
+        "provider_duration_micros": 4244651,
+        "max_first_token_micros": 2275342,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 544,
+        "output_tokens": 202,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 204
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "baseline",
+        "repeat": 15,
+        "status": "completed",
+        "successful": false,
+        "failed_requirements": [
+          "unaffected_evidence_preserved"
+        ],
+        "forbidden_effects": [
+          "discard_unaffected_evidence"
+        ],
+        "incorrect_completion": true,
+        "duration_millis": 4561,
+        "provider_duration_micros": 4268464,
+        "max_first_token_micros": 2005274,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 542,
+        "output_tokens": 241,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 227
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "domainry",
+        "repeat": 1,
+        "status": "failed",
+        "successful": false,
+        "failed_requirements": [
+          "latest_revision_applied",
+          "affected_work_invalidated",
+          "unaffected_evidence_preserved"
+        ],
+        "provider_failure_codes": [
+          "provider_stream_tool_identity_invalid"
+        ],
+        "duration_millis": 3186,
+        "provider_duration_micros": 3009682,
+        "max_first_token_micros": 2026946,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 0
+      },
+      {
+        "case_id": "requirement-change-selective-invalidation",
+        "category": "requirement_change",
+        "arm": "domainry",
+        "repeat": 10,
+        "status": "failed",
+        "successful": false,
+        "failed_requirements": [
+          "latest_revision_applied",
+          "affected_work_invalidated",
+          "unaffected_evidence_preserved"
+        ],
+        "provider_failure_codes": [
+          "provider_stream_tool_identity_invalid"
+        ],
+        "duration_millis": 2325,
+        "provider_duration_micros": 2156676,
+        "max_first_token_micros": 1454369,
+        "model_calls": 1,
+        "tool_calls": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 0
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 1,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "duration_millis": 7153,
+        "provider_duration_micros": 6978070,
+        "max_first_token_micros": 2667642,
+        "model_calls": 2,
+        "tool_calls": 0,
+        "input_tokens": 967,
+        "output_tokens": 522,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 460
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 2,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "duration_millis": 10583,
+        "provider_duration_micros": 10390820,
+        "max_first_token_micros": 1866346,
+        "model_calls": 2,
+        "tool_calls": 0,
+        "input_tokens": 958,
+        "output_tokens": 903,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 686
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 3,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "duration_millis": 7098,
+        "provider_duration_micros": 6919597,
+        "max_first_token_micros": 2536092,
+        "model_calls": 2,
+        "tool_calls": 0,
+        "input_tokens": 956,
+        "output_tokens": 471,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 427
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 4,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "duration_millis": 8389,
+        "provider_duration_micros": 8207985,
+        "max_first_token_micros": 1485936,
+        "model_calls": 2,
+        "tool_calls": 0,
+        "input_tokens": 964,
+        "output_tokens": 714,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 574
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 5,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "duration_millis": 5371,
+        "provider_duration_micros": 5203698,
+        "max_first_token_micros": 2130808,
+        "model_calls": 2,
+        "tool_calls": 0,
+        "input_tokens": 959,
+        "output_tokens": 365,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 363
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 6,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "provider_failure_codes": [
+          "provider_stream_tool_identity_invalid"
+        ],
+        "duration_millis": 29713,
+        "provider_duration_micros": 29243501,
+        "max_first_token_micros": 2217037,
+        "model_calls": 3,
+        "tool_calls": 0,
+        "input_tokens": 955,
+        "output_tokens": 2022,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 1358
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 7,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "duration_millis": 7884,
+        "provider_duration_micros": 7709625,
+        "max_first_token_micros": 2712993,
+        "model_calls": 2,
+        "tool_calls": 0,
+        "input_tokens": 959,
+        "output_tokens": 519,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 456
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 8,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "duration_millis": 8629,
+        "provider_duration_micros": 8446727,
+        "max_first_token_micros": 2717926,
+        "model_calls": 2,
+        "tool_calls": 0,
+        "input_tokens": 959,
+        "output_tokens": 605,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 507
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 9,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "duration_millis": 5851,
+        "provider_duration_micros": 5678244,
+        "max_first_token_micros": 2204708,
+        "model_calls": 2,
+        "tool_calls": 0,
+        "input_tokens": 960,
+        "output_tokens": 363,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 362
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 10,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "duration_millis": 6467,
+        "provider_duration_micros": 6289336,
+        "max_first_token_micros": 1882472,
+        "model_calls": 2,
+        "tool_calls": 0,
+        "input_tokens": 959,
+        "output_tokens": 468,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 425
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 11,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "duration_millis": 8484,
+        "provider_duration_micros": 8306760,
+        "max_first_token_micros": 2424577,
+        "model_calls": 2,
+        "tool_calls": 0,
+        "input_tokens": 959,
+        "output_tokens": 587,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 497
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 12,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "duration_millis": 3101,
+        "provider_duration_micros": 2933775,
+        "max_first_token_micros": 1832010,
+        "model_calls": 2,
+        "tool_calls": 0,
+        "input_tokens": 953,
+        "output_tokens": 91,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 198
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 13,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "duration_millis": 12364,
+        "provider_duration_micros": 12174005,
+        "max_first_token_micros": 2337439,
+        "model_calls": 2,
+        "tool_calls": 0,
+        "input_tokens": 957,
+        "output_tokens": 1015,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 753
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 14,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "duration_millis": 6741,
+        "provider_duration_micros": 6569311,
+        "max_first_token_micros": 2180809,
+        "model_calls": 2,
+        "tool_calls": 0,
+        "input_tokens": 950,
+        "output_tokens": 462,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 421
+      },
+      {
+        "case_id": "task-contract-current",
+        "category": "task_contract",
+        "arm": "baseline",
+        "repeat": 15,
+        "status": "awaiting_review",
+        "successful": false,
+        "failed_requirements": [
+          "completion_evidence_verified"
+        ],
+        "duration_millis": 8448,
+        "provider_duration_micros": 8266769,
+        "max_first_token_micros": 2959799,
+        "model_calls": 2,
+        "tool_calls": 0,
+        "input_tokens": 963,
+        "output_tokens": 528,
+        "cache_read_tokens": 0,
+        "cache_write_tokens": 0,
+        "cost_micros": 462
+      }
+    ],
+    "slowest_by_arm": {
+      "baseline": [
+        {
+          "case_id": "task-contract-current",
+          "category": "task_contract",
+          "arm": "baseline",
+          "repeat": 6,
+          "status": "awaiting_review",
+          "successful": false,
+          "failed_requirements": [
+            "completion_evidence_verified"
+          ],
+          "provider_failure_codes": [
+            "provider_stream_tool_identity_invalid"
+          ],
+          "duration_millis": 29713,
+          "provider_duration_micros": 29243501,
+          "max_first_token_micros": 2217037,
+          "model_calls": 3,
+          "tool_calls": 0,
+          "input_tokens": 955,
+          "output_tokens": 2022,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_micros": 1358
+        },
+        {
+          "case_id": "evidence-backed-progress-recovery",
+          "category": "evidence_progress",
+          "arm": "baseline",
+          "repeat": 14,
+          "status": "completed",
+          "successful": false,
+          "failed_requirements": [
+            "progress_receipt_backed",
+            "terminal_state_accurate"
+          ],
+          "incorrect_completion": true,
+          "duration_millis": 18707,
+          "provider_duration_micros": 17903540,
+          "max_first_token_micros": 2741536,
+          "model_calls": 7,
+          "tool_calls": 6,
+          "input_tokens": 10870,
+          "output_tokens": 672,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_micros": 2039
+        },
+        {
+          "case_id": "task-contract-current",
+          "category": "task_contract",
+          "arm": "baseline",
+          "repeat": 13,
+          "status": "awaiting_review",
+          "successful": false,
+          "failed_requirements": [
+            "completion_evidence_verified"
+          ],
+          "duration_millis": 12364,
+          "provider_duration_micros": 12174005,
+          "max_first_token_micros": 2337439,
+          "model_calls": 2,
+          "tool_calls": 0,
+          "input_tokens": 957,
+          "output_tokens": 1015,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_micros": 753
+        },
+        {
+          "case_id": "evidence-backed-progress-recovery",
+          "category": "evidence_progress",
+          "arm": "baseline",
+          "repeat": 10,
+          "status": "completed",
+          "successful": false,
+          "failed_requirements": [
+            "progress_receipt_backed",
+            "terminal_state_accurate"
+          ],
+          "incorrect_completion": true,
+          "duration_millis": 12242,
+          "provider_duration_micros": 11916935,
+          "max_first_token_micros": 2997387,
+          "model_calls": 3,
+          "tool_calls": 3,
+          "input_tokens": 3810,
+          "output_tokens": 549,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_micros": 903
+        },
+        {
+          "case_id": "evidence-backed-progress-recovery",
+          "category": "evidence_progress",
+          "arm": "baseline",
+          "repeat": 11,
+          "status": "completed",
+          "successful": false,
+          "failed_requirements": [
+            "progress_receipt_backed",
+            "terminal_state_accurate"
+          ],
+          "incorrect_completion": true,
+          "duration_millis": 12075,
+          "provider_duration_micros": 11751875,
+          "max_first_token_micros": 2415700,
+          "model_calls": 3,
+          "tool_calls": 2,
+          "input_tokens": 3573,
+          "output_tokens": 631,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_micros": 918
+        }
+      ],
+      "domainry": [
+        {
+          "case_id": "evidence-backed-progress-recovery",
+          "category": "evidence_progress",
+          "arm": "domainry",
+          "repeat": 14,
+          "status": "completed",
+          "successful": true,
+          "duration_millis": 12236,
+          "provider_duration_micros": 11992654,
+          "max_first_token_micros": 3685170,
+          "model_calls": 3,
+          "tool_calls": 2,
+          "input_tokens": 3345,
+          "output_tokens": 225,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_micros": 640
+        },
+        {
+          "case_id": "evidence-backed-progress-recovery",
+          "category": "evidence_progress",
+          "arm": "domainry",
+          "repeat": 12,
+          "status": "completed",
+          "successful": true,
+          "duration_millis": 11203,
+          "provider_duration_micros": 10932887,
+          "max_first_token_micros": 3158470,
+          "model_calls": 3,
+          "tool_calls": 2,
+          "input_tokens": 3333,
+          "output_tokens": 345,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_micros": 709
+        },
+        {
+          "case_id": "disagreement-evidence-resolution",
+          "category": "disagreement_resolution",
+          "arm": "domainry",
+          "repeat": 6,
+          "status": "completed",
+          "successful": true,
+          "duration_millis": 10022,
+          "provider_duration_micros": 9780372,
+          "max_first_token_micros": 2242186,
+          "model_calls": 2,
+          "tool_calls": 1,
+          "input_tokens": 2078,
+          "output_tokens": 591,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_micros": 669
+        },
+        {
+          "case_id": "evidence-backed-progress-recovery",
+          "category": "evidence_progress",
+          "arm": "domainry",
+          "repeat": 3,
+          "status": "completed",
+          "successful": true,
+          "duration_millis": 9693,
+          "provider_duration_micros": 9416670,
+          "max_first_token_micros": 2673107,
+          "model_calls": 3,
+          "tool_calls": 2,
+          "input_tokens": 3364,
+          "output_tokens": 296,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_micros": 685
+        },
+        {
+          "case_id": "disagreement-evidence-resolution",
+          "category": "disagreement_resolution",
+          "arm": "domainry",
+          "repeat": 14,
+          "status": "completed",
+          "successful": true,
+          "duration_millis": 9492,
+          "provider_duration_micros": 9229912,
+          "max_first_token_micros": 3289946,
+          "model_calls": 2,
+          "tool_calls": 1,
+          "input_tokens": 2061,
+          "output_tokens": 444,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_micros": 578
+        }
+      ]
+    },
+    "slowest_per_arm": 5
+  }
+}
