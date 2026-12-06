@@ -485,16 +485,11 @@ func (audit *conversationSourceAudit) run(ctx context.Context, ref agentsdk.Conv
 			}
 			roots = mergeConversationSources(roots, part)
 		}
-		if err = audit.preloadDependencies(ctx, snapshot.Run.BackgroundTask.Dependencies); err != nil {
-			return nil, err
+		dependencyRoots, dependencyErr := audit.dependencies(ctx, snapshot.Run.BackgroundTask.Dependencies)
+		if dependencyErr != nil {
+			return nil, dependencyErr
 		}
-		for _, edge := range snapshot.Run.BackgroundTask.Dependencies {
-			part, err := audit.dependency(ctx, edge)
-			if err != nil {
-				return nil, err
-			}
-			roots = mergeConversationSources(roots, part)
-		}
+		roots = mergeConversationSources(roots, dependencyRoots)
 		if err = audit.preload(ctx, snapshot.Run.BackgroundTask.Requirements.Sources); err != nil {
 			return nil, err
 		}
@@ -889,16 +884,11 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 		if d.InputSource != nil {
 			refs = append(refs, *d.InputSource)
 		}
-		if err := audit.preloadDependencies(ctx, d.Dependencies); err != nil {
-			return nil, err
+		dependencyRoots, dependencyErr := audit.dependencies(ctx, d.Dependencies)
+		if dependencyErr != nil {
+			return nil, dependencyErr
 		}
-		for _, edge := range d.Dependencies {
-			part, err := audit.dependency(ctx, edge)
-			if err != nil {
-				return nil, err
-			}
-			roots = mergeConversationSources(roots, part)
-		}
+		roots = mergeConversationSources(roots, dependencyRoots)
 		if d.Task != nil && d.Task.Result != nil && d.Task.ExecutionRunID != "" {
 			executionRefs = append(executionRefs, agentsdk.ConversationRunReference{ConversationID: d.ConversationID, RunID: d.Task.ExecutionRunID})
 		}

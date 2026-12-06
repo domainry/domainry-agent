@@ -107,10 +107,8 @@ func (s *conversationCollaborationUseCases) prepareContractPublication(ctx conte
 	}
 	for _, reader := range []sdk.ConversationAuthority{a, subjects.Executor} {
 		audit := s.sourceAudit(reader)
-		for _, edge := range record.Agreement.Dependencies {
-			if _, err = audit.dependency(ctx, edge); err != nil {
-				return out, err
-			}
+		if _, err = audit.dependencies(ctx, record.Agreement.Dependencies); err != nil {
+			return out, err
 		}
 	}
 	if err = ctx.Err(); err != nil {

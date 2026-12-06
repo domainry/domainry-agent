@@ -165,10 +165,8 @@ func (s *conversationCollaborationUseCases) authorizeDelegationResume(ctx contex
 		return err
 	}
 	audit := s.sourceAudit(executor, d.ConversationID)
-	for _, edge := range d.Dependencies {
-		if _, err := audit.dependency(executionCtx, edge); err != nil {
-			return err
-		}
+	if _, err := audit.dependencies(executionCtx, d.Dependencies); err != nil {
+		return err
 	}
 	return nil
 }

@@ -67,6 +67,33 @@ func TestDependencyPreloadUsesBoundedCollectionCalls(t *testing.T) {
 	}
 }
 
+func TestDependencyAuditUsesOneContractBatchForOneTenAndSixteenEdges(t *testing.T) {
+	for _, width := range []int{1, 10, 16} {
+		t.Run(fmt.Sprintf("width_%d", width), func(t *testing.T) {
+			service, _, _, reader, _ := contractPublicationServiceFixture()
+			probe := &dependencyContractBatchProbe{}
+			service.contractSources = probe
+			edges := make([]sdk.ConversationTaskDependency, width)
+			for index := range edges {
+				id := fmt.Sprintf("dependency-audit-%03d", index)
+				values, err := execution.DependencyProjection(sdk.ConversationTaskBrief{Version: 1, Goal: id}, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				edges[index] = sdk.ConversationTaskDependency{
+					ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: id, AgreementRevision: 1, BriefVersion: 1},
+					Digest:                      mustConversationDigest(values),
+					Values:                      values,
+				}
+			}
+			roots, err := service.sourceAudit(reader).dependencies(t.Context(), edges)
+			if err != nil || len(roots) != 0 || probe.calls != 1 || len(probe.widths) != 1 || probe.widths[0] != width {
+				t.Fatalf("roots=%d calls=%d widths=%v err=%v", len(roots), probe.calls, probe.widths, err)
+			}
+		})
+	}
+}
+
 func TestDependencyStatesLoadsCurrentAggregatesAsOneBatch(t *testing.T) {
 	for _, width := range []int{1, 10, 16} {
 		t.Run(fmt.Sprintf("width_%d", width), func(t *testing.T) {

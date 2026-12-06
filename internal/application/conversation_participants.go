@@ -200,10 +200,8 @@ func (s *conversationCollaborationUseCases) projectParticipantDelegation(ctx con
 	if _, err := audit.sources(contractCtx, &sdk.ConversationSources{Version: 1, Runs: mergeConversationSources(roots)}); err != nil {
 		return out, err
 	}
-	for _, edge := range d.Dependencies {
-		if _, err := audit.dependency(ctx, edge); err != nil {
-			return out, err
-		}
+	if _, err := audit.dependencies(ctx, d.Dependencies); err != nil {
+		return out, err
 	}
 	states, err := s.dependencyStates(ctx, d, a)
 	if err != nil {

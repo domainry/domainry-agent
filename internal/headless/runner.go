@@ -314,6 +314,23 @@ func (host *codingHost) AuthorizeConversationTool(_ context.Context, request age
 	return agentsdk.ConversationToolAuthorization{Granted: granted, Revision: ProfileVersion}, nil
 }
 
+// AuthorizeConversationTools is the real collection contract used when Agent
+// freezes a multi-tool coding catalog. The host evaluates the immutable local
+// policy in memory and never emulates batching by calling the singular method.
+func (host *codingHost) AuthorizeConversationTools(_ context.Context, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolAuthorization, []error, error) {
+	if len(requests) > 256 {
+		return nil, nil, errors.New("headless tool authorization batch exceeds 256 requests")
+	}
+	authorizations := make([]agentsdk.ConversationToolAuthorization, len(requests))
+	for index, request := range requests {
+		authorizations[index] = agentsdk.ConversationToolAuthorization{
+			Granted:  request.Authority == host.authority && agentsdk.IsConversationCodingTool(request.Definition.Key),
+			Revision: ProfileVersion,
+		}
+	}
+	return authorizations, nil, nil
+}
+
 func (*codingHost) InvokeConversationTool(context.Context, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
 	return agentsdk.ConversationToolResult{}, errors.New("headless product tool invocation is unavailable")
 }

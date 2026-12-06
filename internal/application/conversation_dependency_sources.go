@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
@@ -216,13 +217,32 @@ func (audit *conversationSourceAudit) dependencyContext(ctx context.Context, ref
 	return audit.s.dependencyContractContext(ctx, ref, audit.a)
 }
 
+// dependencies resolves the persistence frontier as one collection before it
+// evaluates individual dependency proofs. The evaluation loop is deliberately
+// in-memory: it must never turn N known edges into N singular repository reads.
+func (audit *conversationSourceAudit) dependencies(ctx context.Context, edges []sdk.ConversationTaskDependency) ([]sdk.ConversationRunReference, error) {
+	if err := audit.preloadDependencies(ctx, edges); err != nil {
+		return nil, fmt.Errorf("preload Conversation dependency collection: %w", err)
+	}
+	roots := make([]sdk.ConversationRunReference, 0)
+	for index, edge := range edges {
+		part, err := audit.preloadedDependency(ctx, edge)
+		if err != nil {
+			return nil, fmt.Errorf("audit Conversation dependency collection item %d: %w", index, err)
+		}
+		roots = mergeConversationSources(roots, part)
+	}
+	return roots, nil
+}
+
 func (audit *conversationSourceAudit) dependency(ctx context.Context, edge sdk.ConversationTaskDependency) ([]sdk.ConversationRunReference, error) {
+	return audit.dependencies(ctx, []sdk.ConversationTaskDependency{edge})
+}
+
+func (audit *conversationSourceAudit) preloadedDependency(ctx context.Context, edge sdk.ConversationTaskDependency) ([]sdk.ConversationRunReference, error) {
 	if edge.DelegationID != "" {
 		var record persistence.ConversationContractPublicationRecord
 		var err error
-		if err = audit.preloadDependencies(ctx, []sdk.ConversationTaskDependency{edge}); err != nil {
-			return nil, err
-		}
 		ctx, record, err = audit.dependencyContext(ctx, edge.ConversationDependencyInput)
 		if err != nil {
 			return nil, err

@@ -423,10 +423,8 @@ func (s *conversationCollaborationUseCases) projectConversationDelegationContent
 			return agentsdk.ConversationDelegationDetail{}, err
 		}
 	}
-	for _, edge := range d.Dependencies {
-		if _, err := audit.dependency(ctx, edge); err != nil {
-			return agentsdk.ConversationDelegationDetail{}, err
-		}
+	if _, err := audit.dependencies(ctx, d.Dependencies); err != nil {
+		return agentsdk.ConversationDelegationDetail{}, err
 	}
 	var dependencyErr error
 	out.DependencyStates, dependencyErr = s.dependencyStates(ctx, d, a)

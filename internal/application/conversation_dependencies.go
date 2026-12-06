@@ -58,10 +58,10 @@ func (s *conversationCollaborationUseCases) validateDependencySources(ctx contex
 				return err
 			}
 		}
+		if _, err := audit.dependencies(ctx, record.Agreement.Dependencies); err != nil {
+			return err
+		}
 		for _, edge := range record.Agreement.Dependencies {
-			if _, err := audit.dependency(ctx, edge); err != nil {
-				return err
-			}
 			queue = append(queue, edge.ConversationDependencyInput)
 		}
 	}
@@ -107,7 +107,7 @@ func (s *conversationCollaborationUseCases) ConversationAgreementHistory(ctx con
 	for _, item := range out.Items {
 		dependencies = append(dependencies, item.Dependencies...)
 	}
-	if err = audit.preloadDependencies(ctx, dependencies); err != nil {
+	if _, err = audit.dependencies(ctx, dependencies); err != nil {
 		return sdk.ConversationAgreementHistory{}, err
 	}
 	for index, item := range out.Items {
@@ -143,11 +143,6 @@ func (s *conversationCollaborationUseCases) ConversationAgreementHistory(ctx con
 		}
 		if item.Source != nil {
 			if _, err = audit.run(itemCtx, *item.Source); err != nil {
-				return sdk.ConversationAgreementHistory{}, err
-			}
-		}
-		for _, edge := range item.Dependencies {
-			if _, err := audit.dependency(ctx, edge); err != nil {
 				return sdk.ConversationAgreementHistory{}, err
 			}
 		}
