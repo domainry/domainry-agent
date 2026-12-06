@@ -7,6 +7,7 @@ import (
 
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentstate "github.com/domainry/domainry-agent-sdk/state"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	enterpriseinteractive "github.com/domainry/domainry-agent/internal/enterprise/interactive"
 	"github.com/domainry/domainry-agent/internal/harness"
 	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
@@ -109,11 +110,17 @@ func (c *client) ListLifecycleCandidates(ctx context.Context, tenantID string, q
 	err := c.persistenceCall(ctx, "/agent/v1/lifecycle/executions/query", map[string]any{"tenant_id": tenantID, "query": query}, &out)
 	return out, err
 }
-func (c *client) DeleteLifecycleCandidate(ctx context.Context, tenantID string, value agentpersistence.LifecycleCandidate) (bool, error) {
-	var out struct {
-		Deleted bool `json:"deleted"`
+func (c *client) DeleteLifecycleCandidates(ctx context.Context, tenantID string, values []dataaccess.LifecycleDeleteCandidate) (int, error) {
+	if len(values) == 0 {
+		return 0, nil
 	}
-	err := c.persistenceCall(ctx, "/agent/v1/lifecycle/executions/delete", map[string]any{"tenant_id": tenantID, "value": value}, &out)
+	if len(values) > dataaccess.LifecycleBatchLimit {
+		return 0, fmt.Errorf("Agent lifecycle delete batch has %d candidates; maximum is %d", len(values), dataaccess.LifecycleBatchLimit)
+	}
+	var out struct {
+		Deleted int `json:"deleted"`
+	}
+	err := c.persistenceCall(ctx, "/agent/v1/lifecycle/executions/delete-batch", map[string]any{"tenant_id": tenantID, "values": values}, &out)
 	return out.Deleted, err
 }
 
@@ -287,6 +294,6 @@ var _ agentpersistence.AgentTaskRunDirectClaimRepository = taskRepository{}
 var _ agentpersistence.AgentInteractiveRunRepository = taskRepository{}
 var _ enterpriseinteractive.ExecutionRepository = taskRepository{}
 var _ agentpersistence.AgentToolCallLedger = taskRepository{}
-var _ agentpersistence.AgentLifecycleRepository = (*client)(nil)
+var _ dataaccess.LifecycleBatchRepository = (*client)(nil)
 var _ harnessports.CommitDecisionStore = taskRepository{}
 var _ harnessports.PreparedEffectStore = taskRepository{}

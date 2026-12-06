@@ -161,12 +161,21 @@ func TestConversationPlanFollowsConversationLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := NewLifecycleStore(store).conversationLifecyclePayload(t.Context(), conversationOwner(a), conversation.ID, agentTestDurableJSON(t, conversation))
+	payloads, err := NewLifecycleStore(store).conversationLifecyclePayloads(t.Context(), []lifecycleConversationRow{{
+		key: lifecycleConversationKey{owner: conversationOwner(a), id: conversation.ID}, raw: agentTestDurableJSON(t, conversation),
+	}})
+	var payload json.RawMessage
+	if len(payloads) == 1 {
+		payload = payloads[0]
+	}
 	if err != nil || !json.Valid(payload) || !containsJSONText(payload, "Persist the work graph") || !containsJSONText(payload, "execution completed with unfinished plan steps") {
 		t.Fatalf("lifecycle payload=%s err=%v", payload, err)
 	}
-	if _, err = repo.DeleteForRequest(t.Context(), "delete-planned-conversation", conversation.ID, conversation.Revision, a); err != nil {
-		t.Fatal(err)
+	deleted, err := NewLifecycleStore(store).DeleteLifecycleCandidates(t.Context(), a.TenantID, lifecycleDeleteCandidates(persistence.LifecycleCandidate{
+		ResourceType: "agent.conversation", ResourceID: conversation.ID, OwnerKey: conversationOwner(a), Revision: conversation.Revision,
+	}))
+	if err != nil || deleted != 1 {
+		t.Fatalf("lifecycle deleted=%d err=%v", deleted, err)
 	}
 	var plans, tasks int
 	if err = store.Database().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM _agent_conversation_items WHERE owner_key = ? AND item_kind = 'task_plan' AND subject_id = ?`, conversationOwner(a), task.ID).Scan(&plans); err != nil {

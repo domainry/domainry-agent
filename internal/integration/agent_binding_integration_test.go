@@ -241,7 +241,7 @@ func newBindingHarness(t *testing.T, mode agentsdk.DeploymentMode) *bindingHarne
 	service, err := agentserver.New(agentserver.Config{
 		APIKey: "saas-api-secret", Runner: runner, Interactive: runner,
 		DialogState:  agentapplication.NewDialogStateService(repositories.AgentStateRepository()),
-		Repositories: repositories, Lifecycle: repositories.AgentLifecycleRepository(),
+		Repositories: repositories, Lifecycle: repositories.LifecycleBatchRepository(),
 	})
 	if err != nil {
 		t.Fatal(err)

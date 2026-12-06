@@ -9,6 +9,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	actioncontract "github.com/domainry/domainry-foundation/action"
 	"github.com/domainry/domainry-foundation/telemetry"
 )
@@ -58,8 +59,14 @@ type readyStateRepositoryStub struct {
 type readyDefinitionRepositoryStub struct {
 	agentpersistence.DefinitionRepository
 }
-type readyLifecycleRepositoryStub struct {
-	agentpersistence.AgentLifecycleRepository
+type readyLifecycleRepositoryStub struct{}
+
+func (*readyLifecycleRepositoryStub) ListLifecycleCandidates(context.Context, string, agentpersistence.LifecycleQuery) ([]agentpersistence.LifecycleCandidate, error) {
+	return nil, nil
+}
+
+func (*readyLifecycleRepositoryStub) DeleteLifecycleCandidates(context.Context, string, []dataaccess.LifecycleDeleteCandidate) (int, error) {
+	return 0, nil
 }
 
 type readyRepositoriesStub struct {

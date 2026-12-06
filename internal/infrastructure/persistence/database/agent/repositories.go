@@ -1,6 +1,9 @@
 package agent
 
-import agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+import (
+	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
+)
 
 type Repositories struct {
 	definitions DefinitionStore
@@ -16,7 +19,7 @@ func NewRepositories(store *Store) *Repositories {
 	return &Repositories{definitions: NewDefinitionStore(store), state: NewAgentStateStore(store), runs: NewAgentTaskRunStore(store), lifecycle: NewLifecycleStore(store)}
 }
 
-func (r *Repositories) AgentLifecycleRepository() agentpersistence.AgentLifecycleRepository {
+func (r *Repositories) LifecycleBatchRepository() dataaccess.LifecycleBatchRepository {
 	if r == nil {
 		return nil
 	}

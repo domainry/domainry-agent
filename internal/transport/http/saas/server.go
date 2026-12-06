@@ -13,6 +13,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	"github.com/domainry/domainry-foundation/httpresponse"
 	"github.com/domainry/domainry-foundation/modulehttp"
 	"github.com/domainry/domainry-foundation/telemetry"
@@ -29,7 +30,7 @@ type Config struct {
 	Interactive           agentsdk.InteractiveRunner
 	DialogState           agentsdk.AgentDialogStateService
 	Repositories          agentpersistence.Binding
-	Lifecycle             agentpersistence.AgentLifecycleRepository
+	Lifecycle             dataaccess.LifecycleBatchRepository
 }
 type Server struct {
 	config  Config

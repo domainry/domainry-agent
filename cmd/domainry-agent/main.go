@@ -332,7 +332,7 @@ func openService(ctx context.Context, store *agentstore.Store) (*server.Server, 
 		}
 		config.Runner, config.Interactive = runner, runner
 		config.DialogState = agentapplication.NewDialogStateService(repositories.AgentStateRepository())
-		config.Repositories, config.Lifecycle = repositories, repositories.AgentLifecycleRepository()
+		config.Repositories, config.Lifecycle = repositories, repositories.LifecycleBatchRepository()
 	}
 	runtimeID := strings.TrimSpace(os.Getenv("AGENT_SAAS_RUNTIME_ID"))
 	modelConfig := provider.ConversationModelConfigFromEnvironment()

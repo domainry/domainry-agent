@@ -1,11 +1,13 @@
 package saas
 
 import (
+	"fmt"
 	"net/http"
 	"time"
 
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentstate "github.com/domainry/domainry-agent-sdk/state"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	enterpriseinteractive "github.com/domainry/domainry-agent/internal/enterprise/interactive"
 	enterprisetask "github.com/domainry/domainry-agent/internal/enterprise/task"
 	"github.com/domainry/domainry-agent/internal/harness"
@@ -570,25 +572,29 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 			return
 		}
 		writeJSON(w, 200, value)
-	case "lifecycle.delete":
+	case "lifecycle.delete_batch":
 		var input struct {
-			TenantID string                              `json:"tenant_id"`
-			Value    agentpersistence.LifecycleCandidate `json:"value"`
+			TenantID string                                `json:"tenant_id"`
+			Values   []dataaccess.LifecycleDeleteCandidate `json:"values"`
 		}
 		if err := decode(r, &input); err != nil {
 			bad(err)
+			return
+		}
+		if len(input.Values) > dataaccess.LifecycleBatchLimit {
+			bad(fmt.Errorf("Agent lifecycle delete batch has %d candidates; maximum is %d", len(input.Values), dataaccess.LifecycleBatchLimit))
 			return
 		}
 		if lifecycles == nil {
 			writeError(w, 503, "agent.saas.repository_unavailable", "lifecycle repository unavailable")
 			return
 		}
-		value, err := lifecycles.DeleteLifecycleCandidate(r.Context(), input.TenantID, input.Value)
+		value, err := lifecycles.DeleteLifecycleCandidates(r.Context(), input.TenantID, input.Values)
 		if err != nil {
 			fail(err)
 			return
 		}
-		writeJSON(w, 200, map[string]bool{"deleted": value})
+		writeJSON(w, 200, map[string]int{"deleted": value})
 	default:
 		writeError(w, http.StatusNotFound, "agent.saas.operation_unknown", "unknown repository operation")
 	}

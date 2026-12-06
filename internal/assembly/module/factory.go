@@ -25,6 +25,7 @@ import (
 	agentapplication "github.com/domainry/domainry-agent/internal/application"
 	"github.com/domainry/domainry-agent/internal/capability"
 	agentcomposition "github.com/domainry/domainry-agent/internal/composition"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	enterprisememory "github.com/domainry/domainry-agent/internal/enterprise/memory"
 	agentexecution "github.com/domainry/domainry-agent/internal/execution"
 	agentharness "github.com/domainry/domainry-agent/internal/harness"
@@ -558,7 +559,7 @@ type binding struct {
 	definitions             agentpersistence.DefinitionRepository
 	state                   agentpersistence.AgentStateRepository
 	runs                    agentpersistence.AgentTaskRunRepository
-	lifecycle               agentpersistence.AgentLifecycleRepository
+	lifecycle               dataaccess.LifecycleBatchRepository
 	lifecycleSubjects       []lifecyclecontract.SubjectExecutionHandler
 	dialogState             agentsdk.AgentDialogStateService
 	taskState               *agentapplication.TaskStateService
@@ -607,7 +608,7 @@ func newBinding(r agentsdk.InteractiveRunner, taskRunner agentsdk.TaskRunner, st
 		return nil, fmt.Errorf("compile Task execution capabilities: %w", err)
 	}
 	slog.Info("compiled Agent Harness capabilities", "digest", taskState.HarnessCapabilityDigest(), "task_state_digest", taskState.StateCapabilityDigest(), "interactive_state_digest", interactiveState.StateCapabilityDigest(), "task_execution_digest", taskExecution.ExecutionCapabilityDigest())
-	return &binding{runner: r, taskExecution: taskExecution, childSupervisor: childSupervisor, definitions: repositories.DefinitionRepository(), state: state, runs: runs, lifecycle: repositories.AgentLifecycleRepository(), dialogState: agentapplication.NewDialogStateService(state), taskState: taskState, interactive: interactiveState, mode: m}, nil
+	return &binding{runner: r, taskExecution: taskExecution, childSupervisor: childSupervisor, definitions: repositories.DefinitionRepository(), state: state, runs: runs, lifecycle: repositories.LifecycleBatchRepository(), dialogState: agentapplication.NewDialogStateService(state), taskState: taskState, interactive: interactiveState, mode: m}, nil
 }
 func (b *binding) Descriptor() agentsdk.Descriptor {
 	descriptor := agentsdk.Descriptor{ProtocolVersion: agentsdk.ProtocolVersionV2, Mode: b.mode, Capabilities: []string{agentsdk.CapabilityTaskStart, agentsdk.CapabilityTaskPoll, agentsdk.CapabilityTaskCancel, agentsdk.CapabilityInteractiveRun, "dialog.state", "execution.state", "structured_output", "usage", "tool_callback", agentsdk.CapabilityLifecycleExecute}}

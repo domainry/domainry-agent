@@ -10,6 +10,7 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentstate "github.com/domainry/domainry-agent-sdk/state"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	"github.com/domainry/domainry-agent/internal/harness"
 	agentinfra "github.com/domainry/domainry-agent/internal/infrastructure/persistence"
 	agentstore "github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/agent"
@@ -58,7 +59,7 @@ func TestSaaSBindingPersistsDefinitionsStateAndWorkerRunsRemotely(t *testing.T) 
 		t.Fatal(err)
 	}
 	runner := repositoryRunner{}
-	agentServer, err := server.New(server.Config{APIKey: "secret", Runner: runner, Interactive: runner, Repositories: repositories, Lifecycle: repositories.AgentLifecycleRepository()})
+	agentServer, err := server.New(server.Config{APIKey: "secret", Runner: runner, Interactive: runner, Repositories: repositories, Lifecycle: repositories.LifecycleBatchRepository()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,6 +89,15 @@ func TestSaaSBindingPersistsDefinitionsStateAndWorkerRunsRemotely(t *testing.T) 
 	}
 	if _, found, err := state.Get(t.Context(), record.TenantID, record.Kind, record.Key); err != nil || !found {
 		t.Fatalf("found=%v err=%v", found, err)
+	}
+	deleted, err := binding.client.DeleteLifecycleCandidates(t.Context(), record.TenantID, []dataaccess.LifecycleDeleteCandidate{{
+		ResourceType: "agent.state", ResourceID: "session:" + record.Key, StateKind: record.Kind, StateKey: record.Key, StateUpdatedAt: record.UpdatedAt,
+	}})
+	if err != nil || deleted != 1 {
+		t.Fatalf("remote lifecycle deleted=%d err=%v", deleted, err)
+	}
+	if _, found, err := state.Get(t.Context(), record.TenantID, record.Kind, record.Key); err != nil || found {
+		t.Fatalf("deleted state found=%v err=%v", found, err)
 	}
 	tasks := binding.AgentTaskRunRepository()
 	ctx := agentsdk.WithAuthorizedServiceAction(t.Context(), agentsdk.ActionAgentTaskExecutionStart, agentsdk.AgentRuntimeServiceAudience)

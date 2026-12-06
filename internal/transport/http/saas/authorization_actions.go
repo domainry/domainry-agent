@@ -90,7 +90,7 @@ func SaaSAuthorizationActions() ([]actioncontract.ActionDefinition, error) {
 		{agentSaaSRepositoryActionPrefix + "tool.begin", "POST /agent/v1/internal/execution-state/tool-invocations/begin", "agent.saas.repository.tool_ledger", "Agent tool-call ledger", "Begin tool invocation", write, medium, "request_contract"},
 		{agentSaaSRepositoryActionPrefix + "tool.finish", "POST /agent/v1/internal/execution-state/tool-invocations/finish", "agent.saas.repository.tool_ledger", "Agent tool-call ledger", "Finish tool invocation", write, medium, "request_contract"},
 		{agentSaaSRepositoryActionPrefix + "lifecycle.list", "POST /agent/v1/lifecycle/executions/query", "agent.saas.repository.lifecycle", "Agent lifecycle repository", "Query lifecycle executions", read, low, "not_applicable"},
-		{agentSaaSRepositoryActionPrefix + "lifecycle.delete", "POST /agent/v1/lifecycle/executions/delete", "agent.saas.repository.lifecycle", "Agent lifecycle repository", "Delete lifecycle execution", write, high, "request_contract"},
+		{agentSaaSRepositoryActionPrefix + "lifecycle.delete_batch", "POST /agent/v1/lifecycle/executions/delete-batch", "agent.saas.repository.lifecycle", "Agent lifecycle repository", "Delete lifecycle execution batch", write, high, "request_contract"},
 	}
 
 	conversationActions, err := capability.AuthorizationActions()

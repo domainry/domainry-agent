@@ -557,7 +557,7 @@ func TestAgentLifecycleStoreOwnsEligibilityReferencesAndDeleteFence(t *testing.T
 	}
 	query := candidates[0]
 	query.State.UpdatedAt++
-	if deleted, err := lifecycle.DeleteLifecycleCandidate(t.Context(), "tenant-a", query); err != nil || deleted {
-		t.Fatalf("stale deleted=%v err=%v", deleted, err)
+	if deleted, err := lifecycle.DeleteLifecycleCandidates(t.Context(), "tenant-a", lifecycleDeleteCandidates(query)); err != nil || deleted != 0 {
+		t.Fatalf("stale deleted=%d err=%v", deleted, err)
 	}
 }

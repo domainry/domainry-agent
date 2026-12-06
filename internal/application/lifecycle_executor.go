@@ -7,16 +7,17 @@ import (
 	"time"
 
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	lifecyclecontract "github.com/domainry/domainry-lifecycle-sdk/contract"
 	lifecyclemodel "github.com/domainry/domainry-lifecycle-sdk/model"
 )
 
 type LifecycleExecutor struct {
-	repository agentpersistence.AgentLifecycleRepository
+	repository dataaccess.LifecycleBatchRepository
 	archives   lifecyclecontract.ArchiveWriter
 }
 
-func NewLifecycleExecutor(repository agentpersistence.AgentLifecycleRepository, archives lifecyclecontract.ArchiveWriter) lifecyclecontract.OwnerLifecycleExecutor {
+func NewLifecycleExecutor(repository dataaccess.LifecycleBatchRepository, archives lifecyclecontract.ArchiveWriter) lifecyclecontract.OwnerLifecycleExecutor {
 	return LifecycleExecutor{repository: repository, archives: archives}
 }
 
@@ -42,11 +43,17 @@ func (e LifecycleExecutor) ProcessBatch(ctx context.Context, job lifecyclemodel.
 	if batchSize <= 0 {
 		batchSize = 100
 	}
+	batchSize = min(batchSize, dataaccess.LifecycleBatchLimit)
 	candidates, err := e.candidates(ctx, job.TenantID, policy.Policy, job.UpdatedAt, batchSize)
 	if err != nil {
 		return lifecyclemodel.CleanupBatchResult{}, err
 	}
 	result := lifecyclemodel.CleanupBatchResult{Done: len(candidates) < batchSize}
+	if len(candidates) > 0 && !job.DryRun && e.archives == nil {
+		result.Failed++
+		return result, fmt.Errorf("Agent lifecycle archive writer is unavailable")
+	}
+	purge := make([]dataaccess.LifecycleDeleteCandidate, 0, len(candidates))
 	for _, candidate := range candidates {
 		resourceID := candidate.ResourceID
 		resourceType := candidate.ResourceType
@@ -71,13 +78,13 @@ func (e LifecycleExecutor) ProcessBatch(ctx context.Context, job lifecyclemodel.
 			raw, err = json.Marshal(map[string]any{"tenant_id": job.TenantID, "kind": candidate.State.Kind, "state_key": candidate.State.Key, "user_id": candidate.State.UserID, "role_key": candidate.State.RoleKey, "payload_json": json.RawMessage(candidate.State.Payload), "updated_at": candidate.State.UpdatedAt})
 			if err != nil {
 				result.Failed++
-				return result, err
+				return result, fmt.Errorf("encode Agent lifecycle archive payload for %s: %w", resourceID, err)
 			}
 		}
 		archived, archiveErr := e.archives.ArchivePayload(ctx, "agent", job, policy, resourceType, resourceID, raw)
 		if archiveErr != nil {
 			result.Failed++
-			return result, archiveErr
+			return result, fmt.Errorf("archive Agent lifecycle candidate %s:%s: %w", resourceType, resourceID, archiveErr)
 		}
 		if archived {
 			result.Archived++
@@ -85,15 +92,24 @@ func (e LifecycleExecutor) ProcessBatch(ctx context.Context, job lifecyclemodel.
 		if job.Operation == lifecyclemodel.OperationArchive {
 			continue
 		}
-		deleted, deleteErr := e.repository.DeleteLifecycleCandidate(ctx, job.TenantID, candidate)
-		if deleteErr != nil {
-			result.Failed++
-			return result, deleteErr
-		}
-		if deleted {
-			result.Purged++
-		}
+		purge = append(purge, dataaccess.LifecycleDeleteCandidate{
+			ResourceType: resourceType, ResourceID: resourceID, OwnerKey: candidate.OwnerKey, Revision: candidate.Revision,
+			StateKind: candidate.State.Kind, StateKey: candidate.State.Key, StateUpdatedAt: candidate.State.UpdatedAt,
+		})
 	}
+	if len(purge) == 0 {
+		return result, nil
+	}
+	deleted, err := e.repository.DeleteLifecycleCandidates(ctx, job.TenantID, purge)
+	if err != nil {
+		result.Failed++
+		return result, fmt.Errorf("delete Agent lifecycle candidate batch: %w", err)
+	}
+	if deleted < 0 || deleted > len(purge) {
+		result.Failed++
+		return result, fmt.Errorf("delete Agent lifecycle candidate batch returned invalid count %d for %d candidates", deleted, len(purge))
+	}
+	result.Purged += int64(deleted)
 	return result, nil
 }
 

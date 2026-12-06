@@ -79,16 +79,16 @@ func TestConversationLifecycleArchivesCompleteGraphAndFencesPurge(t *testing.T) 
 	if candidate.ResourceType != "agent.conversation" || candidate.ResourceID != conversation.ID || candidate.Revision != conversation.Revision || !candidate.UpdatedAt.Equal(old) || !bytes.Contains(candidate.Payload, []byte("retained user input")) || !bytes.Contains(candidate.Payload, []byte("retained external response")) {
 		t.Fatalf("candidate=%+v payload=%s", candidate, candidate.Payload)
 	}
-	if deleted, err := lifecycle.DeleteLifecycleCandidate(t.Context(), "another-tenant", candidate); err != nil || deleted {
-		t.Fatalf("cross-tenant deleted=%v err=%v", deleted, err)
+	if deleted, err := lifecycle.DeleteLifecycleCandidates(t.Context(), "another-tenant", lifecycleDeleteCandidates(candidate)); err != nil || deleted != 0 {
+		t.Fatalf("cross-tenant deleted=%d err=%v", deleted, err)
 	}
 	stale := candidate
 	stale.Revision++
-	if deleted, err := lifecycle.DeleteLifecycleCandidate(t.Context(), a.TenantID, stale); err != nil || deleted {
-		t.Fatalf("stale deleted=%v err=%v", deleted, err)
+	if deleted, err := lifecycle.DeleteLifecycleCandidates(t.Context(), a.TenantID, lifecycleDeleteCandidates(stale)); err != nil || deleted != 0 {
+		t.Fatalf("stale deleted=%d err=%v", deleted, err)
 	}
-	if deleted, err := lifecycle.DeleteLifecycleCandidate(t.Context(), a.TenantID, candidate); err != nil || !deleted {
-		t.Fatalf("deleted=%v err=%v", deleted, err)
+	if deleted, err := lifecycle.DeleteLifecycleCandidates(t.Context(), a.TenantID, lifecycleDeleteCandidates(candidate)); err != nil || deleted != 1 {
+		t.Fatalf("deleted=%d err=%v", deleted, err)
 	}
 	if _, err = repo.Get(t.Context(), conversation.ID, a); err == nil {
 		t.Fatal("eligible conversation survived purge")
