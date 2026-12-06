@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
@@ -138,6 +139,39 @@ func TestStreamedProviderOutputUsageAboveStepBudgetIsTerminal(t *testing.T) {
 	details := failure.ConversationModelFailureDetails()
 	if details.ErrorCode != "provider_output_budget_exceeded" || details.Retryable || details.Usage["completion_tokens"] != float64(9) {
 		t.Fatalf("streamed output-budget failure details=%+v", details)
+	}
+}
+
+func TestStrictToolProviderOutputUsageAboveStepBudgetIsTerminalBeforePreview(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		body := strictChatResponse("tool_calls", "", "calculate", `{"expression":"1 + 2"}`)
+		body = strings.Replace(body, `"completion_tokens":4`, `"completion_tokens":9`, 1)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer upstream.Close()
+	model, err := NewConversationModel(ConversationModelConfig{
+		Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "reasoning-model", MaxOutputTokens: 32,
+		StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceStrictExact, Client: upstream.Client(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := executionTestRequest(model)
+	request.RequireToolCall = true
+	request.MaxOutputTokens = 8
+	events := 0
+	_, err = model.StreamConversationStep(t.Context(), request, func(agentsdk.ConversationModelEvent) error {
+		events++
+		return nil
+	})
+	var failure agentsdk.ConversationModelFailureProvider
+	if !errors.As(err, &failure) {
+		t.Fatalf("strict Tool output-budget breach was not classified: %v", err)
+	}
+	details := failure.ConversationModelFailureDetails()
+	if details.ErrorCode != "provider_output_budget_exceeded" || details.Retryable || details.Usage["completion_tokens"] != float64(9) || events != 0 {
+		t.Fatalf("strict Tool output-budget failure details=%+v events=%d", details, events)
 	}
 }
 

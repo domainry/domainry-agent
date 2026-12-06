@@ -8,11 +8,13 @@ import (
 )
 
 type chatText struct {
-	Role         string            `json:"role"`
-	Content      string            `json:"content"`
-	Refusal      string            `json:"refusal"`
-	ToolCalls    []json.RawMessage `json:"tool_calls"`
-	FunctionCall json.RawMessage   `json:"function_call"`
+	Role             string            `json:"role"`
+	Content          string            `json:"content"`
+	Refusal          string            `json:"refusal"`
+	ReasoningContent string            `json:"reasoning_content"`
+	Reasoning        string            `json:"reasoning"`
+	ToolCalls        []json.RawMessage `json:"tool_calls"`
+	FunctionCall     json.RawMessage   `json:"function_call"`
 }
 
 func (v chatText) text() (string, error) {

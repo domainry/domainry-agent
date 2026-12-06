@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent/internal/execution"
@@ -30,7 +32,7 @@ func (m *ConversationModel) ConversationModelIdentity() agentsdk.ConversationMod
 		strconv.FormatBool(capabilities.ImageInput), strconv.FormatBool(capabilities.StructuredOutput),
 		strconv.FormatBool(capabilities.ProtocolContinuation), m.config.DefaultReasoningEffort,
 		m.config.NoToolReasoningEffort, strconv.Itoa(m.config.NoToolMaxOutputTokens), m.config.ToolChoiceMode,
-		m.config.ChatMaxOutputTokensField, "conversation-step-v8",
+		m.config.ChatMaxOutputTokensField, "conversation-step-v9",
 	}
 	parts = append(parts, capabilities.ReasoningEfforts...)
 	var identity strings.Builder
@@ -223,6 +225,13 @@ func (m *ConversationModel) StreamConversationStep(ctx context.Context, in agent
 	if err != nil {
 		return agentsdk.ConversationStepResult{}, err
 	}
+	// Strict Chat Tool steps have no user-visible text to stream. Reading one
+	// bounded JSON response avoids exposing partially assembled provider call
+	// identities to the durable preview while preserving the same exact native
+	// tool_choice, server-side schema validation and callback error boundary.
+	if strictTool != nil {
+		return m.completeStrictChatStep(ctx, in, payload, strictTool, emit)
+	}
 	resp, err := m.sendConversationPayload(ctx, payload, in.IdempotencyKey, in.ConversationID, true)
 	if err != nil {
 		return agentsdk.ConversationStepResult{}, err
@@ -296,6 +305,111 @@ func (m *ConversationModel) StreamConversationStep(ctx context.Context, in agent
 		result.Message.ProviderState = nil
 	}
 	return result, err
+}
+
+type conversationBlockingChatToolCall struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+func decodeStrictChatStep(raw []byte) (agentsdk.ConversationStepResult, error) {
+	var envelope chatEnvelope
+	if err := json.Unmarshal(raw, &envelope); err != nil || presentJSON(envelope.Error) || len(envelope.Choices) != 1 || envelope.Choices[0].Index != 0 || envelope.Choices[0].Message.Role != "assistant" {
+		return agentsdk.ConversationStepResult{}, fmt.Errorf("incomplete strict Tool chat response")
+	}
+	choice := envelope.Choices[0]
+	result := agentsdk.ConversationStepResult{
+		Message:      agentsdk.ConversationStepMessage{Role: "assistant", Content: choice.Message.Content + choice.Message.Refusal},
+		FinishReason: choice.FinishReason, Model: envelope.Model, Usage: envelope.Usage,
+	}
+	if choice.FinishReason == "length" || choice.FinishReason == "max_tokens" {
+		return result, conversationOutputTruncated(envelope.Usage)
+	}
+	if choice.FinishReason != "stop" && choice.FinishReason != "tool_calls" {
+		return result, fmt.Errorf("unsupported strict Tool chat finish")
+	}
+	if presentJSON(choice.Message.FunctionCall) {
+		return result, conversationProtocolViolation("provider_tool_call_shape_invalid", errors.New("strict Tool response used legacy function_call"))
+	}
+	result.Message.ToolCalls = make([]agentsdk.ConversationToolCall, len(choice.Message.ToolCalls))
+	for index, rawCall := range choice.Message.ToolCalls {
+		var call conversationBlockingChatToolCall
+		if err := json.Unmarshal(rawCall, &call); err != nil || call.Type != "" && call.Type != "function" {
+			return result, conversationProtocolViolation("provider_tool_call_shape_invalid", fmt.Errorf("strict Tool response call %d has invalid shape", index))
+		}
+		result.Message.ToolCalls[index] = agentsdk.ConversationToolCall{ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments}
+	}
+	reasoning := map[string]string{}
+	if choice.Message.ReasoningContent != "" {
+		reasoning["reasoning_content"] = choice.Message.ReasoningContent
+	}
+	if choice.Message.Reasoning != "" {
+		reasoning["reasoning"] = choice.Message.Reasoning
+	}
+	if len(reasoning) > 0 {
+		state, err := json.Marshal(reasoning)
+		if err != nil {
+			return result, fmt.Errorf("encode strict Tool provider continuation: %w", err)
+		}
+		result.Message.ProviderState = state
+	}
+	return result, nil
+}
+
+func (m *ConversationModel) completeStrictChatStep(ctx context.Context, in agentsdk.ConversationStepRequest, payload map[string]any, contract *conversationStrictToolContract, emit func(agentsdk.ConversationModelEvent) error) (_ agentsdk.ConversationStepResult, returnErr error) {
+	payload["stream"] = false
+	delete(payload, "stream_options")
+	resp, err := m.sendConversationPayload(ctx, payload, in.IdempotencyKey, in.ConversationID, false)
+	if err != nil {
+		return agentsdk.ConversationStepResult{}, err
+	}
+	defer func() {
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			returnErr = errors.Join(returnErr, conversationNetworkError(fmt.Errorf("close strict Tool response: %w", closeErr)))
+		}
+	}()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	if err != nil {
+		return agentsdk.ConversationStepResult{}, conversationNetworkError(fmt.Errorf("read strict Tool response: %w", err))
+	}
+	if len(raw) > maxResponseBytes || !utf8.Valid(raw) {
+		return agentsdk.ConversationStepResult{}, conversationProtocolError(fmt.Errorf("invalid strict Tool response size or encoding"))
+	}
+	result, decodeErr := decodeStrictChatStep(raw)
+	if decodeErr != nil {
+		priceErr := m.priceUsage(result.Usage, false)
+		budgetErr := conversationOutputBudgetError(result.Usage, m.stepMaxOutputTokens(in))
+		return result, withConversationFailureUsage(errors.Join(budgetErr, conversationProtocolError(decodeErr), priceErr), result.Usage)
+	}
+	priceErr := m.priceUsage(result.Usage, true)
+	if priceErr != nil {
+		priceErr = fmt.Errorf("price strict Tool response usage: %w", priceErr)
+	}
+	budgetErr := conversationOutputBudgetError(result.Usage, m.stepMaxOutputTokens(in))
+	if err = errors.Join(budgetErr, priceErr); err != nil {
+		return result, withConversationFailureUsage(err, result.Usage)
+	}
+	if err = contract.validate(in, result); err != nil {
+		return result, withConversationFailureUsage(errors.Join(conversationProtocolError(fmt.Errorf("validate strict Tool response: %w", err)), priceErr), result.Usage)
+	}
+	for index, call := range result.Message.ToolCalls {
+		if err = emit(agentsdk.ConversationModelEvent{Type: "tool.started", Index: index, CallID: call.ID, Name: call.Name}); err != nil {
+			return agentsdk.ConversationStepResult{}, err
+		}
+		if call.Arguments != "" {
+			if err = emit(agentsdk.ConversationModelEvent{Type: "tool.arguments.delta", Index: index, CallID: call.ID, Name: call.Name, Delta: call.Arguments}); err != nil {
+				return agentsdk.ConversationStepResult{}, err
+			}
+		}
+	}
+	if m.config.DisableProtocolContinuation {
+		result.Message.ProviderState = nil
+	}
+	return result, nil
 }
 
 // conversationStrictToolContract owns the single native function-call wire

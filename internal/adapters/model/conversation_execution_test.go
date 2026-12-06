@@ -140,6 +140,22 @@ func executionFrames(protocol string, tool bool) string {
 	return out.String()
 }
 
+func strictChatResponse(finish, content, name, arguments string) string {
+	message := map[string]any{"role": "assistant", "content": content}
+	if name != "" {
+		message["reasoning_content"] = "private protocol continuation"
+		message["tool_calls"] = []any{map[string]any{
+			"id": "call_1", "type": "function",
+			"function": map[string]any{"name": name, "arguments": arguments},
+		}}
+	}
+	raw, _ := json.Marshal(map[string]any{
+		"model": "served-model", "choices": []any{map[string]any{"index": 0, "finish_reason": finish, "message": message}},
+		"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 4},
+	})
+	return string(raw)
+}
+
 func runModelAdapterToolDeltaConformance(t *testing.T) {
 	for _, protocol := range []string{ConversationProtocolChat, ConversationProtocolMessages, ConversationProtocolResponses} {
 		t.Run(protocol, func(t *testing.T) {
@@ -355,8 +371,11 @@ func TestConversationExecutionStrictExactToolChoiceAcceptsValidatedNativeCall(t 
 		if !strings.Contains(string(payload["messages"]), "Call required host Tool calculate exactly once as a native function call") {
 			t.Errorf("strict Tool instruction is missing: %s", payload["messages"])
 		}
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, executionFrames(ConversationProtocolChat, true))
+		if string(payload["stream"]) != "false" || payload["stream_options"] != nil || request.Header.Get("Accept") != "application/json" {
+			t.Errorf("strict Tool step was not sent as one bounded response: stream=%s options=%s accept=%s", payload["stream"], payload["stream_options"], request.Header.Get("Accept"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, strictChatResponse("tool_calls", "", "calculate", `{"expression":"1 + 2"}`))
 	}))
 	defer upstream.Close()
 	model, err := NewConversationModel(ConversationModelConfig{
@@ -373,7 +392,7 @@ func TestConversationExecutionStrictExactToolChoiceAcceptsValidatedNativeCall(t 
 		events = append(events, event)
 		return nil
 	})
-	if err != nil || result.FinishReason != "tool_calls" || len(result.Message.ToolCalls) != 1 || result.Message.ToolCalls[0].ID != "call_1" || len(events) != 3 || events[0].Type != "tool.started" {
+	if err != nil || result.FinishReason != "tool_calls" || len(result.Message.ToolCalls) != 1 || result.Message.ToolCalls[0].ID != "call_1" || len(result.Message.ProviderState) == 0 || len(events) != 2 || events[0].Type != "tool.started" || events[1].Type != "tool.arguments.delta" {
 		t.Fatalf("strict native result=%+v events=%+v err=%v", result, events, err)
 	}
 }
@@ -382,10 +401,8 @@ func TestConversationExecutionStrictExactRejectsAssistantContentBeforePreview(t 
 	for name, content := range map[string]string{"json": `{"expression":"1 + 2"}`, "prose": "I will calculate it."} {
 		t.Run(name, func(t *testing.T) {
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "text/event-stream")
-				fmt.Fprint(w, executionFrame(map[string]any{"model": "served-model", "choices": []any{map[string]any{"index": 0, "delta": map[string]any{"role": "assistant", "content": content}}}}))
-				fmt.Fprint(w, executionFrame(map[string]any{"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": "stop"}}}))
-				fmt.Fprint(w, "data: [DONE]\n\n")
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprint(w, strictChatResponse("stop", content, "", ""))
 			}))
 			defer upstream.Close()
 			model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "strict-tool", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceStrictExact})
@@ -409,21 +426,8 @@ func TestConversationExecutionStrictExactRejectsAssistantContentBeforePreview(t 
 
 func TestConversationExecutionStrictExactRejectsNativeArgumentsOutsideSchema(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		delta := func(value any, finish string) map[string]any {
-			return map[string]any{"model": "served-model", "choices": []any{map[string]any{"index": 0, "delta": value, "finish_reason": finish}}}
-		}
-		frames := []map[string]any{
-			delta(map[string]any{"role": "assistant"}, ""),
-			delta(map[string]any{"tool_calls": []any{map[string]any{"index": 0, "id": "call_1", "type": "function", "function": map[string]any{"name": "calculate", "arguments": `{"expression":`}}}}, ""),
-			delta(map[string]any{"tool_calls": []any{map[string]any{"index": 0, "function": map[string]any{"arguments": `3}`}}}}, ""),
-			delta(map[string]any{}, "tool_calls"),
-			{"choices": []any{}, "usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 4}},
-		}
-		for _, frame := range frames {
-			fmt.Fprint(w, executionFrame(frame))
-		}
-		fmt.Fprint(w, "data: [DONE]\n\n")
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, strictChatResponse("tool_calls", "", "calculate", `{"expression":3}`))
 	}))
 	defer upstream.Close()
 	model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "strict-tool", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceStrictExact})
@@ -432,10 +436,37 @@ func TestConversationExecutionStrictExactRejectsNativeArgumentsOutsideSchema(t *
 	}
 	request := executionTestRequest(model)
 	request.RequireToolCall = true
-	_, streamErr := model.StreamConversationStep(t.Context(), request, func(agentsdk.ConversationModelEvent) error { return nil })
+	events := 0
+	_, streamErr := model.StreamConversationStep(t.Context(), request, func(agentsdk.ConversationModelEvent) error {
+		events++
+		return nil
+	})
 	var failure agentsdk.ConversationModelFailureProvider
-	if streamErr == nil || !errors.As(streamErr, &failure) || failure.ConversationModelFailureDetails().ErrorCode != "provider_tool_arguments_invalid" || !strings.Contains(streamErr.Error(), "reason=arguments_schema") {
-		t.Fatalf("native arguments outside schema were accepted or misclassified: %v", streamErr)
+	if streamErr == nil || !errors.As(streamErr, &failure) || failure.ConversationModelFailureDetails().ErrorCode != "provider_tool_arguments_invalid" || !strings.Contains(streamErr.Error(), "reason=arguments_schema") || events != 0 {
+		t.Fatalf("native arguments outside schema were accepted, previewed or misclassified: events=%d err=%v", events, streamErr)
+	}
+}
+
+func TestConversationExecutionStrictExactClassifiesWrongToolBeforePreview(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, strictChatResponse("tool_calls", "", "invented_tool", `{}`))
+	}))
+	defer upstream.Close()
+	model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "strict-tool", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceStrictExact})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := executionTestRequest(model)
+	request.RequireToolCall = true
+	events := 0
+	_, err = model.StreamConversationStep(t.Context(), request, func(agentsdk.ConversationModelEvent) error {
+		events++
+		return nil
+	})
+	var failure agentsdk.ConversationModelFailureProvider
+	if !errors.As(err, &failure) || failure.ConversationModelFailureDetails().ErrorCode != "provider_tool_name_invalid" || events != 0 {
+		t.Fatalf("wrong strict Tool identity was not rejected before preview: events=%d err=%v", events, err)
 	}
 }
 
@@ -457,8 +488,8 @@ func TestConversationExecutionStrictExactFailsBeforeNetworkWhenCatalogIsAmbiguou
 
 func TestConversationExecutionStrictExactReturnsPreviewFailure(t *testing.T) {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, executionFrames(ConversationProtocolChat, true))
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, strictChatResponse("tool_calls", "", "calculate", `{"expression":"1 + 2"}`))
 	}))
 	defer upstream.Close()
 	model, err := NewConversationModel(ConversationModelConfig{Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "strict-tool", StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceStrictExact})
