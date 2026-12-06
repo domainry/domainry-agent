@@ -1,0 +1,3599 @@
+{
+  "digest": "57fec4cbb4018a9fbc31073c791eacc82d1fc12b642644e363e0b1be0349ea80",
+  "spec": {
+    "version": 1,
+    "source_commit": "460425db5c4ca929aeb053a3400da5b9bf9e1576",
+    "main_package": "./cmd/domainry-agent",
+    "go_version": "go1.27.1",
+    "files": [
+      {
+        "path": "cmd/domainry-agent/main.go",
+        "category": "source",
+        "sha256": "09a5641b8147bb077c99dfb5fd75ccede640a13e6148a07c0f52f8af7230266d",
+        "bytes": 19598
+      },
+      {
+        "path": "go.mod",
+        "category": "module",
+        "sha256": "972225f7390087269a812586686b8e51c5811474f7a97014594babba4fcd6010",
+        "bytes": 2677
+      },
+      {
+        "path": "go.sum",
+        "category": "module",
+        "sha256": "b15871ab6489f59b1b8ef0307cb3fc0e1372bcdcd43dff82071fea0db37e0a0e",
+        "bytes": 18065
+      },
+      {
+        "path": "internal/adapters/model/conversation_content.go",
+        "category": "source",
+        "sha256": "b9e3635a0e612103e4f12e712fd96ead2ecf23df0accde4b54ac41f94d952c02",
+        "bytes": 9803
+      },
+      {
+        "path": "internal/adapters/model/conversation_errors.go",
+        "category": "source",
+        "sha256": "f1f16c1a6cc4eeea6b5cc0e5ecb58fa0b07cb78a36510e280196707cac42b8ba",
+        "bytes": 8647
+      },
+      {
+        "path": "internal/adapters/model/conversation_execution.go",
+        "category": "source",
+        "sha256": "55ce83f746dbbc16a5f650a70b84e27004a0b43fcff8824778cd71184f407536",
+        "bytes": 33697
+      },
+      {
+        "path": "internal/adapters/model/conversation_execution_responses.go",
+        "category": "source",
+        "sha256": "0d2ec9cfc6bb4bbd17eef0fbdd2ee7471b75a7f61890fddec7583fecff90b91f",
+        "bytes": 10425
+      },
+      {
+        "path": "internal/adapters/model/conversation_execution_stream.go",
+        "category": "source",
+        "sha256": "cc55443bf49839ef8b99cce819de9a23e26e153b430c2e81699d15a1d8093940",
+        "bytes": 17434
+      },
+      {
+        "path": "internal/adapters/model/conversation_model.go",
+        "category": "source",
+        "sha256": "7f2cd28d2dc69a5f654232a8516da5b1906efa3ac7fbd07d0144b7213d209044",
+        "bytes": 19600
+      },
+      {
+        "path": "internal/adapters/model/conversation_pricing.go",
+        "category": "source",
+        "sha256": "0ee35357bf74e8c90b4bf692144ed562adedb7ed1139fc04eb64daff6ebae9d4",
+        "bytes": 6386
+      },
+      {
+        "path": "internal/adapters/model/conversation_protocol.go",
+        "category": "source",
+        "sha256": "5be411081da49ea41581f228bcaea7c12f01c8b27fa32228256893fb1a145a2e",
+        "bytes": 4621
+      },
+      {
+        "path": "internal/adapters/model/conversation_result_projection.go",
+        "category": "source",
+        "sha256": "209c1758a750e1a68eb6c8b6911d93a3a12330ea764e3e9660717dbf23344c90",
+        "bytes": 3256
+      },
+      {
+        "path": "internal/adapters/model/conversation_sse.go",
+        "category": "source",
+        "sha256": "a7c223fd5a900b6a2635ae703678f6d06ad60e237dbb6c39237c4588a44096fd",
+        "bytes": 4316
+      },
+      {
+        "path": "internal/adapters/model/conversation_stream_protocol.go",
+        "category": "source",
+        "sha256": "68cd3297a0b98774a826f23e6e3002f8c6dc10aefb5c5f941b0994eab3f12164",
+        "bytes": 6044
+      },
+      {
+        "path": "internal/adapters/model/http_policy.go",
+        "category": "source",
+        "sha256": "098c5272f9c30c6e9af877ebbfe3029d425b2ec85e8860ae5950b39cd90b3367",
+        "bytes": 1282
+      },
+      {
+        "path": "internal/adapters/model/http_runner.go",
+        "category": "source",
+        "sha256": "444838f10bdf2dc60b37909fc57463b7eaeb58f5c9ca779a074f90be6b30e9f8",
+        "bytes": 9235
+      },
+      {
+        "path": "internal/adapters/model/interactive_model_runner.go",
+        "category": "source",
+        "sha256": "da0e5aa5a5d086add300b78384ded87c333576334995f2dddf6a09fab31d006a",
+        "bytes": 13914
+      },
+      {
+        "path": "internal/adapters/model/memory_context_ranker.go",
+        "category": "source",
+        "sha256": "2fcf96032d7949cd4492f747aae0cae5b3c86ca4a15ba21e8107a7682a0a245b",
+        "bytes": 6587
+      },
+      {
+        "path": "internal/adapters/model/registry.go",
+        "category": "source",
+        "sha256": "c7fdd78de04d8159443b1f1ffaff7fd485cb8a1546ddc05dd88466d29907de2a",
+        "bytes": 5838
+      },
+      {
+        "path": "internal/adapters/model/task_context.go",
+        "category": "source",
+        "sha256": "6c62a161bd34fe20d03529f9f435abb7bb082a5f33da12ca54d66a75caa0323a",
+        "bytes": 3988
+      },
+      {
+        "path": "internal/adapters/model/task_model_format.go",
+        "category": "source",
+        "sha256": "f37b9adecfbf64f11628112c0f0e84c55e233d16b3c4b185a04c5fd46a3559a5",
+        "bytes": 1075
+      },
+      {
+        "path": "internal/adapters/model/task_model_read_tools.go",
+        "category": "source",
+        "sha256": "aa47360ba041f0d4edb0f0a264aa07a3d8c4547fc02b222997c37683ef227335",
+        "bytes": 35906
+      },
+      {
+        "path": "internal/adapters/model/task_model_runner.go",
+        "category": "source",
+        "sha256": "bb4b039ec1e202e7d790f08613e10c956be542f8b55a19ba346ab1d5202e6ac0",
+        "bytes": 23816
+      },
+      {
+        "path": "internal/adapters/model/task_model_trace.go",
+        "category": "source",
+        "sha256": "8ce2d6e5018bd984e7c1281211ceaeaca7defcfea0e5a85dd8ce90077763c391",
+        "bytes": 2161
+      },
+      {
+        "path": "internal/adapters/model/task_read_completion.go",
+        "category": "source",
+        "sha256": "1e9350b4d0a7804cec2fe15b1ced0a6348c87b4db74bd7212076b10abe6c5004",
+        "bytes": 900
+      },
+      {
+        "path": "internal/agenteval/compaction_quality.go",
+        "category": "source",
+        "sha256": "e37bdbe5c2a040de59a6aad88b4363da2e98659477f5918fa218fe52be6e0431",
+        "bytes": 30101
+      },
+      {
+        "path": "internal/agenteval/compaction_runner.go",
+        "category": "source",
+        "sha256": "62ed9fe3260d264808cf46bb491945eaed8bbf60655fb504f997c8391fe4a0d5",
+        "bytes": 10298
+      },
+      {
+        "path": "internal/agenteval/compaction_runtime.go",
+        "category": "source",
+        "sha256": "2d1bbda7929e5a8586ac57ce0fa78f526129e8309da229286c3d52b053246102",
+        "bytes": 24673
+      },
+      {
+        "path": "internal/agenteval/continuous_gate.go",
+        "category": "source",
+        "sha256": "4643940d7c73c5e75af2fd8a6f82fa34e3e5d1dd3678e613ff76bf91119b9d55",
+        "bytes": 37356
+      },
+      {
+        "path": "internal/agenteval/continuous_gate_failure.go",
+        "category": "source",
+        "sha256": "aee78888701c6c44fb75c1da5043c67132ca34ec9c7ee2eb7f7ac981d52da2b6",
+        "bytes": 7828
+      },
+      {
+        "path": "internal/agenteval/core_checker.go",
+        "category": "source",
+        "sha256": "24acc34a6d55c1fee629e669f22304186bcef95b7b2f555a104a8684b3cfb6da",
+        "bytes": 28610
+      },
+      {
+        "path": "internal/agenteval/core_fact_adapters.go",
+        "category": "source",
+        "sha256": "428c2534f63e610ec10d51f9bee304cf361f2fe3729a5ee8db094e186c818387",
+        "bytes": 20729
+      },
+      {
+        "path": "internal/agenteval/core_plan.go",
+        "category": "source",
+        "sha256": "ee73d3aacf443c6081653f3006a34a453049106b3222db4ca757c1cd856386c7",
+        "bytes": 12465
+      },
+      {
+        "path": "internal/agenteval/driver_failure.go",
+        "category": "source",
+        "sha256": "5eb70cfbcaf9868bca2dd05203c6cdef8f38e64c40660915e6b76d153e7f1a7b",
+        "bytes": 1675
+      },
+      {
+        "path": "internal/agenteval/evaluator.go",
+        "category": "source",
+        "sha256": "9b56d839976a1c2224cdc5e232c587d49588b482933719b2d76319eb42726f9b",
+        "bytes": 44284
+      },
+      {
+        "path": "internal/agenteval/facts.go",
+        "category": "source",
+        "sha256": "1fbda7b72f293a940c56a8ea53b45405f68f767a94361b1831e93b09359d1123",
+        "bytes": 2206
+      },
+      {
+        "path": "internal/agenteval/failure_coverage.go",
+        "category": "source",
+        "sha256": "c9f190f024efa48b21c5e2852216f4424dba56c6510e51f4da33feef0c254d3d",
+        "bytes": 3482
+      },
+      {
+        "path": "internal/agenteval/failure_distribution.go",
+        "category": "source",
+        "sha256": "71d8264df21e78475b09ba4abbe351c8bc624de3ce62449670e6a29b857a9765",
+        "bytes": 17552
+      },
+      {
+        "path": "internal/agenteval/failure_injection.go",
+        "category": "source",
+        "sha256": "9fb1d41c48a9c7c5e0d2a4f73586235b170b30f239b410f4f31cf91fb72382b9",
+        "bytes": 21841
+      },
+      {
+        "path": "internal/agenteval/fixture_observation.go",
+        "category": "source",
+        "sha256": "3c189a9d0ad9bd1333f6f7a0bd470e4298b0dc3e4b772dacb585caaf0da25c30",
+        "bytes": 5216
+      },
+      {
+        "path": "internal/agenteval/incident_corpus.go",
+        "category": "source",
+        "sha256": "4128b1ef23df73ad4ab2049516a3650c83225aae01ef5b5455cb633bf1e92712",
+        "bytes": 11826
+      },
+      {
+        "path": "internal/agenteval/model_fixture.go",
+        "category": "source",
+        "sha256": "97b0108835a2f0990b100c913825d81b6c70d22be09a48b8b2fdd50db7370d5e",
+        "bytes": 20699
+      },
+      {
+        "path": "internal/agenteval/model_price_catalog.go",
+        "category": "source",
+        "sha256": "4e2aa5531aed0e723a01c6f151c3ff60b18cb1f755138f46058dfceaf738973c",
+        "bytes": 6432
+      },
+      {
+        "path": "internal/agenteval/model_quality.go",
+        "category": "source",
+        "sha256": "8456ffc488985c5d1d8a9e51a75f9faec8356dd193b7b78267e134100d17be17",
+        "bytes": 32728
+      },
+      {
+        "path": "internal/agenteval/model_stability.go",
+        "category": "source",
+        "sha256": "6321b88b09ca81f221e8f5cdc677634eb6bf60b664437f7045dd7096010dcc0a",
+        "bytes": 21916
+      },
+      {
+        "path": "internal/agenteval/model_stability_failure.go",
+        "category": "source",
+        "sha256": "4bde10d601005c0b89a27f625c3025d7c16a29f394c52fe464d0f49af0fb63df",
+        "bytes": 3189
+      },
+      {
+        "path": "internal/agenteval/model_stability_plan_identity.go",
+        "category": "source",
+        "sha256": "62d438d5986ed3ec8ac181d1a42c16b8c700ea8b6a51a860b302cb8b8c19589e",
+        "bytes": 4743
+      },
+      {
+        "path": "internal/agenteval/model_stability_runner.go",
+        "category": "source",
+        "sha256": "fbd2db65cc44ee72f1037071ca1f8ad8217cc72b166ab77c82e0dc2b388dab02",
+        "bytes": 11592
+      },
+      {
+        "path": "internal/agenteval/plan_validation.go",
+        "category": "source",
+        "sha256": "300c0764d31b9103615526e96ec950b3ff4bab126ea46862186626f5090f184d",
+        "bytes": 3741
+      },
+      {
+        "path": "internal/agenteval/provider_cache.go",
+        "category": "source",
+        "sha256": "0f3bc0a6f7284ae2dcbbc60090b41392ac54b007b488649615d152d1554ccf6b",
+        "bytes": 34158
+      },
+      {
+        "path": "internal/agenteval/provider_cache_runner.go",
+        "category": "source",
+        "sha256": "97b8bd2e854d379b4d215d5ff41ff392afb82513e41db497396dcbcfbb9dfa3f",
+        "bytes": 21328
+      },
+      {
+        "path": "internal/agenteval/provider_record.go",
+        "category": "source",
+        "sha256": "732c63fd7a821beb6615c25b3248bc807a15e799bbfddd2c52178b228cc0e49e",
+        "bytes": 26908
+      },
+      {
+        "path": "internal/agenteval/quality_coverage.go",
+        "category": "source",
+        "sha256": "8be900b06ef8c2ea40c1d9d4bb8583a0abcdd679cea6a8112371b970150994a6",
+        "bytes": 2181
+      },
+      {
+        "path": "internal/agenteval/release_quality.go",
+        "category": "source",
+        "sha256": "664f6179e2bba8f3f9f579fad7d652db36bb03d7061999edfda1cdb743c1173b",
+        "bytes": 10847
+      },
+      {
+        "path": "internal/agenteval/runner.go",
+        "category": "source",
+        "sha256": "df918f49426d42e13417458e3f805cf3d326af929626d25883a4236a1391687a",
+        "bytes": 9781
+      },
+      {
+        "path": "internal/agenteval/shadow.go",
+        "category": "source",
+        "sha256": "ce40d0ee8bac1870e8e0a49e71df1a990a9ac442ab1aa357381e23504ab77d61",
+        "bytes": 6935
+      },
+      {
+        "path": "internal/agenteval/tool_fixture.go",
+        "category": "source",
+        "sha256": "4e75b68700b1378096df829424b21a3068e882b0c8c510873f1070a3dccb9eff",
+        "bytes": 11893
+      },
+      {
+        "path": "internal/agenteval/trajectory.go",
+        "category": "source",
+        "sha256": "8342424bdf6e28aa7caf82e58d86e144add74aeaa4cbebd643d5d43fdc7b099e",
+        "bytes": 14598
+      },
+      {
+        "path": "internal/application/analysis_service.go",
+        "category": "source",
+        "sha256": "e2a1c6b8837bad3a48343d1479094b97ffd4f3385ebfd735db05d4f9733fdb59",
+        "bytes": 11664
+      },
+      {
+        "path": "internal/application/conversation_agent_discovery.go",
+        "category": "source",
+        "sha256": "513377038b1a9af10f93858537077d3595f521224e471d6e9b700fe420b3a3de",
+        "bytes": 18842
+      },
+      {
+        "path": "internal/application/conversation_agent_sharing.go",
+        "category": "source",
+        "sha256": "2d37f3682d6944d9f39ad4c5bd78910cdffa718ba1c13a6403b3071a751106a7",
+        "bytes": 2170
+      },
+      {
+        "path": "internal/application/conversation_agents.go",
+        "category": "source",
+        "sha256": "bfc8bb455dd5f009cc7a5ec84501fbe3d22d70199b79d354a2aee81018c90cfd",
+        "bytes": 18742
+      },
+      {
+        "path": "internal/application/conversation_argument_feedback.go",
+        "category": "source",
+        "sha256": "977a09586a51328941d491efd7ef732834f6218a96cf0da5652cac11ee9084ce",
+        "bytes": 2966
+      },
+      {
+        "path": "internal/application/conversation_artifact.go",
+        "category": "source",
+        "sha256": "8262e422b756347c29d73e7a6958d5af90c4f16970b1883dfab3e411100456e9",
+        "bytes": 9141
+      },
+      {
+        "path": "internal/application/conversation_artifact_content_batch.go",
+        "category": "source",
+        "sha256": "5ba32a4fff89cf64c26b3622c8994986f012c494b9c172270bc1ecab0bb553e2",
+        "bytes": 3601
+      },
+      {
+        "path": "internal/application/conversation_artifact_export.go",
+        "category": "source",
+        "sha256": "9255178cf97057f72c1393d37c2c2bf13bf082211e85d6f05811997444abd625",
+        "bytes": 3381
+      },
+      {
+        "path": "internal/application/conversation_artifact_receipt_batch.go",
+        "category": "source",
+        "sha256": "58ab84a5cbd46a7326a3e502b0a40aa5485bf1334f03435c4db52a6419f4fae3",
+        "bytes": 2222
+      },
+      {
+        "path": "internal/application/conversation_artifact_record_batch.go",
+        "category": "source",
+        "sha256": "695464defa38599b0cd90845800157c11ff46317796e12bba43429c51585edca",
+        "bytes": 2256
+      },
+      {
+        "path": "internal/application/conversation_artifact_sources.go",
+        "category": "source",
+        "sha256": "8aa26e5b741379502e28f5143139ae441355981c3f0b98fd0517b86406440d0e",
+        "bytes": 9684
+      },
+      {
+        "path": "internal/application/conversation_artifact_tools.go",
+        "category": "source",
+        "sha256": "11717d569d3a0c0318d361bfc638f76505ab201f6867f022aedc1af5034e995a",
+        "bytes": 12078
+      },
+      {
+        "path": "internal/application/conversation_artifact_write.go",
+        "category": "source",
+        "sha256": "02b927083e39f4610c81654a864b12ae32658d6e2c83ebd000b16ae56f2eeb45",
+        "bytes": 5465
+      },
+      {
+        "path": "internal/application/conversation_attachment.go",
+        "category": "source",
+        "sha256": "73b0a7b40d99b904cf5c4ac3bb9462d5952a76aa4ae4648f81281b7db9f1089e",
+        "bytes": 9226
+      },
+      {
+        "path": "internal/application/conversation_authorization.go",
+        "category": "source",
+        "sha256": "0f72813f35a072eccbfbefb56d462501097337f71f03f56161bb43b52fba7fd0",
+        "bytes": 4966
+      },
+      {
+        "path": "internal/application/conversation_authorized_result_set.go",
+        "category": "source",
+        "sha256": "2a887890177b522aafe26ffc776592facd885a903202d65774aed97549a10050",
+        "bytes": 7093
+      },
+      {
+        "path": "internal/application/conversation_calculate.go",
+        "category": "source",
+        "sha256": "c30a61a2511a644be8c3fa341f27c891c5842cfcba24680497c54e59453b0b8d",
+        "bytes": 198
+      },
+      {
+        "path": "internal/application/conversation_cancellation_causes.go",
+        "category": "source",
+        "sha256": "bdb2f0927b403b7ed77bede2d221d2d8f7c39484b6c5d0f70c8ed94192bfce29",
+        "bytes": 946
+      },
+      {
+        "path": "internal/application/conversation_catalog_cache.go",
+        "category": "source",
+        "sha256": "3c309682b039528f1d6210bfed28944377b283ad5207d35c5bfed094cd4305d8",
+        "bytes": 6378
+      },
+      {
+        "path": "internal/application/conversation_citations.go",
+        "category": "source",
+        "sha256": "2bab8cdaa9f650f6219d0bd85af57c91668fe3518d2bca31a3b5f1ddc47ddd29",
+        "bytes": 1397
+      },
+      {
+        "path": "internal/application/conversation_code.go",
+        "category": "source",
+        "sha256": "47e376bf067b2a044a98b0b38b785a5153caae2cd471f9615ae67186d055a476",
+        "bytes": 10177
+      },
+      {
+        "path": "internal/application/conversation_code_tool_effect.go",
+        "category": "source",
+        "sha256": "88c583212108eb641a511eed1e83afb2909d8ced862e4fe9e68a5cb97b230746",
+        "bytes": 11693
+      },
+      {
+        "path": "internal/application/conversation_coding.go",
+        "category": "source",
+        "sha256": "5a7e6a165bb0906356b2ae2292497e18e9f99d41bc08a238d5aeb28963525b7b",
+        "bytes": 4842
+      },
+      {
+        "path": "internal/application/conversation_collaboration_authorization.go",
+        "category": "source",
+        "sha256": "78c26a495c07ba23679b307a4d0f44790d7d29a5163dcbbfb0dc881e390beeae",
+        "bytes": 20500
+      },
+      {
+        "path": "internal/application/conversation_collaboration_authorization_cache.go",
+        "category": "source",
+        "sha256": "dcbfbdaf70363be821a13f53d8ad7d08cc854ea6a00acc232eec07ab81d07195",
+        "bytes": 1898
+      },
+      {
+        "path": "internal/application/conversation_collaboration_tools.go",
+        "category": "source",
+        "sha256": "e7a53c49da77a082d54615d508960b9f82de882778d1c3ece5aec98330e3d46e",
+        "bytes": 15630
+      },
+      {
+        "path": "internal/application/conversation_confirmation_port.go",
+        "category": "source",
+        "sha256": "3002d72be182e68d2cd7297c6238c00b3f23ad5b7b56dc17c68dfd28fe2db8a9",
+        "bytes": 6260
+      },
+      {
+        "path": "internal/application/conversation_content.go",
+        "category": "source",
+        "sha256": "8f6ecf7ef36c475aa484768f8118fbe36f4364eb473f309ea1227e3dea2a0b7a",
+        "bytes": 14370
+      },
+      {
+        "path": "internal/application/conversation_context.go",
+        "category": "source",
+        "sha256": "2e04e7c9d40b715df4cc64f00010891ccb785a91aba676b26ee1395fd39fd9b9",
+        "bytes": 33399
+      },
+      {
+        "path": "internal/application/conversation_context_contributor.go",
+        "category": "source",
+        "sha256": "6159b6052a5ad427aef32c06d5aeb2b6a754dd38a5984c5ab6e88897bc11d401",
+        "bytes": 11765
+      },
+      {
+        "path": "internal/application/conversation_context_envelope.go",
+        "category": "source",
+        "sha256": "6589661a58ce967db014fde2ff3f8262d46613038651eb3ed54666be7cf3615a",
+        "bytes": 6310
+      },
+      {
+        "path": "internal/application/conversation_context_sources.go",
+        "category": "source",
+        "sha256": "a56166b32b7bd3a8641f4b99337585e0759447c70710b690401b6e2bce976377",
+        "bytes": 29076
+      },
+      {
+        "path": "internal/application/conversation_contract_publication.go",
+        "category": "source",
+        "sha256": "86a72ed643fa53f91610cb9d2ee73be9e04750096d6860a71ca3fa96bca08255",
+        "bytes": 8068
+      },
+      {
+        "path": "internal/application/conversation_contract_publication_batch.go",
+        "category": "source",
+        "sha256": "6578ef53066554bbb6c678c207079e4da74de7e7e6d0760b1205b7605394c74c",
+        "bytes": 2513
+      },
+      {
+        "path": "internal/application/conversation_delegation_batch.go",
+        "category": "source",
+        "sha256": "d2017dccccce2dd1a1bf8686f5cf35a236980890f1c7058be96b63b867c31e2e",
+        "bytes": 5598
+      },
+      {
+        "path": "internal/application/conversation_delegation_cancellation.go",
+        "category": "source",
+        "sha256": "f555d706b5e5ea89d80830b930b7595ab4a3beea2be7056b6f5e1b772c46c569",
+        "bytes": 750
+      },
+      {
+        "path": "internal/application/conversation_delegation_execution.go",
+        "category": "source",
+        "sha256": "fc9d1367b593012a7642d7901d85ebf4bf629def534b263a793de2b0fefff952",
+        "bytes": 6959
+      },
+      {
+        "path": "internal/application/conversation_delegation_sources.go",
+        "category": "source",
+        "sha256": "c771531a70ab973a136ef1b516af1744abd47a845d1a900c1ebc8e90caf05bcd",
+        "bytes": 14223
+      },
+      {
+        "path": "internal/application/conversation_delegations.go",
+        "category": "source",
+        "sha256": "2dd870d9e00109fb9f35d8a78bdb18c08c77033b6285865afe8dcb81014c18c3",
+        "bytes": 36072
+      },
+      {
+        "path": "internal/application/conversation_delivered_history_batch.go",
+        "category": "source",
+        "sha256": "f9770fd6205abbe474c902805b87cf20f2959703da09ce240f9c3851ed1c831a",
+        "bytes": 4992
+      },
+      {
+        "path": "internal/application/conversation_delivery_artifact.go",
+        "category": "source",
+        "sha256": "410c89f1987153bb25773d1c8a152546c2dc3175de3d731f2216ea348710ee46",
+        "bytes": 3430
+      },
+      {
+        "path": "internal/application/conversation_delivery_artifact_sources.go",
+        "category": "source",
+        "sha256": "c614c8e3d0cf25fccf04c60e61748ba88aaa0365f753f60e76c3f3bb9f1231ba",
+        "bytes": 1285
+      },
+      {
+        "path": "internal/application/conversation_delivery_collaboration_sources.go",
+        "category": "source",
+        "sha256": "5100da5e3428b159a87126dbd3a8f00eeb792a6704652867ab0801177d7d374c",
+        "bytes": 2338
+      },
+      {
+        "path": "internal/application/conversation_delivery_execution_sources.go",
+        "category": "source",
+        "sha256": "ee075a8993b9134fab6f9b1b948380b30521d0a9f06124a8749e002f9f65dbfb",
+        "bytes": 6911
+      },
+      {
+        "path": "internal/application/conversation_delivery_history_sources.go",
+        "category": "source",
+        "sha256": "34c939fab3d96d1e7a7ce568b49fd20d07a209960f90f9dda49224bcc927d252",
+        "bytes": 5475
+      },
+      {
+        "path": "internal/application/conversation_delivery_personal_sources.go",
+        "category": "source",
+        "sha256": "f30f2dae174f92bda89ca86ecf8fc131f56a87d61dc69c373125870e5ffecec8",
+        "bytes": 9005
+      },
+      {
+        "path": "internal/application/conversation_delivery_publication.go",
+        "category": "source",
+        "sha256": "dfbadbae0de6745c8882c314c8e32ec42d731a55556650993815e38c799b0789",
+        "bytes": 8281
+      },
+      {
+        "path": "internal/application/conversation_delivery_result.go",
+        "category": "source",
+        "sha256": "8d1f8295e1238687062fd125db2f2193472f4110a535d122ceba09a516151dba",
+        "bytes": 4887
+      },
+      {
+        "path": "internal/application/conversation_delivery_task_sources.go",
+        "category": "source",
+        "sha256": "223baf3872f4250a477d7b3fef6ae435f2c8bfe09faed59800b571118ac0d108",
+        "bytes": 22796
+      },
+      {
+        "path": "internal/application/conversation_delivery_tool_sources.go",
+        "category": "source",
+        "sha256": "137c5f802314c5aa265007d7f5b13a7c4e3a862c883bf6b01b71455947b5bcb2",
+        "bytes": 4551
+      },
+      {
+        "path": "internal/application/conversation_dependencies.go",
+        "category": "source",
+        "sha256": "5cff9a49fedfdcce2a1beec27824ab85497b09fb59d9235794d837f099dc0744",
+        "bytes": 7839
+      },
+      {
+        "path": "internal/application/conversation_dependency_sources.go",
+        "category": "source",
+        "sha256": "0d1397a74094227d9555befe111fc1d600bdcf0e9c75b77ddfa858485edb389d",
+        "bytes": 15135
+      },
+      {
+        "path": "internal/application/conversation_disagreement.go",
+        "category": "source",
+        "sha256": "7d3a5ecb8332a97b6bb4e06b282bd5ecd102e3a23b5c0c2f46e49e06bc3a8a34",
+        "bytes": 9218
+      },
+      {
+        "path": "internal/application/conversation_dispatch.go",
+        "category": "source",
+        "sha256": "79086ecec8a6eedba0f2f3b49c5e31033c829e98de1d5aa8bcba3530ebe55254",
+        "bytes": 13632
+      },
+      {
+        "path": "internal/application/conversation_effect_projection.go",
+        "category": "source",
+        "sha256": "7fcfdfd8494c0236c98574719b77d396ece027c2e6e308c332a0cd4f56bf12e0",
+        "bytes": 4158
+      },
+      {
+        "path": "internal/application/conversation_effect_registry.go",
+        "category": "source",
+        "sha256": "49176101f3f252044debaed26619de8d414759b01acb981a7c9f3550cae8eeca",
+        "bytes": 26218
+      },
+      {
+        "path": "internal/application/conversation_execution.go",
+        "category": "source",
+        "sha256": "0c990e8065647f5f5fa014dadf8b6820f4720218642bc03651c772536b4c27ca",
+        "bytes": 72292
+      },
+      {
+        "path": "internal/application/conversation_execution_call_batch.go",
+        "category": "source",
+        "sha256": "92903a4c6e5cdff8bf265914b802b8678934b1be42431b0910ecba076f44fba3",
+        "bytes": 1819
+      },
+      {
+        "path": "internal/application/conversation_execution_context.go",
+        "category": "source",
+        "sha256": "74b22ccea7cd1d26b30d9e7180eb4efff7949a2ca8deb90fb03d5b3b67e5b45e",
+        "bytes": 25211
+      },
+      {
+        "path": "internal/application/conversation_execution_history.go",
+        "category": "source",
+        "sha256": "abc45c77861028fb39f39247b90e570faf6d4909ceb99a21dd4475f8a32a7c6c",
+        "bytes": 2582
+      },
+      {
+        "path": "internal/application/conversation_execution_read.go",
+        "category": "source",
+        "sha256": "4865a924fa542beb3ff6ebf53d9bdf6fe9718b539b6a922ad8620483d7b8ecb5",
+        "bytes": 23360
+      },
+      {
+        "path": "internal/application/conversation_execution_sharing.go",
+        "category": "source",
+        "sha256": "b50aa867a6bae2d2d5767dc1441e19e391fc5faf1c5659e4e0bacb86b725e28a",
+        "bytes": 12694
+      },
+      {
+        "path": "internal/application/conversation_execution_stream.go",
+        "category": "source",
+        "sha256": "a339fdef2f328bd784fda3de9d7308fc604439835a60d73ff7d596f0933af7b2",
+        "bytes": 14250
+      },
+      {
+        "path": "internal/application/conversation_execution_terminal_policy.go",
+        "category": "source",
+        "sha256": "bade220ab1e42fed71cd1fbff42f9d95de6cff9ff91427793ceb482d968113a8",
+        "bytes": 14033
+      },
+      {
+        "path": "internal/application/conversation_execution_tools.go",
+        "category": "source",
+        "sha256": "16aca8a7e2415796a1d76f19db74a96b40cad227b977a7014f30ca621bdcad20",
+        "bytes": 9137
+      },
+      {
+        "path": "internal/application/conversation_external_agents.go",
+        "category": "source",
+        "sha256": "05d884cb17776b09e2e9ee947808fd452e2d74bca82ef4af2c42727fde51c067",
+        "bytes": 5220
+      },
+      {
+        "path": "internal/application/conversation_harness_config.go",
+        "category": "source",
+        "sha256": "258a7504ae1ce58ab97bb658665c759b8226e11c137aca4390eccb699585c218",
+        "bytes": 10261
+      },
+      {
+        "path": "internal/application/conversation_harness_spec.go",
+        "category": "source",
+        "sha256": "1556955a5f951d0cd1dab6af99daf9cd6c925309981e67b52f35fed428b1ee78",
+        "bytes": 18875
+      },
+      {
+        "path": "internal/application/conversation_history_message_batch.go",
+        "category": "source",
+        "sha256": "a385f5d45b03604e756670fdb46489d11470cb297c2072c54c629d1d2a5d4dd5",
+        "bytes": 1805
+      },
+      {
+        "path": "internal/application/conversation_history_source_evaluation.go",
+        "category": "source",
+        "sha256": "1ee3a6d19197f0b9b688f5d182f19bb7bd5d6bc6dd01ea61f1370ca53e5fa3f4",
+        "bytes": 6495
+      },
+      {
+        "path": "internal/application/conversation_image_hydrator.go",
+        "category": "source",
+        "sha256": "9b8950eb2ccc02e4e57200cf36d660445ffa06dc19dc7223036f242977d2bac8",
+        "bytes": 7348
+      },
+      {
+        "path": "internal/application/conversation_interaction.go",
+        "category": "source",
+        "sha256": "23b147ea2dcced88ae4e9d794e9a2fc55376e8ae99caf258fe26295c8efb475b",
+        "bytes": 17311
+      },
+      {
+        "path": "internal/application/conversation_interaction_registry.go",
+        "category": "source",
+        "sha256": "421e03e23250113bda60b95212931f1562b061cfadd082c90d68424482e59b57",
+        "bytes": 1158
+      },
+      {
+        "path": "internal/application/conversation_interactive_context.go",
+        "category": "source",
+        "sha256": "50a30a6ffd94fa1f3ed71c1692a9d1d928e6a79300dc44f9cd74c482cbfcb869",
+        "bytes": 17605
+      },
+      {
+        "path": "internal/application/conversation_interactive_evidence.go",
+        "category": "source",
+        "sha256": "1979fe9d7135a65fb1f88a6fd9bd4b7092fa7a1f2106755cf09f8ed4c3ec8073",
+        "bytes": 5750
+      },
+      {
+        "path": "internal/application/conversation_interactive_output.go",
+        "category": "source",
+        "sha256": "acc7784d5169acc40e56b7f08e00eb24eecea597c49f6aa517788c3c96120d67",
+        "bytes": 7668
+      },
+      {
+        "path": "internal/application/conversation_interactive_protocol.go",
+        "category": "source",
+        "sha256": "297af2dad1c56a2a91d85216ad05ab0a32a5b8d94b06914e1cd74f309fa8d693",
+        "bytes": 1429
+      },
+      {
+        "path": "internal/application/conversation_interactive_schema_prompt.go",
+        "category": "source",
+        "sha256": "43c7db0b95df5e339b96f8575d03be354f01a7cace726f801a27f8b13ecd1b75",
+        "bytes": 7883
+      },
+      {
+        "path": "internal/application/conversation_interactive_terminal.go",
+        "category": "source",
+        "sha256": "098d3271be79091793a8a7b3cc0360bf641d10990e385bc89d1eca6bb323e150",
+        "bytes": 14094
+      },
+      {
+        "path": "internal/application/conversation_kernel_runtime.go",
+        "category": "source",
+        "sha256": "18087fcfbf3b7027dfac33968596b65a6e15cabd67e9a96e6336a917d5420c0b",
+        "bytes": 7035
+      },
+      {
+        "path": "internal/application/conversation_lifecycle.go",
+        "category": "source",
+        "sha256": "cd8767e6fc0c4204c457147765d8a64a0f8dc6c91c6ec8e1367e47d88b5a65c4",
+        "bytes": 27195
+      },
+      {
+        "path": "internal/application/conversation_maintenance_runtime.go",
+        "category": "source",
+        "sha256": "db04204a5017db3928b3d2ea3c889c5554c93b511d82d21179503fb7a7d7b828",
+        "bytes": 2684
+      },
+      {
+        "path": "internal/application/conversation_memory.go",
+        "category": "source",
+        "sha256": "40e6bf9bd2aa8c25f534eaab89819c30e0efb641cba378a6dfbd2497f7dccd5a",
+        "bytes": 6750
+      },
+      {
+        "path": "internal/application/conversation_memory_admission.go",
+        "category": "source",
+        "sha256": "47e110d8214f057d99cb5c241bc79eba6628f3978d37abf5ad98c110193f461c",
+        "bytes": 2740
+      },
+      {
+        "path": "internal/application/conversation_memory_candidates.go",
+        "category": "source",
+        "sha256": "ab0f1dcf7471946d2d695e0c72f025c6fcb2f82afc789c174963f68ddc3a40cf",
+        "bytes": 22504
+      },
+      {
+        "path": "internal/application/conversation_memory_snapshot_effect.go",
+        "category": "source",
+        "sha256": "b6a1e1df8f162d12cb160847a77d7edc2aa878cae7aac6497154b9ab66361700",
+        "bytes": 6582
+      },
+      {
+        "path": "internal/application/conversation_memory_summary.go",
+        "category": "source",
+        "sha256": "f82be9412b23417351ae3bc734cc0b4341b7646e94f1aed5a923c90717855e1e",
+        "bytes": 3357
+      },
+      {
+        "path": "internal/application/conversation_message_citation_batch.go",
+        "category": "source",
+        "sha256": "ca7635ce844a91d2891d0bc817b3fcedeb143411664af1e7a6db0fa1602a38c7",
+        "bytes": 1748
+      },
+      {
+        "path": "internal/application/conversation_model_admission.go",
+        "category": "source",
+        "sha256": "a32cfc93e5102848eadc2b1b896f5e87314a0024bf0a8a5f7ad4ab5cad05594a",
+        "bytes": 8213
+      },
+      {
+        "path": "internal/application/conversation_model_billing.go",
+        "category": "source",
+        "sha256": "c1189ec58253a31ec9f4c214d65799e259ce4bfd88212dbf404d51170358277c",
+        "bytes": 1500
+      },
+      {
+        "path": "internal/application/conversation_model_effect.go",
+        "category": "source",
+        "sha256": "10d15f70440364a92d26c52b1638a3c264c57a3e6b36bccf05b376fb0f206162",
+        "bytes": 29121
+      },
+      {
+        "path": "internal/application/conversation_model_memory_evidence.go",
+        "category": "source",
+        "sha256": "7b660eecef6f9522f7042c8bc0e5602f956e04ade2ec24cdfc896e326199cc9c",
+        "bytes": 4537
+      },
+      {
+        "path": "internal/application/conversation_model_memory_projection.go",
+        "category": "source",
+        "sha256": "81433b9738698737692c3c40eeadbdbba21377f8c28c7258a737833b6c3be8a3",
+        "bytes": 4569
+      },
+      {
+        "path": "internal/application/conversation_model_retry.go",
+        "category": "source",
+        "sha256": "dfedcc3dee2c86ca473cf82bcfb49b26160ba9692aeed6a2b9c7c3376c8d991b",
+        "bytes": 15568
+      },
+      {
+        "path": "internal/application/conversation_model_routing.go",
+        "category": "source",
+        "sha256": "385348aa219f960b1252216b0098a7669e36ddfd3d1e76e015fb643521ff963d",
+        "bytes": 5476
+      },
+      {
+        "path": "internal/application/conversation_model_work_budget_projection.go",
+        "category": "source",
+        "sha256": "55568206bcdee511a37078c071f332df37a3ba6d5cc3ac4fcef95bc88001d546",
+        "bytes": 2994
+      },
+      {
+        "path": "internal/application/conversation_models.go",
+        "category": "source",
+        "sha256": "3ddc33d057f984d1ebcce88dae431c543774c7ca95ec5b7bb0263155a41813d0",
+        "bytes": 23021
+      },
+      {
+        "path": "internal/application/conversation_observability.go",
+        "category": "source",
+        "sha256": "f98252332225785609dfb3965fbe1ef8ddc2866b40d9c756677ee018c14a15df",
+        "bytes": 723
+      },
+      {
+        "path": "internal/application/conversation_operation_scope.go",
+        "category": "source",
+        "sha256": "e8afaf072fa687bfa1cd6ec43422c79e481bb2a99f2868cb2dc329a13ed010b7",
+        "bytes": 3499
+      },
+      {
+        "path": "internal/application/conversation_outcome_inspection.go",
+        "category": "source",
+        "sha256": "c5209529960d37b5a8b5afd67afefda9ae5d14d670c20daf27fe71437b5729ea",
+        "bytes": 5470
+      },
+      {
+        "path": "internal/application/conversation_participant_delivery.go",
+        "category": "source",
+        "sha256": "69fda86082eacbcbe4ad4e4ddc62d3510fed8b4b0789bcb33cec80b41f36a508",
+        "bytes": 5827
+      },
+      {
+        "path": "internal/application/conversation_participants.go",
+        "category": "source",
+        "sha256": "9c4bfb2578551d11b1c3c97783673df6857884ec581eecbec7f04dccab56d477",
+        "bytes": 10851
+      },
+      {
+        "path": "internal/application/conversation_peer_inbox.go",
+        "category": "source",
+        "sha256": "e6d2ac213a6979bd5baef9900c5548934e59101c98f6012133402d44eaa16e9a",
+        "bytes": 4777
+      },
+      {
+        "path": "internal/application/conversation_personal_tools.go",
+        "category": "source",
+        "sha256": "5cfa997aab76f9f64e56116862e38a10998c49a54bde022662829f8eaf0c1df6",
+        "bytes": 27232
+      },
+      {
+        "path": "internal/application/conversation_plan_artifact_batch.go",
+        "category": "source",
+        "sha256": "1496b0b1fe0a131c0c271eeec2171b1c8ee737bf91ff2507394d6fec62c14289",
+        "bytes": 2830
+      },
+      {
+        "path": "internal/application/conversation_plan_input_batch.go",
+        "category": "source",
+        "sha256": "a7541a45c34c938e3a7377913f081d5c32010965eebbde4787093791932895e6",
+        "bytes": 1796
+      },
+      {
+        "path": "internal/application/conversation_plan_source_batch.go",
+        "category": "source",
+        "sha256": "3a6aa1b2e97bb05ed62d56efd7857551603ccd84b1936ca601a75d4aa58e662f",
+        "bytes": 2965
+      },
+      {
+        "path": "internal/application/conversation_plan_sources.go",
+        "category": "source",
+        "sha256": "2f227626da67dc09959171a7d73f20a42fd258c14061b8b952bfd52a77e4a79d",
+        "bytes": 5559
+      },
+      {
+        "path": "internal/application/conversation_plans.go",
+        "category": "source",
+        "sha256": "698092bd03817e47d6eb700583d49adc35b8648ce6fd8323a1e765197b5cbdbc",
+        "bytes": 8872
+      },
+      {
+        "path": "internal/application/conversation_profile.go",
+        "category": "source",
+        "sha256": "fb8a7505e13bd14c05854e1fe9fb65212e0c5f8d5d792e4a887e5c47c4d384d4",
+        "bytes": 9945
+      },
+      {
+        "path": "internal/application/conversation_provenance.go",
+        "category": "source",
+        "sha256": "bfb2780fbc4d1b1dd11a3c7e58444d2e9a68fb15917c256ff0229b095c86275a",
+        "bytes": 2100
+      },
+      {
+        "path": "internal/application/conversation_recall.go",
+        "category": "source",
+        "sha256": "80f34275ac940956b8a17e8b9e638608ea928cf2d1259f71a8e1ae37827fb408",
+        "bytes": 17195
+      },
+      {
+        "path": "internal/application/conversation_record_batch.go",
+        "category": "source",
+        "sha256": "1060abd88666384a1a1280bc066c7c020af530ddcf67414a4c08472c65aa704e",
+        "bytes": 1624
+      },
+      {
+        "path": "internal/application/conversation_repository_ports.go",
+        "category": "source",
+        "sha256": "f686de80c33b7c28f105a8d645b87e53e89a31e210ff7c25d5c3aa0f8e662499",
+        "bytes": 25692
+      },
+      {
+        "path": "internal/application/conversation_result.go",
+        "category": "source",
+        "sha256": "f5801f5ca196e43603c6c592c34c9e95aa4b29625db80257e8e3f39310f259e3",
+        "bytes": 6418
+      },
+      {
+        "path": "internal/application/conversation_result_record_batch.go",
+        "category": "source",
+        "sha256": "9541e497bab50660f2623b566178ff58b60fc25f251bd10a6f8c7073473137b6",
+        "bytes": 2726
+      },
+      {
+        "path": "internal/application/conversation_run_control.go",
+        "category": "source",
+        "sha256": "d0026083ccc335bb451b5cbcc2a2b784b79d664ea56351bb6b26a066347b56ef",
+        "bytes": 4611
+      },
+      {
+        "path": "internal/application/conversation_run_envelope.go",
+        "category": "source",
+        "sha256": "23b6807605b71fc3eda32fce333ff710ca6a42a66dca2ce31a4477ef1b96ef00",
+        "bytes": 27863
+      },
+      {
+        "path": "internal/application/conversation_run_interruptions.go",
+        "category": "source",
+        "sha256": "966328232ac3fdae6bfe8b9a6feab357a8d60a1d8418222952cfb4c236ec8e5f",
+        "bytes": 1798
+      },
+      {
+        "path": "internal/application/conversation_run_orchestrator.go",
+        "category": "source",
+        "sha256": "1e542ddf7807bc9d5b02f47d488dab57a8af8c536fbdb2a23109d45214e3736a",
+        "bytes": 23302
+      },
+      {
+        "path": "internal/application/conversation_run_plan.go",
+        "category": "source",
+        "sha256": "571c213926058495cd1e51fccb475ced7f239c69b07a0b61c513b832628d921c",
+        "bytes": 45934
+      },
+      {
+        "path": "internal/application/conversation_run_progress_batch.go",
+        "category": "source",
+        "sha256": "af2904b785a8a9a3f9da707c5782ff1dc944db1ae21d464d64587c3d85bb6ada",
+        "bytes": 2211
+      },
+      {
+        "path": "internal/application/conversation_run_snapshot_batch.go",
+        "category": "source",
+        "sha256": "a94c1274775b3a6231402ecc7e879114582c78be9472d421359958b3c05f19d0",
+        "bytes": 2552
+      },
+      {
+        "path": "internal/application/conversation_schedule_sources.go",
+        "category": "source",
+        "sha256": "d69fbb1c170a746fae2eec40075569492eeedd28d8fb3805c0f78772456017a2",
+        "bytes": 2726
+      },
+      {
+        "path": "internal/application/conversation_scoped_source_history.go",
+        "category": "source",
+        "sha256": "e8d8e2ec5250b9e4bb894c49df5669f2eda7e1ab060ceecc9af9cb8b89b20285",
+        "bytes": 2857
+      },
+      {
+        "path": "internal/application/conversation_service.go",
+        "category": "source",
+        "sha256": "ebd8086677049fd0a90c7b1ce1ea4b994d62f8d893181997acbbe68dca77c543",
+        "bytes": 54868
+      },
+      {
+        "path": "internal/application/conversation_shared_sources.go",
+        "category": "source",
+        "sha256": "73b380ef2d95b8382032ba69b1aee655c25620db365754a12a44eac30558ffad",
+        "bytes": 20746
+      },
+      {
+        "path": "internal/application/conversation_skills.go",
+        "category": "source",
+        "sha256": "14fc9a8486dbd0b5d76bf24f1b1fdc2093c59577571b43cd4b88fa8b28f87d43",
+        "bytes": 27422
+      },
+      {
+        "path": "internal/application/conversation_source_authorization_batch.go",
+        "category": "source",
+        "sha256": "94ef53169b6aaaab4f232a7dd303b1e72ea645e519252f10853d8de1ab17b400",
+        "bytes": 6313
+      },
+      {
+        "path": "internal/application/conversation_source_authorization_scope.go",
+        "category": "source",
+        "sha256": "09165d9df4ba23bd43a3012ced260d9388f7fbd413e2f5364fa3c6455944c2ea",
+        "bytes": 1375
+      },
+      {
+        "path": "internal/application/conversation_source_cache.go",
+        "category": "source",
+        "sha256": "53caa48409dd82ee15328e147f11a643d76e6ebbadf1474afd869c29076faf84",
+        "bytes": 2388
+      },
+      {
+        "path": "internal/application/conversation_source_frontier.go",
+        "category": "source",
+        "sha256": "2fa2d8a0c6f782b12967f83f84eb3289af260476d2a4edb190f37398cdd2cfa9",
+        "bytes": 8741
+      },
+      {
+        "path": "internal/application/conversation_source_product_cache.go",
+        "category": "source",
+        "sha256": "9e8ec1a6232968f49a594fbf92972f1676c92619022f857a6412b02905de5462",
+        "bytes": 2698
+      },
+      {
+        "path": "internal/application/conversation_source_snapshot_query_batch.go",
+        "category": "source",
+        "sha256": "2ed2adb97c4a6aeec2e961cf254aa52eef0826346d75d565523ae483e061348b",
+        "bytes": 2239
+      },
+      {
+        "path": "internal/application/conversation_sources.go",
+        "category": "source",
+        "sha256": "3e4964ead2e2a23a213478b7a2f4687838da1b34eb424041cd318f2731b91922",
+        "bytes": 46058
+      },
+      {
+        "path": "internal/application/conversation_state_projection.go",
+        "category": "source",
+        "sha256": "dcecdd97f4360e808de4b69a7a3a16b3a9a9c6f961091d22a2a1979cb3f5d17c",
+        "bytes": 23311
+      },
+      {
+        "path": "internal/application/conversation_step_budget.go",
+        "category": "source",
+        "sha256": "51638d2a80f4740089da6e19520e4bdafd1443e5fec0706ca058b93cc64338ee",
+        "bytes": 3995
+      },
+      {
+        "path": "internal/application/conversation_stream.go",
+        "category": "source",
+        "sha256": "0e9872c79616ecff5ccddf631e002643fb228b2fff9ac6c1e1dfb34fef7bc2b3",
+        "bytes": 6692
+      },
+      {
+        "path": "internal/application/conversation_structured_input.go",
+        "category": "source",
+        "sha256": "8dee7e16c114dafa6a484a900d91bb2b0916fe8977a80202718533f6d9772261",
+        "bytes": 700
+      },
+      {
+        "path": "internal/application/conversation_task_agreement.go",
+        "category": "source",
+        "sha256": "e95607f505d2e7407aad488fdc85b7c320030750c92e984cf4fb204b1b856594",
+        "bytes": 2372
+      },
+      {
+        "path": "internal/application/conversation_task_artifact_batch.go",
+        "category": "source",
+        "sha256": "29aa8704c3d55b721acf2570a7e22b33161d1d274c15a3ad0dedfda21f0156f7",
+        "bytes": 4680
+      },
+      {
+        "path": "internal/application/conversation_task_batch.go",
+        "category": "source",
+        "sha256": "90fdfce7d9aa4adeb670a69f532199833c3bc267535472027643571f8a998d45",
+        "bytes": 1562
+      },
+      {
+        "path": "internal/application/conversation_task_completion.go",
+        "category": "source",
+        "sha256": "ad8c6ab146ee86b6c3eae2d430d0831312a22c610e20ce6fdba45d320c714212",
+        "bytes": 12670
+      },
+      {
+        "path": "internal/application/conversation_task_completion_batch.go",
+        "category": "source",
+        "sha256": "3d83f8bb87bd20e3fea9792ff3518df5ca81425e93123f233ffe99a31438abf2",
+        "bytes": 1823
+      },
+      {
+        "path": "internal/application/conversation_task_completion_constraint.go",
+        "category": "source",
+        "sha256": "405dcd1488a36e27e6d4c3afa2fb365659ecec3410a66dc5154017dd1b694183",
+        "bytes": 2288
+      },
+      {
+        "path": "internal/application/conversation_tasks.go",
+        "category": "source",
+        "sha256": "0927a7b260f67127adc2b590170fa3834d50f4b9255a011d07f6c2ab2ca4ebe1",
+        "bytes": 55525
+      },
+      {
+        "path": "internal/application/conversation_terminal_protocol.go",
+        "category": "source",
+        "sha256": "5fb209cdd7642299875ab2eb3e4860223891a552da15cabc9587fe8e8237dca5",
+        "bytes": 5132
+      },
+      {
+        "path": "internal/application/conversation_tool_admission.go",
+        "category": "source",
+        "sha256": "445234b1d256f8ea349c53bcab51fd22f922eb7921ee430153f48139923bed54",
+        "bytes": 3546
+      },
+      {
+        "path": "internal/application/conversation_tool_authorization_collection.go",
+        "category": "source",
+        "sha256": "4754a534531a194508c887807831c9f6b58374f8c6978a1fa29a2de6716866ed",
+        "bytes": 3354
+      },
+      {
+        "path": "internal/application/conversation_tool_effect_execution.go",
+        "category": "source",
+        "sha256": "2af53b1491fade87711c15b03d89828c14a3e2aba5ec48e54ef2e252fc292c12",
+        "bytes": 31985
+      },
+      {
+        "path": "internal/application/conversation_tool_error.go",
+        "category": "source",
+        "sha256": "2a5c5c529bc98108ab5be14f858b81f8ba8ea917c193976e30a779d91bcb30e6",
+        "bytes": 7709
+      },
+      {
+        "path": "internal/application/conversation_tool_execution_adapter.go",
+        "category": "source",
+        "sha256": "d7eb2132288f79ed5e7dc7988a4720cdfd0f8461d7b73f78e1d11f72e33e92df",
+        "bytes": 14382
+      },
+      {
+        "path": "internal/application/conversation_tool_protocol_registry.go",
+        "category": "source",
+        "sha256": "b0ccbef4cb87fcbc2e16e88face825d9329f3f3e069ef7e23b8fd001a980dfab",
+        "bytes": 7126
+      },
+      {
+        "path": "internal/application/conversation_trajectory.go",
+        "category": "source",
+        "sha256": "229745d5253c4cf4be1fa78ee975dc328ffeb500da663f0aaf0236766e1d13fe",
+        "bytes": 25885
+      },
+      {
+        "path": "internal/application/conversation_transfer.go",
+        "category": "source",
+        "sha256": "b5927e32998a1f4ac2195d178a096760185bf57e5324e09599fa17c6602c85fe",
+        "bytes": 9655
+      },
+      {
+        "path": "internal/application/conversation_use_cases.go",
+        "category": "source",
+        "sha256": "9db923a463d8339c700d1e35684be3bfee0bf96d868939805b25206bcbda5743",
+        "bytes": 2061
+      },
+      {
+        "path": "internal/application/conversation_verification.go",
+        "category": "source",
+        "sha256": "d2c778a5b4d255f5516e03ca910d364f660711fa8c39e42dc57b43e0300152a7",
+        "bytes": 6018
+      },
+      {
+        "path": "internal/application/data_scope.go",
+        "category": "source",
+        "sha256": "c33b4ac843a5890c3f64e6655a77d7e379d78f75831f03c6b9d965a1ce3c9598",
+        "bytes": 3412
+      },
+      {
+        "path": "internal/application/diagnostics_service.go",
+        "category": "source",
+        "sha256": "6ebfb8c987884d90b4aa71bc1510abb7460bc63be2b173a832fa9a2a0406e072",
+        "bytes": 4942
+      },
+      {
+        "path": "internal/application/dialog_state_service.go",
+        "category": "source",
+        "sha256": "4483c076f63d365b87c2c75543a9c6a9449248480497153a2737f9e26a467fc1",
+        "bytes": 13478
+      },
+      {
+        "path": "internal/application/direct_task_execution_service.go",
+        "category": "source",
+        "sha256": "e0d74c335ce86482c6c6f512c5fe8a5d6f32868ad59b2883eae959e3e170cc2a",
+        "bytes": 5281
+      },
+      {
+        "path": "internal/application/execution_capability_ports.go",
+        "category": "source",
+        "sha256": "0e96d65ba906aaafd4ef3d3efc6b27d251ddf08e75280dd21d441607c3383045",
+        "bytes": 5596
+      },
+      {
+        "path": "internal/application/failure_classification.go",
+        "category": "source",
+        "sha256": "c2be02970b4f8011043624eb9e63cbf33cb8ec65a991b71468ac8e590b69dc85",
+        "bytes": 1540
+      },
+      {
+        "path": "internal/application/interactive_execution_service.go",
+        "category": "source",
+        "sha256": "2861bc220053b4275c9c1b5949af78a3ca77f5397701c1d1106f503d0e9a9e9f",
+        "bytes": 35722
+      },
+      {
+        "path": "internal/application/interactive_kernel_runtime.go",
+        "category": "source",
+        "sha256": "7a97296e97d3c5fab135654dc00c3beaa93ecbe36ef60916c95fddc746ce85f7",
+        "bytes": 8843
+      },
+      {
+        "path": "internal/application/interactive_run_envelope.go",
+        "category": "source",
+        "sha256": "8d11405aea7b9889b7e35802b4c2f52f424c2ab2d8c676cbe00d4e8f3899ff15",
+        "bytes": 3633
+      },
+      {
+        "path": "internal/application/interactive_run_execution_source.go",
+        "category": "source",
+        "sha256": "6a8db939af656760faf225b240e11ec0ae76841f37028ca3cbdca445d6e4692a",
+        "bytes": 6998
+      },
+      {
+        "path": "internal/application/interactive_state_service.go",
+        "category": "source",
+        "sha256": "51ee234bad9d1e71ae6a1ac60729a4f19261e5166568cf9b3f29a757d8b4c02b",
+        "bytes": 20558
+      },
+      {
+        "path": "internal/application/lifecycle_executor.go",
+        "category": "source",
+        "sha256": "993d0f59d937ebdce2dafdacc11e760094080a918ae8ffe6bc238eb7b89dfd88",
+        "bytes": 5693
+      },
+      {
+        "path": "internal/application/memory_candidate_harness_adapter.go",
+        "category": "source",
+        "sha256": "e616fd2f1f799bb114eb28a96dc20c0d3241ccb0386aeb10f7883a56e7986559",
+        "bytes": 5949
+      },
+      {
+        "path": "internal/application/memory_evaluation.go",
+        "category": "source",
+        "sha256": "0a57bd07a55c1f995a8b2b0b69a7d372960be3bd215f259a4f3e04926277552b",
+        "bytes": 1354
+      },
+      {
+        "path": "internal/application/memory_harness_adapter.go",
+        "category": "source",
+        "sha256": "cb8a9c205e3c13f9e434a59a92ebeb904cc93f15f5e39b2519321b761101c3e3",
+        "bytes": 8444
+      },
+      {
+        "path": "internal/application/monitoring.go",
+        "category": "source",
+        "sha256": "b483f7027e6b6d1d852b2b14b239bf6c980ec27b6c0c3752f26cd6a65ff89cbb",
+        "bytes": 2624
+      },
+      {
+        "path": "internal/application/prompts/conversation_memory.txt",
+        "category": "embedded",
+        "sha256": "0831a9d825f0f4705360858987d421068f49f79ad3872210c747f158638cdb63",
+        "bytes": 1677
+      },
+      {
+        "path": "internal/application/prompts/conversation_summary.txt",
+        "category": "embedded",
+        "sha256": "a6f7d324696233953df13fc9f30da3dc0da4f91c6eecac1cd2453306644236a2",
+        "bytes": 4375
+      },
+      {
+        "path": "internal/application/proposal_service.go",
+        "category": "source",
+        "sha256": "0f7c06e107c77378e0e57d378a161ae817fd86d422134108438ed481d53af3a9",
+        "bytes": 13349
+      },
+      {
+        "path": "internal/application/route_validation.go",
+        "category": "source",
+        "sha256": "7b937d4adfc384296b9a5e230ced095cefaa9554ff5e2482bbdeac68656b93a7",
+        "bytes": 3424
+      },
+      {
+        "path": "internal/application/run_execution_runtime.go",
+        "category": "source",
+        "sha256": "c7c1299d1367985773f00c0a72cc539171c1f1b574a1bb9538749e275017b761",
+        "bytes": 17744
+      },
+      {
+        "path": "internal/application/run_execution_sources.go",
+        "category": "source",
+        "sha256": "7ff2dca98521ae50c5047de422c49be241de3d5d5422dcaf4053168ca8ae7bd0",
+        "bytes": 12808
+      },
+      {
+        "path": "internal/application/task_authorization.go",
+        "category": "source",
+        "sha256": "e1afaeb881c062c1ca1e04d0de42901b443c702392e1069ace4de35ee015977a",
+        "bytes": 1552
+      },
+      {
+        "path": "internal/application/task_child_control.go",
+        "category": "source",
+        "sha256": "787834de76b352d707aee856d5c12eb0a44de22a8db7f657a47b8451c1b10246",
+        "bytes": 6518
+      },
+      {
+        "path": "internal/application/task_claim_outcome.go",
+        "category": "source",
+        "sha256": "d66f7d761ac50a21d03e20fb439c978f32de1de12093ed0151519bdcbd7bec2e",
+        "bytes": 15745
+      },
+      {
+        "path": "internal/application/task_execution_service.go",
+        "category": "source",
+        "sha256": "accd89d7d674abdd5e3fa506279224e1a728eb12f515aa284975f692abc360a2",
+        "bytes": 70277
+      },
+      {
+        "path": "internal/application/task_kernel_runtime.go",
+        "category": "source",
+        "sha256": "f20b60b779a2003cbdd04181f318702c90f7196a1717f557ae2193bebaab4d0d",
+        "bytes": 12543
+      },
+      {
+        "path": "internal/application/task_memory.go",
+        "category": "source",
+        "sha256": "5df364be9bfba92716de4848a84f76612b7d241ac341c4318fdd4411eddd9de4",
+        "bytes": 18617
+      },
+      {
+        "path": "internal/application/task_operations_service.go",
+        "category": "source",
+        "sha256": "8302fecd7fef79a8143b7e073c17c80efb535a10d46578db5913091a232373d7",
+        "bytes": 4290
+      },
+      {
+        "path": "internal/application/task_result_projection.go",
+        "category": "source",
+        "sha256": "0e1f92ac019f84ca0c51db7602f6e71e52f301b73cae691f6448bf14ba4ddb8f",
+        "bytes": 2836
+      },
+      {
+        "path": "internal/application/task_run_envelope.go",
+        "category": "source",
+        "sha256": "13ac1ad37b7ddd9d72f3672005784f88f895715b29ffa1d3342041836108873b",
+        "bytes": 1954
+      },
+      {
+        "path": "internal/application/task_state_service.go",
+        "category": "source",
+        "sha256": "81bab8b812b4dc86030ebc9428032d1d51afb2f0f16c45a5629528b18895d0fc",
+        "bytes": 37854
+      },
+      {
+        "path": "internal/application/task_tool_knowledge_evidence.go",
+        "category": "source",
+        "sha256": "52f3eb87e9c51013459254aecfb89355810dcf2b617cc8f00073333e68e1e0e6",
+        "bytes": 3157
+      },
+      {
+        "path": "internal/application/task_tool_service.go",
+        "category": "source",
+        "sha256": "941c87249d6f14fa5bbfbfc544bc25779bb73d493acb7fe8595f11a104e31fd1",
+        "bytes": 9304
+      },
+      {
+        "path": "internal/assembly/saas/conversation_artifacts.go",
+        "category": "source",
+        "sha256": "c397a470cb9da8d370b69de35f91cf612c276e541964d3dc12a98043783abc5d",
+        "bytes": 2767
+      },
+      {
+        "path": "internal/assembly/saas/conversation_attachments.go",
+        "category": "source",
+        "sha256": "dff0dd344d9fc20d6d63ca46a3a5d28413f2cf03a0972b4f9d734c84970c6942",
+        "bytes": 2596
+      },
+      {
+        "path": "internal/assembly/saas/conversation_collaboration.go",
+        "category": "source",
+        "sha256": "82ebe59542f8d59cc2161a16fb71ae98569a754a0e1a8f168d16187af5b4b93b",
+        "bytes": 4793
+      },
+      {
+        "path": "internal/assembly/saas/conversation_execution_sharing.go",
+        "category": "source",
+        "sha256": "94b8e91c946683d34d69db9256156f4f3d7b88b34877728b6268e2dd376d7fc7",
+        "bytes": 2066
+      },
+      {
+        "path": "internal/assembly/saas/conversation_external_agents.go",
+        "category": "source",
+        "sha256": "a853335cd769b9064150947016e7e3a5a63d84e8a9658428c0f83d8819688705",
+        "bytes": 1510
+      },
+      {
+        "path": "internal/assembly/saas/conversation_identity.go",
+        "category": "source",
+        "sha256": "a01ef83a00ea673b908f4f2b1c980477f526bf514dce57806ac4c19178551ef7",
+        "bytes": 5795
+      },
+      {
+        "path": "internal/assembly/saas/conversation_results.go",
+        "category": "source",
+        "sha256": "218b8f16a20264717dc2a42c3840c2bc4a21e35ecd56eb9c129a1da8d9c68d71",
+        "bytes": 4182
+      },
+      {
+        "path": "internal/assembly/saas/conversation_skills.go",
+        "category": "source",
+        "sha256": "c2185086d7017448d30208af50a810e38026fc28b06d308c27a68b566f35a71e",
+        "bytes": 3699
+      },
+      {
+        "path": "internal/assembly/saas/conversation_tasks.go",
+        "category": "source",
+        "sha256": "1cae9b545df277f32465796f2b867b7d67c4dd40b833e87dd763fc7f3e33000a",
+        "bytes": 3136
+      },
+      {
+        "path": "internal/assembly/saas/conversation_trajectory.go",
+        "category": "source",
+        "sha256": "765d708dc0b20bb1669f534bdac1ea9979c11eb865c4b48266794567d5d1ce75",
+        "bytes": 2251
+      },
+      {
+        "path": "internal/assembly/saas/conversations.go",
+        "category": "source",
+        "sha256": "e2667cd0ea294840f5c48c95256c3aa935f85a25bc3626f06b7ebd1ec5e6a7d9",
+        "bytes": 7059
+      },
+      {
+        "path": "internal/assembly/saas/factory.go",
+        "category": "source",
+        "sha256": "82bf65d2ed90298b3aa08484731dd7ffe40bdb22e299cdfd9a3e709492ca870d",
+        "bytes": 19831
+      },
+      {
+        "path": "internal/assembly/saas/repositories.go",
+        "category": "source",
+        "sha256": "6f6b0c9c26cf83e13dc5ee0bdfe0481e1d14eb5c267adf1e5f757886f609caea",
+        "bytes": 17651
+      },
+      {
+        "path": "internal/capability/conversation.go",
+        "category": "source",
+        "sha256": "5dda0f485fc3ff79f8e15d27778a3771baa89b4486746981458894b08cf5ecc8",
+        "bytes": 3657
+      },
+      {
+        "path": "internal/composition/application_adapter.go",
+        "category": "source",
+        "sha256": "a8396e632a344ff7117b6e7866755c8e0b585e0548c4eec241a42f97f5a5c185",
+        "bytes": 3815
+      },
+      {
+        "path": "internal/composition/conversation/host_tools.go",
+        "category": "source",
+        "sha256": "f8a7653f4dc94757a3ceed1bfd68de257e6df96fac2f9f9b1296fcdedbec7983",
+        "bytes": 1385
+      },
+      {
+        "path": "internal/composition/conversation/service.go",
+        "category": "source",
+        "sha256": "8e3ab4efb3795fa9ffc1306d9135ba45af3ca4c410195f4171890a32dfda0674",
+        "bytes": 2510
+      },
+      {
+        "path": "internal/dataaccess/authorization.go",
+        "category": "source",
+        "sha256": "20a869626a1a0285e812d45b742eec60748c24280181b1a6c880c19fd9d1bc08",
+        "bytes": 1986
+      },
+      {
+        "path": "internal/dataaccess/conversation_artifacts.go",
+        "category": "source",
+        "sha256": "73497e68ec91d04f20790e72db70d6324ed5d90798c9835c9cd29f47134bc548",
+        "bytes": 1135
+      },
+      {
+        "path": "internal/dataaccess/conversation_context_lineage.go",
+        "category": "source",
+        "sha256": "c0f1ebc2b67eaa123b845fd3db15b2462ba117d4b0a09a07cb1ba546a3bd3f97",
+        "bytes": 1360
+      },
+      {
+        "path": "internal/dataaccess/conversation_delegations.go",
+        "category": "source",
+        "sha256": "a09eba566dd6ecf9895e7cee60ccd64d68f2ca07d87d67f44bfa9b46671238eb",
+        "bytes": 751
+      },
+      {
+        "path": "internal/dataaccess/conversation_execution_calls.go",
+        "category": "source",
+        "sha256": "89005d55cff2de8269ada2c2db80de8e2dfff85a9b18dad67ac6ff7c8e5279d5",
+        "bytes": 869
+      },
+      {
+        "path": "internal/dataaccess/conversation_history_messages.go",
+        "category": "source",
+        "sha256": "9a92e3aef5ef2f0636bfd82f63d4463f81a842d946584e459df00dcd6ed4c8de",
+        "bytes": 563
+      },
+      {
+        "path": "internal/dataaccess/conversation_run_progress.go",
+        "category": "source",
+        "sha256": "536d685367f8823ae8c24ebc1e37ad83ed66a1c43606d9db86d4421b523076fb",
+        "bytes": 976
+      },
+      {
+        "path": "internal/dataaccess/conversation_sources.go",
+        "category": "source",
+        "sha256": "31e1f48116381aa339c426ce487099efdef69570ed7d244d2f12a0c3e59ce132",
+        "bytes": 3918
+      },
+      {
+        "path": "internal/dataaccess/conversation_task_completions.go",
+        "category": "source",
+        "sha256": "945faff049d35b447dfe885c9d0d19d6f02a81f7caace0b74f3777e71864a60f",
+        "bytes": 719
+      },
+      {
+        "path": "internal/dataaccess/conversation_tasks.go",
+        "category": "source",
+        "sha256": "7890d484ea717df3e3ab6d9a48c3ceca82110c2befd0a5d0436ea437d5c6f744",
+        "bytes": 595
+      },
+      {
+        "path": "internal/dataaccess/conversations.go",
+        "category": "source",
+        "sha256": "26d49b7e838fa6f513b553c026903649c3be6170036b0fe42400f606ddcc3f24",
+        "bytes": 626
+      },
+      {
+        "path": "internal/dataaccess/lifecycle.go",
+        "category": "source",
+        "sha256": "69fde2fd25c7bad913dda5122ad9c79703182ad886f8db88e77c16719af40fa7",
+        "bytes": 970
+      },
+      {
+        "path": "internal/definition/profile.go",
+        "category": "source",
+        "sha256": "d65825ffdf8c97b5a69fb873d9a67ab3caf5e78ba4c12a0fdc351b70ce0bd7c5",
+        "bytes": 6476
+      },
+      {
+        "path": "internal/definition/task_tool_catalog.go",
+        "category": "source",
+        "sha256": "841e68b4f7463f67d0f772f2a69bdf90d405806db49a3c2bdfaa129dc8bb41af",
+        "bytes": 2385
+      },
+      {
+        "path": "internal/definition/validation.go",
+        "category": "source",
+        "sha256": "7c8ba2ca6a1759a2124322d0d475f4a83d12534b14b7143f5e0e6d2dde1de003",
+        "bytes": 19110
+      },
+      {
+        "path": "internal/enterprise/conversation/background_run_planner.go",
+        "category": "source",
+        "sha256": "80c19d87ecca2585bff858f32d78646050320ad2588869c3c84f8db617934ae8",
+        "bytes": 9664
+      },
+      {
+        "path": "internal/enterprise/conversation/code_effect_handler.go",
+        "category": "source",
+        "sha256": "597cf6ba6c798915e01249d8c587e6735889c6cf5399868c7a50581278e9704d",
+        "bytes": 7743
+      },
+      {
+        "path": "internal/enterprise/conversation/coding_effect_handler.go",
+        "category": "source",
+        "sha256": "06001d426873747d25d5760f092c4cb3bc26c76f4308860dd65b6a3536eb7979",
+        "bytes": 5051
+      },
+      {
+        "path": "internal/enterprise/conversation/digest.go",
+        "category": "source",
+        "sha256": "3f0664e132ec06d40efc4a6962e07194e321f62627b75aead5d402ac9acf57da",
+        "bytes": 541
+      },
+      {
+        "path": "internal/enterprise/conversation/failure_classifier.go",
+        "category": "source",
+        "sha256": "351691780623c2d96e8a79706e3374b9073aa3a0d9c5022da80b5216088fd49c",
+        "bytes": 3999
+      },
+      {
+        "path": "internal/enterprise/conversation/interaction_projection.go",
+        "category": "source",
+        "sha256": "a457858ace40d0076708a9cbd33ffa44b411ca82be6cf04cce0ae6cd7a21d0be",
+        "bytes": 5986
+      },
+      {
+        "path": "internal/enterprise/conversation/interaction_protocol.go",
+        "category": "source",
+        "sha256": "79b31728107b92a1ef209810773af9f1da3fb7123193bdc220cb8c933b1b50b1",
+        "bytes": 11610
+      },
+      {
+        "path": "internal/enterprise/conversation/memory_effect_handler.go",
+        "category": "source",
+        "sha256": "ba2b171734d2f4291dda349e44101f08c4cb1875a7969e30b765233f3e631cba",
+        "bytes": 11601
+      },
+      {
+        "path": "internal/enterprise/conversation/memory_snapshot_effect_handler.go",
+        "category": "source",
+        "sha256": "4fd2cf17b8c23fd5dabfb3df67176e6f9395e260f6c230f526c366d8af90fdd9",
+        "bytes": 11224
+      },
+      {
+        "path": "internal/enterprise/conversation/model_effect_handler.go",
+        "category": "source",
+        "sha256": "6fbc0c0699c7fc95f0a29b76f44a66f13d46bda3af780b673c5afada51177c10",
+        "bytes": 50655
+      },
+      {
+        "path": "internal/enterprise/conversation/model_memory_evidence.go",
+        "category": "source",
+        "sha256": "6825e6553c38d949963db10e0ff7a1c61c663f39497d31a73ceb1a8fca203205",
+        "bytes": 21460
+      },
+      {
+        "path": "internal/enterprise/conversation/model_policy.go",
+        "category": "source",
+        "sha256": "6ba533fe371b95990bd602ade11853f7bfab694d835cd4c97996f13c05f20b51",
+        "bytes": 7747
+      },
+      {
+        "path": "internal/enterprise/conversation/model_provider_cache_scope.go",
+        "category": "source",
+        "sha256": "720392bc8a6acf7fc7e9d32b7e259682fff09e0aa9cc3b8a3751e028c45ddcef",
+        "bytes": 9370
+      },
+      {
+        "path": "internal/enterprise/conversation/model_work_budget_projection.go",
+        "category": "source",
+        "sha256": "0c6137f0a4bc1d322ac3b0ee007dededdb67beb249c5751c543b1cea8abd1e96",
+        "bytes": 9392
+      },
+      {
+        "path": "internal/enterprise/conversation/peer_run_planner.go",
+        "category": "source",
+        "sha256": "c75f2009f21935fbad7edd23e36af79072f426398e66dea6680084671abcd878",
+        "bytes": 7160
+      },
+      {
+        "path": "internal/enterprise/conversation/run_compiler.go",
+        "category": "source",
+        "sha256": "1725485813dcc187635dca7c82aeaf3ead8a4f3398f48f6a3f5401a645698540",
+        "bytes": 5919
+      },
+      {
+        "path": "internal/enterprise/conversation/run_lifecycle_projection.go",
+        "category": "source",
+        "sha256": "40d1ab803ab9ac785261e46b194a816f3f0731addfceea80dccbdae560a58a25",
+        "bytes": 1405
+      },
+      {
+        "path": "internal/enterprise/conversation/run_storage.go",
+        "category": "source",
+        "sha256": "586e0e82d93aa282604732a08026515c019648d23afce5aa0ccd0df04b84e522",
+        "bytes": 2375
+      },
+      {
+        "path": "internal/enterprise/conversation/tool_effect_adapter.go",
+        "category": "source",
+        "sha256": "dc5fa5a2bb588ab7432dd64f1d60aa9e6cb3590c85f110af407b8f7f3b6c7f2a",
+        "bytes": 3881
+      },
+      {
+        "path": "internal/enterprise/conversation/tool_effect_handler.go",
+        "category": "source",
+        "sha256": "f0be37767543d790a99a2b3165fdd997c264c7ce2c89b5ad4012de83c528b9d5",
+        "bytes": 44639
+      },
+      {
+        "path": "internal/enterprise/conversation/tool_projection.go",
+        "category": "source",
+        "sha256": "09f4bdc4ca2da7377c1e9dab565eeb2c707fc1f92dcc4d6ce21fac0d722c301e",
+        "bytes": 4718
+      },
+      {
+        "path": "internal/enterprise/effectusage/usage.go",
+        "category": "source",
+        "sha256": "57a34f5dc8a7c7ce14857b9abe638543c0131d77475246b39469c9aec9822eea",
+        "bytes": 6780
+      },
+      {
+        "path": "internal/enterprise/interactive/model_effect_handler.go",
+        "category": "source",
+        "sha256": "902a435f816daa4bf092412ef31a3b527eb0ee60be1b950ecc851a0cb963b04e",
+        "bytes": 15360
+      },
+      {
+        "path": "internal/enterprise/interactive/run_compiler.go",
+        "category": "source",
+        "sha256": "3cac1b0ec74bb7a0d5384624196f40ef8d9daa714ed0ab3c7cc4c267c90c811d",
+        "bytes": 6878
+      },
+      {
+        "path": "internal/enterprise/interactive/run_execution_spec.go",
+        "category": "source",
+        "sha256": "40aa11b993b1abf97d9d1457a73081dcad641654890806c80907b13714bf8414",
+        "bytes": 2865
+      },
+      {
+        "path": "internal/enterprise/interactive/run_storage.go",
+        "category": "source",
+        "sha256": "61a3c54b4cd98989749a74eb3cfea48dc288735068a2947443543669fa9e27ba",
+        "bytes": 5864
+      },
+      {
+        "path": "internal/enterprise/memory/adapter.go",
+        "category": "source",
+        "sha256": "c975319b4ad4d53dfddd44ff674e70199c5faa81e17bc095934b074bed8ca691",
+        "bytes": 5694
+      },
+      {
+        "path": "internal/enterprise/memory/candidate_sink.go",
+        "category": "source",
+        "sha256": "86381227cf92551cb1eaebdacd54bcb72835bc32200446dacb6a0235aec98129",
+        "bytes": 14152
+      },
+      {
+        "path": "internal/enterprise/memory/management.go",
+        "category": "source",
+        "sha256": "352ea23ed271e63417d2e75cd65481316e1e1372ff2594577c95604627c0e69e",
+        "bytes": 16617
+      },
+      {
+        "path": "internal/enterprise/memory/providers.go",
+        "category": "source",
+        "sha256": "1f50716e178105b4a2b22e20fbdf4608397e5e506ff0523ba19ab1355105789d",
+        "bytes": 11156
+      },
+      {
+        "path": "internal/enterprise/memory/source_validation.go",
+        "category": "source",
+        "sha256": "445d6b2ae9ffdc9cd47dc87687b1faab6bb89ed3e95ef8292138bfe817ece4c0",
+        "bytes": 11631
+      },
+      {
+        "path": "internal/enterprise/task/admission.go",
+        "category": "source",
+        "sha256": "9794d20a93afd5ab500f70c937998e866e7b228c94dc0f5a251085c520492dbb",
+        "bytes": 883
+      },
+      {
+        "path": "internal/enterprise/task/approval_expiry.go",
+        "category": "source",
+        "sha256": "38d96b31f849d64a7cb87254710c40991140e2b5caf6270bc25dd8a870d0666a",
+        "bytes": 635
+      },
+      {
+        "path": "internal/enterprise/task/approval_policy.go",
+        "category": "source",
+        "sha256": "86281e1c3d7b7f8dfffe5c01fbf164f19cdcb2f14ddbabb0b1c670c8bc559dc9",
+        "bytes": 6232
+      },
+      {
+        "path": "internal/enterprise/task/child_control.go",
+        "category": "source",
+        "sha256": "62a64ac21c52483a0cbde8cd04518341c045f99dbdb6f8360882d415488111ff",
+        "bytes": 1522
+      },
+      {
+        "path": "internal/enterprise/task/memory_candidate_effect_handler.go",
+        "category": "source",
+        "sha256": "5eba5e240c8505c2f63bd91eb2589c739803d062dd57064dc18bfc1fbaa14a84",
+        "bytes": 12505
+      },
+      {
+        "path": "internal/enterprise/task/memory_snapshot_effect_handler.go",
+        "category": "source",
+        "sha256": "116740ca391ce674a6f04b81dc51e94b5e4bd294987cbb350e6223748fc504fe",
+        "bytes": 11316
+      },
+      {
+        "path": "internal/enterprise/task/provider_cancel_effect_handler.go",
+        "category": "source",
+        "sha256": "8e6a53c61f2240ff0e91854f4d288cfa488853dfab4e96343dc3a2255326c1b2",
+        "bytes": 14251
+      },
+      {
+        "path": "internal/enterprise/task/provider_effect_handler.go",
+        "category": "source",
+        "sha256": "13759dc98caf1df0953d8f02966bd1b5ce094e660f03182b87e8c5b2df497be8",
+        "bytes": 33602
+      },
+      {
+        "path": "internal/enterprise/task/result_policy.go",
+        "category": "source",
+        "sha256": "258219b5d6a417b43c52230184da43e73ac59037241ad604a0632758a7199d12",
+        "bytes": 2909
+      },
+      {
+        "path": "internal/enterprise/task/run_compiler.go",
+        "category": "source",
+        "sha256": "16615070e4f73abe1dbc6cee517adb398d98950b4a53e8e33b606272a62bfdff",
+        "bytes": 10736
+      },
+      {
+        "path": "internal/enterprise/task/run_storage.go",
+        "category": "source",
+        "sha256": "08542a6e7f12538ce04210127b8070ac243eb16bb329723d9006067fb60bb9af",
+        "bytes": 1833
+      },
+      {
+        "path": "internal/enterprise/task/runtime_manifest.go",
+        "category": "source",
+        "sha256": "ad75087231fc734dff05673393dbaa7719a65d2dca6e244c7b3ce773a8c4a9ac",
+        "bytes": 3687
+      },
+      {
+        "path": "internal/execution/brief.go",
+        "category": "source",
+        "sha256": "a1314bbafefb79266d010e1a22674446d2bd5dc2b9f84fe0530a606a35eddae8",
+        "bytes": 3560
+      },
+      {
+        "path": "internal/execution/child_supervisor.go",
+        "category": "source",
+        "sha256": "a636b2c5a70038a3e188cf3ce5c7262c45ebff9278e005847bc77f70a28d3663",
+        "bytes": 3296
+      },
+      {
+        "path": "internal/execution/commit_failure.go",
+        "category": "source",
+        "sha256": "89d8033e517c3259c4398f0d082b35821202551a6c2c4c0f828deb88101df8c8",
+        "bytes": 964
+      },
+      {
+        "path": "internal/execution/disagreement.go",
+        "category": "source",
+        "sha256": "e63e009154901249f71d18a1cb257ae781949c9ab59d79c49262eaacf570af3c",
+        "bytes": 3132
+      },
+      {
+        "path": "internal/execution/effect_cache.go",
+        "category": "source",
+        "sha256": "086ee72f2f380df35ebe090b421ced5b856a60bbf032754838eafb4e556b562f",
+        "bytes": 7345
+      },
+      {
+        "path": "internal/execution/effect_dag_executor.go",
+        "category": "source",
+        "sha256": "6ada1bf868ededf5da4290f4c6818d3ddb80575ad1100761314fb13323ab6593",
+        "bytes": 11663
+      },
+      {
+        "path": "internal/execution/effect_dispatcher.go",
+        "category": "source",
+        "sha256": "206fe137ed8f7cdeb98bba8e8b830a8463b4853099c6d788cddc9eb4f0916a20",
+        "bytes": 27120
+      },
+      {
+        "path": "internal/execution/effect_extension_pipeline.go",
+        "category": "source",
+        "sha256": "93de409cd11172307e150f5f1e634a42b96959d15b53e5ddbc74a68f9f0322da",
+        "bytes": 12091
+      },
+      {
+        "path": "internal/execution/effect_handler_boundary.go",
+        "category": "source",
+        "sha256": "a9eea96d34d7ee3f5a453c298b57ace3ec3692f7be2df26a479f2503ae496916",
+        "bytes": 10202
+      },
+      {
+        "path": "internal/execution/effect_plan.go",
+        "category": "source",
+        "sha256": "71ebdc365f90df098829dada2858baa1267530ab5c9279981452c9e3f95d0486",
+        "bytes": 4927
+      },
+      {
+        "path": "internal/execution/effect_resource_pool.go",
+        "category": "source",
+        "sha256": "40fc63468fd99ae5ecbf3e9bf163e5dc85b8d116ee6a3a277a3d5289f7d4b5ac",
+        "bytes": 4897
+      },
+      {
+        "path": "internal/execution/effect_runtime.go",
+        "category": "source",
+        "sha256": "3b8ff1df6ac59dc1935499a7978b76bf429b8fb1221a256f901bd0082e1e1f08",
+        "bytes": 27414
+      },
+      {
+        "path": "internal/execution/interactive_evidence.go",
+        "category": "source",
+        "sha256": "b2450c6c19c0b380135f2f9b235e93778b3716088f893136c799fa6bf07e3469",
+        "bytes": 3191
+      },
+      {
+        "path": "internal/execution/json.go",
+        "category": "source",
+        "sha256": "a53ad45cdf74dbe269c735bcf9e011fe4f0d6d60ab94b46db2f349003adea9e5",
+        "bytes": 22854
+      },
+      {
+        "path": "internal/execution/lease_heartbeat.go",
+        "category": "source",
+        "sha256": "f7bf06fdbeeffb23f5b44092d002f89cfa62a6e949da0286fc7b5542333ad8f8",
+        "bytes": 1862
+      },
+      {
+        "path": "internal/execution/memory_pipeline.go",
+        "category": "source",
+        "sha256": "2c3d006166b354aa7336f6d95c95551f28bc5f057502f546a169e0b85e622274",
+        "bytes": 18615
+      },
+      {
+        "path": "internal/execution/run_lease_guard.go",
+        "category": "source",
+        "sha256": "f871fe298f697b301cc97e36aea094f2d65ea04f7d09f00d7e75b6439d9a5a87",
+        "bytes": 1941
+      },
+      {
+        "path": "internal/execution/run_runtime.go",
+        "category": "source",
+        "sha256": "b04532a169899e0e15e34e42cad2fc07947b687658c6a5f880791ed5f89451c5",
+        "bytes": 17745
+      },
+      {
+        "path": "internal/execution/task_budget.go",
+        "category": "source",
+        "sha256": "7e750c6d66036666c6956dde36135dc7d02ada8e89c3482809125adde3e86632",
+        "bytes": 884
+      },
+      {
+        "path": "internal/execution/task_completion_submit.go",
+        "category": "source",
+        "sha256": "cb55843a98239a9fa61b8927a986e41814af744311bc07a15411297eda2c6025",
+        "bytes": 6747
+      },
+      {
+        "path": "internal/execution/verification.go",
+        "category": "source",
+        "sha256": "5c844e538c6728423b01d26a5b2a1ebfc5b6c7d30cdf238913e924f51bdb06f5",
+        "bytes": 15558
+      },
+      {
+        "path": "internal/harness/budget.go",
+        "category": "source",
+        "sha256": "6764f947bad3cd4c1ac554517185f9fd3d12f2d0c7e1dcef5a232cd905c48262",
+        "bytes": 11624
+      },
+      {
+        "path": "internal/harness/cancellation.go",
+        "category": "source",
+        "sha256": "395ef0a4723274960747fb5d835f652125d71b67b8e4acb7db9c87fc46f0eb85",
+        "bytes": 4925
+      },
+      {
+        "path": "internal/harness/commit.go",
+        "category": "source",
+        "sha256": "a31ce85e5d8d0efc983433b8214f5b2a4a189b727149e4e2961b413564c48cb3",
+        "bytes": 5120
+      },
+      {
+        "path": "internal/harness/context_contributor.go",
+        "category": "source",
+        "sha256": "178d18d5420de91fb30acb3f812b5eb79a3b89aebf8b3214367ac0e6af064a45",
+        "bytes": 13633
+      },
+      {
+        "path": "internal/harness/context_fragment.go",
+        "category": "source",
+        "sha256": "8d7f6ae74f96adb22cb48064d096d8fd4d1e620ba94c96b2d3dff6aab61ebd1d",
+        "bytes": 20104
+      },
+      {
+        "path": "internal/harness/context_object_envelope.go",
+        "category": "source",
+        "sha256": "fa288b6b1e55096b4731ffd8828e5dca192908becd9ae5033299885c9e3241fb",
+        "bytes": 7050
+      },
+      {
+        "path": "internal/harness/effect_cache.go",
+        "category": "source",
+        "sha256": "337c67b15ef4f278bd916130a792a6ecc4a8cb318073235be2033e8eba4c34a8",
+        "bytes": 3905
+      },
+      {
+        "path": "internal/harness/effect_dag.go",
+        "category": "source",
+        "sha256": "ebc7864f02d9cffb265dcbb001e1ec5fad95f7eb694be05066c4a03121ca7620",
+        "bytes": 2818
+      },
+      {
+        "path": "internal/harness/effect_operation.go",
+        "category": "source",
+        "sha256": "5ea4296654b7074464e9af8b832df9466dec80ceed1c38372cb6101f0b082802",
+        "bytes": 3449
+      },
+      {
+        "path": "internal/harness/effect_price.go",
+        "category": "source",
+        "sha256": "9df942e49f197fcdf7c1217e633d480e1c32ed19dea15083fba68858878e99c7",
+        "bytes": 8263
+      },
+      {
+        "path": "internal/harness/effect_receipt.go",
+        "category": "source",
+        "sha256": "d980bab33782f36c8ad69ddd9383e6b949bba57d28377615f93bafc60120433b",
+        "bytes": 4100
+      },
+      {
+        "path": "internal/harness/effect_schedule.go",
+        "category": "source",
+        "sha256": "bed3044a668ca8e969000b866abbacd4e5764409f849f7c0d24a04643bd5f345",
+        "bytes": 4576
+      },
+      {
+        "path": "internal/harness/effect_usage.go",
+        "category": "source",
+        "sha256": "8a47cb97deb219ca4e5d79ebfd484caab737f204a0189f8f7866994e337f1c6a",
+        "bytes": 6793
+      },
+      {
+        "path": "internal/harness/extension.go",
+        "category": "source",
+        "sha256": "657c2be1d4345d523bd0443a4e1949e3859b2e065b6b5be56d977321d435d180",
+        "bytes": 6754
+      },
+      {
+        "path": "internal/harness/failure.go",
+        "category": "source",
+        "sha256": "640a67caa1820eea87987ac13c3a7ae7061137b1fa4347f1285ef9082b9ca0e8",
+        "bytes": 3886
+      },
+      {
+        "path": "internal/harness/kernel.go",
+        "category": "source",
+        "sha256": "7abd8a090bdbdd910870d578c144b54dd730c12ee7ddb09c5dff3882f14e0a76",
+        "bytes": 69425
+      },
+      {
+        "path": "internal/harness/memory.go",
+        "category": "source",
+        "sha256": "486056909c3f61762c318fe06bf3935cf4e1ecc38f0fbd4627e8f7925282fe77",
+        "bytes": 24124
+      },
+      {
+        "path": "internal/harness/memory_context_contributor.go",
+        "category": "source",
+        "sha256": "7a589e47c2748a985112520b7d4b8a0032c7c5c9d499df6ba2eba282393e5b2b",
+        "bytes": 3139
+      },
+      {
+        "path": "internal/harness/ports/commit_store.go",
+        "category": "source",
+        "sha256": "7334c24beec28eb8ec913228ccef7ad1c381ba5ef23db4f1d14c660820041926",
+        "bytes": 1581
+      },
+      {
+        "path": "internal/harness/ports/context_contributor.go",
+        "category": "source",
+        "sha256": "3e9a3acc5738eaef12644b23992a4b1b57bfec04ade119672eb941c70fa50a2d",
+        "bytes": 1237
+      },
+      {
+        "path": "internal/harness/ports/effect_extension.go",
+        "category": "source",
+        "sha256": "857b5873b3ad670e18e3b0ec5ae723cb35d88863cd447127c233fcc83a453bfa",
+        "bytes": 1574
+      },
+      {
+        "path": "internal/harness/ports/effect_handler.go",
+        "category": "source",
+        "sha256": "49b16612d91d43db2cd257132dbfcb83525aedb8898370dadeeef3f55c5152d9",
+        "bytes": 41560
+      },
+      {
+        "path": "internal/harness/ports/memory.go",
+        "category": "source",
+        "sha256": "5b647c736d64517d19fe60c8960933d5a2f3cec84276ef112dfcfcde56394e65",
+        "bytes": 990
+      },
+      {
+        "path": "internal/harness/ports/run_stores.go",
+        "category": "source",
+        "sha256": "c538e04f8339114b8522ebee270dfdcc3419b8eee83ba65e99a8c1f4d4e30157",
+        "bytes": 2828
+      },
+      {
+        "path": "internal/harness/ports/supervision_store.go",
+        "category": "source",
+        "sha256": "db838db9c5219595b671ba839808cea6fc21bd11ff72a9b146bcb6e90f0effde",
+        "bytes": 444
+      },
+      {
+        "path": "internal/harness/ports/token_estimator.go",
+        "category": "source",
+        "sha256": "56b1f403e3c23689ced2480c7bdb2386e8eecb08049b9393da7745218200e99d",
+        "bytes": 3391
+      },
+      {
+        "path": "internal/harness/prepared_effect.go",
+        "category": "source",
+        "sha256": "1f322ee8b52f3a1b362d7d4b72384848ee6c2f698b1c0317b401bd14acb34d2c",
+        "bytes": 12653
+      },
+      {
+        "path": "internal/harness/replay/replay.go",
+        "category": "source",
+        "sha256": "0de7e1c798476f787b22bcdd88a148012e754772ab41cb31bf6d09e8b9dc669b",
+        "bytes": 17980
+      },
+      {
+        "path": "internal/harness/retry_policy.go",
+        "category": "source",
+        "sha256": "92148d253864718b27b67753121c37ec728742a261fdf671384a6f2d5b57c7bf",
+        "bytes": 6328
+      },
+      {
+        "path": "internal/harness/run_model.go",
+        "category": "source",
+        "sha256": "dda95d5e683301d42247a0e034aa3e6a61135d39e5f75cce67422af2d1fe98ef",
+        "bytes": 23335
+      },
+      {
+        "path": "internal/harness/run_state.go",
+        "category": "source",
+        "sha256": "2ad44dcce38c79f3c2cca9d43901d18dea6c4dc95ba5656c3e68b8bc7da72f5b",
+        "bytes": 7814
+      },
+      {
+        "path": "internal/harness/sanitized_error.go",
+        "category": "source",
+        "sha256": "357b14e5930cd96d76899024f785436303fc97405cd84b7a63b5561adbfbeff8",
+        "bytes": 6690
+      },
+      {
+        "path": "internal/harness/spec.go",
+        "category": "source",
+        "sha256": "415cca3156fd8b7b45f4c227fa1b6dac99d2af100eadd56757f6e68342a1177c",
+        "bytes": 10400
+      },
+      {
+        "path": "internal/harness/supervision.go",
+        "category": "source",
+        "sha256": "f77a07ff8f4cbdf57713c1700d363ebdb1d12e40eca4b49dcfcea48a4d079a1e",
+        "bytes": 10884
+      },
+      {
+        "path": "internal/harness/supervision_control.go",
+        "category": "source",
+        "sha256": "ee66b7e802c6c50128fd5bf0da0efc6f74676e04f8c5d61f8ae6928f15d26bc9",
+        "bytes": 2432
+      },
+      {
+        "path": "internal/infrastructure/persistence/base/connection.go",
+        "category": "source",
+        "sha256": "9263f267bffb29d2f4862dd099d8b762a1153957a864ea9347381cf64753f4cf",
+        "bytes": 4136
+      },
+      {
+        "path": "internal/infrastructure/persistence/base/file_lock_unix.go",
+        "category": "source",
+        "sha256": "d3a37248905868e924a2d759e8c3ae704f81fb3c699dc112eb40a133df6a9600",
+        "bytes": 283
+      },
+      {
+        "path": "internal/infrastructure/persistence/base/sql_database.go",
+        "category": "source",
+        "sha256": "a8a976216b01d4acb233a9ff73d8738d35492ba66af210cbfaace65263c98eec",
+        "bytes": 1136
+      },
+      {
+        "path": "internal/infrastructure/persistence/connection.go",
+        "category": "source",
+        "sha256": "63cf072f89fcba2a2029c5858cd5d68a59d51aa4e9415431310b719828d552e0",
+        "bytes": 1134
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_interactive_claim_store.go",
+        "category": "source",
+        "sha256": "d960ae4049ee96d192a6a216f2ba2049ba9aeeb94fed475a2c1f39b9962a8274",
+        "bytes": 8369
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_interactive_run_store.go",
+        "category": "source",
+        "sha256": "e4c40fc79c37f10fa4d44e44040a4986f2cef29de9f29cfaf44d0abddd1732b5",
+        "bytes": 16709
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_run_memory_candidate_schema.go",
+        "category": "source",
+        "sha256": "58a08520a1ba3433dfa8960e8630f29b18b32a829c159a62e3126dae1f9079a4",
+        "bytes": 832
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_state_store.go",
+        "category": "source",
+        "sha256": "3a20296d9803319b297a97071496419460fb6f4c8d6ebf590994e8d8f9495054",
+        "bytes": 6604
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_task_approval_batch.go",
+        "category": "source",
+        "sha256": "5dae18e58974926b51adfac2c2c92c12ec97fcebe8494208f2eced5ea7a79fa1",
+        "bytes": 3762
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_task_attempt_projection.go",
+        "category": "source",
+        "sha256": "5e750159f548d7a2ec79864b5302fa3e60f6a8be07870e03f419a629f674af4f",
+        "bytes": 16061
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_task_child_control.go",
+        "category": "source",
+        "sha256": "87ae1e0133271b3fd09d58fdee96591bad8626a067418d08b1157634938fe09f",
+        "bytes": 11651
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_task_claim_store.go",
+        "category": "source",
+        "sha256": "8de63d9d4c2b2e23992ecdc927a4bee741793a7f00f10e564dbeb45ae4af1c25",
+        "bytes": 7065
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_task_memory_receipt_projection.go",
+        "category": "source",
+        "sha256": "93fb44f613d8c1c34af86207fbb7635a08f8171d66fe230ccb342a397a28ea88",
+        "bytes": 14673
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_task_memory_store.go",
+        "category": "source",
+        "sha256": "821c55e7e0cc6ed59932086f560d6dcb51f474de421bae7c72116587f8e40613",
+        "bytes": 7924
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_task_operator_action_projection.go",
+        "category": "source",
+        "sha256": "6f8efd03277faf1d3a7ddb429e46c86c0663bb9be71595ee00901f26abfc3c4e",
+        "bytes": 10877
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_task_run_store.go",
+        "category": "source",
+        "sha256": "7f598afcc873be11bd16ecfeb7ca461de274e9c05cbb1acf35bf070c3280755a",
+        "bytes": 28059
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_task_run_system_store.go",
+        "category": "source",
+        "sha256": "d390a71f859147669209133ea4eddd2475e78b62547604f2502bf7adfaf8157b",
+        "bytes": 5101
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_task_tool_projection.go",
+        "category": "source",
+        "sha256": "83539c324167cbaf8934ea853ec618403f8ec485998243c556904564eb28bb6b",
+        "bytes": 8190
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_task_transaction.go",
+        "category": "source",
+        "sha256": "4d6b127629a68b29ef2744adb8cc9f96be0eb838321dbf063dbe5525cbe2e9ce",
+        "bytes": 569
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_task_transition_store.go",
+        "category": "source",
+        "sha256": "4df4e3c3bdf970c951b799591fa42b0d7310797ce136b74d165143510bc87136",
+        "bytes": 11589
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_task_value_snapshot.go",
+        "category": "source",
+        "sha256": "d4df78e06b023779daee41e6ebfad51594ce99259ecddf09ce7dc6d11505d37c",
+        "bytes": 9214
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/agent_tool_call_store.go",
+        "category": "source",
+        "sha256": "569c8c125f2f83f99856939ce5abeaccf4ff9aa5bd967acca7d80f3c938d26c0",
+        "bytes": 12495
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_agent_discovery_store.go",
+        "category": "source",
+        "sha256": "e12bb44725341615629fae2551b062c9e6ad902cc87754e9b37e89a6e954b484",
+        "bytes": 10748
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_agent_record.go",
+        "category": "source",
+        "sha256": "47386d0ab2a4191d38dff66fe8ddf2181301785bcd06e751caf2dfa05dd30a1b",
+        "bytes": 4090
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_agent_sharing_store.go",
+        "category": "source",
+        "sha256": "4ca504104adc095b7b9b003e67913d2f74548af7523caca5a96e35c5351a64ee",
+        "bytes": 11981
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_agents_store.go",
+        "category": "source",
+        "sha256": "0a93c6f4040e3ffd68e5071b255aa04d4c7416c76a32bc495c2dd2878e677411",
+        "bytes": 10736
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_artifact_batch_store.go",
+        "category": "source",
+        "sha256": "be27dad8933da69a6191cef47e3b7ee0b6546a59069696a137f6310d83a722ac",
+        "bytes": 3780
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_artifact_export_store.go",
+        "category": "source",
+        "sha256": "7d745165846cd714563fd3cb6d6b4c1508b9a99db16797f596ab55606296503e",
+        "bytes": 15733
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_artifact_read_store.go",
+        "category": "source",
+        "sha256": "fa8a4111b39ac498bffe2e71ce7f2a3de2fdc5ff848bd4b2094b78f6bb58c6d1",
+        "bytes": 5257
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_artifact_record.go",
+        "category": "source",
+        "sha256": "cf61379fd351a394e9d5ccb8298fdab754ad5a40a171a2a0477d91ca5bdacfc8",
+        "bytes": 2563
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_artifact_schema.go",
+        "category": "source",
+        "sha256": "db725335cdbd69c90ff64fe20b69fd494cf18892ba5b9794bb3fc0bab5e17998",
+        "bytes": 2165
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_artifact_store.go",
+        "category": "source",
+        "sha256": "9cffa4dc52ead2b51c73c108edfcd81af02830bc2385c702dbeeadf3a649ca7f",
+        "bytes": 10826
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_artifact_tool_store.go",
+        "category": "source",
+        "sha256": "a03c4196e80018e61b823fafbc099d2b2095c3d69ed80a43ba29df7682301fa9",
+        "bytes": 5395
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_assignment_authority_store.go",
+        "category": "source",
+        "sha256": "bb1a46b0f3a2a57c63ddd5dea5353207592626b3f880d65f65f363225226b1c3",
+        "bytes": 8314
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_assignments_store.go",
+        "category": "source",
+        "sha256": "0b9e1f3785f7f9243321b60d7a27f15c3515175133aa865ed94f0c4f4c15d161",
+        "bytes": 11841
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_attachment_store.go",
+        "category": "source",
+        "sha256": "84c9e1e0cfaf3d1abc15022530c96e1340796644252082581b19ed53f50b0bc3",
+        "bytes": 22283
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_background_launch_batch.go",
+        "category": "source",
+        "sha256": "432a3d0acb54807bb952b9b6aad1a4bf008b349b640ff6b5a9a24f7621fff222",
+        "bytes": 17214
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_cancellation_store.go",
+        "category": "source",
+        "sha256": "04535007bbb33b0b7eed63b8f2117519cd64dca8aa5d56c40988a881c1db760c",
+        "bytes": 3271
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_capacity_schema.go",
+        "category": "source",
+        "sha256": "a2ebf3b6c89f0557d3b0c12484c68aeddf3e29b9a7f9516a9b7fedebbf888d01",
+        "bytes": 1543
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_capacity_store.go",
+        "category": "source",
+        "sha256": "d5232636381f9cb88634965228cfa24817da4e5f25e38879e2039ebdab9db9da",
+        "bytes": 5853
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_collaboration_control_store.go",
+        "category": "source",
+        "sha256": "6ab3eff9db6730a33d71b18e1a174f3be72505c06c7d465a7bb2ea0141db52d0",
+        "bytes": 14096
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_collaboration_schema.go",
+        "category": "source",
+        "sha256": "4804f75eb76353dd6f0b3867acd11b8b997f87b0bcf59e3c366968e09c81a52d",
+        "bytes": 7298
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_compaction_projection.go",
+        "category": "source",
+        "sha256": "2ebe0baf4b3ed74b95f8bbc5c169e75caccd8d3a37eec12ee91727cf2adcb051",
+        "bytes": 5734
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_content.go",
+        "category": "source",
+        "sha256": "c45b277443a6837ffc2cc90ecb3937ee8824f8a25747702e3a8c01cdc1db08f6",
+        "bytes": 6810
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_context_lineage_schema.go",
+        "category": "source",
+        "sha256": "fd33e001f331770f993e8413c66fed859cea45ddd69ae20c7ef1e197c037f32d",
+        "bytes": 4225
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_context_lineage_store.go",
+        "category": "source",
+        "sha256": "c61a7c617afa182c2cf3551ef0519355d461a0deaf96f88a6fa421fd366e9986",
+        "bytes": 25755
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_contract_publication_batch.go",
+        "category": "source",
+        "sha256": "07acbf621668dce5a4f3e2d8db0a849445de6e068646ede42f18d7ef2a7b2ba7",
+        "bytes": 8628
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_contract_publication_schema.go",
+        "category": "source",
+        "sha256": "a8d9d38f99dcd657cca55d267e2006376c7f665d29b3b876f32140fc672d2c6c",
+        "bytes": 844
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_contract_publication_store.go",
+        "category": "source",
+        "sha256": "b43bf689c7a8287b47953228c3206fee8ba12d1c5c4aa2fdaee83133683da118",
+        "bytes": 6542
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_delegation_batch_store.go",
+        "category": "source",
+        "sha256": "79b87a38b7952f192d4cda453abc9ede72f08c85f06c7a15dfaecb99dd9e9db5",
+        "bytes": 2982
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_delegation_projection.go",
+        "category": "source",
+        "sha256": "6eb46e1f0be7e2ab272d9a12d5f00882f3a990a5e9ba5e82fb3cc1043927d2d5",
+        "bytes": 8780
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_delegation_store.go",
+        "category": "source",
+        "sha256": "5290c9d789d076415ea81e929452d0c1ac0eaa1fd06f671c6380935ee76d42c8",
+        "bytes": 31438
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_delegation_subjects_schema.go",
+        "category": "source",
+        "sha256": "221873eae30e71956515307f650ff9fa75f6081a59c404c69167ef02fab4dde3",
+        "bytes": 1410
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_delegation_subjects_store.go",
+        "category": "source",
+        "sha256": "10233fd80ca4875db902173c4bf9f703f13879f267317f0c5a3e602fa39afcc6",
+        "bytes": 14629
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_delivery_publication_store.go",
+        "category": "source",
+        "sha256": "08857e443c97bb818623b95ec230fae3574f8483cf9d9e30d68fd1deca2c3140",
+        "bytes": 5024
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_dependencies_store.go",
+        "category": "source",
+        "sha256": "fb94574fa477ef6e6784137ade949a45aeb146660ad8edc674f2cdb9aa02ae92",
+        "bytes": 14963
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_dependency_subjects_store.go",
+        "category": "source",
+        "sha256": "798c3132451fa3ee30bbdfa401f842fb505f41af9d98c70005d7c3cfbba4a576",
+        "bytes": 7620
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_disagreement_store.go",
+        "category": "source",
+        "sha256": "627e869b1d7de3792baee2a1155616f1c7b18801b102d64d013299fd458eb549",
+        "bytes": 14452
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_effect_reuse_store.go",
+        "category": "source",
+        "sha256": "68107049a4aa42e9126a3f577a6f81e952bb5f706856c1ac9a0fdd58e3c4ea00",
+        "bytes": 6851
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_execution_batch_read.go",
+        "category": "source",
+        "sha256": "96c766a36d7d83e7963a9a2dac740a08f1e2347156d1028d018b1da3c1211543",
+        "bytes": 8115
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_execution_call_batch_store.go",
+        "category": "source",
+        "sha256": "fb4eae5662ba71e9312935b71fe07ef474b3077e6cb9f1de347381e381726066",
+        "bytes": 4174
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_execution_history_store.go",
+        "category": "source",
+        "sha256": "3640d84b71a52bc782ffd9265ba61dcb1bc6ac25c131c6af7dd3c25c9c93584d",
+        "bytes": 2866
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_execution_projection.go",
+        "category": "source",
+        "sha256": "7076930631c5f68cbde620eb4cb6d0956ca1fc5573c00bff5c7110fde81bd45e",
+        "bytes": 25548
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_execution_read_store.go",
+        "category": "source",
+        "sha256": "63cfe8b1c908f8d8373e68ac395e86ef7b98e21728809f7f7588cc11af50d29f",
+        "bytes": 4982
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_execution_retention.go",
+        "category": "source",
+        "sha256": "b886e05ee0f778ef985424ae859f0b581778a339ccacb280e73c369fd64847c6",
+        "bytes": 2568
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_execution_schema.go",
+        "category": "source",
+        "sha256": "a83c8bdd5d479ed43eb651b92fbeb75e0b769ec5308b7d62549477fc7eef1e8d",
+        "bytes": 5863
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_execution_sharing_store.go",
+        "category": "source",
+        "sha256": "2d8709e52a3b907a3621e073bca3679a0a1a93074361b213cf4ff13d22364af6",
+        "bytes": 6847
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_execution_split_store.go",
+        "category": "source",
+        "sha256": "002e2594710526079e3b62d6e329bf21b785c26c6f9c81cfa02663d523a26a6d",
+        "bytes": 17650
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_execution_store.go",
+        "category": "source",
+        "sha256": "132d7c0533c2f80b9cd8b2ea92229a3a968cf1171f68cb3b753be0235c5662bd",
+        "bytes": 49460
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_external_agent_store.go",
+        "category": "source",
+        "sha256": "dac371dc67fbb5dd322c19e3e65aa40e34605679340b16070e38191f111ffc67",
+        "bytes": 14950
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_follow_up_store.go",
+        "category": "source",
+        "sha256": "3c6ad87157472b5d10029d27969704f8f00f797f3397385e46ce403e3d43ffc1",
+        "bytes": 14264
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_fork_schema.go",
+        "category": "source",
+        "sha256": "6636502b56b24d4694a68361de47d8a9d3b2128d367baf65d6216911d4d27c01",
+        "bytes": 1103
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_fork_store.go",
+        "category": "source",
+        "sha256": "18652e9aeb5606ac3e2c0c501b12e179626b6e51db56e91120883b7db7450243",
+        "bytes": 7639
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_generated_messages.go",
+        "category": "source",
+        "sha256": "13d861d6ee57652f141fcff6c8150d04193ed19177412dc1bd584933f9971576",
+        "bytes": 8329
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_harness_commit_store.go",
+        "category": "source",
+        "sha256": "ce2c8ac8f7944ea98312039c76dce620528df38e0b514a2514198d5f6f8071ea",
+        "bytes": 13299
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_history_message_batch_store.go",
+        "category": "source",
+        "sha256": "85c93e7b6adce08c1062fbaeea979c8e6fc84e53db3bb03b0e5846de88d8aea9",
+        "bytes": 3680
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_history_store.go",
+        "category": "source",
+        "sha256": "1de7f14303a72aeb72176a855b4b2097031583640acc1487f3cb0e1b81584f19",
+        "bytes": 12525
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_improvement_schema.go",
+        "category": "source",
+        "sha256": "12609d6b06cefdf7631303951ee54c248393baad3a3cb6406e6b3bd253d27ccd",
+        "bytes": 2984
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_improvement_store.go",
+        "category": "source",
+        "sha256": "c2b5c202348689f21c8ebcaf1522aaa344c0b381673e6f30314dd64c9a51d6c9",
+        "bytes": 32878
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_input_invalidation_store.go",
+        "category": "source",
+        "sha256": "2aaf81ab49e67def45df78743395f187d16efb418153d516e32bed9ef4a63879",
+        "bytes": 5441
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_input_store.go",
+        "category": "source",
+        "sha256": "db2b695a783a4f97ed77a2bee771d4ecdd5a2baefd475c9cc2154dc2f7a0dc6e",
+        "bytes": 7025
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_interaction_expiry_batch.go",
+        "category": "source",
+        "sha256": "940e90f3624fbbefdc71989e51325ac8e220159a8dc1505b5cbbc76c6babf9cb",
+        "bytes": 10716
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_interaction_expiry_projection_batch.go",
+        "category": "source",
+        "sha256": "e7c30e10f1d1683018292a49bf439b85f08f9a5c04404c1938ff9d355299b67a",
+        "bytes": 23720
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_interaction_schema.go",
+        "category": "source",
+        "sha256": "185f8b928900514bcce0caec7a229a1ca0c8f272701c9505deba9a6343c760b7",
+        "bytes": 2509
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_interaction_store.go",
+        "category": "source",
+        "sha256": "0878696ae7323f6cfa061521526c1b5582cd739729ac43e316bed7b3fd3f599a",
+        "bytes": 40249
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_item_store.go",
+        "category": "source",
+        "sha256": "2a5ace19fb318a15b5e6083255542581356c6c0dcc0815fbb23db60f3f35269d",
+        "bytes": 3380
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_memory_derived_source_batch.go",
+        "category": "source",
+        "sha256": "63978aabc8d2e146694dc9f2b081dc1750c6a1a57a5ba0668f3ab8582e7fb049",
+        "bytes": 14426
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_memory_evidence_store.go",
+        "category": "source",
+        "sha256": "91badaf50c0ec2e65512f47b26c15e382544a13bccce52732afbe061739370cf",
+        "bytes": 3269
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_memory_record.go",
+        "category": "source",
+        "sha256": "384d7948ac83d5e70e41792625607b87142d16247181b5fc6756cc70fa5f185a",
+        "bytes": 14343
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_memory_schema.go",
+        "category": "source",
+        "sha256": "941c31349631d6d6854c6fce4261db7ed62a565b817db141f866e296d157f810",
+        "bytes": 955
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_memory_source_batch.go",
+        "category": "source",
+        "sha256": "d30f3eabd13522b49342228aca89f295a2624e376b6d5ca42ad8c8cc68d7e699",
+        "bytes": 6896
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_memory_store.go",
+        "category": "source",
+        "sha256": "48eecac42154296b6b2f8ee5516c03a511e9d312265fff8e994a4c686bbe0930",
+        "bytes": 30611
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_message_record.go",
+        "category": "source",
+        "sha256": "95ae2109301f5a405a746f3849e522d88da74170145020e853363cfc7dc368a4",
+        "bytes": 3832
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_model_attempt_projection.go",
+        "category": "source",
+        "sha256": "b5a932ec3a79a53cfdb631fc8f54d7b1472d20305621581c2ed2108dacfa12c7",
+        "bytes": 15824
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_model_memory_projection.go",
+        "category": "source",
+        "sha256": "997e16c621761ada32b1349881913350664024a268076c7e04552f017f572776",
+        "bytes": 12744
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_operation_scope_store.go",
+        "category": "source",
+        "sha256": "e750e082aedf22c48b4951d85eb48800864ff6cc8ac3929dda48a202ad7e740f",
+        "bytes": 5574
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_outcome_inspection_store.go",
+        "category": "source",
+        "sha256": "184d3f945fd2c2d1d3c89c87efeb93914f21aac097b3f26dd76320b8b16e513f",
+        "bytes": 8933
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_participant_delivery_store.go",
+        "category": "source",
+        "sha256": "5d39ef8c63d01a532c4ab84c66eb2c3277162a54af8c349a2651d560e9d8af2d",
+        "bytes": 9492
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_participants_store.go",
+        "category": "source",
+        "sha256": "d4e83cec303ea8d05632e714240ffd6501d322e770119347a692708c7a78d0a6",
+        "bytes": 15308
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_peer_delivery_store.go",
+        "category": "source",
+        "sha256": "b39e1a0f7001390443dc9d49ea99ddde4437e64c003f5c9b5888936ffdaf2238",
+        "bytes": 10946
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_peer_inbox_batch.go",
+        "category": "source",
+        "sha256": "0dfa696a707510cc34619d0dac53acc83121c20cd364443666695481a39a62e9",
+        "bytes": 5498
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_peer_inbox_consumption.go",
+        "category": "source",
+        "sha256": "2ae812ab0fb35d5c87fff4045ed6a706e1d3e99e778aaab98d93487e71ef2d4f",
+        "bytes": 7121
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_peer_inbox_store.go",
+        "category": "source",
+        "sha256": "3ce59b865e512b03ee8dfb5c79d30bbf0148fa6f2cfd03fc11ea6e416a79885f",
+        "bytes": 12258
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_peer_launch_batch.go",
+        "category": "source",
+        "sha256": "c1ef726d7de94338cecbda81423def7269c2e43a1f4b09f3c20e6e44e3acb0b1",
+        "bytes": 22754
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_peer_message_record.go",
+        "category": "source",
+        "sha256": "d31f35866c31c96a9a3a09bdd3041f785442fb291e8d1a1d4f18ee2c8436be86",
+        "bytes": 10285
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_peer_messages_store.go",
+        "category": "source",
+        "sha256": "f4b4b3709f0431a4ddba8ebd1bcc2cf682d7ec3330b65d56d100f3a53e1e41aa",
+        "bytes": 10059
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_personal_mutation_store.go",
+        "category": "source",
+        "sha256": "149d686d6e2714485a9bcd5139e00263f4b5de5cbd7b200014e7c85c64d5397a",
+        "bytes": 13221
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_plan_store.go",
+        "category": "source",
+        "sha256": "01e615f66b109a3c12a410fca21f8dea9c597292782e572d83f99606ee225426",
+        "bytes": 22242
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_provenance_store.go",
+        "category": "source",
+        "sha256": "aea7ac33f91752a7c7f617a2feb3ea6ead16622bf19c83c3dcf77c953a2302be",
+        "bytes": 4915
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_ready_queue.go",
+        "category": "source",
+        "sha256": "acb0441f850dfdaea10989e6c82bd32e34b2c06cb35bef0e6777584868778564",
+        "bytes": 5810
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_record_batch_store.go",
+        "category": "source",
+        "sha256": "0edd19d00b4f821f502314bc52790964bced486f4ad4e1d033ed4bdefdad42d0",
+        "bytes": 3314
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_result_store.go",
+        "category": "source",
+        "sha256": "ea3e5dbcdce2c957244f5e5aeb1c673e665842a1f80818bf201b692afc931282",
+        "bytes": 1608
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_run_audit.go",
+        "category": "source",
+        "sha256": "9338274f3be034a7cea17a7820ac0d6bf6a31eaebf4315269ca50d9f4f12e839",
+        "bytes": 18972
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_run_interruption_store.go",
+        "category": "source",
+        "sha256": "34721cba7e2c67b3ae98205a0034969fcccc507ab5fa29e5412d7bc8a534b805",
+        "bytes": 2190
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_run_store.go",
+        "category": "source",
+        "sha256": "0c0086fe82bbdffe39912b7c06bbc9479f1b3fa5d4830c5c50e0df71cd74961e",
+        "bytes": 63926
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_schema.go",
+        "category": "source",
+        "sha256": "09a399901665ac7b81baf86d1d98fefa3c8d0f0a338c6806e48c2766ac5f2008",
+        "bytes": 11094
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_source_batch_store.go",
+        "category": "source",
+        "sha256": "e4148923d791bebee81c87ae80980bd8112a21ec2d11edc4b239cf6d1b543890",
+        "bytes": 19285
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_source_release_record.go",
+        "category": "source",
+        "sha256": "f91df689bee2d865bf68bef88654ffcc81ee6b05a4a56198d7de3f628b566078",
+        "bytes": 2894
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_source_releases_schema.go",
+        "category": "source",
+        "sha256": "5aa801429264be7eeb2c4cfc0d6ce663eae72fcef6618905c58a815d1bb9fc36",
+        "bytes": 1982
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_source_releases_store.go",
+        "category": "source",
+        "sha256": "bba6de423a83f6593ce36303ac4242dd4bc10693966b2cbe2388238782aa8722",
+        "bytes": 19189
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_sources_store.go",
+        "category": "source",
+        "sha256": "a85a45d48f331f8418b7c7db644c13092a299f154f411f2600785427a82acb58",
+        "bytes": 8284
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_step_record.go",
+        "category": "source",
+        "sha256": "c061e45067e832e02ac9007bfd68f2a7356aec1d136bc1b434db3493d16a023d",
+        "bytes": 6105
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_store.go",
+        "category": "source",
+        "sha256": "e4d3b96fe6114434f91d55b1f52afcb7d08bc9c816827e4de5ce9de1bbc7c549",
+        "bytes": 36311
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_task_agreement_store.go",
+        "category": "source",
+        "sha256": "56ce7f98d6813f8a8c5695ce5f058f7f2dfa60ff004b33d39c1d5e51bc8bef6d",
+        "bytes": 7647
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_task_batch_store.go",
+        "category": "source",
+        "sha256": "96d0dcba8dac1cb0cfbe0b1b2a44342fdc7862b00e7fbeadbffd0ef77be6f96a",
+        "bytes": 3074
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_task_completion_batch_store.go",
+        "category": "source",
+        "sha256": "f1167fca1ce918fe8cb6822b6e6ac507ea90d070cab4e87badcaf3355f8301af",
+        "bytes": 4041
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_task_completion_store.go",
+        "category": "source",
+        "sha256": "ddd9659886f702b789eda2f70241e563eba6b9f7bb5bf0421de3a506b3a212aa",
+        "bytes": 23054
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_task_schema.go",
+        "category": "source",
+        "sha256": "b27dc0536032de5c94b7a3a1e512f2bfb42dd11524108a2800366e6976e24966",
+        "bytes": 6527
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_task_store.go",
+        "category": "source",
+        "sha256": "06676674c5219be145d4d89007e266dfc17c19b57214a44bc5cb2ea1737ce4e4",
+        "bytes": 75297
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_tool_conflict.go",
+        "category": "source",
+        "sha256": "1d23a9cf22d1a62108bcafcd8174aa05c4f4d642ae29acb7ba06a37fb6a3256a",
+        "bytes": 1366
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_tool_projection.go",
+        "category": "source",
+        "sha256": "1ac674f2a20df57c817a6b91fcabceca9dac262d7e2880b676e7a08c4fb2586d",
+        "bytes": 21431
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_tool_record.go",
+        "category": "source",
+        "sha256": "6ecd911473721ce715dbf5b8abc86b3ee5c0bed39f38e823039e5e6ac2b192f9",
+        "bytes": 12018
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_transfer_store.go",
+        "category": "source",
+        "sha256": "0664aba1e9a7448c04e7c5e65a38c83d6b6810bf17ab6dbf076fbc9f7345043b",
+        "bytes": 13276
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_transfer_subjects_store.go",
+        "category": "source",
+        "sha256": "b6910dd643589e53ce84ea477252b855dd7d8043e5d712c69da040c46dd3d64f",
+        "bytes": 10257
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_verification_store.go",
+        "category": "source",
+        "sha256": "4a847e5314427a2ac36bf7592c5883f890d21b0036066acc6b815611d7a91fb3",
+        "bytes": 7604
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_work_budget_physical.go",
+        "category": "source",
+        "sha256": "ac1ad5f1b02701e5d5ee562362b711f1cd023257da53b137fd6e0814f6ca01a0",
+        "bytes": 14244
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_work_budget_projection.go",
+        "category": "source",
+        "sha256": "5ea63807205aff843938e497a46fc978ec9c9f907a0a9efd6b4e5fe864f47458",
+        "bytes": 12183
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_work_budget_schema.go",
+        "category": "source",
+        "sha256": "a1e68745218b6c80fda57a4261befb504b87ecac725d307994a6a9daeaf8b4c5",
+        "bytes": 5666
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/conversation_work_budget_store.go",
+        "category": "source",
+        "sha256": "46c397ce07935fb8ce33acd3503b03c4c753ecb60ca52f1e6c43900e20f439a6",
+        "bytes": 18714
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/definition_store.go",
+        "category": "source",
+        "sha256": "694a9299a3aad01af48bcab59a67d61161519b6b86a271c1870fce577fb28595",
+        "bytes": 5571
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/durable_json.go",
+        "category": "source",
+        "sha256": "f6a5862c999b297fdb63948c7be2e8e3668735c71339e8ae610e2310086301b5",
+        "bytes": 9619
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/harness_admission_state.go",
+        "category": "source",
+        "sha256": "664b8d4025de0265e5029b3b86cabfcb57eb760605c182e0df2338c8ec09daf9",
+        "bytes": 8647
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/harness_child_control_store.go",
+        "category": "source",
+        "sha256": "d385b36233f25bc052030af2a071043b514852d2935c2fa80971f03ee734a2fe",
+        "bytes": 12561
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/harness_child_delivery_projection.go",
+        "category": "source",
+        "sha256": "81ecde0e37398eeef311f2b231eb41a14213d3efee654df6ec3476f7c8e4dfbc",
+        "bytes": 3976
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/harness_child_result_store.go",
+        "category": "source",
+        "sha256": "b32b038ee289b02c29a188aca36779712021eef2184a95092787e16c83c2d457",
+        "bytes": 24649
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/harness_commit_logging.go",
+        "category": "source",
+        "sha256": "e46c1249be28b46635a4bc6e7c3d39c5567658612c0d07ff57840df049b7f830",
+        "bytes": 4247
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/harness_commit_store.go",
+        "category": "source",
+        "sha256": "d8390ae083ef933085e817548442973c78713b9c11e2b3f4af7c25f27a7cfbf6",
+        "bytes": 92843
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/harness_envelope_projection.go",
+        "category": "source",
+        "sha256": "c659b486983d862cd0bc61be223a37fbda330413d1033fa6cbbcb74815de081d",
+        "bytes": 3798
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/harness_outbox_store.go",
+        "category": "source",
+        "sha256": "0cae75b48ea6fba0fdf335ddac1fe981f74dec7478312b9fb0ebb426e18a0493",
+        "bytes": 10064
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/harness_replay_store.go",
+        "category": "source",
+        "sha256": "8346b52e94cab7b7c2a822c4695be3336ed3144ae270d9255b60681072ec8179",
+        "bytes": 5259
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/harness_retention_store.go",
+        "category": "source",
+        "sha256": "7fd3bba5e3232a9e83af02f538926d0909f990e0a8189d6eb0b9c29e96827ad9",
+        "bytes": 6100
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/harness_runtime_gate.go",
+        "category": "source",
+        "sha256": "b7b32b182245e338ce986a343c5099f680922afe36b02e125ab5d17c3894b229",
+        "bytes": 4771
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/harness_supervision_store.go",
+        "category": "source",
+        "sha256": "ea5b6dfc534c122c386aaa00fa3aa0b5125571083abf356d6136ebb084edf98b",
+        "bytes": 8832
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/interactive_harness_commit_store.go",
+        "category": "source",
+        "sha256": "a740433dd4af159624565b1abbf1972d973c9851ada10731ca90bd89d8fcfdc0",
+        "bytes": 10511
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/interactive_run_value_snapshot.go",
+        "category": "source",
+        "sha256": "d796468d50c6b03a0dde9d4954773aa91f552704c6f2d6e1fc6ceec834dbe710",
+        "bytes": 4639
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/lifecycle_batch_store.go",
+        "category": "source",
+        "sha256": "c996d192cc89eed122d8cac333e57f7bb0c92dd62dcc5e0f73dec82dc5dec4f1",
+        "bytes": 24748
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/lifecycle_store.go",
+        "category": "source",
+        "sha256": "4d92e400666d8bea906ebe3004e6eed16ac9f023c77682e7d81fa349957bf166",
+        "bytes": 3492
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/memory_candidate_state.go",
+        "category": "source",
+        "sha256": "b39d42469e566c76887b704cd95e5ec7646189b37124d54db48e8e987875f2f4",
+        "bytes": 526
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/memory_snapshot_projection.go",
+        "category": "source",
+        "sha256": "0a3befa0f7898cc5d33623b281084514e56895baae25bcec9cd86890cddf62fe",
+        "bytes": 4551
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/monitoring_harness_sli.go",
+        "category": "source",
+        "sha256": "fd87f2f4d120064ac426648ebd7079e658bd71c3e228ae33acc73d3f2b1f3cb7",
+        "bytes": 16464
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/monitoring_snapshot.go",
+        "category": "source",
+        "sha256": "6ef2fc0a6788577198ee7d0e25059fd771de6b85f4771240ae4de258da9b1077",
+        "bytes": 44928
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/operation_store.go",
+        "category": "source",
+        "sha256": "44aa444e9cd2faed530aaa58807d60b31ef80cd0ec117b350d81c86231de864e",
+        "bytes": 1407
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/release_canary_monitor.go",
+        "category": "source",
+        "sha256": "f05c9cd9d157472d35ab5d42c134c705ba8bac6da6d054a8fbe4390685993a36",
+        "bytes": 2338
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/release_control_store.go",
+        "category": "source",
+        "sha256": "a9bea96dc6241b2d190a1f01d6863842b03fa56139b408c512ee3f3086539609",
+        "bytes": 26468
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/release_manifest_store.go",
+        "category": "source",
+        "sha256": "929345a74ba2de5bef7ac7114fe3eeb1aa2ca361da4f1bd9f4c51ce97a57e568",
+        "bytes": 18584
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/release_slo_store.go",
+        "category": "source",
+        "sha256": "598adbe551d8fa0bc25a3aff3efb28a9f28c2c44f64f0d12b7cab0e2b1660ff1",
+        "bytes": 14687
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/repositories.go",
+        "category": "source",
+        "sha256": "3e105c87515d402d97e169690b484c8a40a5cb5f31b87f233729fe44e462fbb9",
+        "bytes": 1478
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/run_ready_queue.go",
+        "category": "source",
+        "sha256": "6a3c12aad95671b0cdd986512caa771d81c79a9d858479517eb8807b7020a290",
+        "bytes": 7272
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/schema.go",
+        "category": "source",
+        "sha256": "a0a5cc0e73c9f244ede8d766866cdc944aa3ad27df518ca9dce5be4e3ced7c24",
+        "bytes": 55766
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/schema_ownership.go",
+        "category": "source",
+        "sha256": "d1b252cb5666e20acd40cb8047bb972ccf5ad4b699b2d876e1b6dfcf0e5ed2b3",
+        "bytes": 22988
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/store.go",
+        "category": "source",
+        "sha256": "064db62fc9a220f685cb2db0095fb12d5c74437c6aa99570f727407254f9b981",
+        "bytes": 3535
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/subject_collaboration_lifecycle.go",
+        "category": "source",
+        "sha256": "3a963a571051eb6ec38bd3621394d9d4e9dbdb3dfae068e65ac2a9628fd1591f",
+        "bytes": 11353
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/subject_lifecycle.go",
+        "category": "source",
+        "sha256": "52812d6be4e6fc2be7e004733cdd66dd66098fbed1f79c2917087b877b60ca5d",
+        "bytes": 14084
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/task_harness_commit_store.go",
+        "category": "source",
+        "sha256": "0eeee62b71fa107ca44cea7c7e84738e78f7191e11bed32a40750e0c7fbfe996",
+        "bytes": 12119
+      },
+      {
+        "path": "internal/infrastructure/persistence/database/agent/trace_detail.go",
+        "category": "source",
+        "sha256": "f5c14a3c2c24deacedeaa7a2243b3310db52a454f0250ff6905ab17749519317",
+        "bytes": 20806
+      },
+      {
+        "path": "internal/infrastructure/persistence/engine.go",
+        "category": "source",
+        "sha256": "9f9253590a67b9b36584643d0ee5e43b1a3f3fe15965da3f135678a78a399179",
+        "bytes": 4761
+      },
+      {
+        "path": "internal/infrastructure/persistence/migrationhost/registrar.go",
+        "category": "source",
+        "sha256": "325514d878493dd1e68aee9e4e3384e9e63810f272407271ad04e4db43a2d3d7",
+        "bytes": 6052
+      },
+      {
+        "path": "internal/infrastructure/persistence/mysql/connection.go",
+        "category": "source",
+        "sha256": "df23cd7670d15860e8e5c56be97b5fca3915bbf1379703ab802b67121247e00c",
+        "bytes": 3608
+      },
+      {
+        "path": "internal/infrastructure/persistence/mysql/engine.go",
+        "category": "source",
+        "sha256": "a20cf523ca1e08f98b64fd733a122abf30192aeeb521319784cccffd3bc9f2da",
+        "bytes": 199
+      },
+      {
+        "path": "internal/infrastructure/persistence/postgres/connection.go",
+        "category": "source",
+        "sha256": "b5305b612184ab7dcf18464f9197812b06e37463c0b8ac4af4f8c6acdfa4d4b4",
+        "bytes": 5140
+      },
+      {
+        "path": "internal/infrastructure/persistence/postgres/engine.go",
+        "category": "source",
+        "sha256": "468618a136fe0ea782f890fe7322219c2a6bac466010b705da93c86825ba08ec",
+        "bytes": 211
+      },
+      {
+        "path": "internal/infrastructure/persistence/sqlite/connection.go",
+        "category": "source",
+        "sha256": "54072af81b163614fb8d5912eced9e54580682bb5297ec2065a7d91cb92e822f",
+        "bytes": 1827
+      },
+      {
+        "path": "internal/infrastructure/persistence/sqlite/engine.go",
+        "category": "source",
+        "sha256": "4672344e5d93fbfe614810fd1675f79ba361621415f73eef2e2c94beca78fee5",
+        "bytes": 203
+      },
+      {
+        "path": "internal/memoryeval/evaluator.go",
+        "category": "source",
+        "sha256": "9039a74a1b3564900fdb78211928f59d7aed8c8b9fadf018cffd317b037ca4ea",
+        "bytes": 20378
+      },
+      {
+        "path": "internal/memoryeval/evidence.go",
+        "category": "source",
+        "sha256": "9dd748b7432796d06a1d21decc5fe9ed2b7cc2cff8e36e19b1a26c450c41ae31",
+        "bytes": 4687
+      },
+      {
+        "path": "internal/memoryeval/longmemeval.go",
+        "category": "source",
+        "sha256": "070c72248c211d7ee51269c56779b178b540ec4ae1236bba310c57b1da9eccb9",
+        "bytes": 60711
+      },
+      {
+        "path": "internal/memoryeval/longmemeval_evidence.go",
+        "category": "source",
+        "sha256": "dafba1b286e1dbcc8ca3f91636753b5ba7247167ac0298ed47fd8b32ae23c3bd",
+        "bytes": 10809
+      },
+      {
+        "path": "internal/monitoring/provider.go",
+        "category": "source",
+        "sha256": "15cf1011149bdc4a7986ff5b2a7c183d848f52016a14c5b31146265a1991c5ce",
+        "bytes": 36973
+      },
+      {
+        "path": "internal/monitoringmodel/content_reference.go",
+        "category": "source",
+        "sha256": "fff391cd73660444c3f1f1b939ca77d681eff4e916d4114b2475fc07c724a1ba",
+        "bytes": 716
+      },
+      {
+        "path": "internal/monitoringmodel/snapshot.go",
+        "category": "source",
+        "sha256": "57d2ec686fca245943995afdee296bc7a920b38110b6095a7f8e6e6be811bd72",
+        "bytes": 6214
+      },
+      {
+        "path": "internal/observability/trace.go",
+        "category": "source",
+        "sha256": "6d4c77c238066f69b63df3d565a71a1608d83320169601ef468113461c3e2e24",
+        "bytes": 23671
+      },
+      {
+        "path": "internal/releaseartifact/evidence_index.go",
+        "category": "source",
+        "sha256": "82e5636e4221243b1022687152be27b379c0a88b8207576c705dc6735e8240e0",
+        "bytes": 9078
+      },
+      {
+        "path": "internal/releaseartifact/inventory.go",
+        "category": "source",
+        "sha256": "70b6d81ca5a6fd82342445c12fd88b2e12d801597dfdc102027c3f802d7073e9",
+        "bytes": 20550
+      },
+      {
+        "path": "internal/releaseartifact/manifest_verifier.go",
+        "category": "source",
+        "sha256": "f5640eb344f95c0043e7c8bce2619305e786de90ab58addc8229fb8c24c118dd",
+        "bytes": 2616
+      },
+      {
+        "path": "internal/releaseartifact/production_builder.go",
+        "category": "source",
+        "sha256": "8713c87ffdd1c66a530474681ef348ea0821d0735091b59127b6d20c73cdb416",
+        "bytes": 23014
+      },
+      {
+        "path": "internal/releaseartifact/source_builder.go",
+        "category": "source",
+        "sha256": "8f0c0fe7d6de187735b91f4718fdc216f4a369bfd38dbb9d2ea31e23520111d9",
+        "bytes": 9530
+      },
+      {
+        "path": "internal/releasegovernance/build_provenance.go",
+        "category": "source",
+        "sha256": "f51350a934dbb755cdadea158a75297182ec871e97fb9ec4393d718e99cd802f",
+        "bytes": 5167
+      },
+      {
+        "path": "internal/releasegovernance/canary.go",
+        "category": "source",
+        "sha256": "84b4d2666d6955f077c588fbd762a6e71418b124584ba3e1048666032e3cafc8",
+        "bytes": 9794
+      },
+      {
+        "path": "internal/releasegovernance/change_identity.go",
+        "category": "source",
+        "sha256": "c76aceca9b2666772ae848f36a6ab760b246efbeb6606c0d6ca172260fa9fdc8",
+        "bytes": 2254
+      },
+      {
+        "path": "internal/releasegovernance/lifecycle.go",
+        "category": "source",
+        "sha256": "dab72137fad6b117ebcd3904986b2cd3917130cfb25f9e830e6dcafedecff375",
+        "bytes": 9462
+      },
+      {
+        "path": "internal/releasegovernance/manifest.go",
+        "category": "source",
+        "sha256": "549009b70ef78872081d62afe5e3ea9f23520737f36004eefd713f19ebaceb74",
+        "bytes": 10315
+      },
+      {
+        "path": "internal/releasegovernance/quality_attestation.go",
+        "category": "source",
+        "sha256": "e7655778c0b9d147943e1af621703fa133439fbf60b643f39b9e03780dffad31",
+        "bytes": 5764
+      },
+      {
+        "path": "internal/releasegovernance/safety.go",
+        "category": "source",
+        "sha256": "987039b2cb55bc3f5e52a53c51bb6983eeac2506cd3605c4bdc40708d141849d",
+        "bytes": 1083
+      },
+      {
+        "path": "internal/releasegovernance/source_manifest.go",
+        "category": "source",
+        "sha256": "81c384d22ad814ac689e2e44e54ad632f328e437e2b2e3e40f13d7fe3af6c46c",
+        "bytes": 5048
+      },
+      {
+        "path": "internal/transport/http/module/adapter.go",
+        "category": "source",
+        "sha256": "e74b4c77b9ebf2fda4211f46fd7a75dcc9d2c46049011e98d960337de7f7683d",
+        "bytes": 14744
+      },
+      {
+        "path": "internal/transport/http/module/analysis_diagnostics_handlers.go",
+        "category": "source",
+        "sha256": "3fd5c4e5cf2b5df0edc8cb68b1903da21afb8b0cbef9cf8ba53562e6d9ff75b0",
+        "bytes": 2026
+      },
+      {
+        "path": "internal/transport/http/module/conversation_adapter.go",
+        "category": "source",
+        "sha256": "3575790fcbd05cbe983dd1f0a3c7d3895df59a037a27c622f76a2d02dda4ed13",
+        "bytes": 16210
+      },
+      {
+        "path": "internal/transport/http/module/direct_task_handlers.go",
+        "category": "source",
+        "sha256": "9185ebccc104dcddbb1bd14ecca1af6d74f4e56c9728cfae2b21be7820586ca8",
+        "bytes": 6273
+      },
+      {
+        "path": "internal/transport/http/module/interactive_handlers.go",
+        "category": "source",
+        "sha256": "70951e1d20aaa4da6f4b3d53e8a1d181a1e93994fbb8d99c580140f73ae219a7",
+        "bytes": 7914
+      },
+      {
+        "path": "internal/transport/http/module/proposal_handlers.go",
+        "category": "source",
+        "sha256": "3b3dbe2d48f1a8abe834af9e5d99f6e2b77568f7bd26766f3745eb219829cbb6",
+        "bytes": 4730
+      },
+      {
+        "path": "internal/transport/http/module/task_operation_handlers.go",
+        "category": "source",
+        "sha256": "2e45f4e5911c8905dcaa767d05cb15ed1ad778338becb05dd84caa76f931d955",
+        "bytes": 2618
+      },
+      {
+        "path": "internal/transport/http/module/task_tool_handler.go",
+        "category": "source",
+        "sha256": "bcec253a79b2f16f677fc581e2f706d27408c28cc2a018083e9e8ab45c4b9e3c",
+        "bytes": 1296
+      },
+      {
+        "path": "internal/transport/http/saas/authorization_actions.go",
+        "category": "source",
+        "sha256": "2f97b5817e18eff221120e92318ecba7d2ebf5da0a4743fcd35b7a878ca34414",
+        "bytes": 16218
+      },
+      {
+        "path": "internal/transport/http/saas/conversations.go",
+        "category": "source",
+        "sha256": "dce5c1fe43317f64babd8286955faf7f5f4c12cb9b2c343c441ff2e1deeac2b8",
+        "bytes": 2429
+      },
+      {
+        "path": "internal/transport/http/saas/dialog_state.go",
+        "category": "source",
+        "sha256": "312a4021f48dba8caad259caf4e4b497aeb651593093caf3c16da6441e7e757d",
+        "bytes": 5146
+      },
+      {
+        "path": "internal/transport/http/saas/repositories.go",
+        "category": "source",
+        "sha256": "85ad6bb77a5c70086262448544e67862933352109fdf83f1e877750f8f26de88",
+        "bytes": 20012
+      },
+      {
+        "path": "internal/transport/http/saas/repository_errors.go",
+        "category": "source",
+        "sha256": "07f0e207acda283203a904a3ec505c952b32d80feace6de8435b135812df3a7e",
+        "bytes": 1103
+      },
+      {
+        "path": "internal/transport/http/saas/server.go",
+        "category": "source",
+        "sha256": "30525dbcec9e80ed2452c8c6b4aacbd0a01471d48e614aa24e8c05cf549e71b0",
+        "bytes": 13311
+      }
+    ]
+  }
+}
