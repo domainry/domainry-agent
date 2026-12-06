@@ -8,7 +8,7 @@ import (
 	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
 
-const conversationRunProgressBatchLimit = 64
+const conversationRunProgressBatchLimit = dataaccess.ConversationRunProgressBatchLimit
 
 // conversationRunProgressBatch is the application-owned collection boundary
 // for ordered Run Plan transitions. It deliberately exposes no singular

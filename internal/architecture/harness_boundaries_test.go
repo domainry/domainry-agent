@@ -1666,6 +1666,50 @@ func TestHarnessBatchCommitDoesNotCallSingleCommit(t *testing.T) {
 	}
 }
 
+func TestConversationRunProgressBatchCannotRegressToSingleEventWrites(t *testing.T) {
+	storePath := filepath.Join("..", "infrastructure", "persistence", "database", "agent", "conversation_run_store.go")
+	fileSet := token.NewFileSet()
+	storeFile, err := parser.ParseFile(fileSet, storePath, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, declaration := range storeFile.Decls {
+		function, ok := declaration.(*ast.FuncDecl)
+		if !ok || function.Name.Name != "AppendConversationRunProgressBatch" || function.Body == nil {
+			continue
+		}
+		found = true
+		ast.Inspect(function.Body, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			selector, ok := call.Fun.(*ast.SelectorExpr)
+			if ok && selector.Sel.Name == "AppendEvent" {
+				t.Errorf("Run progress batch calls the single-event method at %s", fileSet.Position(call.Pos()))
+			}
+			return true
+		})
+	}
+	if !found {
+		t.Fatal("ConversationStore.AppendConversationRunProgressBatch was not found")
+	}
+
+	applicationPath := filepath.Join("..", "application", "conversation_run_plan.go")
+	applicationFile, err := parser.ParseFile(fileSet, applicationPath, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ast.Inspect(applicationFile, func(node ast.Node) bool {
+		literal, ok := node.(*ast.BasicLit)
+		if ok && literal.Kind == token.STRING && literal.Value == `"run.progress"` {
+			t.Errorf("Run Plan application bypasses its typed progress batch at %s", fileSet.Position(literal.Pos()))
+		}
+		return true
+	})
+}
+
 func TestConversationHardBudgetHasNoSecondMutableRepositoryPath(t *testing.T) {
 	forbidden := []string{
 		"ReserveConversationWorkStep",

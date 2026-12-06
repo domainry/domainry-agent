@@ -766,7 +766,7 @@ func (s *ConversationStore) AppendEvent(ctx context.Context, claim agentpersiste
 }
 
 func (s *ConversationStore) AppendConversationRunProgressBatch(ctx context.Context, claim agentpersistence.ConversationClaim, items []dataaccess.ConversationRunProgressAppend) error {
-	if len(items) == 0 || len(items) > 64 {
+	if len(items) == 0 || len(items) > dataaccess.ConversationRunProgressBatchLimit {
 		return conversationError("bad_request", "run_progress_batch_invalid")
 	}
 	return s.transaction(ctx, func(tx *sql.Tx) error {

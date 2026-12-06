@@ -44,8 +44,10 @@ func TestConversationRunProgressBatchKeepsPostgreSQLStatementsConstant(t *testin
 			if err = repository.AppendConversationRunProgressBatch(t.Context(), claim, items); err != nil {
 				t.Fatal(err)
 			}
-			if statements := fixture.postgresql.StatementCount(); statements != 3 {
-				t.Fatalf("Run progress batch size=%d PostgreSQL statements=%d want=3", size, statements)
+			// The PostgreSQL counter includes BEGIN and COMMIT around the claim
+			// read, one multi-row event INSERT, and one fenced Run UPDATE.
+			if statements := fixture.postgresql.StatementCount(); statements != 5 {
+				t.Fatalf("Run progress batch size=%d PostgreSQL statements=%d want=5", size, statements)
 			}
 		})
 	}
