@@ -42,6 +42,13 @@ func (h discoveryHost) ConversationTools(context.Context, sdk.ConversationAuthor
 func (h discoveryHost) AuthorizeConversationTool(_ context.Context, in sdk.ConversationToolRequest) (sdk.ConversationToolAuthorization, error) {
 	return sdk.ConversationToolAuthorization{Granted: !h.denied[in.Definition.Key]}, nil
 }
+func (h discoveryHost) AuthorizeConversationTools(_ context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolAuthorization, []error, error) {
+	authorizations := make([]sdk.ConversationToolAuthorization, len(requests))
+	for index, request := range requests {
+		authorizations[index] = sdk.ConversationToolAuthorization{Granted: !h.denied[request.Definition.Key]}
+	}
+	return authorizations, make([]error, len(requests)), nil
+}
 
 type discoveryRepo struct {
 	privatePeerSources
@@ -82,7 +89,7 @@ func discoveryFixture() (*ConversationService, *discoveryRepo, discoveryHost, sd
 	}
 	host := discoveryHost{denied: map[string]bool{}}
 	definitions, _ := host.ConversationTools(context.Background(), a)
-	s := bindConversationServiceForTest(&ConversationService{repo: r, model: discoveryModel{}, runtimeID: a.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}, ToolHost: host, ToolDefinitions: definitions, Workers: 2}})
+	s := bindConversationServiceForTest(&ConversationService{repo: r, model: discoveryModel{}, runtimeID: a.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}, PersonalAuthorizer: host, ToolHost: host, ToolDefinitions: definitions, Workers: 2}})
 	return s, r, host, a
 }
 

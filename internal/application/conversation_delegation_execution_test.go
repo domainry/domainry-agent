@@ -27,6 +27,14 @@ func (h executionBindingTestHost) AuthorizeConversationTool(_ context.Context, i
 	return sdk.ConversationToolAuthorization{Granted: in.Authority.RoleKey == "professional-role"}, nil
 }
 
+func (h executionBindingTestHost) AuthorizeConversationTools(_ context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolAuthorization, []error, error) {
+	authorizations := make([]sdk.ConversationToolAuthorization, len(requests))
+	for index, request := range requests {
+		authorizations[index] = sdk.ConversationToolAuthorization{Granted: request.Authority.RoleKey == "professional-role"}
+	}
+	return authorizations, make([]error, len(requests)), nil
+}
+
 func TestDelegationExecutorContextClearsCallerAgentAndTaskModel(t *testing.T) {
 	ctx := context.WithValue(t.Context(), conversationAgentContextKey{}, &sdk.ConversationAgentSnapshot{ID: "caller", ModelKey: "review"})
 	ctx = context.WithValue(ctx, conversationModelSelectionContextKey{}, &sdk.ConversationModelSelection{Key: "review"})
@@ -99,6 +107,7 @@ func TestDelegationDiscoveryUsesReceiverToolGrants(t *testing.T) {
 	issuer.RoleKey = "issuer-role"
 	s.options.CollaborationAuthorizer = &executionBindingTestPolicy{deniedRole: "unavailable-role"}
 	s.options.ToolHost = executionBindingTestHost{}
+	s.options.PersonalAuthorizer = executionBindingTestHost{}
 	repo.agents = []sdk.ConversationAgent{{ID: "bound", Name: "Professional", Instructions: "Work", Tools: []string{"calculate"}, ModelKey: "default", Enabled: true, Revision: 1, MaxConcurrent: 1, OwnerUserID: "professional", Shared: true, DelegationExecution: "owner", DelegationRoleKey: "professional-role"}}
 	page, err := s.MatchConversationAgents(t.Context(), sdk.ConversationAgentMatchRequest{Requirements: sdk.ConversationAgentRequirements{Tools: []string{"calculate"}}}, issuer)
 	if err != nil || page.RecommendedAgentID != "bound" {

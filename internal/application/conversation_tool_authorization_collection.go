@@ -60,3 +60,15 @@ func (collection *conversationToolAuthorizationCollection) Authorize(ctx context
 	}
 	return []agentsdk.ConversationToolAuthorization{authorization}, nil
 }
+
+func (collection *conversationToolAuthorizationCollection) GrantedByKey(ctx context.Context, authority agentsdk.ConversationAuthority, definitions []agentsdk.ConversationToolDefinition) (map[string]bool, error) {
+	authorizations, err := collection.Authorize(ctx, authority, definitions)
+	if err != nil {
+		return nil, err
+	}
+	granted := make(map[string]bool, len(definitions))
+	for index, definition := range definitions {
+		granted[definition.Key] = authorizations[index].Granted
+	}
+	return granted, nil
+}

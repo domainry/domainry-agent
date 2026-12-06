@@ -94,13 +94,9 @@ func (s *conversationAgentUseCases) matchConversationAgentDirectory(ctx context.
 	}
 	// The directory has already intersected deployment selection, Identity and
 	// connection/settings availability. Also check the underlying tool grant.
-	usable := map[string]bool{}
-	for _, tool := range page.Tools {
-		auth, err := s.options.ToolHost.AuthorizeConversationTool(ctx, agentsdk.ConversationToolRequest{Authority: a, Definition: tool})
-		if err != nil {
-			return out, err
-		}
-		usable[tool.Key] = auth.Granted
+	usable, err := newConversationToolAuthorizationCollection(s.options.PersonalAuthorizer).GrantedByKey(ctx, a, page.Tools)
+	if err != nil {
+		return out, err
 	}
 	usabilityByExecutor := map[agentsdk.ConversationAuthority]map[string]bool{a: usable}
 	capacityByExecutor := map[agentsdk.ConversationAuthority]agentsdk.ConversationExecutionCapacity{a: capacity}
@@ -150,13 +146,9 @@ func (s *conversationAgentUseCases) matchConversationAgentDirectory(ctx context.
 				if err != nil {
 					return out, err
 				}
-				candidateUsable = map[string]bool{}
-				for _, tool := range definitions {
-					auth, err := s.options.ToolHost.AuthorizeConversationTool(executionCtx, agentsdk.ConversationToolRequest{Authority: executor, Definition: tool})
-					if err != nil {
-						return out, err
-					}
-					candidateUsable[tool.Key] = auth.Granted
+				candidateUsable, err = newConversationToolAuthorizationCollection(s.options.PersonalAuthorizer).GrantedByKey(executionCtx, executor, definitions)
+				if err != nil {
+					return out, err
 				}
 				if cr := s.repositoryCapabilities().core.capacity; cr != nil {
 					candidateCapacity, err = cr.ConversationExecutionCapacity(executionCtx, executor)
