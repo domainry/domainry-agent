@@ -22,7 +22,8 @@ func TestReleaseQualityAttestationDerivesCacheMemoryAndCompactionFromOneGateRepo
 		Version: "quality-release", AgentBinaryCommit: "commit", AgentBinaryDigest: digestText("binary"), AgentSourceDigest: digestText("source"), BuildProvenanceDigest: digestText("provenance"),
 		HarnessVersion: "harness-v1", SDKVersion: "sdk-v1", SchemaDigest: digestText("schema"), HarnessSpecDigest: request.Change.HarnessSpecDigest,
 		ModelConfigDigest: request.Change.ModelConfigDigest, PromptDigest: request.Change.PromptDigest, ToolCatalogDigest: request.Change.ToolCatalogDigest,
-		PolicyDigest: request.Change.PolicyDigest, TaskSetDigest: digestText("tasks"), PriceTableDigest: report.Models[0].PriceTableDigest,
+		PolicyDigest: request.Change.PolicyDigest, ContextMemoryDigest: request.Change.ContextMemoryDigest, ChangedComponents: request.Change.Clone().ChangedComponents,
+		TaskSetDigest: digestText("tasks"), PriceTableDigest: report.Models[0].PriceTableDigest,
 		ModelTapeDigest: digestText("model-tape"), EvaluationReports: reports,
 	}
 	manifest, err := releasegovernance.NewManifest(spec)
@@ -36,6 +37,16 @@ func TestReleaseQualityAttestationDerivesCacheMemoryAndCompactionFromOneGateRepo
 	quality := attestation.Spec()
 	if !quality.ProviderCachePassed || !quality.MemoryPassed || !quality.CompactionPassed || quality.ModelFamilies != 2 {
 		t.Fatalf("quality=%+v", quality)
+	}
+
+	mismatchedSpec := manifest.Spec()
+	mismatchedSpec.ContextMemoryDigest = digestText("different-context-memory")
+	mismatched, err := releasegovernance.NewManifest(mismatchedSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = NewReleaseQualityAttestation(mismatched, report); err == nil || !strings.Contains(err.Error(), "change identity") {
+		t.Fatalf("mismatched release change identity error=%v", err)
 	}
 
 	report.Models[0].DevelopmentCompaction.Arms[ArmDomainry] = CompactionArmReport{}

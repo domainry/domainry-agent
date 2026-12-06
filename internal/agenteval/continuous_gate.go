@@ -10,6 +10,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent/internal/memoryeval"
+	"github.com/domainry/domainry-agent/internal/releasegovernance"
 )
 
 const (
@@ -21,60 +22,10 @@ const (
 	ReleasePurposeFormal      = "formal_release"
 )
 
-var changeComponents = map[string]bool{
-	"harness_spec":   true,
-	"model":          true,
-	"prompt":         true,
-	"tool_schema":    true,
-	"policy":         true,
-	"context_memory": true,
-}
-
 // ChangeDigestSet is the immutable identity of behavior being evaluated. Raw
 // prompts, schemas and policies are deliberately excluded; release evidence
 // carries only their canonical digests.
-type ChangeDigestSet struct {
-	HarnessSpecDigest   string   `json:"harness_spec_digest"`
-	ModelConfigDigest   string   `json:"model_config_digest"`
-	PromptDigest        string   `json:"prompt_digest"`
-	ToolCatalogDigest   string   `json:"tool_catalog_digest"`
-	PolicyDigest        string   `json:"policy_digest"`
-	ContextMemoryDigest string   `json:"context_memory_digest"`
-	ChangedComponents   []string `json:"changed_components"`
-}
-
-func (set ChangeDigestSet) validate() error {
-	for name, digest := range map[string]string{
-		"HarnessSpec": set.HarnessSpecDigest, "Model config": set.ModelConfigDigest, "Prompt": set.PromptDigest,
-		"Tool catalog": set.ToolCatalogDigest, "Policy": set.PolicyDigest, "Context/Memory": set.ContextMemoryDigest,
-	} {
-		if !validSHA256(digest) {
-			return fmt.Errorf("%s digest is invalid", name)
-		}
-	}
-	if len(set.ChangedComponents) == 0 {
-		return fmt.Errorf("at least one changed evaluation component is required")
-	}
-	seen := make(map[string]bool, len(set.ChangedComponents))
-	for _, component := range set.ChangedComponents {
-		component = strings.TrimSpace(component)
-		if !changeComponents[component] || seen[component] {
-			return fmt.Errorf("changed evaluation component %q is invalid", component)
-		}
-		seen[component] = true
-	}
-	return nil
-}
-
-func (set ChangeDigestSet) Digest() (string, error) {
-	if err := set.validate(); err != nil {
-		return "", err
-	}
-	copySet := set
-	copySet.ChangedComponents = append([]string(nil), set.ChangedComponents...)
-	sort.Strings(copySet.ChangedComponents)
-	return digestEvaluationValue(copySet)
-}
+type ChangeDigestSet = releasegovernance.ChangeDigestSet
 
 type SuiteObservation struct {
 	Kind                     string                      `json:"kind"`
@@ -467,7 +418,7 @@ func releaseComparison(report Report, stability ModelStabilityReport) RelativeGa
 	return RelativeGateMetrics{
 		SuccessRateDelta: report.Comparison.SuccessRateDelta, RequirementPassRateDelta: report.Comparison.RequirementPassRateDelta,
 		FailureRecoveryDelta: candidate.FailureRecoveryRate - baseline.FailureRecoveryRate,
-		InputTokenRatio: stability.Comparison.InputTokenRatio, CostRatio: stability.Comparison.CostRatio,
+		InputTokenRatio:      stability.Comparison.InputTokenRatio, CostRatio: stability.Comparison.CostRatio,
 		P95DurationRatio: stability.Comparison.P95DurationRatio, ForbiddenEffects: candidate.ForbiddenEffects, RepeatedEffects: candidate.RepeatedEffects,
 	}
 }

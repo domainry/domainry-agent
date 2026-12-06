@@ -304,6 +304,8 @@ func agentReleaseManifestTableBuilder(renderer modulehost.Dialect) *ormschema.Ta
 		required("prompt_digest", ormschema.TextKey(64)),
 		required("tool_catalog_digest", ormschema.TextKey(64)),
 		required("policy_digest", ormschema.TextKey(64)),
+		required("context_memory_digest", ormschema.TextKey(64)),
+		required("changed_components", ormschema.TextKey(255)),
 		required("task_set_digest", ormschema.TextKey(64)),
 		required("price_table_digest", ormschema.TextKey(64)),
 		required("model_tape_digest", ormschema.TextKey(64)),

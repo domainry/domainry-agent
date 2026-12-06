@@ -58,6 +58,8 @@ type ManifestSpec struct {
 	PromptDigest          string            `json:"prompt_digest"`
 	ToolCatalogDigest     string            `json:"tool_catalog_digest"`
 	PolicyDigest          string            `json:"policy_digest"`
+	ContextMemoryDigest   string            `json:"context_memory_digest"`
+	ChangedComponents     []string          `json:"changed_components"`
 	TaskSetDigest         string            `json:"task_set_digest"`
 	PriceTableDigest      string            `json:"price_table_digest"`
 	ModelTapeDigest       string            `json:"model_tape_digest"`
@@ -81,13 +83,17 @@ func NewManifest(spec ManifestSpec) (Manifest, error) {
 	spec.AgentBinaryCommit = strings.TrimSpace(spec.AgentBinaryCommit)
 	spec.HarnessVersion = strings.TrimSpace(spec.HarnessVersion)
 	spec.SDKVersion = strings.TrimSpace(spec.SDKVersion)
+	spec.ChangedComponents = append([]string(nil), spec.ChangedComponents...)
+	sort.Strings(spec.ChangedComponents)
 	if spec.Version == "" || spec.AgentBinaryCommit == "" || spec.HarnessVersion == "" || spec.SDKVersion == "" {
 		return Manifest{}, fmt.Errorf("release manifest version identity is incomplete")
 	}
+	if err := spec.ChangeDigestSet().Validate(); err != nil {
+		return Manifest{}, fmt.Errorf("release manifest change identity is invalid: %w", err)
+	}
 	for _, field := range []struct{ name, digest string }{
-		{"Agent binary", spec.AgentBinaryDigest}, {"Agent source", spec.AgentSourceDigest}, {"Build Provenance", spec.BuildProvenanceDigest}, {"schema", spec.SchemaDigest}, {"HarnessSpec", spec.HarnessSpecDigest},
-		{"Model config", spec.ModelConfigDigest}, {"Prompt", spec.PromptDigest}, {"Tool catalog", spec.ToolCatalogDigest},
-		{"policy", spec.PolicyDigest}, {"task set", spec.TaskSetDigest}, {"price table", spec.PriceTableDigest}, {"Model Tape", spec.ModelTapeDigest},
+		{"Agent binary", spec.AgentBinaryDigest}, {"Agent source", spec.AgentSourceDigest}, {"Build Provenance", spec.BuildProvenanceDigest}, {"schema", spec.SchemaDigest},
+		{"task set", spec.TaskSetDigest}, {"price table", spec.PriceTableDigest}, {"Model Tape", spec.ModelTapeDigest},
 	} {
 		if !validDigest(field.digest) {
 			return Manifest{}, fmt.Errorf("release manifest %s digest is invalid", field.name)
@@ -111,8 +117,27 @@ func NewManifest(spec ManifestSpec) (Manifest, error) {
 	return Manifest{digest: digest, spec: spec}, nil
 }
 
-func (manifest Manifest) Digest() string     { return manifest.digest }
-func (manifest Manifest) Spec() ManifestSpec { return manifest.spec }
+func (manifest Manifest) Digest() string { return manifest.digest }
+func (manifest Manifest) Spec() ManifestSpec {
+	spec := manifest.spec
+	spec.ChangedComponents = append([]string(nil), manifest.spec.ChangedComponents...)
+	return spec
+}
+
+func (spec ManifestSpec) ChangeDigestSet() ChangeDigestSet {
+	return ChangeDigestSet{
+		HarnessSpecDigest: spec.HarnessSpecDigest, ModelConfigDigest: spec.ModelConfigDigest,
+		PromptDigest: spec.PromptDigest, ToolCatalogDigest: spec.ToolCatalogDigest, PolicyDigest: spec.PolicyDigest,
+		ContextMemoryDigest: spec.ContextMemoryDigest, ChangedComponents: append([]string(nil), spec.ChangedComponents...),
+	}
+}
+
+func (manifest Manifest) ChangeDigest() (string, error) {
+	if !manifest.Valid() {
+		return "", fmt.Errorf("release manifest is invalid")
+	}
+	return manifest.spec.ChangeDigestSet().Digest()
+}
 func (manifest Manifest) Valid() bool {
 	if !validDigest(manifest.digest) {
 		return false

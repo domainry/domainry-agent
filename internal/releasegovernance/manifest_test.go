@@ -75,12 +75,55 @@ func TestManifestRejectsOneReportDigestForMultipleStages(t *testing.T) {
 	}
 }
 
+func TestManifestCanonicalizesAndProtectsChangeIdentity(t *testing.T) {
+	spec := testManifestSpec("release-1", "change")
+	spec.ChangedComponents = []string{"prompt", "model"}
+	first, err := NewManifest(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.ChangedComponents = []string{"model", "prompt"}
+	second, err := NewManifest(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Digest() != second.Digest() {
+		t.Fatalf("component order changed manifest identity: %s != %s", first.Digest(), second.Digest())
+	}
+	changeDigest, err := first.ChangeDigest()
+	if err != nil || !validDigest(changeDigest) {
+		t.Fatalf("change digest=%q err=%v", changeDigest, err)
+	}
+	copySpec := first.Spec()
+	copySpec.ChangedComponents[0] = "policy"
+	if first.Spec().ChangedComponents[0] != "model" {
+		t.Fatal("Manifest Spec exposed its immutable ChangedComponents slice")
+	}
+}
+
+func TestManifestRejectsIncompleteChangeIdentity(t *testing.T) {
+	spec := testManifestSpec("release-1", "change")
+	spec.ContextMemoryDigest = ""
+	if _, err := NewManifest(spec); err == nil || !strings.Contains(err.Error(), "Context/Memory") {
+		t.Fatalf("missing Context/Memory digest error=%v", err)
+	}
+	spec = testManifestSpec("release-1", "change")
+	spec.ChangedComponents = []string{"model", "model"}
+	if _, err := NewManifest(spec); err == nil || !strings.Contains(err.Error(), "changed evaluation component") {
+		t.Fatalf("duplicate changed component error=%v", err)
+	}
+	spec.ChangedComponents = []string{" model"}
+	if _, err := NewManifest(spec); err == nil || !strings.Contains(err.Error(), "changed evaluation component") {
+		t.Fatalf("non-canonical changed component error=%v", err)
+	}
+}
+
 func testManifestSpec(version, salt string) ManifestSpec {
 	return ManifestSpec{
 		Version: version, AgentBinaryCommit: "commit-" + salt, AgentBinaryDigest: testDigest("binary-" + salt), AgentSourceDigest: testDigest("source-" + salt), BuildProvenanceDigest: testDigest("provenance-" + salt),
 		HarnessVersion: "harness-v1", SDKVersion: "sdk-v1", SchemaDigest: testDigest("schema-" + salt),
 		HarnessSpecDigest: testDigest("spec-" + salt), ModelConfigDigest: testDigest("model-" + salt), PromptDigest: testDigest("prompt-" + salt),
-		ToolCatalogDigest: testDigest("tools-" + salt), PolicyDigest: testDigest("policy-" + salt), TaskSetDigest: testDigest("tasks-" + salt), PriceTableDigest: testDigest("prices-" + salt),
+		ToolCatalogDigest: testDigest("tools-" + salt), PolicyDigest: testDigest("policy-" + salt), ContextMemoryDigest: testDigest("context-memory-" + salt), ChangedComponents: []string{"model"}, TaskSetDigest: testDigest("tasks-" + salt), PriceTableDigest: testDigest("prices-" + salt),
 		ModelTapeDigest: testDigest("tape-" + salt), EvaluationReports: EvaluationReports{
 			Development: testDigest("dev-" + salt), Holdout: testDigest("holdout-" + salt), Gate: testDigest("gate-" + salt),
 			ProviderCacheDevelopment: testDigest("cache-dev-" + salt), ProviderCacheHoldout: testDigest("cache-holdout-" + salt),

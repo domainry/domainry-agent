@@ -58,6 +58,34 @@ func TestReleaseManifestStorePersistsPhysicalEvidenceAndReverseLookups(t *testin
 	}
 }
 
+func TestReleaseManifestStorePersistsChangeIdentityOnPostgreSQL(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	releases := NewReleaseManifestStore(fixture.store)
+	manifest := releaseManifestFixture(t, "release-postgres-identity", "postgres-identity")
+	quality := releaseQualityFixture(t, manifest, true)
+	if err := releases.RegisterEvaluated(t.Context(), manifest, quality); err != nil {
+		t.Fatal(err)
+	}
+	resolved, found, err := releases.ResolveRelease(t.Context(), manifest.Digest())
+	if err != nil || !found || resolved.Digest() != manifest.Digest() {
+		t.Fatalf("resolved=%s found=%t err=%v", resolved.Digest(), found, err)
+	}
+	statement, args, err := query.NewSelectBuilder(fixture.store.Renderer(), agentReleaseManifestTable).
+		Columns("context_memory_digest", "changed_components").
+		Where(query.Equal("release_digest", manifest.Digest())).Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var contextMemoryDigest, changedComponents string
+	if err = fixture.postgresql.Database().QueryRowContext(t.Context(), statement, args...).Scan(&contextMemoryDigest, &changedComponents); err != nil {
+		t.Fatal(err)
+	}
+	spec := manifest.Spec()
+	if contextMemoryDigest != spec.ContextMemoryDigest || changedComponents != strings.Join(spec.ChangedComponents, ",") {
+		t.Fatalf("physical change identity context=%q components=%q", contextMemoryDigest, changedComponents)
+	}
+}
+
 func TestReleaseManifestStoreRejectsAmbiguousReportOwnershipAtomically(t *testing.T) {
 	store, _ := openAgentStore(t)
 	releases := NewReleaseManifestStore(store)
@@ -156,7 +184,7 @@ func releaseManifestSpec(version, salt string) releasegovernance.ManifestSpec {
 	return releasegovernance.ManifestSpec{
 		Version: version, AgentBinaryCommit: "commit-" + salt, AgentBinaryDigest: digest("binary"), AgentSourceDigest: digest("source"), BuildProvenanceDigest: digest("provenance"),
 		HarnessVersion: "harness-v1", SDKVersion: "sdk-v1", SchemaDigest: digest("schema"), HarnessSpecDigest: digest("spec"),
-		ModelConfigDigest: digest("model"), PromptDigest: digest("prompt"), ToolCatalogDigest: digest("tools"), PolicyDigest: digest("policy"), TaskSetDigest: digest("tasks"),
+		ModelConfigDigest: digest("model"), PromptDigest: digest("prompt"), ToolCatalogDigest: digest("tools"), PolicyDigest: digest("policy"), ContextMemoryDigest: digest("context-memory"), ChangedComponents: []string{"model"}, TaskSetDigest: digest("tasks"),
 		PriceTableDigest: digest("prices"), ModelTapeDigest: digest("tape"), EvaluationReports: releasegovernance.EvaluationReports{
 			Development: digest("development"), Holdout: digest("holdout"), Gate: digest("gate"),
 			ProviderCacheDevelopment: digest("cache-development"), ProviderCacheHoldout: digest("cache-holdout"),

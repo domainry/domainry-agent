@@ -175,7 +175,7 @@ func TestGenerateReleaseManifestWritesImmutableCompleteArtifact(t *testing.T) {
 	spec := releasegovernance.ManifestSpec{
 		Version: "release-1", AgentBinaryCommit: "commit-1", AgentBinaryDigest: releasegovernance.SourceFileDigest([]byte("binary")), AgentSourceDigest: source.Digest(), BuildProvenanceDigest: provenance.Digest(), HarnessVersion: "harness-v1", SDKVersion: "sdk-v1",
 		SchemaDigest: digest("schema"), HarnessSpecDigest: digest("spec"), ModelConfigDigest: digest("model"), PromptDigest: digest("prompt"),
-		ToolCatalogDigest: digest("tools"), PolicyDigest: digest("policy"), TaskSetDigest: digest("tasks"), PriceTableDigest: digest("prices"), ModelTapeDigest: digest("tape"),
+		ToolCatalogDigest: digest("tools"), PolicyDigest: digest("policy"), ContextMemoryDigest: digest("context-memory"), ChangedComponents: []string{"model"}, TaskSetDigest: digest("tasks"), PriceTableDigest: digest("prices"), ModelTapeDigest: digest("tape"),
 		EvaluationReports: releasegovernance.EvaluationReports{
 			Development: digest("development"), Holdout: digest("holdout"), Gate: digest("gate"),
 			ProviderCacheDevelopment: digest("cache-development"), ProviderCacheHoldout: digest("cache-holdout"),

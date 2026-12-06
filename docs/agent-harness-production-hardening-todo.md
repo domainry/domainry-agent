@@ -184,7 +184,7 @@ Core 闭环后继续审计发现，原 `ModelQualityEvidence` 只有调用方提
 - [x] 修复两族共同失败的 `human-attention-deduplication` 契约：审批 key/scope 现在由宿主 RunPlan 以结构化 binding 生成，贯穿 Interaction、projection、Task 和持久化独立列；去重、授权和评测只读结构化字段，Question 只负责给人展示。项目未上线，migration v4 直接调整 schema，不解析旧 Question JSON、不做历史兼容；缺失/不成对/越界/重放漂移均明确报错返回上游。确定性 planner 已改为自然语言 Question，证明门禁不再依赖“大 JSON 文本”；SQLite、真实 PostgreSQL 和完整受影响包均通过。live Development 复跑仍属于下一项，不能由本项单测冒充。
 - [x] 为 GLM 增加 capability/config 驱动的 `strict_exact` 单一原生 Tool 传输，不按模型名硬编码、不把 plain text 当完成、不在 adapter 内隐藏第二次模型调用；native function strict schema、精确 Tool 选择、单调用限制和服务端 JSONContract 形成同一契约。mock SSE、错误传播、race、vet 与真实 Gateway 复杂契约 5 次 SSE 探针均通过。
 - [x] 将失败/不确定 Tool 结果设为 Provider continuation 的显式重新规划边界：整批投影在同一遍校验中失效对应 opaque reasoning，但保留并重建 normalized Tool call/result；成功结果继续保留续传，错误 receipt/cause 继续返回上游。三协议测试、race、vet 和无网络 Benchmark 已通过，live 稳定性必须由下一轮 Development/Holdout 单独验收。
-- [ ] 固化 HarnessSpec、模型、Prompt、Tool、Policy、Context/Memory 的 digest。
+- [x] 固化 HarnessSpec、模型、Prompt、Tool、Policy、Context/Memory 的 digest：六类身份和本次实际变更组件统一由 `releasegovernance.ChangeDigestSet` 校验、排序和计算摘要，Continuous Gate 与最终 Release Manifest 共用同一个值对象；Manifest 使用独立字段保存六个 digest，并把受控组件集合保存为规范化物理列，不依赖大 JSON。质量证明会强制比较 Gate 与 Manifest 的 change digest，Context/Memory 或组件集合任一漂移都会 fail closed。本地 PostgreSQL 已验证注册、物理列和不可变重建往返。
 - [ ] 保存不可变的 suite、逐任务结果、连续门禁报告和 release manifest。
 - [ ] 校验 protected disclosure 为 0，重复不可逆 Effect 为 0，预算和工具权限无越界。
 - [ ] 两个模型家族必须通过完全相同的门禁；禁止针对较弱模型临时降低阈值。

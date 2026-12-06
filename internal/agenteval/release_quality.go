@@ -103,6 +103,13 @@ func NewReleaseQualityAttestation(manifest releasegovernance.Manifest, report Co
 	if err != nil {
 		return releasegovernance.ReleaseQualityAttestation{}, fmt.Errorf("derive Release quality report identities: %w", err)
 	}
+	manifestChangeDigest, err := manifest.ChangeDigest()
+	if err != nil {
+		return releasegovernance.ReleaseQualityAttestation{}, fmt.Errorf("derive Release Manifest change identity: %w", err)
+	}
+	if manifestChangeDigest != report.ChangeDigest {
+		return releasegovernance.ReleaseQualityAttestation{}, fmt.Errorf("Continuous Gate change identity does not match the Release Manifest")
+	}
 	if manifest.Spec().EvaluationReports != digests {
 		return releasegovernance.ReleaseQualityAttestation{}, fmt.Errorf("Continuous Gate report identities do not match the Release Manifest")
 	}
