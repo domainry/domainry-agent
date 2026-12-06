@@ -775,19 +775,7 @@ func (s *conversationCollaborationUseCases) validateConversationDelivery(ctx con
 	} else if len(delivery.Data) > 0 && !json.Valid(delivery.Data) {
 		return conversationFailure("bad_request", "delegation_delivery_invalid")
 	}
-	for _, ref := range delivery.Evidence {
-		refCtx, err := s.publishedReferenceContext(ctx, ref, a)
-		if err != nil {
-			return err
-		}
-		if _, err := s.repo.Run(refCtx, ref.ConversationID, ref.RunID, releasedEvidenceAuthority(refCtx, ref, a)); err != nil {
-			return err
-		}
-		if err := s.checkRunSources(refCtx, ref, a); err != nil {
-			return err
-		}
-	}
-	return nil
+	return s.checkRunSourcesBatch(ctx, delivery.Evidence, a)
 }
 
 func (s *conversationCollaborationUseCases) SendConversationAgentMessage(ctx context.Context, id string, in agentsdk.ConversationAgentMessageSend, a agentsdk.ConversationAuthority) (agentsdk.ConversationAgentMessage, error) {
