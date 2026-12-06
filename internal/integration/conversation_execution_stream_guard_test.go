@@ -25,7 +25,7 @@ func (m *faultyExecutionModel) StreamConversationStep(ctx context.Context, in ag
 		_ = emit(agentsdk.ConversationModelEvent{Type: "text.delta", Offset: 7, Delta: "changed"})
 	case "arguments_changed":
 		_ = emit(agentsdk.ConversationModelEvent{Type: "tool.started", CallID: "call-one", Name: "create_item"})
-		_ = emit(agentsdk.ConversationModelEvent{Type: "tool.arguments.delta", CallID: "call-one", Name: "create_item", Delta: `{"title":"preview"}`})
+		_ = emit(agentsdk.ConversationModelEvent{Type: "tool.arguments.delta", CallID: "call-two", Name: "create_item", Delta: `{"title":"preview"}`})
 	}
 	// An injected model that ignores a callback error must still be unable to
 	// publish a valid-looking final call or cause an effect.
@@ -33,7 +33,13 @@ func (m *faultyExecutionModel) StreamConversationStep(ctx context.Context, in ag
 }
 
 func TestConversationExecutionRejectsFaultyStreamingModelsBeforeToolEffects(t *testing.T) {
-	for _, failure := range []string{"text_limit", "unknown_event", "wrong_offset", "arguments_changed"} {
+	expected := map[string]string{
+		"text_limit":        "provider_stream_output_invalid",
+		"unknown_event":     "provider_stream_event_invalid",
+		"wrong_offset":      "provider_stream_event_order_invalid",
+		"arguments_changed": "provider_stream_tool_identity_invalid",
+	}
+	for failure, errorCode := range expected {
 		t.Run(failure, func(t *testing.T) {
 			repo := conversationRepository(t)
 			host := &executionHost{allowed: true}
@@ -56,7 +62,7 @@ func TestConversationExecutionRejectsFaultyStreamingModelsBeforeToolEffects(t *t
 			host.mu.Lock()
 			invokes := host.invokes
 			host.mu.Unlock()
-			if final.Status != "failed" || invokes != 0 {
+			if final.Status != "failed" || final.ErrorCode != errorCode || invokes != 0 {
 				t.Fatalf("invalid stream had an effect: %+v %d", final, invokes)
 			}
 		})

@@ -352,11 +352,13 @@ func TestModelEffectHandlerPreservesProviderFailureCause(t *testing.T) {
 }
 
 func TestNormalizeModelFailureDetailsPreservesOnlyKnownProviderCodes(t *testing.T) {
-	known := NormalizeModelFailureDetails(modelFailureDetailsFixture{details: agentsdk.ConversationModelFailureDetails{
-		ErrorCode: "provider_busy", Retryable: true, RetryAfter: 5 * time.Millisecond,
-	}})
-	if known.ErrorCode != "provider_busy" || !known.Retryable || known.RetryAfter != 5*time.Millisecond {
-		t.Fatalf("known Provider details=%+v", known)
+	for _, code := range []string{"provider_busy", "provider_stream_event_order_invalid", "provider_stream_tool_identity_invalid", "provider_stream_output_invalid", "provider_usage_invalid", "provider_output_budget_exceeded"} {
+		known := NormalizeModelFailureDetails(modelFailureDetailsFixture{details: agentsdk.ConversationModelFailureDetails{
+			ErrorCode: code, Retryable: true, RetryAfter: 5 * time.Millisecond,
+		}})
+		if known.ErrorCode != code || !known.Retryable || known.RetryAfter != 5*time.Millisecond {
+			t.Fatalf("code=%s known Provider details=%+v", code, known)
+		}
 	}
 	unknown := NormalizeModelFailureDetails(modelFailureDetailsFixture{details: agentsdk.ConversationModelFailureDetails{
 		ErrorCode: "provider-owned-secret-code", Retryable: true,

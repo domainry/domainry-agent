@@ -1131,9 +1131,19 @@ func conversationModelFailureCode(err error, fallback string) string {
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "provider_timeout"
 	}
+	var provider agentsdk.ConversationModelFailureProvider
+	if errors.As(err, &provider) {
+		code := strings.TrimSpace(provider.ConversationModelFailureDetails().ErrorCode)
+		if validConversationProviderFailureCode(code) {
+			return code
+		}
+	}
 	var failure *agentsdk.Error
 	if errors.As(err, &failure) {
 		code := strings.TrimPrefix(failure.Code, "agent.conversation.")
+		if validConversationProviderFailureCode(code) {
+			return code
+		}
 		switch code {
 		case "execution_access_denied", "execution_authorization_unavailable", "collaboration_access_denied", "collaboration_authorization_unavailable":
 			return code
@@ -1145,9 +1155,16 @@ func conversationModelFailureCode(err error, fallback string) string {
 			return code
 		case "attachment_access_denied", "attachments_unavailable", "attachment_not_found", "attachment_content_not_found", "attachment_content_mismatch", "message_image_reference_invalid", "message_image_reference_changed", "message_image_source_unavailable", "model_image_input_unsupported":
 			return code
-		case "provider_access_denied", "provider_quota_exhausted", "provider_rate_limited", "provider_timeout", "provider_network", "provider_request_invalid", "provider_unavailable", "provider_protocol_invalid", "provider_tool_finish_invalid", "provider_tool_call_count_invalid", "provider_tool_name_invalid", "provider_tool_mixed_content", "provider_tool_call_shape_invalid", "provider_tool_arguments_invalid", "provider_tool_required_ignored", "provider_stream_event_invalid", "provider_stream_replay_conflict", "provider_usage_invalid", "provider_output_budget_exceeded", "model_output_truncated", "run_plan_model_invalid", "run_plan_invalid", "run_plan_input_invalid", "run_plan_timeout":
-			return code
 		}
 	}
 	return fallback
+}
+
+func validConversationProviderFailureCode(code string) bool {
+	switch code {
+	case "provider_access_denied", "provider_quota_exhausted", "provider_rate_limited", "provider_busy", "provider_timeout", "provider_network", "provider_request_invalid", "provider_unavailable", "provider_failed", "provider_protocol_invalid", "provider_tool_finish_invalid", "provider_tool_call_count_invalid", "provider_tool_name_invalid", "provider_tool_mixed_content", "provider_tool_call_shape_invalid", "provider_tool_arguments_invalid", "provider_tool_required_ignored", "provider_stream_event_invalid", "provider_stream_event_order_invalid", "provider_stream_tool_identity_invalid", "provider_stream_output_invalid", "provider_stream_replay_conflict", "provider_usage_invalid", "provider_output_budget_exceeded", "model_output_truncated", "run_plan_model_invalid", "run_plan_invalid", "run_plan_input_invalid", "run_plan_timeout":
+		return true
+	default:
+		return false
+	}
 }

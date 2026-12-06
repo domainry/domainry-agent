@@ -63,15 +63,9 @@ func (s *conversationExecutionUseCases) invokeAdmittedConversationExecutionStep(
 			break
 		}
 	}
-	text := ""
-	arguments := 0
-	calls := []agentsdk.ConversationToolCall{}
 	var callbackErr error
-	known := map[string]bool{}
-	for _, definition := range step.Input.Tools {
-		known[definition.Key] = true
-	}
 	maxText, maxArguments, maxCalls := admitted.maxText, admitted.maxArguments, admitted.maxCalls
+	projection := newConversationExecutionStreamProjection(step.Input.Tools, committedText, committedCalls, maxText, maxArguments, maxCalls)
 	result, err := model.StreamConversationStep(streamCtx, hydrated, func(event agentsdk.ConversationModelEvent) error {
 		if callbackErr != nil {
 			return callbackErr
@@ -79,63 +73,9 @@ func (s *conversationExecutionUseCases) invokeAdmittedConversationExecutionStep(
 		if err := streamCtx.Err(); err != nil {
 			return err
 		}
-		valid, persist := false, false
-		projected := event
-		switch event.Type {
-		case "text.delta":
-			valid = event.Offset == len(text) && conversationText(event.Delta, maxText-len(text), false) && event.Name == "" && event.CallID == ""
-			if valid {
-				offset, suffix, write, replayErr := conversationReplayProjectionDelta(committedText, text, event.Delta)
-				if replayErr != nil {
-					callbackErr = conversationExecutionStreamReplayFailure(fmt.Errorf("replay Conversation step text: %w", replayErr))
-					break
-				}
-				projected.Offset, projected.Delta, persist = offset, suffix, write
-				text += event.Delta
-			}
-		case "tool.started":
-			valid = event.Index == len(calls) && len(calls) < maxCalls && known[event.Name] && conversationText(event.CallID, 256, true) && event.Offset == 0 && event.Delta == ""
-			for _, call := range calls {
-				if call.ID == event.CallID {
-					valid = false
-				}
-			}
-			if valid {
-				if event.Index < len(committedCalls) {
-					committed := committedCalls[event.Index]
-					if committed.ID != event.CallID || committed.Name != event.Name {
-						callbackErr = conversationExecutionStreamReplayFailure(fmt.Errorf("provider tool replay diverged at index %d", event.Index))
-						break
-					}
-				} else {
-					persist = true
-				}
-				calls = append(calls, agentsdk.ConversationToolCall{ID: event.CallID, Name: event.Name})
-			}
-		case "tool.arguments.delta":
-			if event.Index >= 0 && event.Index < len(calls) {
-				call := &calls[event.Index]
-				valid = event.CallID == call.ID && event.Name == call.Name && event.Offset == len(call.Arguments) && conversationText(event.Delta, maxArguments-arguments, false)
-				if valid {
-					committed := ""
-					if event.Index < len(committedCalls) {
-						committed = committedCalls[event.Index].Arguments
-					}
-					offset, suffix, write, replayErr := conversationReplayProjectionDelta(committed, call.Arguments, event.Delta)
-					if replayErr != nil {
-						callbackErr = conversationExecutionStreamReplayFailure(fmt.Errorf("replay Conversation tool arguments: %w", replayErr))
-						break
-					}
-					projected.Offset, projected.Delta, persist = offset, suffix, write
-					call.Arguments += event.Delta
-					arguments += len(event.Delta)
-				}
-			}
-		}
-		if callbackErr != nil {
-			// Preserve the specific replay conflict for the owning boundary.
-		} else if !valid {
-			callbackErr = conversationExecutionStreamFailure(errors.New("invalid execution preview event"))
+		projected, persist, projectionErr := projection.Apply(event)
+		if projectionErr != nil {
+			callbackErr = projectionErr
 		} else if persist {
 			observability.RecordFirstToken(streamCtx)
 			data := map[string]any{"step": step.Number, "attempt": claim.Run.Attempt, "index": projected.Index, "call_id": projected.CallID, "name": projected.Name, "offset": projected.Offset, "delta": projected.Delta}
@@ -155,6 +95,7 @@ func (s *conversationExecutionUseCases) invokeAdmittedConversationExecutionStep(
 	if err != nil {
 		return agentsdk.ConversationStepResult{}, err
 	}
+	text, calls := projection.Text(), projection.Calls()
 	if !strings.HasPrefix(text, committedText) || len(calls) < len(committedCalls) {
 		return agentsdk.ConversationStepResult{}, fmt.Errorf("execution stream completed before its committed projection")
 	}
@@ -189,12 +130,139 @@ func (s *conversationExecutionUseCases) invokeAdmittedConversationExecutionStep(
 	return result, nil
 }
 
-func conversationExecutionStreamFailure(cause error) error {
-	return newConversationExecutionStreamFailure("provider_stream_event_invalid", cause)
+const (
+	conversationStreamEventInvalid        = "provider_stream_event_invalid"
+	conversationStreamEventOrderInvalid   = "provider_stream_event_order_invalid"
+	conversationStreamToolIdentityInvalid = "provider_stream_tool_identity_invalid"
+	conversationStreamOutputInvalid       = "provider_stream_output_invalid"
+	conversationStreamReplayConflict      = "provider_stream_replay_conflict"
+)
+
+// conversationExecutionStreamProjection owns the ordered, bounded preview
+// state for one model attempt. It compiles the Tool name set once and performs
+// no I/O; callers persist only the projected deltas returned by Apply.
+type conversationExecutionStreamProjection struct {
+	known                           map[string]struct{}
+	committedText                   string
+	committedCalls                  []agentsdk.ConversationToolView
+	text                            string
+	calls                           []agentsdk.ConversationToolCall
+	argumentBytes                   int
+	maxText, maxArguments, maxCalls int
+}
+
+func newConversationExecutionStreamProjection(tools []agentsdk.ConversationToolDefinition, committedText string, committedCalls []agentsdk.ConversationToolView, maxText, maxArguments, maxCalls int) *conversationExecutionStreamProjection {
+	known := make(map[string]struct{}, len(tools))
+	for _, definition := range tools {
+		known[definition.Key] = struct{}{}
+	}
+	return &conversationExecutionStreamProjection{
+		known: known, committedText: committedText, committedCalls: committedCalls,
+		maxText: maxText, maxArguments: maxArguments, maxCalls: maxCalls,
+	}
+}
+
+func (projection *conversationExecutionStreamProjection) Text() string {
+	if projection == nil {
+		return ""
+	}
+	return projection.text
+}
+
+func (projection *conversationExecutionStreamProjection) Calls() []agentsdk.ConversationToolCall {
+	if projection == nil {
+		return nil
+	}
+	return projection.calls
+}
+
+func (projection *conversationExecutionStreamProjection) Apply(event agentsdk.ConversationModelEvent) (agentsdk.ConversationModelEvent, bool, error) {
+	if projection == nil {
+		return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamFailure(conversationStreamEventInvalid, errors.New("invalid execution preview event: projection"))
+	}
+	projected := event
+	switch event.Type {
+	case "text.delta":
+		if event.Name != "" || event.CallID != "" {
+			return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamFailure(conversationStreamEventInvalid, errors.New("invalid execution preview event: text shape"))
+		}
+		if event.Offset != len(projection.text) {
+			return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamFailure(conversationStreamEventOrderInvalid, errors.New("invalid execution preview event: text order"))
+		}
+		if !conversationText(event.Delta, projection.maxText-len(projection.text), false) {
+			return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamFailure(conversationStreamOutputInvalid, errors.New("invalid execution preview event: text output"))
+		}
+		offset, suffix, persist, err := conversationReplayProjectionDelta(projection.committedText, projection.text, event.Delta)
+		if err != nil {
+			return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamReplayFailure(fmt.Errorf("replay Conversation step text: %w", err))
+		}
+		projection.text += event.Delta
+		projected.Offset, projected.Delta = offset, suffix
+		return projected, persist, nil
+	case "tool.started":
+		if event.Offset != 0 || event.Delta != "" {
+			return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamFailure(conversationStreamEventInvalid, errors.New("invalid execution preview event: Tool start shape"))
+		}
+		if event.Index != len(projection.calls) {
+			return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamFailure(conversationStreamEventOrderInvalid, errors.New("invalid execution preview event: Tool start order"))
+		}
+		if len(projection.calls) >= projection.maxCalls {
+			return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamFailure(conversationStreamOutputInvalid, errors.New("invalid execution preview event: Tool count"))
+		}
+		if _, ok := projection.known[event.Name]; !ok || !conversationText(event.CallID, 256, true) {
+			return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamFailure(conversationStreamToolIdentityInvalid, errors.New("invalid execution preview event: Tool identity"))
+		}
+		for _, call := range projection.calls {
+			if call.ID == event.CallID {
+				return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamFailure(conversationStreamToolIdentityInvalid, errors.New("invalid execution preview event: duplicate Tool identity"))
+			}
+		}
+		persist := event.Index >= len(projection.committedCalls)
+		if !persist {
+			committed := projection.committedCalls[event.Index]
+			if committed.ID != event.CallID || committed.Name != event.Name {
+				return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamReplayFailure(errors.New("provider Tool replay diverged"))
+			}
+		}
+		projection.calls = append(projection.calls, agentsdk.ConversationToolCall{ID: event.CallID, Name: event.Name})
+		return projected, persist, nil
+	case "tool.arguments.delta":
+		if event.Index < 0 || event.Index >= len(projection.calls) {
+			return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamFailure(conversationStreamEventOrderInvalid, errors.New("invalid execution preview event: Tool arguments index"))
+		}
+		call := &projection.calls[event.Index]
+		if event.CallID != call.ID || event.Name != call.Name {
+			return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamFailure(conversationStreamToolIdentityInvalid, errors.New("invalid execution preview event: Tool arguments identity"))
+		}
+		if event.Offset != len(call.Arguments) {
+			return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamFailure(conversationStreamEventOrderInvalid, errors.New("invalid execution preview event: Tool arguments order"))
+		}
+		if !conversationText(event.Delta, projection.maxArguments-projection.argumentBytes, false) {
+			return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamFailure(conversationStreamOutputInvalid, errors.New("invalid execution preview event: Tool arguments output"))
+		}
+		committed := ""
+		if event.Index < len(projection.committedCalls) {
+			committed = projection.committedCalls[event.Index].Arguments
+		}
+		offset, suffix, persist, err := conversationReplayProjectionDelta(committed, call.Arguments, event.Delta)
+		if err != nil {
+			return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamReplayFailure(fmt.Errorf("replay Conversation Tool arguments: %w", err))
+		}
+		call.Arguments += event.Delta
+		projection.argumentBytes += len(event.Delta)
+		projected.Offset, projected.Delta = offset, suffix
+		return projected, persist, nil
+	default:
+		return agentsdk.ConversationModelEvent{}, false, conversationExecutionStreamFailure(conversationStreamEventInvalid, errors.New("invalid execution preview event: type"))
+	}
+}
+
+func conversationExecutionStreamFailure(code string, cause error) error {
+	return newConversationExecutionStreamFailure(code, cause)
 }
 
 func conversationExecutionStreamReplayFailure(cause error) error {
-	return newConversationExecutionStreamFailure("provider_stream_replay_conflict", cause)
+	return newConversationExecutionStreamFailure(conversationStreamReplayConflict, cause)
 }
 
 type conversationExecutionStreamError struct {
@@ -212,8 +280,10 @@ func newConversationExecutionStreamFailure(code string, cause error) error {
 	if cause == nil {
 		return nil
 	}
-	if code != "provider_stream_event_invalid" && code != "provider_stream_replay_conflict" {
-		code = "provider_stream_event_invalid"
+	switch code {
+	case conversationStreamEventInvalid, conversationStreamEventOrderInvalid, conversationStreamToolIdentityInvalid, conversationStreamOutputInvalid, conversationStreamReplayConflict:
+	default:
+		code = conversationStreamEventInvalid
 	}
 	return &conversationExecutionStreamError{code: code, cause: errors.Join(
 		&agentsdk.Error{Class: agentsdk.ErrorClassUnavailable, Code: "agent.conversation.provider_failed", Retryable: true},

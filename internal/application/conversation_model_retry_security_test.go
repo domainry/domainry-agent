@@ -35,10 +35,28 @@ func TestConversationModelFailureDetailsRejectsProviderOwnedErrorCode(t *testing
 
 func TestConversationExecutionStreamFailureIsBoundedRetryableProviderFailure(t *testing.T) {
 	cause := errors.New("invalid preview")
-	failure := conversationExecutionStreamFailure(cause)
-	details := conversationModelFailureDetails(failure)
-	if !errors.Is(failure, cause) || !details.Retryable || details.ErrorCode != "provider_stream_event_invalid" {
-		t.Fatalf("details=%+v failure=%v", details, failure)
+	for _, code := range []string{
+		conversationStreamEventInvalid,
+		conversationStreamEventOrderInvalid,
+		conversationStreamToolIdentityInvalid,
+		conversationStreamOutputInvalid,
+	} {
+		failure := conversationExecutionStreamFailure(code, cause)
+		details := conversationModelFailureDetails(failure)
+		if !errors.Is(failure, cause) || !details.Retryable || details.ErrorCode != code || conversationModelFailureCode(failure, "provider_failed") != code {
+			t.Fatalf("code=%s details=%+v failure=%v", code, details, failure)
+		}
+	}
+	failure := conversationExecutionStreamFailure("provider-owned-secret", cause)
+	if details := conversationModelFailureDetails(failure); !errors.Is(failure, cause) || details.ErrorCode != conversationStreamEventInvalid || conversationModelFailureCode(failure, "provider_failed") != conversationStreamEventInvalid {
+		t.Fatalf("unbounded stream category was preserved: details=%+v failure=%v", details, failure)
+	}
+}
+
+func TestConversationModelFailureCodeRejectsProviderOwnedCategory(t *testing.T) {
+	failure := hostileConversationModelFailure{details: agentsdk.ConversationModelFailureDetails{Retryable: true, ErrorCode: "provider-owned-secret-code"}}
+	if code := conversationModelFailureCode(failure, "provider_failed"); code != "provider_failed" {
+		t.Fatalf("provider-owned category reached Run state: %q", code)
 	}
 }
 
