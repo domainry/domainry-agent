@@ -169,11 +169,11 @@ func (audit *conversationSourceAudit) artifactToolResult(ctx context.Context, ow
 		if err != nil || len(items) > 50 {
 			return nil, conversationFailure("conflict", "artifact_result_invalid")
 		}
-		for _, item := range items {
-			if _, err = check(item); err != nil {
-				return nil, err
-			}
+		part, batchErr := newConversationArtifactReceiptBatch(audit.s, audit, audit.a).Authorize(ctx, items)
+		if batchErr != nil {
+			return nil, batchErr
 		}
+		roots = mergeConversationSources(roots, part)
 	case "artifact_export":
 		var result struct {
 			Export agentsdk.ConversationArtifactExport `json:"export"`

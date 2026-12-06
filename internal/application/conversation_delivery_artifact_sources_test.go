@@ -10,6 +10,7 @@ import (
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/artifact"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	tools "github.com/domainry/domainry-tools-sdk"
 )
 
@@ -34,6 +35,23 @@ func (r *deliveryArtifactRepository) ArtifactRecord(ctx context.Context, id stri
 	return r.record, nil
 }
 
+func (r *deliveryArtifactRepository) ConversationArtifactRecords(ctx context.Context, queries []dataaccess.ConversationArtifactRecordQuery, a sdk.ConversationAuthority) ([]dataaccess.ConversationArtifactRecordResult, error) {
+	r.reads++
+	results := make([]dataaccess.ConversationArtifactRecordResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if a != r.authority || query.ArtifactID != r.record.Artifact.ID || query.Version != r.record.Artifact.Version {
+			results[index].Err = conversationFailure("not_found", "artifact_not_found")
+			continue
+		}
+		results[index].Record = r.record
+	}
+	return results, nil
+}
+
 func (r *deliveryArtifactRepository) ArtifactExport(_ context.Context, id string, a sdk.ConversationAuthority) (sdk.ConversationArtifactExport, error) {
 	if a != r.authority || id != r.export.ID {
 		return sdk.ConversationArtifactExport{}, conversationFailure("not_found", "artifact_export_not_found")
@@ -49,14 +67,18 @@ type deliveryArtifactPolicy struct {
 	denied, disabled map[string]bool
 	requests         []sdk.ConversationToolRequest
 	confirmation     bool
+	singleCalls      int
+	batchCalls       int
 }
 
 func (p *deliveryArtifactPolicy) AuthorizeConversationTool(ctx context.Context, in sdk.ConversationToolRequest) (sdk.ConversationToolAuthorization, error) {
+	p.singleCalls++
 	p.requests = append(p.requests, in)
 	return sdk.ConversationToolAuthorization{Granted: !p.denied[in.Call.Name], ConfirmationRequired: p.confirmation}, ctx.Err()
 }
 
 func (p *deliveryArtifactPolicy) AuthorizeConversationTools(ctx context.Context, requests []sdk.ConversationToolRequest) ([]sdk.ConversationToolAuthorization, []error, error) {
+	p.batchCalls++
 	p.requests = append(p.requests, requests...)
 	decisions := make([]sdk.ConversationToolAuthorization, len(requests))
 	for index, request := range requests {
