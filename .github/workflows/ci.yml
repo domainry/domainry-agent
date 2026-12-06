@@ -31,19 +31,23 @@ jobs:
       GOPRIVATE: github.com/domainry/*
       GONOSUMDB: github.com/domainry/*
       GONOPROXY: github.com/domainry/*
-      GOMODCACHE: ${{ runner.temp }}/domainry-agent-module-cache
-      GOCACHE: ${{ runner.temp }}/domainry-agent-build-cache
-      GIT_CONFIG_COUNT: "1"
-      GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.DOMAINRY_GITHUB_TOKEN || github.token }}@github.com/.insteadOf
-      GIT_CONFIG_VALUE_0: https://github.com/
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.6"
           cache: false
-      - name: Verify immutable dependency graph
+      - name: Configure isolated Go caches
         run: |
+          echo "GOMODCACHE=${RUNNER_TEMP}/domainry-agent-module-cache" >>"$GITHUB_ENV"
+          echo "GOCACHE=${RUNNER_TEMP}/domainry-agent-build-cache" >>"$GITHUB_ENV"
+      - name: Verify immutable dependency graph
+        env:
+          DOMAINRY_MODULE_TOKEN: ${{ secrets.DOMAINRY_GITHUB_TOKEN || github.token }}
+        run: |
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${DOMAINRY_MODULE_TOKEN}@github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_0="https://github.com/"
           go mod download
           go mod verify
       - name: Check formatting
