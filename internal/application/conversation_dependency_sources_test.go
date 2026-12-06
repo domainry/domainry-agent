@@ -24,7 +24,7 @@ func (probe *dependencyContractBatchProbe) ConversationContractPublications(_ co
 	for index, query := range queries {
 		brief := sdk.ConversationTaskBrief{Version: 1, Goal: query.DelegationID}
 		results[index] = dataaccess.ConversationContractPublicationResult{
-			Query: query, Delegation: sdk.ConversationDelegation{ID: query.DelegationID, OwnerUserID: query.Reader.UserID},
+			Query: query, Delegation: sdk.ConversationDelegation{ID: query.DelegationID, OwnerUserID: query.Reader.UserID, Brief: brief, AgreementRevision: query.Revision},
 			Record: persistence.ConversationContractPublicationRecord{Agreement: sdk.ConversationAgreementRevision{Revision: query.Revision, Brief: brief, Requirements: &sdk.ConversationAgentRequirements{}}, Requirements: sdk.ConversationAgentRequirements{}},
 		}
 	}
@@ -64,6 +64,32 @@ func TestDependencyPreloadUsesBoundedCollectionCalls(t *testing.T) {
 	}
 	if probe.calls != 2 || len(probe.widths) != 2 || probe.widths[0] != 256 || probe.widths[1] != 44 {
 		t.Fatalf("calls=%d widths=%v", probe.calls, probe.widths)
+	}
+}
+
+func TestDependencyStatesLoadsCurrentAggregatesAsOneBatch(t *testing.T) {
+	for _, width := range []int{1, 10, 16} {
+		t.Run(fmt.Sprintf("width_%d", width), func(t *testing.T) {
+			service, _, _, reader, _ := contractPublicationServiceFixture()
+			probe := &dependencyContractBatchProbe{}
+			service.contractSources = probe
+			delegation := sdk.ConversationDelegation{Dependencies: make([]sdk.ConversationTaskDependency, width)}
+			for index := range delegation.Dependencies {
+				id := fmt.Sprintf("dependency-state-%03d", index)
+				values, err := execution.DependencyProjection(sdk.ConversationTaskBrief{Version: 1, Goal: id}, nil, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				delegation.Dependencies[index] = sdk.ConversationTaskDependency{
+					ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: id, AgreementRevision: 1, BriefVersion: 1},
+					Digest:                      mustConversationDigest(values), Values: values,
+				}
+			}
+			states, err := service.dependencyStates(t.Context(), delegation, reader)
+			if err != nil || len(states) != width || probe.calls != 1 || len(probe.widths) != 1 || probe.widths[0] != width {
+				t.Fatalf("states=%d/%d calls=%d widths=%v err=%v", len(states), width, probe.calls, probe.widths, err)
+			}
+		})
 	}
 }
 

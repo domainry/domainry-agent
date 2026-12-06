@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
@@ -16,13 +17,18 @@ type conversationContractPublicationBatch struct {
 	reader dataaccess.ConversationContractPublicationBatchReader
 }
 
+type conversationContractPublication struct {
+	delegation agentsdk.ConversationDelegation
+	record     persistence.ConversationContractPublicationRecord
+}
+
 func newConversationContractPublicationBatch(reader dataaccess.ConversationContractPublicationBatchReader) *conversationContractPublicationBatch {
 	return &conversationContractPublicationBatch{reader: reader}
 }
 
-func (batch *conversationContractPublicationBatch) Load(ctx context.Context, queries []dataaccess.ConversationContractPublicationQuery) ([]persistence.ConversationContractPublicationRecord, error) {
+func (batch *conversationContractPublicationBatch) Load(ctx context.Context, queries []dataaccess.ConversationContractPublicationQuery) ([]conversationContractPublication, error) {
 	if len(queries) == 0 {
-		return []persistence.ConversationContractPublicationRecord{}, nil
+		return []conversationContractPublication{}, nil
 	}
 	if batch == nil || batch.reader == nil {
 		return nil, fmt.Errorf("Conversation Contract publication batch reader is unavailable")
@@ -34,7 +40,7 @@ func (batch *conversationContractPublicationBatch) Load(ctx context.Context, que
 	if len(results) != len(queries) {
 		return nil, fmt.Errorf("Conversation Contract publication batch returned %d results for %d queries", len(results), len(queries))
 	}
-	records := make([]persistence.ConversationContractPublicationRecord, len(results))
+	publications := make([]conversationContractPublication, len(results))
 	for index, result := range results {
 		if result.Query != queries[index] {
 			return nil, fmt.Errorf("Conversation Contract publication batch changed query identity at index %d", index)
@@ -45,7 +51,7 @@ func (batch *conversationContractPublicationBatch) Load(ctx context.Context, que
 		if result.Delegation.ID != queries[index].DelegationID || result.Record.Agreement.Revision != queries[index].Revision {
 			return nil, fmt.Errorf("Conversation Contract publication batch changed record identity at index %d", index)
 		}
-		records[index] = result.Record
+		publications[index] = conversationContractPublication{delegation: result.Delegation, record: result.Record}
 	}
-	return records, nil
+	return publications, nil
 }

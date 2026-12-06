@@ -82,9 +82,13 @@ func (s *conversationCollaborationUseCases) contractPublicationLayer(ctx context
 	for index, edge := range edges {
 		queries[index] = dataaccess.ConversationContractPublicationQuery{DelegationID: edge.DelegationID, Revision: max(1, edge.AgreementRevision), Reader: reader}
 	}
-	records, err := newConversationContractPublicationBatch(batch).Load(ctx, queries)
+	publications, err := newConversationContractPublicationBatch(batch).Load(ctx, queries)
 	if err != nil {
 		return nil, dependencySourceError(err)
+	}
+	records := make([]persistence.ConversationContractPublicationRecord, len(publications))
+	for index, publication := range publications {
+		records[index] = publication.record
 	}
 	return records, nil
 }

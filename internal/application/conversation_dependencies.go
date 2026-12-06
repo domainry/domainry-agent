@@ -94,9 +94,12 @@ func (s *conversationCollaborationUseCases) ConversationAgreementHistory(ctx con
 		for index, item := range out.Items {
 			queries[index] = dataaccess.ConversationContractPublicationQuery{DelegationID: id, Revision: item.Revision, Reader: a}
 		}
-		publicationRecords, err = newConversationContractPublicationBatch(batch).Load(ctx, queries)
-		if err != nil {
-			return sdk.ConversationAgreementHistory{}, err
+		publications, loadErr := newConversationContractPublicationBatch(batch).Load(ctx, queries)
+		if loadErr != nil {
+			return sdk.ConversationAgreementHistory{}, loadErr
+		}
+		for index, publication := range publications {
+			publicationRecords[index] = publication.record
 		}
 	}
 	audit := s.sourceAudit(a)
@@ -154,15 +157,26 @@ func (s *conversationCollaborationUseCases) ConversationAgreementHistory(ctx con
 
 func (s *conversationCollaborationUseCases) dependencyStates(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) ([]sdk.ConversationDependencyState, error) {
 	out := []sdk.ConversationDependencyState{}
-	repo, err := s.collaborationRepository()
-	if err != nil {
-		return nil, err
+	if len(d.Dependencies) == 0 {
+		return out, nil
 	}
-	for _, edge := range d.Dependencies {
-		upstream, err := repo.ConversationDelegation(ctx, edge.DelegationID, a)
-		if err != nil {
-			return nil, dependencySourceError(err)
-		}
+	batch := s.contractSources
+	if batch == nil {
+		batch = s.repositoryCapabilities().sources.contractBatch
+	}
+	if batch == nil {
+		return nil, conversationFailure("unavailable", "dependency_source_unavailable")
+	}
+	queries := make([]dataaccess.ConversationContractPublicationQuery, len(d.Dependencies))
+	for index, edge := range d.Dependencies {
+		queries[index] = dataaccess.ConversationContractPublicationQuery{DelegationID: edge.DelegationID, Revision: max(1, edge.AgreementRevision), Reader: a}
+	}
+	publications, err := newConversationContractPublicationBatch(batch).Load(ctx, queries)
+	if err != nil {
+		return nil, dependencySourceError(err)
+	}
+	for index, edge := range d.Dependencies {
+		upstream := publications[index].delegation
 		if upstream.SubjectExited {
 			return nil, conversationFailure("forbidden", "dependency_source_unavailable")
 		}
