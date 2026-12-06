@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -760,6 +761,43 @@ func TestConversationRunPlanModelStopPreservesBatchCauseAndDoesNotMutatePlan(t *
 	err := service.finishConversationRunPlanForModelStop(t.Context(), claim)
 	if !errors.Is(err, want) || repo.batchCalls != 1 || len(repo.events) != 0 || plan.Steps[0].Status != "planned" || plan.Steps[1].Status != "planned" {
 		t.Fatalf("batch failure was not atomic: err=%v calls=%d events=%d steps=%+v", err, repo.batchCalls, len(repo.events), plan.Steps)
+	}
+}
+
+func TestConversationRunProgressSkipsOptionalPrefixInOneBatchAtScale(t *testing.T) {
+	for _, optional := range []int{1, 10, 31} {
+		t.Run(fmt.Sprintf("optional_%d", optional), func(t *testing.T) {
+			steps := make([]agentsdk.ConversationRunPlanStep, 0, optional+1)
+			for index := 0; index < optional; index++ {
+				steps = append(steps, agentsdk.ConversationRunPlanStep{
+					Key: fmt.Sprintf("optional_%02d", index), Status: agentsdk.ConversationRunProgressPlanned, Optional: true,
+					Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"optional_lookup"}},
+				})
+			}
+			steps = append(steps, agentsdk.ConversationRunPlanStep{
+				Key: "required", Status: agentsdk.ConversationRunProgressPlanned,
+				Binding: agentsdk.ConversationRunPlanBinding{Kind: agentsdk.ConversationRunPlanBindingTool, Tools: []string{"required_write"}},
+			})
+			plan := &agentsdk.ConversationRunPlan{Steps: steps}
+			repo := &runProgressRepository{}
+			service := bindConversationServiceForTest(&ConversationService{repo: repo})
+			claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{Attempt: 1, Plan: plan}}
+
+			if err := service.appendConversationRunProgress(t.Context(), claim, "tool", "required_write", "", "call-required", agentsdk.ConversationRunProgressStarted, ""); err != nil {
+				t.Fatal(err)
+			}
+			if repo.batchCalls != 1 || len(repo.events) != optional+1 {
+				t.Fatalf("optional prefix=%d used batches=%d transitions=%d want one batch/%d transitions", optional, repo.batchCalls, len(repo.events), optional+1)
+			}
+			for index := 0; index < optional; index++ {
+				if plan.Steps[index].Status != agentsdk.ConversationRunProgressSkipped {
+					t.Fatalf("optional step %d was not skipped: %+v", index, plan.Steps[index])
+				}
+			}
+			if last := plan.Steps[len(plan.Steps)-1]; last.Status != agentsdk.ConversationRunProgressStarted || last.CallID != "call-required" {
+				t.Fatalf("required step was not started after batch: %+v", last)
+			}
+		})
 	}
 }
 
