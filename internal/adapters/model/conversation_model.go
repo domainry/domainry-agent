@@ -109,7 +109,7 @@ type ConversationModel struct{ config ConversationModelConfig }
 // plane at startup. It versions adapter code/protocol semantics independently
 // from ConversationModelIdentity, which versions one concrete configuration.
 func (*ConversationModel) ConversationModelFactoryVersion() string {
-	return "domainry-http-conversation-model.v7"
+	return "domainry-http-conversation-model.v8"
 }
 
 func (*ConversationModel) ConversationModelTokenEstimatorName() string {
@@ -192,7 +192,10 @@ func NewConversationModel(c ConversationModelConfig) (*ConversationModel, error)
 	if c.MaxOutputTokens < 1 {
 		return nil, fmt.Errorf("invalid conversation output token limit")
 	}
-	if c.NoToolMaxOutputTokens < 0 || c.NoToolMaxOutputTokens > c.MaxOutputTokens {
+	// A configured no-Tool cap is a performance policy, not an alias for the
+	// provider-wide ceiling. Reject an equal value so deployments cannot claim
+	// a narrow step budget while sending the full output allowance on the wire.
+	if c.NoToolMaxOutputTokens < 0 || (c.NoToolMaxOutputTokens > 0 && c.NoToolMaxOutputTokens >= c.MaxOutputTokens) {
 		return nil, fmt.Errorf("invalid no-Tool conversation output token limit")
 	}
 	if c.ContextTokenLimit < 0 || c.ContextTokenLimit > 100_000_000 {

@@ -130,9 +130,12 @@ func TestConversationModelRejectsInvalidNoToolStepPolicy(t *testing.T) {
 	if _, err := NewConversationModel(base); err == nil {
 		t.Fatal("undeclared no-Tool reasoning effort was accepted")
 	}
-	base.NoToolReasoningEffort, base.NoToolMaxOutputTokens = "", 4097
-	if _, err := NewConversationModel(base); err == nil {
-		t.Fatal("no-Tool output limit above the provider limit was accepted")
+	base.NoToolReasoningEffort = ""
+	for _, limit := range []int{4096, 4097} {
+		base.NoToolMaxOutputTokens = limit
+		if _, err := NewConversationModel(base); err == nil {
+			t.Fatalf("non-narrow no-Tool output limit %d was accepted", limit)
+		}
 	}
 }
 

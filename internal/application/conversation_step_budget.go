@@ -46,7 +46,10 @@ func compileConversationStepBudgetPolicy(model agentsdk.ConversationModel, descr
 		}
 		policy.noToolReasoningEffort = effort
 	}
-	if limit < 0 || limit > 0 && maxOutputTokens > 0 && limit > maxOutputTokens {
+	// When present, this limit must actually narrow the provider ceiling. The
+	// registry validates generic host models too, so an Adapter cannot bypass
+	// the invariant by returning an equal limit through the optional interface.
+	if limit < 0 || (limit > 0 && maxOutputTokens > 0 && limit >= maxOutputTokens) {
 		return conversationStepBudgetPolicy{}, fmt.Errorf("no-Tool output token limit is invalid")
 	}
 	if limit > 0 {

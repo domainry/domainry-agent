@@ -139,13 +139,15 @@ func TestConversationStepBudgetPolicyNarrowsOnlyInitialNoToolSteps(t *testing.T)
 }
 
 func TestConversationModelRegistryRejectsInvalidNoToolStepBudget(t *testing.T) {
-	model := &capabilityTestModel{
-		identity:     agentsdk.ConversationModelIdentity{Provider: "fixture", Protocol: "responses", Model: "reasoner", Fingerprint: "step-budget-invalid"},
-		capabilities: agentsdk.ConversationModelCapabilities{ReasoningEfforts: []string{"high"}},
-		defaultLevel: "high", noToolLevel: "low", noToolMax: 2048,
-	}
-	if _, err := compileConversationModelRegistry(model, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "models.default.step_budget") {
-		t.Fatalf("invalid no-Tool step budget compiled: %v", err)
+	for _, limit := range []int{1024, 2048} {
+		model := &capabilityTestModel{
+			identity:     agentsdk.ConversationModelIdentity{Provider: "fixture", Protocol: "responses", Model: "reasoner", Fingerprint: "step-budget-invalid"},
+			capabilities: agentsdk.ConversationModelCapabilities{ReasoningEfforts: []string{"high"}},
+			defaultLevel: "high", noToolLevel: "low", noToolMax: limit,
+		}
+		if _, err := compileConversationModelRegistry(model, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "models.default.step_budget") {
+			t.Fatalf("invalid no-Tool step budget %d compiled: %v", limit, err)
+		}
 	}
 }
 

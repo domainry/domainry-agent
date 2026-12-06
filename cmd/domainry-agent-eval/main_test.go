@@ -339,4 +339,11 @@ func TestConfiguredProductionModelRegistryBindsOfficialPricing(t *testing.T) {
 	if config.UsagePricing == nil || config.UsagePricing.RateKey != "deepseek/deepseek-v4-flash/off_peak" {
 		t.Fatalf("DeepSeek Flash pricing=%+v", config.UsagePricing)
 	}
+
+	t.Setenv("AGENT_CONVERSATION_MODEL", "glm-5.3")
+	t.Setenv("AGENT_CONVERSATION_PRICE_TIER", "")
+	t.Setenv("AGENT_CONVERSATION_NO_TOOL_MAX_OUTPUT_TOKENS", "8192")
+	if _, _, _, err = configuredProductionModelRegistry(); err == nil || !strings.Contains(err.Error(), "invalid no-Tool conversation output token limit") {
+		t.Fatalf("non-narrow production no-Tool cap was accepted: %v", err)
+	}
 }
