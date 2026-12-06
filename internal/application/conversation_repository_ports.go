@@ -250,6 +250,9 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		if ports.sources.contracts != nil && ports.sources.contractBatch == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("contract-publication:v1 requires contract-publication-batch:v1"))
 		}
+		if ports.execution.execution != nil && ports.execution.history == nil {
+			diagnostics = append(diagnostics, fmt.Errorf("execution:v1 requires execution-history:v1"))
+		}
 		if ports.tasks.workers != nil && ports.tasks.harness == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("task-worker:v1 requires task-harness-admission:v1"))
 		}

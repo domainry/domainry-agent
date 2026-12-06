@@ -2,6 +2,8 @@ package application
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"sort"
 
 	"github.com/domainry/domainry-agent-sdk/persistence"
@@ -21,66 +23,31 @@ func (s *conversationExecutionUseCases) executionHistory(ctx context.Context, cl
 	if before == 0 {
 		return steps, tools, terminalSteps, nil
 	}
-	if repo := s.repositoryCapabilities().execution.history; repo != nil {
-		values, records, terminals, err := repo.ExecutionHistory(ctx, claim, before)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		for _, value := range values {
-			if _, duplicate := steps[value.Number]; duplicate || value.Number < 0 || value.Number >= before {
-				return nil, nil, nil, conversationFailure("conflict", "tool_result_invalid")
-			}
-			steps[value.Number] = value
-		}
-		for _, record := range records {
-			tools[record.Step] = append(tools[record.Step], record)
-		}
-		for _, number := range terminals {
-			if terminalSteps[number] || number < 0 || number >= before {
-				return nil, nil, nil, conversationFailure("conflict", "tool_result_invalid")
-			}
-			terminalSteps[number] = true
-		}
-		return steps, tools, terminalSteps, nil
+	repo := s.repositoryCapabilities().execution.history
+	if repo == nil {
+		return nil, nil, nil, errors.New("conversation execution history batch repository is unavailable")
 	}
-	repo := s.repositoryCapabilities().execution.execution
-	for number := 0; number < before; number++ {
-		value, found, err := repo.ExecutionStep(ctx, claim, number, nil)
-		if err != nil {
-			return nil, nil, nil, err
-		}
-		if !found {
+	values, records, terminals, err := repo.ExecutionHistory(ctx, claim, before)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("read conversation execution history batch: %w", err)
+	}
+	for _, value := range values {
+		if _, duplicate := steps[value.Number]; duplicate || value.Number < 0 || value.Number >= before {
 			return nil, nil, nil, conversationFailure("conflict", "tool_result_invalid")
 		}
-		steps[number] = value
-		if value.Result != nil {
-			terminal, err := s.interactiveConversationTerminalContract(ctx, claim, value.Input, number)
-			if err != nil {
-				return nil, nil, nil, conversationFailure("unavailable", "interactive_output_schema_invalid")
-			}
-			for _, call := range value.Result.Message.ToolCalls {
-				if _, exists := terminal.compiled[call.Name]; exists {
-					terminalSteps[number] = true
-					break
-				}
-			}
+		steps[value.Number] = value
+	}
+	for _, record := range records {
+		if record.Step < 0 || record.Step >= before {
+			return nil, nil, nil, conversationFailure("conflict", "tool_result_invalid")
 		}
-		tools[number], err = repo.ExecutionTools(ctx, claim, number)
-		if err != nil {
-			return nil, nil, nil, err
+		tools[record.Step] = append(tools[record.Step], record)
+	}
+	for _, number := range terminals {
+		if terminalSteps[number] || number < 0 || number >= before {
+			return nil, nil, nil, conversationFailure("conflict", "tool_result_invalid")
 		}
-		if codeRepo := s.repositoryCapabilities().execution.code; codeRepo != nil && value.Result != nil {
-			for _, call := range value.Result.Message.ToolCalls {
-				if call.Name != "run_code" {
-					continue
-				}
-				children, err := codeRepo.ExecutionSubtools(ctx, claim, number, call.ID)
-				if err != nil {
-					return nil, nil, nil, err
-				}
-				tools[number] = append(tools[number], children...)
-			}
-		}
+		terminalSteps[number] = true
 	}
 	return steps, tools, terminalSteps, nil
 }

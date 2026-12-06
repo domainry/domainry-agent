@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,54 @@ import (
 	ormdialect "github.com/domainry/domainry-orm/dialect"
 	"github.com/domainry/domainry-orm/query"
 )
+
+func TestExecutionHistoryBatchKeepsPostgreSQLStatementsConstant(t *testing.T) {
+	const expectedStatements int64 = 5
+	for _, size := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("steps_%d", size), func(t *testing.T) {
+			fixture := newPostgresHarnessFixture(t)
+			repository := newTestConversationStore(t, fixture.store)
+			authority := conversationTestAuthority()
+			conversation, err := repository.Create(t.Context(), agentsdk.ConversationCreate{ClientID: fmt.Sprintf("history-batch-%d", size), Title: "History batch"}, authority)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = repository.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "history-batch", Message: "Read"}, authority); err != nil {
+				t.Fatal(err)
+			}
+			claim, found, err := repository.Claim(t.Context(), authority.RuntimeID, fmt.Sprintf("history-batch-worker-%d", size), time.Minute)
+			if err != nil || !found {
+				t.Fatalf("claim found=%t err=%v", found, err)
+			}
+			writeTx, err := fixture.postgresql.Database().BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelSerializable})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for number := 0; number < size; number++ {
+				step := persistence.ConversationExecutionStep{
+					Number: number,
+					Result: &agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: fmt.Sprintf("step-%d", number)}, FinishReason: "stop"},
+				}
+				if err = repository.writeSplitExecutionStep(t.Context(), writeTx, claim, number, step, true); err != nil {
+					_ = writeTx.Rollback()
+					t.Fatal(err)
+				}
+			}
+			if err = writeTx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+
+			fixture.postgresql.ResetStatementCount()
+			steps, tools, terminals, err := repository.ExecutionHistory(t.Context(), claim, size)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if statements := fixture.postgresql.StatementCount(); len(steps) != size || len(tools) != 0 || len(terminals) != 0 || statements != expectedStatements {
+				t.Fatalf("history steps=%d/%d tools=%d terminals=%d PostgreSQL statements=%d want=%d", len(steps), size, len(tools), len(terminals), statements, expectedStatements)
+			}
+		})
+	}
+}
 
 func TestExecutionHistoryBatchPreservesCallsAndChecksCurrentLease(t *testing.T) {
 	fixture := newPostgresHarnessFixture(t)

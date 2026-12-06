@@ -37,17 +37,17 @@ func (s *conversationExecutionUseCases) deriveInteractiveAnswerEvidence(ctx cont
 	if len(targets) == 0 {
 		return content, nil
 	}
-	repository := s.repositoryCapabilities().execution.execution
-	if repository == nil {
-		return "", errors.New("interactive evidence execution repository is unavailable")
+	_, historyTools, _, err := s.executionHistory(ctx, claim, terminalStep)
+	if err != nil {
+		return "", fmt.Errorf("read interactive evidence execution history: %w", err)
 	}
-	executions := []persistence.ConversationToolExecution{}
+	executionCount := 0
+	for _, items := range historyTools {
+		executionCount += len(items)
+	}
+	executions := make([]persistence.ConversationToolExecution, 0, executionCount)
 	for step := 0; step < terminalStep; step++ {
-		items, loadErr := repository.ExecutionTools(ctx, claim, step)
-		if loadErr != nil {
-			return "", loadErr
-		}
-		executions = append(executions, items...)
+		executions = append(executions, historyTools[step]...)
 	}
 	citations := conversationCitations(run, envelope.Message)
 	structured := cloneTaskMap(envelope.Structured)

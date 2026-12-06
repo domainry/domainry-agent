@@ -18,6 +18,8 @@ type executionSnapshotRepository struct {
 	stored      []persistence.ConversationToolExecution
 	exists      bool
 	sourceReads int
+	batchReads  int
+	singleReads int
 }
 
 func (r *executionSnapshotRepository) ConversationSourceSnapshot(context.Context, sdk.ConversationRunReference, sdk.ConversationAuthority) (persistence.ConversationSourceSnapshot, error) {
@@ -25,10 +27,20 @@ func (r *executionSnapshotRepository) ConversationSourceSnapshot(context.Context
 	return persistence.ConversationSourceSnapshot{}, errors.New("historical business access revoked")
 }
 func (r *executionSnapshotRepository) ExecutionStep(context.Context, persistence.ConversationClaim, int, *sdk.ConversationStepRequest) (persistence.ConversationExecutionStep, bool, error) {
-	return r.previous, r.exists, nil
+	r.singleReads++
+	return persistence.ConversationExecutionStep{}, false, errors.New("single ExecutionStep read must not be used")
 }
 func (r *executionSnapshotRepository) ExecutionTools(context.Context, persistence.ConversationClaim, int) ([]persistence.ConversationToolExecution, error) {
-	return r.stored, nil
+	r.singleReads++
+	return nil, errors.New("single ExecutionTools read must not be used")
+}
+func (r *executionSnapshotRepository) ExecutionHistory(context.Context, persistence.ConversationClaim, int) ([]persistence.ConversationExecutionStep, []persistence.ConversationToolExecution, []int, error) {
+	r.batchReads++
+	steps := []persistence.ConversationExecutionStep{}
+	if r.exists {
+		steps = append(steps, r.previous)
+	}
+	return steps, append([]persistence.ConversationToolExecution(nil), r.stored...), nil, nil
 }
 
 type executionSnapshotHost struct {
@@ -72,8 +84,8 @@ func TestExecutionInputDoesNotReopenHistoricalResources(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if r.sourceReads != 0 || h.resultChecks != 0 {
-		t.Fatal("historical authorization survived", r.sourceReads, h.resultChecks)
+	if r.sourceReads != 0 || h.resultChecks != 0 || r.batchReads != 3 || r.singleReads != 0 {
+		t.Fatal("historical authorization survived or execution history was not batched", r.sourceReads, h.resultChecks, r.batchReads, r.singleReads)
 	}
 }
 
@@ -122,7 +134,7 @@ func TestExecutionInputStillRejectsIncompleteOrMismatchedReceipts(t *testing.T) 
 			if err := s.reauthorizeExecutionInputs(t.Context(), claim, step); err == nil || !strings.Contains(err.Error(), "tool_result_invalid") {
 				t.Fatal("corrupt receipt accepted", err)
 			}
-			if r.sourceReads != 0 || h.resultChecks != 0 {
+			if r.sourceReads != 0 || h.resultChecks != 0 || r.singleReads != 0 {
 				t.Fatal("receipt check reopened history")
 			}
 		})
