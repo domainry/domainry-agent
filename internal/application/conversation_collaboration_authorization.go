@@ -250,15 +250,7 @@ func (s *conversationCollaborationUseCases) authorizeCollaborationTask(ctx conte
 	if task.DelegationID == "" {
 		return nil
 	}
-	repo, err := s.collaborationRepository()
-	if err != nil {
-		return err
-	}
-	d, err := repo.ConversationDelegation(ctx, task.DelegationID, a)
-	if err != nil {
-		return err
-	}
-	return s.authorizeCollaboration(ctx, operation, &d, a)
+	return s.authorizeCollaborationID(withConversationCollaborationAuthorizationCache(ctx), task.DelegationID, operation, a)
 }
 func collaborationDenied(err error) bool {
 	var coded *sdk.Error

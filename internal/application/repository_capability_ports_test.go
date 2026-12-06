@@ -28,6 +28,11 @@ type conversationExecutionReadCapabilityProbe struct {
 	persistence.ConversationExecutionReadRepository
 }
 
+type conversationTaskReadCapabilityProbe struct {
+	persistence.ConversationRepository
+	persistence.ConversationTaskReadRepository
+}
+
 func TestCompileConversationRepositoryPortsRejectsTypedNil(t *testing.T) {
 	var probe *conversationBaseCapabilityProbe
 	var repo persistence.ConversationRepository = probe
@@ -73,6 +78,13 @@ func TestCompileConversationRepositoryPortsRequiresExecutionCallBatch(t *testing
 	_, err := compileConversationRepositoryPorts(&conversationExecutionReadCapabilityProbe{}, true)
 	if !errors.Is(err, errConversationRepositoryPortsInvalid) || !strings.Contains(err.Error(), "execution-read:v1 requires execution-call-batch:v1") {
 		t.Fatalf("Execution call batch capability error=%v", err)
+	}
+}
+
+func TestCompileConversationRepositoryPortsRequiresTaskReadBatch(t *testing.T) {
+	_, err := compileConversationRepositoryPorts(&conversationTaskReadCapabilityProbe{}, true)
+	if !errors.Is(err, errConversationRepositoryPortsInvalid) || !strings.Contains(err.Error(), "task-read:v1 requires task-read-batch:v1") {
+		t.Fatalf("Task read batch capability error=%v", err)
 	}
 }
 

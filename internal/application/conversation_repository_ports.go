@@ -109,6 +109,7 @@ type conversationTaskRepositoryPorts struct {
 	mutations      persistence.ConversationTaskMutationRepository
 	workers        persistence.ConversationTaskWorkerRepository
 	reads          persistence.ConversationTaskReadRepository
+	readBatch      dataaccess.ConversationTaskBatchReader
 	controls       persistence.ConversationTaskControlRepository
 	completions    persistence.ConversationTaskCompletionRepository
 	agreements     persistence.ConversationTaskAgreementRepository
@@ -211,6 +212,7 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		mutations:      conversationRepositoryPort[persistence.ConversationTaskMutationRepository](repo),
 		workers:        conversationRepositoryPort[persistence.ConversationTaskWorkerRepository](repo),
 		reads:          conversationRepositoryPort[persistence.ConversationTaskReadRepository](repo),
+		readBatch:      conversationRepositoryPort[dataaccess.ConversationTaskBatchReader](repo),
 		controls:       conversationRepositoryPort[persistence.ConversationTaskControlRepository](repo),
 		completions:    conversationRepositoryPort[persistence.ConversationTaskCompletionRepository](repo),
 		agreements:     conversationRepositoryPort[persistence.ConversationTaskAgreementRepository](repo),
@@ -271,6 +273,9 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		if ports.tasks.workers != nil && ports.tasks.harness == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("task-worker:v1 requires task-harness-admission:v1"))
 		}
+		if ports.tasks.reads != nil && ports.tasks.readBatch == nil {
+			diagnostics = append(diagnostics, fmt.Errorf("task-read:v1 requires task-read-batch:v1"))
+		}
 		if ports.collaboration.collaboration != nil && ports.collaboration.peerHarness == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("collaboration:v1 requires peer-harness-admission:v1"))
 		}
@@ -304,7 +309,7 @@ func compileConversationRepositoryCapabilityDescriptor(ports *conversationReposi
 		{"prepared-effect-batch:v1", ports.core.preparedEffects}, {"provenance:v1", ports.sources.provenance}, {"result:v1", ports.sources.results}, {"run-interruption:v1", ports.core.interruptions},
 		{"run-runtime-validation:v1", ports.core.runtimeValidator}, {"run:v1", ports.core.runs}, {"scheduled-task:v1", ports.tasks.scheduled},
 		{"source-authority-batch:v1", ports.sources.authorityBatch}, {"source-authority:v1", ports.sources.authorities}, {"source-release-batch:v1", ports.sources.releaseBatch}, {"source-release:v1", ports.sources.releases}, {"source-snapshot-batch:v1", ports.sources.snapshotBatch}, {"source:v1", ports.sources.sources},
-		{"task-agreement:v1", ports.tasks.agreements}, {"task-completion:v1", ports.tasks.completions}, {"task-control:v1", ports.tasks.controls}, {"task-harness-admission:v1", ports.tasks.harness}, {"task-mutation:v1", ports.tasks.mutations}, {"task-plan:v1", ports.tasks.plans}, {"task-read:v1", ports.tasks.reads}, {"task-worker:v1", ports.tasks.workers},
+		{"task-agreement:v1", ports.tasks.agreements}, {"task-completion:v1", ports.tasks.completions}, {"task-control:v1", ports.tasks.controls}, {"task-harness-admission:v1", ports.tasks.harness}, {"task-mutation:v1", ports.tasks.mutations}, {"task-plan:v1", ports.tasks.plans}, {"task-read-batch:v1", ports.tasks.readBatch}, {"task-read:v1", ports.tasks.reads}, {"task-worker:v1", ports.tasks.workers},
 		{"tool-confirmation-batch:v1", ports.execution.toolConfirmations}, {"tool-rejection-batch:v1", ports.execution.toolRejections}, {"work-accounting:v1", ports.tasks.workAccounting}, {"work-budget:v1", ports.tasks.workBudget},
 	}
 	names := make([]string, 0, len(values)+1)

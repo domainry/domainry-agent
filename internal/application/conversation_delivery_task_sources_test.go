@@ -8,6 +8,7 @@ import (
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
 
 type taskReceiptRepository struct {
@@ -15,13 +16,15 @@ type taskReceiptRepository struct {
 	persistence.ConversationTaskReadRepository
 	persistence.ConversationHistoryRepository
 	persistence.ConversationArtifactRepository
-	artifact   persistence.ConversationArtifactRecord
-	task       sdk.ConversationTask
-	message    sdk.ConversationMessage
-	snapshots  map[string]persistence.ConversationSourceSnapshot
-	missing    bool
-	wrongRun   bool
-	sourceRefs []sdk.ConversationRunReference
+	artifact    persistence.ConversationArtifactRecord
+	task        sdk.ConversationTask
+	message     sdk.ConversationMessage
+	snapshots   map[string]persistence.ConversationSourceSnapshot
+	missing     bool
+	wrongRun    bool
+	sourceRefs  []sdk.ConversationRunReference
+	batchReads  int
+	singleReads int
 }
 
 func (r *taskReceiptRepository) ArtifactRecord(_ context.Context, id string, version int64, a sdk.ConversationAuthority) (persistence.ConversationArtifactRecord, error) {
@@ -38,10 +41,25 @@ func (r *taskReceiptRepository) Get(ctx context.Context, id string, a sdk.Conver
 	return c, err
 }
 func (r *taskReceiptRepository) ConversationTask(_ context.Context, id string, a sdk.ConversationAuthority) (sdk.ConversationTask, error) {
+	r.singleReads++
 	if a != r.a || id != r.task.ID || r.missing {
 		return sdk.ConversationTask{}, conversationFailure("not_found", "task_not_found")
 	}
 	return r.task, nil
+}
+
+func (r *taskReceiptRepository) ConversationTaskBatch(_ context.Context, queries []dataaccess.ConversationTaskQuery) ([]dataaccess.ConversationTaskResult, error) {
+	r.batchReads++
+	results := make([]dataaccess.ConversationTaskResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		if query.Authority != r.a || query.TaskID != r.task.ID || r.missing {
+			results[index].Err = conversationFailure("not_found", "task_not_found")
+			continue
+		}
+		results[index].Task = r.task
+	}
+	return results, nil
 }
 func (r *taskReceiptRepository) Run(_ context.Context, conversation, id string, a sdk.ConversationAuthority) (sdk.ConversationRun, error) {
 	if a != r.a || conversation != "producer" || id != "execution-run" {
@@ -110,6 +128,9 @@ func TestTaskDeliveryReceiptsSeparateControlsFromCurrentExecutionAndSources(t *t
 			checks := executor.executionChecks
 			if err := read(); err != nil || executor.executionChecks != checks || len(policy.requests) != 0 {
 				t.Fatal("task receipt required a control grant", err)
+			}
+			if repo.batchReads == 0 || repo.singleReads != 0 {
+				t.Fatalf("Task receipt batch_reads=%d single_reads=%d", repo.batchReads, repo.singleReads)
 			}
 			for _, ref := range repo.sourceRefs {
 				if ref.RunID == owner.RunID && ref.BeforeStep != record.Step+1 {

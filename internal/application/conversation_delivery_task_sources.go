@@ -6,6 +6,7 @@ import (
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
 
 func taskResultReadDefinition(key string) (sdk.ConversationToolDefinition, bool) {
@@ -172,6 +173,31 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 		compactViews[out.Task.ID] = out.Task
 		views = []sdk.ConversationTaskDetail{{ConversationTaskSummary: sdk.ConversationTaskSummary{ID: out.Task.ID}}}
 	}
+	seen := make(map[string]bool, len(views))
+	queries := make([]dataaccess.ConversationTaskQuery, len(views))
+	for index, saved := range views {
+		if saved.ID == "" || seen[saved.ID] || saved.Progress.Steps < 0 || saved.Progress.Steps > 256 || len(saved.Artifacts) > 50 {
+			return nil, fmt.Errorf("task summary shape: %w", invalidPersonalReceipt())
+		}
+		seen[saved.ID] = true
+		queries[index] = dataaccess.ConversationTaskQuery{TaskID: saved.ID, Authority: audit.a}
+	}
+	var currentTasks []sdk.ConversationTask
+	if batchReader := audit.s.repositoryCapabilities().tasks.readBatch; batchReader != nil {
+		var err error
+		currentTasks, err = newConversationTaskBatch(batchReader).Load(ctx, queries)
+		if err != nil {
+			return nil, err
+		}
+	} else if len(queries) == 1 {
+		current, err := repo.ConversationTask(ctx, queries[0].TaskID, audit.a)
+		if err != nil {
+			return nil, err
+		}
+		currentTasks = []sdk.ConversationTask{current}
+	} else {
+		return nil, conversationFailure("unavailable", "tasks_unavailable")
+	}
 	roots := []sdk.ConversationRunReference{{ConversationID: owner.ConversationID, RunID: owner.RunID, BeforeStep: record.Step + 2}}
 	readRun := func(ref sdk.ConversationRunReference) error {
 		if ref.RunID == "" {
@@ -188,16 +214,8 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 		}
 		return err
 	}
-	seen := map[string]bool{}
-	for _, saved := range views {
-		if saved.ID == "" || seen[saved.ID] || saved.Progress.Steps < 0 || saved.Progress.Steps > 256 || len(saved.Artifacts) > 50 {
-			return nil, fmt.Errorf("task summary shape: %w", invalidPersonalReceipt())
-		}
-		seen[saved.ID] = true
-		current, err := repo.ConversationTask(ctx, saved.ID, audit.a)
-		if err != nil {
-			return nil, err
-		}
+	for index, saved := range views {
+		current := currentTasks[index]
 		if compact, ok := compactViews[saved.ID]; ok {
 			if compact.ID != current.ID {
 				return nil, fmt.Errorf("task summary identity: %w", invalidPersonalReceipt())
