@@ -873,17 +873,12 @@ func (s *ConversationService) Messages(ctx context.Context, id string, in agents
 		// This page is the owner's saved conversation, not a fresh business
 		// resource read. Keep its text/citations as historical observations;
 		// new product-owned reads enforce their current policy.
-		for i, message := range out.Items {
-			out.Items[i].Citations = nil
-			if message.Role != "assistant" || message.RunID == "" {
-				continue
-			}
-			run, err := s.repo.Run(ctx, message.ConversationID, message.RunID, a)
-			if err != nil {
-				return out, err
-			}
-			out.Items[i].Citations = conversationCitations(run, message.Content)
+		batch := newConversationMessageCitationBatch(s.sourceSnapshots, a)
+		items, batchErr := batch.Project(ctx, out.Items)
+		if batchErr != nil {
+			return out, batchErr
 		}
+		out.Items = items
 	}
 	return out, nil
 }

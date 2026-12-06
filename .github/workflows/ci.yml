@@ -61,7 +61,7 @@ jobs:
         run: go test -p 1 ./... -count=1 -timeout=20m
       - name: Race-check core boundaries
         # The normal test gate owns allocation budgets and strict wall-clock
-        # timeout semantics. Race instrumentation changes both measurements;
+        # timeout/latency semantics. Race instrumentation changes both measurements;
         # keep every other test in these packages under the race detector.
         run: >-
           go test -p 1 -race
