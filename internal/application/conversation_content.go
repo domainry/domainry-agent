@@ -224,15 +224,21 @@ func snapshotContainsConversationImage(snapshot persistence.ConversationSourceSn
 	return false
 }
 
-func (s *conversationContentUseCases) reauthorizeSnapshotImages(ctx context.Context, snapshot persistence.ConversationSourceSnapshot) error {
+func (audit *conversationSourceAudit) reauthorizeSnapshotImages(ctx context.Context, snapshot persistence.ConversationSourceSnapshot) error {
 	check := func(blocks []agentsdk.ConversationContentBlock) error {
 		for _, block := range blocks {
 			if block.Type != "image" || block.Image == nil || block.Image.Source != nil {
 				continue
 			}
-			if _, err := s.readConversationImage(ctx, *block.Image, snapshot.Authority); err != nil {
+			key := conversationImageDownloadKey(*block.Image, snapshot.Authority)
+			if _, loaded := audit.images[key]; loaded {
+				continue
+			}
+			data, err := audit.s.readConversationImage(ctx, *block.Image, snapshot.Authority)
+			if err != nil {
 				return err
 			}
+			audit.images[key] = append([]byte(nil), data...)
 		}
 		return nil
 	}
@@ -253,67 +259,28 @@ func (s *conversationContentUseCases) reauthorizeSnapshotImages(ctx context.Cont
 	return nil
 }
 
-func (s *conversationContentUseCases) hydrateConversationImage(ctx context.Context, claim persistence.ConversationClaim, image agentsdk.ConversationImageReference) ([]byte, error) {
-	if image.Source == nil {
-		if image.ConversationID != claim.Run.ConversationID {
-			return nil, conversationFailure("forbidden", "message_image_source_unavailable")
-		}
-		return s.readConversationImage(ctx, image, claim.Authority)
-	}
-	ref := *image.Source
-	if ref.ConversationID != image.ConversationID || ref.RunID == "" {
-		return nil, conversationFailure("unavailable", "message_image_reference_invalid")
-	}
-	sourceCtx := ctx
-	var err error
-	if claim.Run.BackgroundTask != nil && claim.Run.BackgroundTask.DelegationID != "" {
-		sourceCtx, err = s.delegationRunSourceContext(sourceCtx, claim.Run, claim.Authority)
-		if err != nil {
-			return nil, err
-		}
-	}
-	if _, err = s.sourceAudit(claim.Authority, claim.Run.ConversationID).run(sourceCtx, ref); err != nil {
-		return nil, err
-	}
-	producer, err := s.sharedEvidenceAuthority(sourceCtx, ref, claim.Authority)
-	if err != nil {
-		return nil, err
-	}
-	repo := s.repositoryCapabilities().sources.sources
-	if repo == nil {
-		return nil, conversationFailure("unavailable", "source_read_unavailable")
-	}
-	snapshot, err := repo.ConversationSourceSnapshot(sourceCtx, ref, producer)
-	if err != nil {
-		return nil, err
-	}
-	if !snapshotContainsConversationImage(snapshot, image) {
-		return nil, conversationFailure("forbidden", "message_image_source_unavailable")
-	}
-	return s.readConversationImage(sourceCtx, image, producer)
-}
-
 func (s *conversationContentUseCases) hydrateConversationBlocks(ctx context.Context, claim persistence.ConversationClaim, blocks []agentsdk.ConversationContentBlock) ([]agentsdk.ConversationContentBlock, error) {
-	out := cloneConversationContentBlocks(blocks)
-	for index := range out {
-		if out[index].Type != "image" || out[index].Image == nil {
-			continue
-		}
-		data, err := s.hydrateConversationImage(ctx, claim, *out[index].Image)
-		if err != nil {
-			return nil, err
-		}
-		out[index].Image.Data = data
+	hydrator := newConversationImageHydrator(s.ConversationService, claim)
+	if err := hydrator.Prepare(ctx, [][]agentsdk.ConversationContentBlock{blocks}); err != nil {
+		return nil, err
 	}
-	return out, nil
+	return hydrator.Hydrate(ctx, blocks)
 }
 
 func (s *conversationContentUseCases) hydrateConversationModelRequest(ctx context.Context, claim persistence.ConversationClaim, in agentsdk.ConversationModelRequest) (agentsdk.ConversationModelRequest, error) {
 	out := in
 	out.ConversationID = claim.Run.ConversationID
 	out.Messages = append([]agentsdk.ConversationModelMessage(nil), in.Messages...)
+	groups := make([][]agentsdk.ConversationContentBlock, len(in.Messages))
+	for index := range in.Messages {
+		groups[index] = in.Messages[index].ContentBlocks
+	}
+	hydrator := newConversationImageHydrator(s.ConversationService, claim)
+	if err := hydrator.Prepare(ctx, groups); err != nil {
+		return in, err
+	}
 	for index := range out.Messages {
-		blocks, err := s.hydrateConversationBlocks(ctx, claim, in.Messages[index].ContentBlocks)
+		blocks, err := hydrator.Hydrate(ctx, in.Messages[index].ContentBlocks)
 		if err != nil {
 			return in, err
 		}
@@ -326,8 +293,16 @@ func (s *conversationContentUseCases) hydrateConversationStepRequest(ctx context
 	out := in
 	out.ConversationID = claim.Run.ConversationID
 	out.Messages = append([]agentsdk.ConversationStepMessage(nil), in.Messages...)
+	groups := make([][]agentsdk.ConversationContentBlock, len(in.Messages))
+	for index := range in.Messages {
+		groups[index] = in.Messages[index].ContentBlocks
+	}
+	hydrator := newConversationImageHydrator(s.ConversationService, claim)
+	if err := hydrator.Prepare(ctx, groups); err != nil {
+		return in, err
+	}
 	for index := range out.Messages {
-		blocks, err := s.hydrateConversationBlocks(ctx, claim, in.Messages[index].ContentBlocks)
+		blocks, err := hydrator.Hydrate(ctx, in.Messages[index].ContentBlocks)
 		if err != nil {
 			return in, err
 		}

@@ -20,6 +20,7 @@ func (audit *conversationSourceAudit) childSourceAudit() *conversationSourceAudi
 	child.releases = audit.releases
 	child.authorities = audit.authorities
 	child.toolRecords = audit.toolRecords
+	child.images = audit.images
 	return child
 }
 

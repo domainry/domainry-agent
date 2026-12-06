@@ -57,6 +57,7 @@ type conversationSourceAudit struct {
 	releases       map[dataaccess.ConversationSourceReleaseQuery]dataaccess.ConversationSourceReleaseResult
 	authorities    map[sourceLedgerKey]agentsdk.ConversationAuthority
 	toolRecords    map[string]sourceToolAuthorizationEntry
+	images         map[string][]byte
 }
 
 func (s *conversationContextUseCases) sourceAudit(a agentsdk.ConversationAuthority, conversationID ...string) *conversationSourceAudit {
@@ -64,7 +65,7 @@ func (s *conversationContextUseCases) sourceAudit(a agentsdk.ConversationAuthori
 	if len(conversationID) > 0 {
 		consumer = conversationID[0]
 	}
-	return &conversationSourceAudit{collaboration: map[string]agentsdk.ConversationCollaborationAccess{}, s: s.ConversationService, a: a, conversationID: consumer, cache: map[string]sourceAuditEntry{}, reading: map[agentsdk.ConversationRunReference]bool{}, records: map[string]bool{}, productReads: map[string][]agentsdk.ConversationRunReference{}, preloaded: map[sourceSnapshotKey]sourceSnapshotEntry{}, contracts: map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult{}, releases: map[dataaccess.ConversationSourceReleaseQuery]dataaccess.ConversationSourceReleaseResult{}, authorities: map[sourceLedgerKey]agentsdk.ConversationAuthority{}, toolRecords: map[string]sourceToolAuthorizationEntry{}}
+	return &conversationSourceAudit{collaboration: map[string]agentsdk.ConversationCollaborationAccess{}, s: s.ConversationService, a: a, conversationID: consumer, cache: map[string]sourceAuditEntry{}, reading: map[agentsdk.ConversationRunReference]bool{}, records: map[string]bool{}, productReads: map[string][]agentsdk.ConversationRunReference{}, preloaded: map[sourceSnapshotKey]sourceSnapshotEntry{}, contracts: map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult{}, releases: map[dataaccess.ConversationSourceReleaseQuery]dataaccess.ConversationSourceReleaseResult{}, authorities: map[sourceLedgerKey]agentsdk.ConversationAuthority{}, toolRecords: map[string]sourceToolAuthorizationEntry{}, images: map[string][]byte{}}
 }
 
 func (audit *conversationSourceAudit) preloadReleases(ctx context.Context, queries []dataaccess.ConversationSourceReleaseQuery) error {
@@ -388,7 +389,7 @@ func (audit *conversationSourceAudit) run(ctx context.Context, ref agentsdk.Conv
 	if err = audit.authorizeRegisteredContexts(ctx, snapshot); err != nil {
 		return nil, err
 	}
-	if err = audit.s.reauthorizeSnapshotImages(ctx, snapshot); err != nil {
+	if err = audit.reauthorizeSnapshotImages(ctx, snapshot); err != nil {
 		return nil, err
 	}
 	ctx = context.WithValue(ctx, conversationSourceParentKey{}, audit.evidenceAuthority(ref))
