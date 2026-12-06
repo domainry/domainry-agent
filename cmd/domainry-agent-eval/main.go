@@ -506,6 +506,13 @@ func runCore(root, split, suiteOutput, reportOutput, providerOutput, stabilityOu
 	if !liveProvider && (providerOutput != "" || stabilityOutput != "") {
 		fatal(fmt.Errorf("-provider-output and -stability-output are only valid with -live-provider"))
 	}
+	outputs := []string{suiteOutput, reportOutput, failureOutput}
+	if liveProvider {
+		outputs = append(outputs, providerOutput, stabilityOutput)
+	}
+	if err := prepareNewJSONOutputs(outputs...); err != nil {
+		fatal(fmt.Errorf("preflight core evaluation outputs: %w", err))
+	}
 	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "v01-eval-runtime", TenantID: "v01-eval-tenant", UserID: "v01-eval-user"}
 	modelSpec := agenteval.Model{Provider: "fixture", Protocol: "responses", Model: "v01-deterministic", Fingerprint: "v01-deterministic-1", ReasoningEffort: "high"}
 	models := agentevalsqlite.NewSimulatedEvaluationModelSource()
@@ -626,6 +633,59 @@ func runCore(root, split, suiteOutput, reportOutput, providerOutput, stabilityOu
 	if !report.Passed {
 		os.Exit(1)
 	}
+}
+
+// prepareNewJSONOutputs owns the batch preflight for one evaluation. It
+// creates every required parent before any Provider I/O, rejects duplicate or
+// existing immutable targets, and probes each unique parent once so a full
+// live run cannot finish only to discover an unusable evidence directory.
+func prepareNewJSONOutputs(paths ...string) error {
+	targets := make(map[string]struct{}, len(paths))
+	parents := make(map[string]struct{}, len(paths))
+	for _, path := range paths {
+		path = strings.TrimSpace(path)
+		if path == "" {
+			continue
+		}
+		absolute, err := filepath.Abs(path)
+		if err != nil {
+			return fmt.Errorf("resolve output %q: %w", path, err)
+		}
+		absolute = filepath.Clean(absolute)
+		if _, duplicate := targets[absolute]; duplicate {
+			return fmt.Errorf("immutable evaluation output %q is duplicated", path)
+		}
+		targets[absolute] = struct{}{}
+		if _, err = os.Lstat(absolute); err == nil {
+			return fmt.Errorf("immutable evaluation output %q already exists", path)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inspect immutable evaluation output %q: %w", path, err)
+		}
+		parents[filepath.Dir(absolute)] = struct{}{}
+	}
+	for parent := range parents {
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			return fmt.Errorf("create evaluation output directory %q: %w", parent, err)
+		}
+		probe, err := os.CreateTemp(parent, ".domainry-agent-eval-preflight-*")
+		if err != nil {
+			return fmt.Errorf("probe evaluation output directory %q: %w", parent, err)
+		}
+		probeName := probe.Name()
+		closeErr := probe.Close()
+		removeErr := os.Remove(probeName)
+		var cleanupErr error
+		if closeErr != nil {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("close evaluation output directory probe %q: %w", parent, closeErr))
+		}
+		if removeErr != nil {
+			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("remove evaluation output directory probe %q: %w", parent, removeErr))
+		}
+		if cleanupErr != nil {
+			return cleanupErr
+		}
+	}
+	return nil
 }
 
 func persistFailedCoreRun(execution agenteval.ModelStabilityExecution, requiredRepeats int, suiteOutput, reportOutput, providerOutput, stabilityOutput, failureOutput string, cause error) error {

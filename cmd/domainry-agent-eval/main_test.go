@@ -91,6 +91,29 @@ func TestWriteNewJSONCreatesImmutableOutput(t *testing.T) {
 	}
 }
 
+func TestPrepareNewJSONOutputsCreatesParentsAndRejectsInvalidTargets(t *testing.T) {
+	directory := t.TempDir()
+	first := filepath.Join(directory, "evidence", "suite.json")
+	second := filepath.Join(directory, "evidence", "report.json")
+	if err := prepareNewJSONOutputs(first, second, ""); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Dir(first))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("output parent info=%v err=%v", info, err)
+	}
+	if err = os.WriteFile(first, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = prepareNewJSONOutputs(first, second); err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("existing immutable output err=%v", err)
+	}
+	third := filepath.Join(directory, "other", "third.json")
+	if err = prepareNewJSONOutputs(third, third); err == nil || !strings.Contains(err.Error(), "duplicated") {
+		t.Fatalf("duplicate immutable output err=%v", err)
+	}
+}
+
 func TestPersistFailedCoreRunWritesFailureMarkerBeforePrimaryEvidence(t *testing.T) {
 	directory := t.TempDir()
 	stabilityPath := filepath.Join(directory, "model-stability.json")
