@@ -33,6 +33,11 @@ func (frontier *conversationSourceFrontier) Preload(ctx context.Context, roots [
 		if frontier.total > 256 {
 			return conversationFailure("unavailable", "source_limit_exceeded")
 		}
+		var err error
+		ctx, err = frontier.audit.preloadPublicationMetadata(ctx, current)
+		if err != nil {
+			return err
+		}
 		if err := frontier.audit.preload(ctx, current); err != nil {
 			return err
 		}

@@ -40,24 +40,25 @@ type sourceLedgerKey struct {
 // boundary. This audit is not used for ordinary owner history, model inputs,
 // tool preflight or event pages. Its cache never outlives one scoped read.
 type conversationSourceAudit struct {
-	collaboration  map[string]agentsdk.ConversationCollaborationAccess
-	catalog        map[string]conversationCompiledTool
-	catalogErr     error
-	catalogLoaded  bool
-	s              *ConversationService
-	a              agentsdk.ConversationAuthority
-	cache          map[string]sourceAuditEntry
-	reading        map[agentsdk.ConversationRunReference]bool
-	records        map[string]bool
-	conversationID string                          // model consumer; empty only for explicit user reads
-	evidenceOwner  *agentsdk.ConversationAuthority // immutable ledger routing only
-	productReads   map[string][]agentsdk.ConversationRunReference
-	preloaded      map[sourceSnapshotKey]sourceSnapshotEntry
-	contracts      map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult
-	releases       map[dataaccess.ConversationSourceReleaseQuery]dataaccess.ConversationSourceReleaseResult
-	authorities    map[sourceLedgerKey]agentsdk.ConversationAuthority
-	toolRecords    map[string]sourceToolAuthorizationEntry
-	images         map[string][]byte
+	collaboration    map[string]agentsdk.ConversationCollaborationAccess
+	catalog          map[string]conversationCompiledTool
+	catalogErr       error
+	catalogLoaded    bool
+	s                *ConversationService
+	a                agentsdk.ConversationAuthority
+	cache            map[string]sourceAuditEntry
+	reading          map[agentsdk.ConversationRunReference]bool
+	records          map[string]bool
+	conversationID   string                          // model consumer; empty only for explicit user reads
+	evidenceOwner    *agentsdk.ConversationAuthority // immutable ledger routing only
+	productReads     map[string][]agentsdk.ConversationRunReference
+	preloaded        map[sourceSnapshotKey]sourceSnapshotEntry
+	contracts        map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult
+	releases         map[dataaccess.ConversationSourceReleaseQuery]dataaccess.ConversationSourceReleaseResult
+	authorityResults conversationSourceAuthorityCache
+	authorities      map[sourceLedgerKey]agentsdk.ConversationAuthority
+	toolRecords      map[string]sourceToolAuthorizationEntry
+	images           map[string][]byte
 }
 
 func (s *conversationContextUseCases) sourceAudit(a agentsdk.ConversationAuthority, conversationID ...string) *conversationSourceAudit {
@@ -65,7 +66,7 @@ func (s *conversationContextUseCases) sourceAudit(a agentsdk.ConversationAuthori
 	if len(conversationID) > 0 {
 		consumer = conversationID[0]
 	}
-	return &conversationSourceAudit{collaboration: map[string]agentsdk.ConversationCollaborationAccess{}, s: s.ConversationService, a: a, conversationID: consumer, cache: map[string]sourceAuditEntry{}, reading: map[agentsdk.ConversationRunReference]bool{}, records: map[string]bool{}, productReads: map[string][]agentsdk.ConversationRunReference{}, preloaded: map[sourceSnapshotKey]sourceSnapshotEntry{}, contracts: map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult{}, releases: map[dataaccess.ConversationSourceReleaseQuery]dataaccess.ConversationSourceReleaseResult{}, authorities: map[sourceLedgerKey]agentsdk.ConversationAuthority{}, toolRecords: map[string]sourceToolAuthorizationEntry{}, images: map[string][]byte{}}
+	return &conversationSourceAudit{collaboration: map[string]agentsdk.ConversationCollaborationAccess{}, s: s.ConversationService, a: a, conversationID: consumer, cache: map[string]sourceAuditEntry{}, reading: map[agentsdk.ConversationRunReference]bool{}, records: map[string]bool{}, productReads: map[string][]agentsdk.ConversationRunReference{}, preloaded: map[sourceSnapshotKey]sourceSnapshotEntry{}, contracts: map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult{}, releases: map[dataaccess.ConversationSourceReleaseQuery]dataaccess.ConversationSourceReleaseResult{}, authorityResults: conversationSourceAuthorityCache{}, authorities: map[sourceLedgerKey]agentsdk.ConversationAuthority{}, toolRecords: map[string]sourceToolAuthorizationEntry{}, images: map[string][]byte{}}
 }
 
 func (audit *conversationSourceAudit) preloadReleases(ctx context.Context, queries []dataaccess.ConversationSourceReleaseQuery) error {
@@ -102,6 +103,58 @@ func (audit *conversationSourceAudit) preloadReleases(ctx context.Context, queri
 	return nil
 }
 
+// preloadPublicationMetadata resolves the whole frontier's immutable owners
+// and visible publication candidates before per-reference policy evaluation.
+// It does not grant access; publishedReferenceContext still validates every
+// result under the exact scope. The collection prefetch only prevents that
+// validation loop from issuing one authority/release query per reference.
+func (audit *conversationSourceAudit) preloadPublicationMetadata(ctx context.Context, refs []agentsdk.ConversationRunReference) (context.Context, error) {
+	if len(refs) == 0 {
+		return ctx, nil
+	}
+	capabilities := audit.s.repositoryCapabilities().sources
+	authorityReader := audit.s.sourceAuthorities
+	if authorityReader == nil {
+		authorityReader = capabilities.authorityBatch
+	}
+	releaseRefs := refs
+	if authorityReader != nil {
+		if existing, ok := ctx.Value(conversationSourceAuthorityCacheKey{}).(conversationSourceAuthorityCache); ok && len(existing) > 0 {
+			for query, result := range existing {
+				audit.authorityResults[query] = result
+			}
+		}
+		ctx = context.WithValue(ctx, conversationSourceAuthorityCacheKey{}, audit.authorityResults)
+		queries := make([]dataaccess.ConversationSourceAuthorityQuery, len(refs))
+		for index, ref := range refs {
+			queries[index] = dataaccess.ConversationSourceAuthorityQuery{Reference: ref, Authority: audit.a}
+		}
+		var err error
+		var results []dataaccess.ConversationSourceAuthorityResult
+		ctx, results, err = audit.s.sourceAuthorityBatch(ctx, queries)
+		if err != nil {
+			return ctx, fmt.Errorf("preload Conversation Source authority frontier: %w", err)
+		}
+		audit.authorityResults, _ = ctx.Value(conversationSourceAuthorityCacheKey{}).(conversationSourceAuthorityCache)
+		releaseRefs = make([]agentsdk.ConversationRunReference, 0, len(refs))
+		for index, result := range results {
+			if result.Err == nil && result.Authority != audit.a {
+				releaseRefs = append(releaseRefs, refs[index])
+			}
+		}
+	}
+	if capabilities.releaseBatch != nil && len(releaseRefs) > 0 {
+		queries := make([]dataaccess.ConversationSourceReleaseQuery, len(releaseRefs))
+		for index, ref := range releaseRefs {
+			queries[index] = dataaccess.ConversationSourceReleaseQuery{Reference: ref, Reader: audit.a}
+		}
+		if err := audit.preloadReleases(ctx, queries); err != nil {
+			return ctx, fmt.Errorf("preload Conversation Source release frontier: %w", err)
+		}
+	}
+	return ctx, nil
+}
+
 // preload loads one authorization frontier in a single persistence batch.
 // Snapshot reuse is deliberately narrower than authorization-result reuse:
 // immutable bytes are keyed by locator plus evidence owner, while audit.cache
@@ -119,6 +172,9 @@ func (audit *conversationSourceAudit) preload(ctx context.Context, refs []agents
 	queries := make([]dataaccess.ConversationSourceSnapshotQuery, 0, len(refs))
 	keys := make([]sourceSnapshotKey, 0, len(refs))
 	seen := make(map[sourceSnapshotKey]bool, len(refs))
+	if len(audit.authorityResults) > 0 {
+		ctx = context.WithValue(ctx, conversationSourceAuthorityCacheKey{}, audit.authorityResults)
+	}
 	for _, ref := range refs {
 		if ref.BeforeStep < 0 || ref.BeforeStep > 257 {
 			return conversationFailure("unavailable", "source_reference_invalid")
@@ -255,6 +311,9 @@ func (audit *conversationSourceAudit) run(ctx context.Context, ref agentsdk.Conv
 	}()
 	if ref.BeforeStep < 0 || ref.BeforeStep > 257 {
 		return nil, conversationFailure("unavailable", "source_reference_invalid")
+	}
+	if len(audit.authorityResults) > 0 {
+		ctx = context.WithValue(ctx, conversationSourceAuthorityCacheKey{}, audit.authorityResults)
 	}
 	if audit.evidenceOwner == nil {
 		ctx, err = audit.s.publishedReferenceContext(ctx, ref, audit.a)

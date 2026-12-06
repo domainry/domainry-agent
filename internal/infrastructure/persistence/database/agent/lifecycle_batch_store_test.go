@@ -141,7 +141,10 @@ func TestConversationLifecycleReadKeepsPostgreSQLStatementsConstant(t *testing.T
 					t.Fatal(err)
 				}
 			}
-			statement, args, err := query.NewUpdateBuilder(fixture.store.Renderer(), "_agent_conversations").Set("updated_at", old.UnixMilli()).Where(query.Equal("owner_key", conversationOwner(authority))).Build()
+			statement, args, err := query.NewUpdateBuilder(fixture.store.Renderer(), "_agent_conversations").
+				Set("created_at", old.Add(-time.Hour).UnixMilli()).
+				Set("updated_at", old.UnixMilli()).
+				Where(query.Equal("owner_key", conversationOwner(authority))).Build()
 			if err != nil {
 				t.Fatal(err)
 			}

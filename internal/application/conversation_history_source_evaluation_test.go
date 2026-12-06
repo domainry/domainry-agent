@@ -20,10 +20,52 @@ type modelHistorySourceGraph struct {
 	reads            int
 	batchReads       int
 	batchItems       int
+	authorityReads   int
+	authorityBatches int
+	authorityItems   int
+	releaseReads     int
+	releaseBatches   int
+	releaseItems     int
 	invalidatedSteps []int
 	invalidatedCodes []string
 	memorySourceErr  error
 	memoryBatchCalls int
+}
+
+func (r *modelHistorySourceGraph) ConversationSourceReleases(context.Context, sdk.ConversationRunReference, sdk.ConversationAuthority) ([]persistence.ConversationSourceRelease, error) {
+	r.releaseReads++
+	return nil, fmt.Errorf("single source release read must not be used")
+}
+
+func (r *modelHistorySourceGraph) ConversationSourceReleasesBatch(_ context.Context, queries []dataaccess.ConversationSourceReleaseQuery) ([]dataaccess.ConversationSourceReleaseResult, error) {
+	r.releaseBatches++
+	r.releaseItems += len(queries)
+	results := make([]dataaccess.ConversationSourceReleaseResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+	}
+	return results, nil
+}
+
+func (r *modelHistorySourceGraph) ConversationSourceAuthority(context.Context, sdk.ConversationRunReference, sdk.ConversationAuthority) (sdk.ConversationAuthority, error) {
+	r.authorityReads++
+	return sdk.ConversationAuthority{}, fmt.Errorf("single source authority read must not be used")
+}
+
+func (r *modelHistorySourceGraph) ConversationSourceAuthorities(_ context.Context, queries []dataaccess.ConversationSourceAuthorityQuery) ([]dataaccess.ConversationSourceAuthorityResult, error) {
+	r.authorityBatches++
+	r.authorityItems += len(queries)
+	results := make([]dataaccess.ConversationSourceAuthorityResult, len(queries))
+	for index, query := range queries {
+		results[index].Query = query
+		snapshot, exists := r.snapshots[query.Reference.RunID]
+		if !exists {
+			results[index].Err = conversationFailure("not_found", "run_not_found")
+			continue
+		}
+		results[index].Authority = snapshot.Authority
+	}
+	return results, nil
 }
 
 func (r *modelHistorySourceGraph) ConversationMemorySources(_ context.Context, queries []enterprisememory.SourceQuery) ([]enterprisememory.SourceResult, error) {
@@ -129,8 +171,28 @@ func TestModelHistorySourceFrontierUsesOneBatchForOneTenAndHundredRuns(t *testin
 		t.Run(fmt.Sprintf("runs_%d", count), func(t *testing.T) {
 			s, repo, host, authority, history := modelHistorySourceFixture(count)
 			roots, err := s.modelHistorySources(t.Context(), history, authority, "conversation")
-			if err != nil || repo.batchReads != 1 || repo.batchItems != count || repo.reads != 0 || host.results != count || host.batchCalls != 1 || len(roots) != len(history) {
-				t.Fatalf("count=%d err=%v batch_reads=%d batch_items=%d single_reads=%d authorized=%d roots=%d", count, err, repo.batchReads, repo.batchItems, repo.reads, host.results, len(roots))
+			if err != nil || repo.batchReads != 1 || repo.batchItems != count || repo.reads != 0 || repo.authorityBatches != 1 || repo.authorityItems != count || repo.authorityReads != 0 || repo.releaseBatches != 0 || repo.releaseReads != 0 || host.results != count || host.batchCalls != 1 || len(roots) != len(history) {
+				t.Fatalf("count=%d err=%v batch_reads=%d batch_items=%d single_reads=%d authority_batches=%d authority_items=%d authority_single=%d release_batches=%d release_single=%d authorized=%d roots=%d", count, err, repo.batchReads, repo.batchItems, repo.reads, repo.authorityBatches, repo.authorityItems, repo.authorityReads, repo.releaseBatches, repo.releaseReads, host.results, len(roots))
+			}
+		})
+	}
+}
+
+func TestSourceFrontierPreloadsForeignPublicationMetadataAsCollections(t *testing.T) {
+	for _, count := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("foreign_%d", count), func(t *testing.T) {
+			reader := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader", RoleKey: "reader"}
+			producer := reader
+			producer.UserID, producer.RoleKey = "producer", "producer"
+			repo := &modelHistorySourceGraph{snapshots: map[string]persistence.ConversationSourceSnapshot{}}
+			refs := make([]sdk.ConversationRunReference, count)
+			for index := range refs {
+				refs[index] = sdk.ConversationRunReference{ConversationID: fmt.Sprintf("conversation-%03d", index), RunID: fmt.Sprintf("run-%03d", index)}
+				repo.snapshots[refs[index].RunID] = persistence.ConversationSourceSnapshot{Authority: producer}
+			}
+			service := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, repo: repo, sourceAuthorities: repo})
+			if _, err := service.sourceAudit(reader).preloadPublicationMetadata(t.Context(), refs); err != nil || repo.authorityBatches != 1 || repo.authorityItems != count || repo.authorityReads != 0 || repo.releaseBatches != 1 || repo.releaseItems != count || repo.releaseReads != 0 {
+				t.Fatalf("count=%d authority=%d/%d authority_single=%d release=%d/%d release_single=%d err=%v", count, repo.authorityBatches, repo.authorityItems, repo.authorityReads, repo.releaseBatches, repo.releaseItems, repo.releaseReads, err)
 			}
 		})
 	}
