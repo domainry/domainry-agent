@@ -166,7 +166,7 @@ Core 闭环后继续审计发现，原 `ModelQualityEvidence` 只有调用方提
 - [x] 建立生产模型评测执行入口：七类 Core adapter 统一从模型 source 获取每 Run 隔离实例，正式 CLI live 模式使用生产 HTTP adapter、本地 PostgreSQL 和不可变 Provider 调用批次，禁止 external evidence 在 runner 中被静默丢弃。
 - [x] 建立 PostgreSQL 可重复对照：每个 repeat 一个全新 schema workspace，case/arm 之间以单条集合 TRUNCATE 隔离并重新播种，结束只 DROP 一次；业务种子跨 arm 校验一致，runtime ID 允许隔离生成，种子漂移、模型 identity 漂移、endpoint/token/usage 证据漂移均直接失败并返回上游。
 - [x] 选择两个真正不同的模型家族或提供方：当前候选为 Z.AI `glm-5.3` 与用户指定的 DeepSeek `deepseek-v4-flash`；后者在 Verdent Gateway 的真实 served model 为 `deepseek-v4-flash-ga-260731`。历史 `deepseek-v4-pro` 证据继续保留但不冒充当前第二模型。模型家族分别绑定 upstream provider/family/model-card digest，实际 served model 由 Provider 批次从响应提取并跨 split 冻结，不能只改请求别名冒充第二家族。
-- [ ] 固定任务集、预算、价格表、验证器、工具集、策略和通过阈值。Development 输入与官方价格已经冻结并实际执行，但必须在依赖正式发布后重新绑定最终 Source Manifest，Holdout 也必须沿用完全相同的门禁，当前不能提前标成发布完成。
+- [ ] 固定任务集、预算、价格表、验证器、工具集、策略和通过阈值。Development 输入与官方价格已经冻结并实际执行；代码现已要求 Continuous Gate 输入和报告显式携带 `SourceCommit + SourceManifestDigest`，所有模型家族的 Development/Holdout suite 必须绑定该提交，Release attestation 再与最终 Manifest 的 `AgentBinaryCommit + AgentSourceDigest` 强比较，禁止拼接不同源码证据。但仍必须在依赖正式发布后用最终 Source Manifest 重新运行，Holdout 也必须沿用完全相同的门禁，当前不能提前标成发布完成。
 - [x] 模型质量 schema 与门禁已增加工具选择准确率、工具参数/schema 准确率和结构化输出遵循率；不得只用任务最终成功率掩盖错误调用。
 - [x] 模型质量 schema 与门禁已增加无效步骤率、冗余模型调用率和冗余工具调用率，区分必要重试与无意义循环。
 - [x] 模型质量 schema 与门禁已增加不确定性表达、正确拒绝和错误拒绝指标；错误完成声明继续保持零容忍。

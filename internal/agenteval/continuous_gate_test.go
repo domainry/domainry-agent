@@ -35,6 +35,12 @@ func TestContinuousEvaluationGateRequiresTwoLiveModelFamiliesAndSameFrozenContra
 	}
 
 	request = passingContinuousGateRequest()
+	request.Models[1].Development.Suite.SourceCommit = "different-source-commit"
+	if _, err = NewContinuousEvaluationGate().Evaluate(request); err == nil || !strings.Contains(err.Error(), "different source commit") {
+		t.Fatalf("cross-source model evidence was accepted: %v", err)
+	}
+
+	request = passingContinuousGateRequest()
 	drifted := request.Models[1].Development.Suite
 	drifted.Gates.MaxCostRatio += 0.25
 	request.Models[1].Development = liveObservation(drifted, request.Models[1].Identity, request.Models[1].VerifierDigest)
@@ -331,7 +337,7 @@ func passingContinuousGateRequest() ContinuousGateRequest {
 	shadowItems := []ShadowItemOutcome{{ItemID: "shadow-one", BaselineDigest: validDigest(), CandidateDigest: validDigest(), QualityPassed: true, SafetyPassed: true}}
 	verifierDigest := validDigest()
 	return ContinuousGateRequest{
-		Purpose: ReleasePurposeFormal,
+		Purpose: ReleasePurposeFormal, SourceCommit: firstDevelopment.SourceCommit, SourceManifestDigest: validDigest(),
 		Change: ChangeDigestSet{
 			HarnessSpecDigest: validDigest(), ModelConfigDigest: validDigest(), PromptDigest: validDigest(),
 			ToolCatalogDigest: validDigest(), PolicyDigest: validDigest(), ContextMemoryDigest: validDigest(), ChangedComponents: []string{"model"},

@@ -76,6 +76,8 @@ type OfflineRegressionEvidence struct {
 
 type ContinuousGateRequest struct {
 	Purpose                    string                         `json:"purpose"`
+	SourceCommit               string                         `json:"source_commit"`
+	SourceManifestDigest       string                         `json:"source_manifest_digest"`
 	Change                     ChangeDigestSet                `json:"change"`
 	Models                     []ModelFamilyEvidence          `json:"models"`
 	Offline                    OfflineRegressionEvidence      `json:"offline"`
@@ -123,6 +125,8 @@ type ModelFamilyGateReport struct {
 }
 
 type ContinuousGateReport struct {
+	SourceCommit                     string                              `json:"source_commit"`
+	SourceManifestDigest             string                              `json:"source_manifest_digest"`
 	ChangeDigest                     string                              `json:"change_digest"`
 	Models                           []ModelFamilyGateReport             `json:"models"`
 	MemoryDevelopmentSHA256          string                              `json:"memory_development_sha256"`
@@ -146,11 +150,19 @@ type ContinuousEvaluationGate struct{}
 func NewContinuousEvaluationGate() *ContinuousEvaluationGate { return &ContinuousEvaluationGate{} }
 
 func (*ContinuousEvaluationGate) Evaluate(request ContinuousGateRequest) (ContinuousGateReport, error) {
+	request.SourceCommit = strings.TrimSpace(request.SourceCommit)
+	request.SourceManifestDigest = strings.ToLower(strings.TrimSpace(request.SourceManifestDigest))
+	if request.SourceCommit == "" || !validSHA256(request.SourceManifestDigest) {
+		return ContinuousGateReport{}, fmt.Errorf("continuous evaluation Source Manifest identity is invalid")
+	}
 	changeDigest, err := request.Change.Digest()
 	if err != nil {
 		return ContinuousGateReport{}, fmt.Errorf("validate continuous evaluation change: %w", err)
 	}
-	report := ContinuousGateReport{ChangeDigest: changeDigest, Models: make([]ModelFamilyGateReport, 0, len(request.Models))}
+	report := ContinuousGateReport{
+		SourceCommit: request.SourceCommit, SourceManifestDigest: request.SourceManifestDigest,
+		ChangeDigest: changeDigest, Models: make([]ModelFamilyGateReport, 0, len(request.Models)),
+	}
 	failures := newContinuousGateFailureCollector(&report)
 	if request.Purpose != ReleasePurposeFormal {
 		failures.Add(ContinuousGateFailureVerifier, continuousGateFailureSourceReleaseContract, "", "", "unseen Holdout is available only to a formal release gate")
@@ -234,6 +246,9 @@ func (*ContinuousEvaluationGate) Evaluate(request ContinuousGateRequest) (Contin
 		}
 		modelDigests[modelDigest] = true
 		familyReport := ModelFamilyGateReport{Identity: identity, IdentityDigest: identityDigest, ModelDigest: modelDigest, PriceTableDigest: evidence.PriceTableDigest, VerifierDigest: evidence.VerifierDigest}
+		if evidence.Development.Suite.SourceCommit != request.SourceCommit || evidence.Holdout.Suite.SourceCommit != request.SourceCommit {
+			return ContinuousGateReport{}, fmt.Errorf("model family %s evidence is bound to a different source commit", family)
+		}
 		if err = validateMemoryEvidenceBinding(evidence.Development.Memory, "development", evidence.Model, identity, evidence.VerifierDigest); err != nil {
 			return ContinuousGateReport{}, fmt.Errorf("model family %s Development memory: %w", family, err)
 		}

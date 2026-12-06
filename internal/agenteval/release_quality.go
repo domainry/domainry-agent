@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strings"
 
 	"github.com/domainry/domainry-agent/internal/releasegovernance"
 )
@@ -110,7 +111,11 @@ func NewReleaseQualityAttestation(manifest releasegovernance.Manifest, report Co
 	if manifestChangeDigest != report.ChangeDigest {
 		return releasegovernance.ReleaseQualityAttestation{}, fmt.Errorf("Continuous Gate change identity does not match the Release Manifest")
 	}
-	if manifest.Spec().EvaluationReports != digests {
+	manifestSpec := manifest.Spec()
+	if manifestSpec.AgentBinaryCommit != report.SourceCommit || manifestSpec.AgentSourceDigest != report.SourceManifestDigest {
+		return releasegovernance.ReleaseQualityAttestation{}, fmt.Errorf("Continuous Gate source identity does not match the Release Manifest")
+	}
+	if manifestSpec.EvaluationReports != digests {
 		return releasegovernance.ReleaseQualityAttestation{}, fmt.Errorf("Continuous Gate report identities do not match the Release Manifest")
 	}
 	providerCachePassed, memoryPassed, compactionPassed := continuousGateCategoryPasses(report)
@@ -127,7 +132,8 @@ func NewReleaseQualityAttestation(manifest releasegovernance.Manifest, report Co
 }
 
 func validateContinuousGateReportIdentity(report ContinuousGateReport) error {
-	if !validSHA256(report.ChangeDigest) || len(report.Models) == 0 || report.Passed != (len(report.Failures) == 0) {
+	if strings.TrimSpace(report.SourceCommit) == "" || report.SourceCommit != strings.TrimSpace(report.SourceCommit) ||
+		!validSHA256(report.SourceManifestDigest) || !validSHA256(report.ChangeDigest) || len(report.Models) == 0 || report.Passed != (len(report.Failures) == 0) {
 		return fmt.Errorf("Continuous Gate report identity or pass decision is invalid")
 	}
 	if len(report.FailureDiagnoses) != len(report.Failures) {

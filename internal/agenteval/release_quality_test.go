@@ -19,7 +19,7 @@ func TestReleaseQualityAttestationDerivesCacheMemoryAndCompactionFromOneGateRepo
 		t.Fatal(err)
 	}
 	spec := releasegovernance.ManifestSpec{
-		Version: "quality-release", AgentBinaryCommit: "commit", AgentBinaryDigest: digestText("binary"), AgentSourceDigest: digestText("source"), BuildProvenanceDigest: digestText("provenance"),
+		Version: "quality-release", AgentBinaryCommit: report.SourceCommit, AgentBinaryDigest: digestText("binary"), AgentSourceDigest: report.SourceManifestDigest, BuildProvenanceDigest: digestText("provenance"),
 		HarnessVersion: "harness-v1", SDKVersion: "sdk-v1", SchemaDigest: digestText("schema"), HarnessSpecDigest: request.Change.HarnessSpecDigest,
 		ModelConfigDigest: request.Change.ModelConfigDigest, PromptDigest: request.Change.PromptDigest, ToolCatalogDigest: request.Change.ToolCatalogDigest,
 		PolicyDigest: request.Change.PolicyDigest, ContextMemoryDigest: request.Change.ContextMemoryDigest, ChangedComponents: request.Change.Clone().ChangedComponents,
@@ -47,6 +47,15 @@ func TestReleaseQualityAttestationDerivesCacheMemoryAndCompactionFromOneGateRepo
 	}
 	if _, err = NewReleaseQualityAttestation(mismatched, report); err == nil || !strings.Contains(err.Error(), "change identity") {
 		t.Fatalf("mismatched release change identity error=%v", err)
+	}
+	mismatchedSpec = manifest.Spec()
+	mismatchedSpec.AgentSourceDigest = digestText("different-source-manifest")
+	mismatched, err = releasegovernance.NewManifest(mismatchedSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = NewReleaseQualityAttestation(mismatched, report); err == nil || !strings.Contains(err.Error(), "source identity") {
+		t.Fatalf("mismatched release source identity error=%v", err)
 	}
 
 	report.Models[0].DevelopmentCompaction.Arms[ArmDomainry] = CompactionArmReport{}
