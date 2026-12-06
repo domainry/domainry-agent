@@ -31,6 +31,10 @@ jobs:
     env:
       DOMAINRY_TEST_POSTGRES_DSN: postgres://domainry:domainry@127.0.0.1:5432/domainry_agent_performance?sslmode=disable
       GOWORK: "off"
+      GOFLAGS: "-mod=readonly -modcacherw"
+      GOPRIVATE: github.com/domainry/*
+      GONOSUMDB: github.com/domainry/*
+      GONOPROXY: github.com/domainry/*
     steps:
       - uses: actions/checkout@v4
         with:
@@ -38,38 +42,71 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.6"
-          cache: true
-      - name: Configure private module access
-        env:
-          DOMAINRY_MODULE_TOKEN: ${{ secrets.DOMAINRY_GITHUB_TOKEN || github.token }}
-        run: |
-          git config --global url."https://x-access-token:${DOMAINRY_MODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
-          go env -w GOPRIVATE=github.com/domainry/*
-          go env -w GONOSUMDB=github.com/domainry/*
-          go env -w GONOPROXY=github.com/domainry/*
+          cache: false
       - name: Compare baseline and candidate on the same runner
         env:
           BASELINE_REF: ${{ inputs.baseline_ref }}
+          DOMAINRY_MODULE_TOKEN: ${{ secrets.DOMAINRY_GITHUB_TOKEN || github.token }}
         run: |
           set -euo pipefail
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${DOMAINRY_MODULE_TOKEN}@github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_0="https://github.com/"
           root="$(pwd)"
           scratch="$(mktemp -d)"
-          trap 'find "$scratch" -depth -delete' EXIT
+          cleanup() {
+            task_exit_code=$?
+            if ! chmod -R u+w "$scratch"; then
+              echo "::error::failed to make performance scratch files removable"
+              task_exit_code=1
+            fi
+            if ! find "$scratch" -depth -delete; then
+              echo "::error::failed to remove performance scratch directory"
+              task_exit_code=1
+            fi
+            exit "$task_exit_code"
+          }
+          trap cleanup EXIT
           baseline_commit="$(git rev-parse "$BASELINE_REF^{commit}")"
           candidate_commit="$(git rev-parse 'HEAD^{commit}')"
           test -z "$(git status --porcelain)"
           baseline_root="$scratch/baseline"
           mkdir -p "$baseline_root"
           git archive "$baseline_commit" | tar -x -C "$baseline_root"
+          baseline_module_cache="$scratch/baseline-module-cache"
+          baseline_build_cache="$scratch/baseline-build-cache"
+          candidate_module_cache="$scratch/candidate-module-cache"
+          candidate_build_cache="$scratch/candidate-build-cache"
+
+          prepare_modules() {
+            source_root="$1"
+            module_cache="$2"
+            build_cache="$3"
+            mkdir -p "$module_cache" "$build_cache"
+            (
+              cd "$source_root"
+              export GOMODCACHE="$module_cache"
+              export GOCACHE="$build_cache"
+              go mod download
+              go mod verify
+            )
+          }
+
+          prepare_modules "$baseline_root" "$baseline_module_cache" "$baseline_build_cache"
+          prepare_modules "$root" "$candidate_module_cache" "$candidate_build_cache"
           gate="$scratch/domainry-agent-perf-gate"
-          go build -trimpath -o "$gate" ./cmd/domainry-agent-perf-gate
+          GOMODCACHE="$candidate_module_cache" GOCACHE="$candidate_build_cache" go build -trimpath -o "$gate" ./cmd/domainry-agent-perf-gate
 
           run_benchmarks() {
             source_root="$1"
             output="$2"
+            module_cache="$3"
+            build_cache="$4"
             : >"$output"
             (
               cd "$source_root"
+              export GOMODCACHE="$module_cache"
+              export GOCACHE="$build_cache"
               go test ./internal/harness -run '^$' -bench '^BenchmarkStateMachineKernel' -benchmem -benchtime=500x -count=7
               go test ./internal/application -run '^$' -bench '^BenchmarkConversationModelContext' -benchmem -benchtime=500ms -count=7
               go test ./internal/adapters/model -run '^$' -bench '^BenchmarkConversationProviderProjection$' -benchmem -benchtime=500ms -count=7
@@ -77,8 +114,8 @@ jobs:
             ) >>"$output"
           }
 
-          run_benchmarks "$baseline_root" "$scratch/baseline.txt"
-          run_benchmarks "$root" "$scratch/candidate.txt"
+          run_benchmarks "$baseline_root" "$scratch/baseline.txt" "$baseline_module_cache" "$baseline_build_cache"
+          run_benchmarks "$root" "$scratch/candidate.txt" "$candidate_module_cache" "$candidate_build_cache"
           "$gate" \
             -profile docs/benchmarks/agent-performance-gate-profile-v1.json \
             -baseline "$scratch/baseline.txt" \
