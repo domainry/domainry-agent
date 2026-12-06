@@ -27,20 +27,25 @@ jobs:
     env:
       DOMAINRY_TEST_POSTGRES_DSN: postgres://domainry:domainry@127.0.0.1:5432/domainry_test?sslmode=disable
       GOWORK: "off"
+      GOFLAGS: "-mod=readonly -modcacherw"
+      GOPRIVATE: github.com/domainry/*
+      GONOSUMDB: github.com/domainry/*
+      GONOPROXY: github.com/domainry/*
+      GOMODCACHE: ${{ runner.temp }}/domainry-agent-module-cache
+      GOCACHE: ${{ runner.temp }}/domainry-agent-build-cache
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.https://x-access-token:${{ secrets.DOMAINRY_GITHUB_TOKEN || github.token }}@github.com/.insteadOf
+      GIT_CONFIG_VALUE_0: https://github.com/
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.26.6"
-          cache: true
-      - name: Configure private module access
-        env:
-          DOMAINRY_MODULE_TOKEN: ${{ secrets.DOMAINRY_GITHUB_TOKEN || github.token }}
+          cache: false
+      - name: Verify immutable dependency graph
         run: |
-          git config --global url."https://x-access-token:${DOMAINRY_MODULE_TOKEN}@github.com/".insteadOf "https://github.com/"
-          go env -w GOPRIVATE=github.com/domainry/*
-          go env -w GONOSUMDB=github.com/domainry/*
-          go env -w GONOPROXY=github.com/domainry/*
+          go mod download
+          go mod verify
       - name: Check formatting
         run: |
           unformatted="$(find . -path './docs/evidence' -prune -o -name '*.go' -not -path './.git/*' -print0 | xargs -0 gofmt -l)"
