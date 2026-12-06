@@ -88,6 +88,7 @@ type Options struct {
 	ReleaseManifestPath                                    string
 	ReleaseSourceManifestPath                              string
 	ReleaseBuildProvenancePath                             string
+	ReleaseEvidenceIndexPath                               string
 	ReleaseGateReportPath                                  string
 }
 
@@ -142,6 +143,7 @@ func OptionsFromEnvironment() Options {
 		ReleaseManifestPath:                     strings.TrimSpace(os.Getenv("AGENT_RELEASE_MANIFEST_FILE")),
 		ReleaseSourceManifestPath:               strings.TrimSpace(os.Getenv("AGENT_RELEASE_SOURCE_MANIFEST_FILE")),
 		ReleaseBuildProvenancePath:              strings.TrimSpace(os.Getenv("AGENT_RELEASE_BUILD_PROVENANCE_FILE")),
+		ReleaseEvidenceIndexPath:                strings.TrimSpace(os.Getenv("AGENT_RELEASE_EVIDENCE_INDEX_FILE")),
 		ReleaseGateReportPath:                   strings.TrimSpace(os.Getenv("AGENT_RELEASE_GATE_REPORT_FILE")),
 		ConversationPlanningModelConfig:         provider.ConversationPlanningModelConfigFromEnvironment(),
 		TaskModelBaseURL:                        os.Getenv("AGENT_TASK_MODEL_BASE_URL"),
@@ -297,7 +299,7 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 	if interactiveRunner == nil {
 		interactiveRunner = externalRunner
 	}
-	releaseDigest, err := registerConfiguredReleaseManifest(ctx, store, f.options.ReleaseManifestPath, f.options.ReleaseSourceManifestPath, f.options.ReleaseBuildProvenancePath, f.options.ReleaseGateReportPath, f.options.ConversationOptions.ReleaseDigest)
+	releaseDigest, err := registerConfiguredReleaseManifest(ctx, store, f.options.ReleaseManifestPath, f.options.ReleaseSourceManifestPath, f.options.ReleaseBuildProvenancePath, f.options.ReleaseEvidenceIndexPath, f.options.ReleaseGateReportPath, f.options.ConversationOptions.ReleaseDigest)
 	if err != nil {
 		return nil, err
 	}
@@ -481,16 +483,16 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 	return binding, nil
 }
 
-func registerConfiguredReleaseManifest(ctx context.Context, store *agentstore.Store, path, sourcePath, provenancePath, gatePath string, configured agentharness.Digest) (agentharness.Digest, error) {
-	path, sourcePath, provenancePath, gatePath = strings.TrimSpace(path), strings.TrimSpace(sourcePath), strings.TrimSpace(provenancePath), strings.TrimSpace(gatePath)
+func registerConfiguredReleaseManifest(ctx context.Context, store *agentstore.Store, path, sourcePath, provenancePath, evidenceIndexPath, gatePath string, configured agentharness.Digest) (agentharness.Digest, error) {
+	path, sourcePath, provenancePath, evidenceIndexPath, gatePath = strings.TrimSpace(path), strings.TrimSpace(sourcePath), strings.TrimSpace(provenancePath), strings.TrimSpace(evidenceIndexPath), strings.TrimSpace(gatePath)
 	if path == "" {
-		if configured != "" || sourcePath != "" || provenancePath != "" || gatePath != "" {
-			return "", fmt.Errorf("AGENT_RELEASE_MANIFEST_FILE is required with release digest, Source Manifest, Build Provenance, or gate report configuration")
+		if configured != "" || sourcePath != "" || provenancePath != "" || evidenceIndexPath != "" || gatePath != "" {
+			return "", fmt.Errorf("AGENT_RELEASE_MANIFEST_FILE is required with release digest, Source Manifest, Build Provenance, Evidence Index, or gate report configuration")
 		}
 		return agentharness.DevelopmentReleaseDigest(), nil
 	}
-	if sourcePath == "" || provenancePath == "" || gatePath == "" {
-		return "", fmt.Errorf("AGENT_RELEASE_SOURCE_MANIFEST_FILE, AGENT_RELEASE_BUILD_PROVENANCE_FILE and AGENT_RELEASE_GATE_REPORT_FILE are required with AGENT_RELEASE_MANIFEST_FILE")
+	if sourcePath == "" || provenancePath == "" || evidenceIndexPath == "" || gatePath == "" {
+		return "", fmt.Errorf("AGENT_RELEASE_SOURCE_MANIFEST_FILE, AGENT_RELEASE_BUILD_PROVENANCE_FILE, AGENT_RELEASE_EVIDENCE_INDEX_FILE and AGENT_RELEASE_GATE_REPORT_FILE are required with AGENT_RELEASE_MANIFEST_FILE")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -512,11 +514,15 @@ func registerConfiguredReleaseManifest(ctx context.Context, store *agentstore.St
 	if err != nil {
 		return "", err
 	}
+	evidenceIndex, err := releaseartifact.DecodeEvidenceIndexFile(evidenceIndexPath)
+	if err != nil {
+		return "", err
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		return "", fmt.Errorf("resolve running Agent host binary: %w", err)
 	}
-	if err = (releaseartifact.ReleaseManifestVerifier{}).Verify(manifest, source, provenance, executable); err != nil {
+	if err = (releaseartifact.ReleaseManifestVerifier{}).Verify(manifest, source, provenance, evidenceIndex, executable); err != nil {
 		return "", fmt.Errorf("verify running Release Manifest: %w", err)
 	}
 	gateRaw, err := os.ReadFile(gatePath)

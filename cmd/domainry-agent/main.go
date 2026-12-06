@@ -458,15 +458,16 @@ func registerStandaloneReleaseManifest(ctx context.Context, store *agentstore.St
 	path := strings.TrimSpace(os.Getenv("AGENT_RELEASE_MANIFEST_FILE"))
 	sourcePath := strings.TrimSpace(os.Getenv("AGENT_RELEASE_SOURCE_MANIFEST_FILE"))
 	provenancePath := strings.TrimSpace(os.Getenv("AGENT_RELEASE_BUILD_PROVENANCE_FILE"))
+	evidenceIndexPath := strings.TrimSpace(os.Getenv("AGENT_RELEASE_EVIDENCE_INDEX_FILE"))
 	gatePath := strings.TrimSpace(os.Getenv("AGENT_RELEASE_GATE_REPORT_FILE"))
 	if path == "" {
-		if configured != "" || sourcePath != "" || provenancePath != "" || gatePath != "" {
-			return "", errors.New("AGENT_RELEASE_MANIFEST_FILE is required with release digest, Source Manifest, Build Provenance, or gate report configuration")
+		if configured != "" || sourcePath != "" || provenancePath != "" || evidenceIndexPath != "" || gatePath != "" {
+			return "", errors.New("AGENT_RELEASE_MANIFEST_FILE is required with release digest, Source Manifest, Build Provenance, Evidence Index, or gate report configuration")
 		}
 		return harness.DevelopmentReleaseDigest(), nil
 	}
-	if sourcePath == "" || provenancePath == "" || gatePath == "" {
-		return "", errors.New("AGENT_RELEASE_SOURCE_MANIFEST_FILE, AGENT_RELEASE_BUILD_PROVENANCE_FILE and AGENT_RELEASE_GATE_REPORT_FILE are required with AGENT_RELEASE_MANIFEST_FILE")
+	if sourcePath == "" || provenancePath == "" || evidenceIndexPath == "" || gatePath == "" {
+		return "", errors.New("AGENT_RELEASE_SOURCE_MANIFEST_FILE, AGENT_RELEASE_BUILD_PROVENANCE_FILE, AGENT_RELEASE_EVIDENCE_INDEX_FILE and AGENT_RELEASE_GATE_REPORT_FILE are required with AGENT_RELEASE_MANIFEST_FILE")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -488,11 +489,15 @@ func registerStandaloneReleaseManifest(ctx context.Context, store *agentstore.St
 	if err != nil {
 		return "", err
 	}
+	evidenceIndex, err := releaseartifact.DecodeEvidenceIndexFile(evidenceIndexPath)
+	if err != nil {
+		return "", err
+	}
 	executable, err := os.Executable()
 	if err != nil {
 		return "", fmt.Errorf("resolve running Agent binary: %w", err)
 	}
-	if err = (releaseartifact.ReleaseManifestVerifier{}).Verify(manifest, source, provenance, executable); err != nil {
+	if err = (releaseartifact.ReleaseManifestVerifier{}).Verify(manifest, source, provenance, evidenceIndex, executable); err != nil {
 		return "", fmt.Errorf("verify running Release Manifest: %w", err)
 	}
 	gateRaw, err := os.ReadFile(gatePath)

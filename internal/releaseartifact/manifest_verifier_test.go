@@ -38,17 +38,43 @@ func TestReleaseManifestVerifierBindsActualBinaryAndSourceManifest(t *testing.T)
 		t.Fatal(err)
 	}
 	digest := func(value string) string { return string(harness.NewDigest([]byte(value))) }
+	evidenceIndex, err := NewEvidenceIndex(EvidenceIndexVersion, []EvidenceArtifact{{
+		Path: "docs/benchmarks/gate.json", Kind: "evaluation_report", SHA256: digest("gate-artifact"), Bytes: 1,
+		Command: "domainry-agent-eval -release-input gate-input.json", SourceCommit: source.SourceCommit(), SourceManifestDigest: source.Digest(),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	spec := releasegovernance.ManifestSpec{
 		Version: "release-1", AgentBinaryCommit: source.SourceCommit(), AgentBinaryDigest: releasegovernance.SourceFileDigest([]byte("binary")), AgentSourceDigest: source.Digest(), BuildProvenanceDigest: provenance.Digest(), HarnessVersion: "harness-v1", SDKVersion: "sdk-v1",
-		SchemaDigest: digest("schema"), HarnessSpecDigest: digest("spec"), ModelConfigDigest: digest("model"), PromptDigest: digest("prompt"), ToolCatalogDigest: digest("tools"), PolicyDigest: digest("policy"), ContextMemoryDigest: digest("context-memory"), ChangedComponents: []string{"model"}, TaskSetDigest: digest("tasks"), PriceTableDigest: digest("prices"), ModelTapeDigest: digest("tape"),
+		SchemaDigest: digest("schema"), HarnessSpecDigest: digest("spec"), ModelConfigDigest: digest("model"), PromptDigest: digest("prompt"), ToolCatalogDigest: digest("tools"), PolicyDigest: digest("policy"), ContextMemoryDigest: digest("context-memory"), ChangedComponents: []string{"model"}, TaskSetDigest: digest("tasks"), PriceTableDigest: digest("prices"), ModelTapeDigest: digest("tape"), EvidenceIndexDigest: evidenceIndex.Digest,
 		EvaluationReports: releasegovernance.EvaluationReports{Development: digest("development"), Holdout: digest("holdout"), Gate: digest("gate"), ProviderCacheDevelopment: digest("cache-development"), ProviderCacheHoldout: digest("cache-holdout"), MemoryDevelopment: digest("memory-development"), MemoryHoldout: digest("memory-holdout"), CompactionDevelopment: digest("compaction-development"), CompactionHoldout: digest("compaction-holdout")},
 	}
 	manifest, err := releasegovernance.NewManifest(spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = (ReleaseManifestVerifier{}).Verify(manifest, source, provenance, binary); err != nil {
+	if err = (ReleaseManifestVerifier{}).Verify(manifest, source, provenance, evidenceIndex, binary); err != nil {
 		t.Fatal(err)
+	}
+	wrongEvidenceIndex, err := NewEvidenceIndex(EvidenceIndexVersion, []EvidenceArtifact{{
+		Path: "docs/benchmarks/gate.json", Kind: "evaluation_report", SHA256: digest("gate-artifact"), Bytes: 1,
+		Command: "domainry-agent-eval -release-input gate-input.json", SourceCommit: "commit-2", SourceManifestDigest: source.Digest(),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = (ReleaseManifestVerifier{}).Verify(manifest, source, provenance, wrongEvidenceIndex, binary); err == nil {
+		t.Fatal("Release Manifest accepted Evidence Index from another source commit")
+	}
+	wrongEvidenceDigestSpec := manifest.Spec()
+	wrongEvidenceDigestSpec.EvidenceIndexDigest = digest("different-evidence-index")
+	wrongEvidenceDigest, err := releasegovernance.NewManifest(wrongEvidenceDigestSpec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = (ReleaseManifestVerifier{}).Verify(wrongEvidenceDigest, source, provenance, evidenceIndex, binary); err == nil {
+		t.Fatal("Release Manifest accepted another Evidence Index digest")
 	}
 	provenanceSpec := provenance.Spec()
 	provenanceSpec.BuildFlags = append(provenanceSpec.BuildFlags, "-race")
@@ -56,13 +82,13 @@ func TestReleaseManifestVerifierBindsActualBinaryAndSourceManifest(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = (ReleaseManifestVerifier{}).Verify(manifest, source, wrongPolicy, binary); err == nil {
+	if err = (ReleaseManifestVerifier{}).Verify(manifest, source, wrongPolicy, evidenceIndex, binary); err == nil {
 		t.Fatal("Release Manifest accepted Build Provenance from another build policy")
 	}
 	if err = os.WriteFile(binary, []byte("different"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err = (ReleaseManifestVerifier{}).Verify(manifest, source, provenance, binary); err == nil {
+	if err = (ReleaseManifestVerifier{}).Verify(manifest, source, provenance, evidenceIndex, binary); err == nil {
 		t.Fatal("Release Manifest accepted a different binary")
 	}
 }

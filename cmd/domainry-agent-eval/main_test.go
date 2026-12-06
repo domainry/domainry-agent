@@ -172,10 +172,17 @@ func TestGenerateReleaseManifestWritesImmutableCompleteArtifact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	evidenceIndex, err := releaseartifact.NewEvidenceIndex(releaseartifact.EvidenceIndexVersion, []releaseartifact.EvidenceArtifact{{
+		Path: "docs/benchmarks/gate.json", Kind: "evaluation_report", SHA256: digest("gate-artifact"), Bytes: 1,
+		Command: "domainry-agent-eval -release-input gate-input.json", SourceCommit: source.SourceCommit(), SourceManifestDigest: source.Digest(),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	spec := releasegovernance.ManifestSpec{
 		Version: "release-1", AgentBinaryCommit: "commit-1", AgentBinaryDigest: releasegovernance.SourceFileDigest([]byte("binary")), AgentSourceDigest: source.Digest(), BuildProvenanceDigest: provenance.Digest(), HarnessVersion: "harness-v1", SDKVersion: "sdk-v1",
 		SchemaDigest: digest("schema"), HarnessSpecDigest: digest("spec"), ModelConfigDigest: digest("model"), PromptDigest: digest("prompt"),
-		ToolCatalogDigest: digest("tools"), PolicyDigest: digest("policy"), ContextMemoryDigest: digest("context-memory"), ChangedComponents: []string{"model"}, TaskSetDigest: digest("tasks"), PriceTableDigest: digest("prices"), ModelTapeDigest: digest("tape"),
+		ToolCatalogDigest: digest("tools"), PolicyDigest: digest("policy"), ContextMemoryDigest: digest("context-memory"), ChangedComponents: []string{"model"}, TaskSetDigest: digest("tasks"), PriceTableDigest: digest("prices"), ModelTapeDigest: digest("tape"), EvidenceIndexDigest: evidenceIndex.Digest,
 		EvaluationReports: releasegovernance.EvaluationReports{
 			Development: digest("development"), Holdout: digest("holdout"), Gate: digest("gate"),
 			ProviderCacheDevelopment: digest("cache-development"), ProviderCacheHoldout: digest("cache-holdout"),
@@ -188,7 +195,7 @@ func TestGenerateReleaseManifestWritesImmutableCompleteArtifact(t *testing.T) {
 		t.Fatal(err)
 	}
 	directory := t.TempDir()
-	input, sourcePath, provenancePath, binaryPath, output := filepath.Join(directory, "manifest-spec.json"), filepath.Join(directory, "source-manifest.json"), filepath.Join(directory, "build-provenance.json"), filepath.Join(directory, "domainry-agent"), filepath.Join(directory, "release-manifest.json")
+	input, sourcePath, provenancePath, evidenceIndexPath, binaryPath, output := filepath.Join(directory, "manifest-spec.json"), filepath.Join(directory, "source-manifest.json"), filepath.Join(directory, "build-provenance.json"), filepath.Join(directory, "evidence-index.json"), filepath.Join(directory, "domainry-agent"), filepath.Join(directory, "release-manifest.json")
 	if err = os.WriteFile(input, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -206,10 +213,17 @@ func TestGenerateReleaseManifestWritesImmutableCompleteArtifact(t *testing.T) {
 	if err = os.WriteFile(provenancePath, provenanceRaw, 0o600); err != nil {
 		t.Fatal(err)
 	}
+	evidenceIndexRaw, err := json.Marshal(evidenceIndex)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(evidenceIndexPath, evidenceIndexRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err = os.WriteFile(binaryPath, []byte("binary"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	manifest, err := generateReleaseManifest(input, sourcePath, provenancePath, binaryPath, output)
+	manifest, err := generateReleaseManifest(input, sourcePath, provenancePath, evidenceIndexPath, binaryPath, output)
 	if err != nil || !manifest.Valid() {
 		t.Fatalf("manifest=%+v err=%v", manifest, err)
 	}
@@ -221,7 +235,7 @@ func TestGenerateReleaseManifestWritesImmutableCompleteArtifact(t *testing.T) {
 	if err = json.Unmarshal(stored, &decoded); err != nil || decoded.Digest() != manifest.Digest() {
 		t.Fatalf("decoded=%+v err=%v", decoded, err)
 	}
-	if _, err = generateReleaseManifest(input, sourcePath, provenancePath, binaryPath, output); err == nil {
+	if _, err = generateReleaseManifest(input, sourcePath, provenancePath, evidenceIndexPath, binaryPath, output); err == nil {
 		t.Fatal("immutable Release Manifest output was overwritten")
 	}
 }

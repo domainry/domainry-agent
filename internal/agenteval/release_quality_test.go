@@ -24,7 +24,7 @@ func TestReleaseQualityAttestationDerivesCacheMemoryAndCompactionFromOneGateRepo
 		ModelConfigDigest: request.Change.ModelConfigDigest, PromptDigest: request.Change.PromptDigest, ToolCatalogDigest: request.Change.ToolCatalogDigest,
 		PolicyDigest: request.Change.PolicyDigest, ContextMemoryDigest: request.Change.ContextMemoryDigest, ChangedComponents: request.Change.Clone().ChangedComponents,
 		TaskSetDigest: digestText("tasks"), PriceTableDigest: report.Models[0].PriceTableDigest,
-		ModelTapeDigest: digestText("model-tape"), EvaluationReports: reports,
+		ModelTapeDigest: digestText("model-tape"), EvidenceIndexDigest: digestText("evidence-index"), EvaluationReports: reports,
 	}
 	manifest, err := releasegovernance.NewManifest(spec)
 	if err != nil {

@@ -1,8 +1,11 @@
 package releaseartifact
 
 import (
+	"encoding/json"
 	"errors"
 	"io/fs"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/domainry/domainry-agent/internal/releasegovernance"
@@ -66,6 +69,47 @@ func TestEvidenceIndexPreservesMissingInputCause(t *testing.T) {
 	}}})
 	if !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("Build() = %v, want missing input cause", err)
+	}
+}
+
+func TestEvidenceIndexValidatesExactReleaseSource(t *testing.T) {
+	sourceDigest := validEvidenceTestDigest("source")
+	index, err := NewEvidenceIndex(EvidenceIndexVersion, []EvidenceArtifact{{
+		Path: "docs/benchmarks/report.json", Kind: "evaluation_report", SHA256: validEvidenceTestDigest("report"), Bytes: 1,
+		Command: "domainry-agent-eval -input suite.json", SourceCommit: "commit-1", SourceManifestDigest: sourceDigest,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = index.ValidateReleaseSource("commit-1", sourceDigest); err != nil {
+		t.Fatalf("matching release source was rejected: %v", err)
+	}
+	if err = index.ValidateReleaseSource("commit-2", sourceDigest); err == nil {
+		t.Fatal("Evidence Index accepted another source commit")
+	}
+	if err = index.ValidateReleaseSource("commit-1", validEvidenceTestDigest("different-source")); err == nil {
+		t.Fatal("Evidence Index accepted another Source Manifest")
+	}
+}
+
+func TestDecodeEvidenceIndexFileIsStrict(t *testing.T) {
+	index, err := NewEvidenceIndex(EvidenceIndexVersion, []EvidenceArtifact{{
+		Path: "docs/benchmarks/report.json", Kind: "evaluation_report", SHA256: validEvidenceTestDigest("report"), Bytes: 1,
+		Command: "domainry-agent-eval -input suite.json", SourceCommit: "commit-1", SourceManifestDigest: validEvidenceTestDigest("source"),
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(index)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "evidence-index.json")
+	if err = os.WriteFile(path, append(raw, []byte("\n{}")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = DecodeEvidenceIndexFile(path); err == nil {
+		t.Fatal("Evidence Index decoder accepted multiple values")
 	}
 }
 

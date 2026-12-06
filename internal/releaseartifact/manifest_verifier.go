@@ -13,7 +13,7 @@ import (
 
 type ReleaseManifestVerifier struct{}
 
-func (ReleaseManifestVerifier) Verify(manifest releasegovernance.Manifest, source releasegovernance.SourceManifest, provenance releasegovernance.BuildProvenance, binaryPath string) error {
+func (ReleaseManifestVerifier) Verify(manifest releasegovernance.Manifest, source releasegovernance.SourceManifest, provenance releasegovernance.BuildProvenance, evidenceIndex EvidenceIndex, binaryPath string) error {
 	if err := releasegovernance.ValidateSourceManifestBinding(manifest, source); err != nil {
 		return err
 	}
@@ -22,6 +22,12 @@ func (ReleaseManifestVerifier) Verify(manifest releasegovernance.Manifest, sourc
 	}
 	if manifest.Spec().BuildProvenanceDigest != provenance.Digest() {
 		return fmt.Errorf("Release Manifest Build Provenance digest does not match Build Provenance")
+	}
+	if err := evidenceIndex.ValidateReleaseSource(source.SourceCommit(), source.Digest()); err != nil {
+		return err
+	}
+	if manifest.Spec().EvidenceIndexDigest != evidenceIndex.Digest {
+		return fmt.Errorf("Release Manifest Evidence Index digest does not match Evidence Index")
 	}
 	binaryPath = filepath.Clean(binaryPath)
 	if binaryPath == "." || binaryPath == "" {

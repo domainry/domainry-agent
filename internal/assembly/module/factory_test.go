@@ -227,9 +227,16 @@ func TestModuleCanPublishDefinitionsBeforeProviderConfiguration(t *testing.T) {
 }
 
 func TestModuleReleaseConfigurationRequiresBuildProvenance(t *testing.T) {
-	_, err := registerConfiguredReleaseManifest(t.Context(), nil, "release-manifest.json", "source-manifest.json", "", "gate-report.json", "")
+	_, err := registerConfiguredReleaseManifest(t.Context(), nil, "release-manifest.json", "source-manifest.json", "", "evidence-index.json", "gate-report.json", "")
 	if err == nil || !strings.Contains(err.Error(), "AGENT_RELEASE_BUILD_PROVENANCE_FILE") {
 		t.Fatalf("module release configuration without Build Provenance was accepted: %v", err)
+	}
+}
+
+func TestModuleReleaseConfigurationRequiresEvidenceIndex(t *testing.T) {
+	_, err := registerConfiguredReleaseManifest(t.Context(), nil, "release-manifest.json", "source-manifest.json", "build-provenance.json", "", "gate-report.json", "")
+	if err == nil || !strings.Contains(err.Error(), "AGENT_RELEASE_EVIDENCE_INDEX_FILE") {
+		t.Fatalf("module release configuration without Evidence Index was accepted: %v", err)
 	}
 }
 

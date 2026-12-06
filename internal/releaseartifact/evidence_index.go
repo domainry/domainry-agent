@@ -1,11 +1,14 @@
 package releaseartifact
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -111,6 +114,43 @@ func (index EvidenceIndex) ReleaseReady() bool {
 		}
 	}
 	return true
+}
+
+func (index EvidenceIndex) ValidateReleaseSource(sourceCommit, sourceManifestDigest string) error {
+	sourceCommit = strings.TrimSpace(sourceCommit)
+	sourceManifestDigest = strings.ToLower(strings.TrimSpace(sourceManifestDigest))
+	if !index.Valid() || sourceCommit == "" || !validInventoryDigest(sourceManifestDigest) {
+		return fmt.Errorf("release Evidence Index or source identity is invalid")
+	}
+	for _, entry := range index.Entries {
+		if !entry.SourceIdentityKnown || entry.SourceCommit != sourceCommit || entry.SourceManifestDigest != sourceManifestDigest {
+			return fmt.Errorf("release Evidence Index entry %q is not bound to the release source", entry.Path)
+		}
+	}
+	return nil
+}
+
+func DecodeEvidenceIndexFile(path string) (EvidenceIndex, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return EvidenceIndex{}, fmt.Errorf("read Evidence Index %s: %w", path, err)
+	}
+	var index EvidenceIndex
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err = decoder.Decode(&index); err != nil {
+		return EvidenceIndex{}, fmt.Errorf("decode Evidence Index %s: %w", path, err)
+	}
+	if err = decoder.Decode(&struct{}{}); err != io.EOF {
+		if err == nil {
+			err = fmt.Errorf("Evidence Index contains multiple JSON values")
+		}
+		return EvidenceIndex{}, fmt.Errorf("decode Evidence Index %s: %w", path, err)
+	}
+	if !index.Valid() {
+		return EvidenceIndex{}, fmt.Errorf("Evidence Index %s is invalid", path)
+	}
+	return index, nil
 }
 
 type EvidenceIndexBuilder struct {

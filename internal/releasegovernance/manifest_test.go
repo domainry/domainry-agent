@@ -54,6 +54,11 @@ func TestManifestRejectsMissingEvidenceAndAmbiguousOwnership(t *testing.T) {
 	if _, err := NewManifest(spec); err == nil || !strings.Contains(err.Error(), "Model Tape") {
 		t.Fatalf("missing manifest evidence error=%v", err)
 	}
+	spec = testManifestSpec("release-1", "1")
+	spec.EvidenceIndexDigest = ""
+	if _, err := NewManifest(spec); err == nil || !strings.Contains(err.Error(), "Evidence Index") {
+		t.Fatalf("missing Evidence Index error=%v", err)
+	}
 	first, _ := NewManifest(testManifestSpec("release-1", "1"))
 	secondSpec := testManifestSpec("release-2", "2")
 	secondSpec.HarnessSpecDigest = first.Spec().HarnessSpecDigest
@@ -124,7 +129,7 @@ func testManifestSpec(version, salt string) ManifestSpec {
 		HarnessVersion: "harness-v1", SDKVersion: "sdk-v1", SchemaDigest: testDigest("schema-" + salt),
 		HarnessSpecDigest: testDigest("spec-" + salt), ModelConfigDigest: testDigest("model-" + salt), PromptDigest: testDigest("prompt-" + salt),
 		ToolCatalogDigest: testDigest("tools-" + salt), PolicyDigest: testDigest("policy-" + salt), ContextMemoryDigest: testDigest("context-memory-" + salt), ChangedComponents: []string{"model"}, TaskSetDigest: testDigest("tasks-" + salt), PriceTableDigest: testDigest("prices-" + salt),
-		ModelTapeDigest: testDigest("tape-" + salt), EvaluationReports: EvaluationReports{
+		ModelTapeDigest: testDigest("tape-" + salt), EvidenceIndexDigest: testDigest("evidence-index-" + salt), EvaluationReports: EvaluationReports{
 			Development: testDigest("dev-" + salt), Holdout: testDigest("holdout-" + salt), Gate: testDigest("gate-" + salt),
 			ProviderCacheDevelopment: testDigest("cache-dev-" + salt), ProviderCacheHoldout: testDigest("cache-holdout-" + salt),
 			MemoryDevelopment: testDigest("memory-dev-" + salt), MemoryHoldout: testDigest("memory-holdout-" + salt),

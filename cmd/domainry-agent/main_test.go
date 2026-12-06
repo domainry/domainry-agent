@@ -17,7 +17,7 @@ import (
 func clearAgentEnvironment(t *testing.T) {
 	t.Helper()
 	t.Setenv("AGENT_RELEASE_MANIFEST_DIGEST", "")
-	for _, name := range []string{"AGENT_RELEASE_MANIFEST_FILE", "AGENT_RELEASE_SOURCE_MANIFEST_FILE", "AGENT_RELEASE_BUILD_PROVENANCE_FILE", "AGENT_RELEASE_GATE_REPORT_FILE"} {
+	for _, name := range []string{"AGENT_RELEASE_MANIFEST_FILE", "AGENT_RELEASE_SOURCE_MANIFEST_FILE", "AGENT_RELEASE_BUILD_PROVENANCE_FILE", "AGENT_RELEASE_EVIDENCE_INDEX_FILE", "AGENT_RELEASE_GATE_REPORT_FILE"} {
 		t.Setenv(name, "")
 	}
 	for _, name := range []string{"AGENT_HTTP_BASE_URL", "AGENT_HTTP_API_KEY", "AGENT_HTTP_AGENT_ID", "AGENT_SAAS_API_KEY", "AGENT_SAAS_RUNTIME_ID", "AGENT_CONVERSATION_PROVIDER", "AGENT_CONVERSATION_PROTOCOL", "AGENT_CONVERSATION_BASE_URL", "AGENT_CONVERSATION_MODEL_URL", "AGENT_CONVERSATION_MODEL_API_KEY", "AGENT_CONVERSATION_MODEL", "AGENT_PROVIDER_API_KEY", "AGENT_CONVERSATION_CONTEXT_TOKENS", "AGENT_CONVERSATION_IMAGE_INPUT", "AGENT_CONVERSATION_STRUCTURED_OUTPUT", "AGENT_CONVERSATION_PROTOCOL_CONTINUATION", "AGENT_CONVERSATION_REASONING_EFFORTS", "AGENT_CONVERSATION_REASONING_EFFORT", "AGENT_CONVERSATION_NO_TOOL_REASONING_EFFORT", "AGENT_CONVERSATION_NO_TOOL_MAX_OUTPUT_TOKENS", "AGENT_CONVERSATION_CHAT_MAX_OUTPUT_TOKENS_FIELD"} {
@@ -35,10 +35,23 @@ func TestStandaloneReleaseConfigurationRequiresBuildProvenance(t *testing.T) {
 	clearAgentEnvironment(t)
 	t.Setenv("AGENT_RELEASE_MANIFEST_FILE", "release-manifest.json")
 	t.Setenv("AGENT_RELEASE_SOURCE_MANIFEST_FILE", "source-manifest.json")
+	t.Setenv("AGENT_RELEASE_EVIDENCE_INDEX_FILE", "evidence-index.json")
 	t.Setenv("AGENT_RELEASE_GATE_REPORT_FILE", "gate-report.json")
 	_, err := registerStandaloneReleaseManifest(t.Context(), nil, "")
 	if err == nil || !strings.Contains(err.Error(), "AGENT_RELEASE_BUILD_PROVENANCE_FILE") {
 		t.Fatalf("release configuration without Build Provenance was accepted: %v", err)
+	}
+}
+
+func TestStandaloneReleaseConfigurationRequiresEvidenceIndex(t *testing.T) {
+	clearAgentEnvironment(t)
+	t.Setenv("AGENT_RELEASE_MANIFEST_FILE", "release-manifest.json")
+	t.Setenv("AGENT_RELEASE_SOURCE_MANIFEST_FILE", "source-manifest.json")
+	t.Setenv("AGENT_RELEASE_BUILD_PROVENANCE_FILE", "build-provenance.json")
+	t.Setenv("AGENT_RELEASE_GATE_REPORT_FILE", "gate-report.json")
+	_, err := registerStandaloneReleaseManifest(t.Context(), nil, "")
+	if err == nil || !strings.Contains(err.Error(), "AGENT_RELEASE_EVIDENCE_INDEX_FILE") {
+		t.Fatalf("release configuration without Evidence Index was accepted: %v", err)
 	}
 }
 

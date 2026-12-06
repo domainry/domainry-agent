@@ -16,7 +16,7 @@ import (
 var releaseManifestColumns = []string{
 	"release_digest", "version", "agent_binary_commit", "agent_binary_digest", "agent_source_digest", "build_provenance_digest", "harness_version", "sdk_version",
 	"schema_digest", "harness_spec_digest", "model_config_digest", "prompt_digest", "tool_catalog_digest",
-	"policy_digest", "context_memory_digest", "changed_components", "task_set_digest", "price_table_digest", "model_tape_digest", "development_report_digest",
+	"policy_digest", "context_memory_digest", "changed_components", "task_set_digest", "price_table_digest", "model_tape_digest", "evidence_index_digest", "development_report_digest",
 	"holdout_report_digest", "gate_report_digest", "provider_cache_development_digest", "provider_cache_holdout_digest",
 	"memory_development_digest", "memory_holdout_digest", "compaction_development_digest", "compaction_holdout_digest", "registered_at",
 }
@@ -65,7 +65,7 @@ func (s *ReleaseManifestStore) register(ctx context.Context, manifest releasegov
 		Values(
 			manifest.Digest(), spec.Version, spec.AgentBinaryCommit, spec.AgentBinaryDigest, spec.AgentSourceDigest, spec.BuildProvenanceDigest, spec.HarnessVersion, spec.SDKVersion,
 			spec.SchemaDigest, spec.HarnessSpecDigest, spec.ModelConfigDigest, spec.PromptDigest, spec.ToolCatalogDigest,
-			spec.PolicyDigest, spec.ContextMemoryDigest, strings.Join(spec.ChangedComponents, ","), spec.TaskSetDigest, spec.PriceTableDigest, spec.ModelTapeDigest, spec.EvaluationReports.Development,
+			spec.PolicyDigest, spec.ContextMemoryDigest, strings.Join(spec.ChangedComponents, ","), spec.TaskSetDigest, spec.PriceTableDigest, spec.ModelTapeDigest, spec.EvidenceIndexDigest, spec.EvaluationReports.Development,
 			spec.EvaluationReports.Holdout, spec.EvaluationReports.Gate,
 			spec.EvaluationReports.ProviderCacheDevelopment, spec.EvaluationReports.ProviderCacheHoldout,
 			spec.EvaluationReports.MemoryDevelopment, spec.EvaluationReports.MemoryHoldout,
@@ -315,7 +315,7 @@ func (s *ReleaseManifestStore) resolveManifest(ctx context.Context, predicate qu
 	err = s.store.Database().QueryRowContext(ctx, statement, args...).Scan(
 		&digest, &spec.Version, &spec.AgentBinaryCommit, &spec.AgentBinaryDigest, &spec.AgentSourceDigest, &spec.BuildProvenanceDigest, &spec.HarnessVersion, &spec.SDKVersion,
 		&spec.SchemaDigest, &spec.HarnessSpecDigest, &spec.ModelConfigDigest, &spec.PromptDigest, &spec.ToolCatalogDigest,
-		&spec.PolicyDigest, &spec.ContextMemoryDigest, &changedComponents, &spec.TaskSetDigest, &spec.PriceTableDigest, &spec.ModelTapeDigest, &spec.EvaluationReports.Development,
+		&spec.PolicyDigest, &spec.ContextMemoryDigest, &changedComponents, &spec.TaskSetDigest, &spec.PriceTableDigest, &spec.ModelTapeDigest, &spec.EvidenceIndexDigest, &spec.EvaluationReports.Development,
 		&spec.EvaluationReports.Holdout, &spec.EvaluationReports.Gate,
 		&spec.EvaluationReports.ProviderCacheDevelopment, &spec.EvaluationReports.ProviderCacheHoldout,
 		&spec.EvaluationReports.MemoryDevelopment, &spec.EvaluationReports.MemoryHoldout,

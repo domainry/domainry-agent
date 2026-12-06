@@ -30,6 +30,7 @@ func main() {
 	manifestOutput := flag.String("manifest-output", "", "new path for the immutable content-addressed Release Manifest JSON")
 	manifestSource := flag.String("manifest-source", "", "path to the immutable Source Manifest bound by -manifest-input")
 	manifestProvenance := flag.String("manifest-provenance", "", "path to the immutable Build Provenance bound by -manifest-input")
+	manifestEvidenceIndex := flag.String("manifest-evidence-index", "", "path to the release-ready Evidence Index bound by -manifest-input")
 	manifestBinary := flag.String("manifest-binary", "", "path to the built Agent binary bound by -manifest-input")
 	productionBuildRoot := flag.String("production-build-root", "", "repository root copied into a verified source snapshot for one production build")
 	productionBuildPackage := flag.String("production-build-package", "./cmd/domainry-agent", "production main package selected by -production-build-root")
@@ -74,7 +75,7 @@ func main() {
 		fatal(fmt.Errorf("-stability-input is only valid with -input"))
 	}
 	if *manifestInput != "" {
-		manifest, err := generateReleaseManifest(*manifestInput, *manifestSource, *manifestProvenance, *manifestBinary, *manifestOutput)
+		manifest, err := generateReleaseManifest(*manifestInput, *manifestSource, *manifestProvenance, *manifestEvidenceIndex, *manifestBinary, *manifestOutput)
 		if err != nil {
 			fatal(err)
 		}
@@ -306,9 +307,9 @@ func runProviderCacheExperiment(ctx context.Context, input, output string) (agen
 	return result, nil
 }
 
-func generateReleaseManifest(input, sourcePath, provenancePath, binaryPath, output string) (releasegovernance.Manifest, error) {
-	if strings.TrimSpace(output) == "" || strings.TrimSpace(sourcePath) == "" || strings.TrimSpace(provenancePath) == "" || strings.TrimSpace(binaryPath) == "" {
-		return releasegovernance.Manifest{}, fmt.Errorf("-manifest-source, -manifest-provenance, -manifest-binary and -manifest-output are required with -manifest-input")
+func generateReleaseManifest(input, sourcePath, provenancePath, evidenceIndexPath, binaryPath, output string) (releasegovernance.Manifest, error) {
+	if strings.TrimSpace(output) == "" || strings.TrimSpace(sourcePath) == "" || strings.TrimSpace(provenancePath) == "" || strings.TrimSpace(evidenceIndexPath) == "" || strings.TrimSpace(binaryPath) == "" {
+		return releasegovernance.Manifest{}, fmt.Errorf("-manifest-source, -manifest-provenance, -manifest-evidence-index, -manifest-binary and -manifest-output are required with -manifest-input")
 	}
 	var spec releasegovernance.ManifestSpec
 	if err := decodeStrictJSONFile(input, &spec); err != nil {
@@ -326,7 +327,11 @@ func generateReleaseManifest(input, sourcePath, provenancePath, binaryPath, outp
 	if err != nil {
 		return releasegovernance.Manifest{}, err
 	}
-	if err = (releaseartifact.ReleaseManifestVerifier{}).Verify(manifest, source, provenance, binaryPath); err != nil {
+	evidenceIndex, err := releaseartifact.DecodeEvidenceIndexFile(evidenceIndexPath)
+	if err != nil {
+		return releasegovernance.Manifest{}, err
+	}
+	if err = (releaseartifact.ReleaseManifestVerifier{}).Verify(manifest, source, provenance, evidenceIndex, binaryPath); err != nil {
 		return releasegovernance.Manifest{}, fmt.Errorf("verify Release Manifest inputs: %w", err)
 	}
 	if err = writeNewJSON(output, manifest); err != nil {

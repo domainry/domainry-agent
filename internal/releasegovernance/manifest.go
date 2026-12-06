@@ -63,6 +63,7 @@ type ManifestSpec struct {
 	TaskSetDigest         string            `json:"task_set_digest"`
 	PriceTableDigest      string            `json:"price_table_digest"`
 	ModelTapeDigest       string            `json:"model_tape_digest"`
+	EvidenceIndexDigest   string            `json:"evidence_index_digest"`
 	EvaluationReports     EvaluationReports `json:"evaluation_reports"`
 }
 
@@ -93,7 +94,7 @@ func NewManifest(spec ManifestSpec) (Manifest, error) {
 	}
 	for _, field := range []struct{ name, digest string }{
 		{"Agent binary", spec.AgentBinaryDigest}, {"Agent source", spec.AgentSourceDigest}, {"Build Provenance", spec.BuildProvenanceDigest}, {"schema", spec.SchemaDigest},
-		{"task set", spec.TaskSetDigest}, {"price table", spec.PriceTableDigest}, {"Model Tape", spec.ModelTapeDigest},
+		{"task set", spec.TaskSetDigest}, {"price table", spec.PriceTableDigest}, {"Model Tape", spec.ModelTapeDigest}, {"Evidence Index", spec.EvidenceIndexDigest},
 	} {
 		if !validDigest(field.digest) {
 			return Manifest{}, fmt.Errorf("release manifest %s digest is invalid", field.name)
