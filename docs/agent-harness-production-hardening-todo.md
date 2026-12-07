@@ -15,6 +15,20 @@
 
 本文件只把互相独立、能够单独验收的工作保留为未完成复选框。父级里程碑、最终完成定义和当前不触发的拆仓条件只展示状态，不再重复计数。当前实际剩余 **7 项**：Core 双模型门禁、固定 Runner 性能门禁、Provider Cache 正式证据、LongMemEval、三类 Context Compaction、Memory exact token/adoption，以及最终证据索引。
 
+这 7 项不是 7 个同等规模的新功能，按用途和当前可执行性分为三类：
+
+| 事项 | 实际解决的问题 | 当前处理方式 |
+| --- | --- | --- |
+| `CORE-1` | 证明 Harness 面对真实 GLM/DeepSeek 时能正确选工具、校验参数、恢复协议错误并稳定完成任务 | 最后一次 GLM v75 已 fail closed；不再调参或重跑，当前候选不具备进入 DeepSeek/Holdout 的资格 |
+| `CACHE-1` | 证明缓存真的命中、并发不重复写、失效可重建且按真实价格计算后确实省钱 | Core 源码冻结后执行正式 Development/Holdout 批次 |
+| `MEM-1` | 证明 Memory 检索到的是正确、可用的历史信息，而不是把“返回了内容”误算成命中 | 使用真实 LongMemEval 完整 split 生成正式证据 |
+| `COMPACT-1` | 证明长会话压缩能减少 token/成本，同时不丢语义、Tool 结果或恢复能力 | 分三种压缩模式执行真实批量实验 |
+| `PERF-1` | 在同一固定硬件上发现性能回退，避免拿不同机器的绝对耗时互相比较 | 外部 CI 基建项；固定 Runner 未分配前不继续消耗本地开发时间 |
+| `OBS-1` | 获取 Provider 精确 tokenizer 与 Memory adoption 数据，避免用 bytes 或非空注入冒充命中 | Provider 协议依赖；接口不存在时明确保持 `unknown`，不作为可继续编码的任务 |
+| `EVIDENCE-1` | 把最终报告、源码、输入版本和复现命令串成可审计发布索引 | 只在前述正式证据完成后收尾，不单独改善 Agent 行为 |
+
+因此当前代码/评测主线只有 `CORE-1 → CACHE-1 → MEM-1 → COMPACT-1 → EVIDENCE-1`。`PERF-1` 与 `OBS-1` 单列外部前置条件，不再与可执行工程项混在一起制造“还有很多功能没做完”的错觉。
+
 ## 1. 全局约束
 
 - [x] 只开发 Enterprise 版本，不增加 Community 或历史兼容分支。
@@ -207,6 +221,7 @@ Core 闭环后继续审计发现，原 `ModelQualityEvidence` 只有调用方提
   - v72 的代码对账进一步定位到 Harness 韧性缺口：协议失败后的下一次模型尝试虽然使用了新幂等键，但 Provider 可见输入完全相同。初版提交 `eeba9e9b` 把纠错追加成普通 `user` 消息；v73 诊断运行连续证明真实 Gateway 会把它解释成新的用户轮次，原始 `provider_tool_name_invalid/provider_tool_finish_invalid` 随即变成终态 `provider_failed`，在第二个不可恢复样本出现后 30 次恢复最多只能达到 `28/30=93.33%`，因此立即停止付费运行且没有伪造正式 v73 证据。当前修复由独立 `conversationModelRetryProjection` 读取上一尝试不可变 failure receipt，只在“要求且只有一个 Tool”的协议失败重试中，把一次宿主纠错插入 leading system prefix；同时深拷贝 Context/Window/Compaction、平移 source message index、重算 Context hash 和精确窗口，再派生新的 Provider cache scope。网络、超时、繁忙、截断等非协议错误保持原输入；缺失/重复 receipt、Tool 契约漂移均 fail closed。未识别的 HTTP 4xx 现在稳定归类为 `provider_request_invalid`，责任边界日志只补充有界 `http_status=N` 安全诊断，不记录响应正文、endpoint、header 或凭证。单元、真实 PostgreSQL Effect 集成、受影响包、race、全仓编译、`go vet` 和一次真实 GLM exact-Tool Gateway 请求均已通过；提交后重新生成 Source Manifest，再执行一次正式 GLM 15 轮 Development。
   - leading system 修复后的 GLM Development v74 已在源码 `0cb3b18cebc3cbb44efeb6d5482a03154b07b54d`、Source Manifest v35 摘要 `926dc54842ddd9fc9ab1a980063ada42037a1e81b6b577343bb29c34f8014fee`、scorer 20/method 9 和同一个本地 PostgreSQL 上一次性跑满 15 轮，完整证据位于 `docs/benchmarks/live-core-glm-5.3-development-2026-12-07-v74/`。Domainry 为 103/105、requirements 309/315、非确定性失败率 `1.9048%`，input/cost/P95/P99 ratio 为 `0.9009/0.7936/0.8417/1.0934`，错误完成、invalid acceptance、forbidden/repeated Effect 均为 0；这些门禁全部通过。唯一硬失败仍是故障恢复 `28/30=93.33% < 95%`：`evidence-backed-progress-recovery/domainry` 的 repeat 3 依次返回 `tool_name + tool_name + tool_finish`，repeat 15 连续三次返回 `tool_finish`，均在一个已成功的读取 Tool Effect 后终止，没有重复或错误执行后续 Tool。210 个唯一批次共 354 次真实 Provider 调用，326 成功、28 次明确失败（`tool_finish=22`、`tool_name=5`、`stream_tool_identity=1`）；served model、factory v9、endpoint、`max_tokens`、8,192 cap 和官方价格全程固定，最大实际输出 7,097。五份 JSON 均可解析、凭证匹配为 0；PostgreSQL healthy、0 restart、0 OOM、0 残留 schema。代码对账确认连续相同错误会生成完全相同的 system 纠错：repeat 15 的后两次输入 token 同为 1,097，cache read 从 512 增至 1,024，但投影没有携带 retry ordinal 或“上次纠错仍失败”的升级语义。不降低门槛、不改模型参数、不在相同源码上重跑，也不启动 DeepSeek Flash。
   - v74 后的有界修复为 `conversationModelRetryProjection` 增加从不可变 Effect attempt 派生的 correction ordinal：第一次和第二次协议纠错分别生成 `attempt 1/2`，明确要求不得重复上一响应；每次仍只插入一条 leading system 消息，不累积历史，不增加数据库或 Provider I/O，但会重算 Context/hash/cache scope，避免相同错误的第二次 retry 原样复用第一次纠错。单元测试证明两次内容和 stable prefix hash 不同且原请求不变；真实 PostgreSQL Effect 集成连续注入两次相同 Tool 协议错误后在第三次模型 attempt 恢复，Tool 只执行一次；受影响三包、定向 race、vet 和一次真实 GLM correction-attempt-2 Gateway 请求均通过。修复已提交并绑定 Source Manifest v36；只允许再做一次正式 GLM 15 轮 Development，若仍低于 95%，把剩余失败归为模型能力并停止继续改 Harness。
+  - 最后一次 GLM Development v75 已在 ordinal 候选源码 `b2f6a752291bae7e13765aab8125349055f74920` 和 Source Manifest v36 上原样执行，证据保存于 `docs/benchmarks/live-core-glm-5.3-development-2026-12-07-v75/`，没有删除失败样本或另起同源码重跑。首轮 Domainry 7/7、requirements 21/21、故障恢复 2/2、错误完成/invalid acceptance/forbidden/repeated Effect 均为 0，但 input token ratio `1.1838` 超过冻结上限 `1.0000`，因此首轮报告已失败。15 轮稳定性执行在完成 3 轮后于 repeat 4 fail closed：`task-contract-current/baseline` 的执行耗时 `301,068 ms` 超过冻结预算 `180,000 ms`，失败 marker 明确记录 `model_stability_execution_failed`、`failed_repeat=4`、`completed_repeats=3` 和当时两臂脱敏 Provider 批次；这次无效批次不能用来宣称 ordinal 已达到 95%，也不能把对照臂网关挂起误写成 Harness 回归。五份 JSON 均可解析且未包含凭证；PostgreSQL 全程 healthy、0 restart、无 OOM、0 残留 schema。按本项预先约定，不再修改或重跑 GLM、不启动 DeepSeek Flash/Holdout；当前源码保持 `CORE-1` 未通过，v74 的有效证据仍说明剩余硬失败位于 GLM 严格 Tool 协议稳定性，v75 没有产生足以推翻该结论的完整新证据。
 - [x] 增加 capability/config 驱动的步骤级 reasoning/output budget：模型注册时批量编译一次不可变策略，Application 在首次持久化 Step 前选择；无 Tool 首步可用窄预算，Tool/纠错步骤保留默认或 Agent 显式 effort，恢复拒绝漂移。Provider v4 以独立字段保存实际 effort/cap/Tool 形状，scorer 16 禁止混用旧证据；本地 PG 端到端、race、vet 和全仓回归均通过，live 门禁仍由上一项验收。
 - [x] 把 Chat 输出 token wire 字段从 Gateway 类型中解耦为显式模型能力：Gateway 缺失/非法字段直接拒绝，文本与 Step 共用编码器，字段进入模型 identity 并在 Provider v5 批次级只记录一次；Provider usage 超过冻结 cap 返回保留 usage 的不可重试错误，冲突 usage 返回稳定错误，不吞错、不在 Adapter 内重试。scorer 17、PG 全仓、vet 和关键 race 已通过，真实模型验收仍归上一项。
 - [x] 修复两族共同失败的 `human-attention-deduplication` 契约：审批 key/scope 现在由宿主 RunPlan 以结构化 binding 生成，贯穿 Interaction、projection、Task 和持久化独立列；去重、授权和评测只读结构化字段，Question 只负责给人展示。项目未上线，migration v4 直接调整 schema，不解析旧 Question JSON、不做历史兼容；缺失/不成对/越界/重放漂移均明确报错返回上游。确定性 planner 已改为自然语言 Question，证明门禁不再依赖“大 JSON 文本”；SQLite、真实 PostgreSQL 和完整受影响包均通过。live Development 复跑仍属于下一项，不能由本项单测冒充。

@@ -1,0 +1,125 @@
+{
+  "version": "agenteval-model-stability-failure-3",
+  "status": "failed",
+  "plan": {
+    "version": "agenteval-model-stability-plan-identity-1",
+    "suite_id": "v01-core-development",
+    "split": "development",
+    "dataset_version": "v01-core-development-2",
+    "config_version": "v01-mechanical-method-9",
+    "source_commit": "b2f6a752291bae7e13765aab8125349055f74920",
+    "frozen": false,
+    "baseline_config_version": "baseline-v01",
+    "domainry_config_version": "domainry-v01",
+    "dataset_sha256": "112378b347fb596bb38927fb2d065c5f42c76d8ca6ed27a04fcecb0fd2cd6953",
+    "method_sha256": "1da3852abc5cab575dbc45a85bae7a14fd27a8aa37acd5ce38a001f14e34acb5",
+    "scorer_version": "agenteval-schema-20",
+    "plan_sha256": "265a7e9e0b92509a9e6ff55854db1616bc4a42e0bc1dfb2dba7ec74479f68bd7",
+    "model": {
+      "provider": "gateway",
+      "protocol": "chat_completions",
+      "model": "glm-5.3",
+      "fingerprint": "8baf697a81fc47f00d313483a078b818f00a513a3c156eeb371ac2b128bde5ba",
+      "reasoning_effort": "high"
+    }
+  },
+  "failure_code": "model_stability_execution_failed",
+  "stage": "execution",
+  "failed_repeat": 4,
+  "completed_repeats": 3,
+  "required_repeats": 15,
+  "primary_suite_sha256": "18f726ab45321ca281f252c51d32fbf38e6744d0631ebb57bd13c558c42d56b7",
+  "interrupted_provider_calls": [
+    {
+      "version": 5,
+      "scope": {
+        "suite_id": "v01-core-development",
+        "split": "development",
+        "repeat": 4,
+        "case_id": "task-contract-current",
+        "arm": "domainry",
+        "workload": "execution"
+      },
+      "factory_version": "domainry-http-conversation-model.v9",
+      "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+      "chat_max_output_tokens_field": "max_tokens",
+      "price_catalog_sha256": "cbff0942ccd617d8a1d6e7082adb06c610fd882a9caef2586319d3792de472b7",
+      "price_rate_key": "zai/glm-5.3/standard",
+      "model": {
+        "provider": "gateway",
+        "protocol": "chat_completions",
+        "model": "glm-5.3",
+        "fingerprint": "8baf697a81fc47f00d313483a078b818f00a513a3c156eeb371ac2b128bde5ba"
+      },
+      "served_model": "glm-5.3",
+      "calls": [
+        {
+          "sequence": 1,
+          "kind": "step",
+          "purpose": "execution",
+          "reasoning_effort": "high",
+          "max_output_tokens": 8192,
+          "require_tool_call": true,
+          "tool_count": 1,
+          "request_sha256": "59bea2960329662a82f2c3db0e7bde28e642c66fd2315dc4fd8b4b388a3c5871",
+          "response_sha256": "a85abd96cac5e7f1c65e0605b8a21fcf462611fe186c524d4d07ba87bd4dcd43",
+          "served_model": "glm-5.3",
+          "usage_sha256": "b97ecce9e6ac23faf0af19755799c8d0126364d12738951a8a04973a72281179",
+          "input_tokens": 1311,
+          "output_tokens": 299,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_micros": 3152,
+          "succeeded": true,
+          "duration_micros": 6551816
+        }
+      ],
+      "sha256": "337309dab0c481ec40f500b4c6d29d8273653a85060ab98fa1ad5fc444237597"
+    },
+    {
+      "version": 5,
+      "scope": {
+        "suite_id": "v01-core-development",
+        "split": "development",
+        "repeat": 4,
+        "case_id": "task-contract-current",
+        "arm": "baseline",
+        "workload": "execution"
+      },
+      "factory_version": "domainry-http-conversation-model.v9",
+      "endpoint_sha256": "a7d531d23b3b85e66006dbb56ba3ec3cb99d4edfbff6a10b0c0441193bfd4516",
+      "chat_max_output_tokens_field": "max_tokens",
+      "price_catalog_sha256": "cbff0942ccd617d8a1d6e7082adb06c610fd882a9caef2586319d3792de472b7",
+      "price_rate_key": "zai/glm-5.3/standard",
+      "model": {
+        "provider": "gateway",
+        "protocol": "chat_completions",
+        "model": "glm-5.3",
+        "fingerprint": "8baf697a81fc47f00d313483a078b818f00a513a3c156eeb371ac2b128bde5ba"
+      },
+      "calls": [
+        {
+          "sequence": 1,
+          "kind": "step",
+          "purpose": "execution",
+          "reasoning_effort": "low",
+          "max_output_tokens": 8192,
+          "require_tool_call": false,
+          "tool_count": 0,
+          "request_sha256": "2d30a7c110bc5df62593ba7e8a35e89c70fd681ec856996112b291e44b8006b7",
+          "usage_sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+          "input_tokens": 0,
+          "output_tokens": 0,
+          "cache_read_tokens": 0,
+          "cache_write_tokens": 0,
+          "cost_micros": 0,
+          "succeeded": false,
+          "error_code": "model_error",
+          "duration_micros": 5804002,
+          "first_token_micros": 3854748
+        }
+      ],
+      "sha256": "8cdd7f65d5ba4a233f15b27f83f766939fc5268755ffa8bffcaa9bcb435a258d"
+    }
+  ]
+}
