@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -20,6 +21,7 @@ func runModelAdapterErrorMappingConformance(t *testing.T) {
 		{name: "access denied", status: http.StatusUnauthorized, code: "provider_access_denied"},
 		{name: "quota exhausted", status: http.StatusPaymentRequired, code: "provider_quota_exhausted"},
 		{name: "request invalid", status: http.StatusBadRequest, code: "provider_request_invalid"},
+		{name: "request conflict", status: http.StatusConflict, code: "provider_request_invalid"},
 		{name: "rate limited", status: http.StatusTooManyRequests, code: "provider_rate_limited", retryable: true},
 		{name: "timeout", status: http.StatusRequestTimeout, code: "provider_timeout", retryable: true},
 		{name: "unavailable", status: http.StatusBadGateway, code: "provider_unavailable", retryable: true},
@@ -50,6 +52,10 @@ func runModelAdapterErrorMappingConformance(t *testing.T) {
 					details := failure.ConversationModelFailureDetails()
 					if details.ErrorCode != test.code || details.Retryable != test.retryable {
 						t.Fatalf("status %d details=%+v", test.status, details)
+					}
+					var diagnostic interface{ ConversationModelSafeDiagnostic() string }
+					if !errors.As(err, &diagnostic) || diagnostic.ConversationModelSafeDiagnostic() != fmt.Sprintf("http_status=%d", test.status) {
+						t.Fatalf("status %d safe diagnostic was lost: %v", test.status, err)
 					}
 					if test.status == http.StatusTooManyRequests && details.RetryAfter != time.Second {
 						t.Fatalf("status %d retry_after=%s", test.status, details.RetryAfter)

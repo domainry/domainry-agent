@@ -576,6 +576,70 @@ func TestConversationExecutionRetriesModelWithoutReplayingMessageStreamOrTool(t 
 	}
 }
 
+func TestConversationExecutionProjectsRequiredToolProtocolCorrectionThroughEffect(t *testing.T) {
+	repo := conversationRepository(t)
+	host := &executionHost{allowed: true}
+	model := &executionModel{}
+	model.step = func(number int, in agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
+		switch number {
+		case 1:
+			if !in.RequireToolCall || len(in.Tools) != 1 || in.Tools[0].Key != "create_item" {
+				return agentsdk.ConversationStepResult{}, fmt.Errorf("required-Tool Plan step was not frozen exactly")
+			}
+			return agentsdk.ConversationStepResult{}, &retryableExecutionError{details: agentsdk.ConversationModelFailureDetails{
+				Retryable: true, ErrorCode: "provider_tool_name_invalid",
+			}}
+		case 2:
+			var correction *agentsdk.ConversationStepMessage
+			for index := range in.Messages {
+				if in.Messages[index].Role == "system" && strings.Contains(in.Messages[index].Content, "provider_tool_name_invalid") {
+					correction = &in.Messages[index]
+					break
+				}
+			}
+			if correction == nil || !strings.Contains(correction.Content, "create_item") {
+				return agentsdk.ConversationStepResult{}, fmt.Errorf("protocol retry did not reach the Provider input")
+			}
+			return model.callResult(`{"title":"protocol-corrected"}`), nil
+		default:
+			return model.answerResult(in), nil
+		}
+	}
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{
+		ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), MaxModelAttempts: 3,
+		ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 10 * time.Millisecond, RunPlanningEnabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer service.Close()
+	authority := conversationAuthority()
+	conversation, err := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "protocol-correction-effect"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := service.Send(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "one", Message: "Create one"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	final := waitConversation(t, service, conversation.ID, run.ID)
+	executionAttempts := 0
+	for _, attempt := range final.ModelAttempts {
+		if attempt.Step >= 0 {
+			executionAttempts++
+		}
+	}
+	if final.Status != "completed" || final.Metrics.ModelRetries != 1 || executionAttempts != 3 {
+		t.Fatalf("protocol correction did not complete through the Model Effect: %+v", final)
+	}
+	host.mu.Lock()
+	invokes := host.invokes
+	host.mu.Unlock()
+	if invokes != 1 {
+		t.Fatalf("protocol retry replayed or omitted the Tool Effect: invokes=%d", invokes)
+	}
+}
+
 func conversationTraceSpans(spans []sdktrace.ReadOnlySpan) (roots, models, tools []sdktrace.ReadOnlySpan) {
 	for _, span := range spans {
 		switch span.Name() {

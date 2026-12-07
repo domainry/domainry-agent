@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
@@ -161,6 +162,14 @@ func (s *conversationModelUseCases) failConversationModelAttempt(ctx context.Con
 		return nil
 	}
 	details := conversationModelFailureDetails(cause)
+	safeDiagnostic := ""
+	var diagnostic interface{ ConversationModelSafeDiagnostic() string }
+	if errors.As(cause, &diagnostic) {
+		safeDiagnostic = strings.TrimSpace(diagnostic.ConversationModelSafeDiagnostic())
+		if len(safeDiagnostic) > 128 {
+			safeDiagnostic = safeDiagnostic[:128]
+		}
+	}
 	// The durable Run projection intentionally exposes only a stable error code.
 	// Preserve the original Go error at the asynchronous boundary in logs so
 	// callers can diagnose failures without persisting model text or secrets.
@@ -171,6 +180,7 @@ func (s *conversationModelUseCases) failConversationModelAttempt(ctx context.Con
 		"error_code", details.ErrorCode,
 		"retryable", details.Retryable,
 		"retry_after", details.RetryAfter,
+		"safe_diagnostic", safeDiagnostic,
 		"error", cause,
 	)
 	event := conversationLifecycleEventForClaim(claim, agentsdk.ConversationLifecycleModelFailed)

@@ -60,11 +60,15 @@ func TestConversationModelRetryProjectionAddsBoundedProviderOnlyCorrection(t *te
 	input := agentsdk.ConversationStepRequest{
 		Messages: []agentsdk.ConversationStepMessage{
 			{Role: "system", Content: "frozen policy"},
-			{Role: "user", Content: "publish the report"},
+			{Role: "user", Content: "publish the report", ContextSourceKey: "principal"},
 		},
 		Tools:           []agentsdk.ConversationToolDefinition{{Key: "publish_report"}},
 		RequireToolCall: true,
-		Context:         &agentsdk.ConversationContextManifest{Version: 1},
+		Context: &agentsdk.ConversationContextManifest{Version: 1, Sources: []agentsdk.ConversationContextSourceReference{{
+			Key: "principal", MessageIndex: 1,
+		}}},
+		ContextWindow: &agentsdk.ConversationContextWindow{LimitBytes: 4096, InputBytes: 100},
+		Compaction:    &agentsdk.ConversationContextCompaction{Version: 1, BeforeBytes: 200, AfterBytes: 100},
 	}
 	updateConversationContextHashes(&input)
 	originalStable, originalDynamic := input.Context.StablePrefixHash, input.Context.DynamicHash
@@ -79,15 +83,23 @@ func TestConversationModelRetryProjectionAddsBoundedProviderOnlyCorrection(t *te
 	if !corrected || len(projected.Messages) != len(input.Messages)+1 || len(input.Messages) != 2 {
 		t.Fatalf("retry correction did not preserve the frozen input: corrected=%t projected=%d original=%d", corrected, len(projected.Messages), len(input.Messages))
 	}
-	correction := projected.Messages[len(projected.Messages)-1]
-	if correction.Role != "user" || !strings.Contains(correction.Content, "provider_tool_name_invalid") || !strings.Contains(correction.Content, "publish_report") {
+	correction := projected.Messages[1]
+	if correction.Role != "system" || !strings.Contains(correction.Content, "provider_tool_name_invalid") || !strings.Contains(correction.Content, "publish_report") {
 		t.Fatalf("retry correction omitted the stable failure or exact Tool identity: %+v", correction)
+	}
+	if projected.Messages[2].ContextSourceKey != "principal" || projected.Context.Sources[0].MessageIndex != 2 || input.Context.Sources[0].MessageIndex != 1 {
+		t.Fatalf("retry correction did not preserve Context source coordinates: projected=%+v original=%+v", projected.Context.Sources, input.Context.Sources)
 	}
 	if projected.Context == input.Context || input.Context.StablePrefixHash != originalStable || input.Context.DynamicHash != originalDynamic {
 		t.Fatal("retry correction mutated the frozen Context manifest")
 	}
-	if projected.Context.StablePrefixHash != originalStable || projected.Context.DynamicHash == originalDynamic {
-		t.Fatal("retry correction did not preserve the stable prefix and rebind the dynamic Context")
+	projected.ContextWindow.InputBytes++
+	projected.Compaction.AfterBytes++
+	if input.ContextWindow.InputBytes != 100 || input.Compaction.AfterBytes != 100 {
+		t.Fatal("retry correction aliased the frozen Context sizing metadata")
+	}
+	if projected.Context.StablePrefixHash == originalStable || projected.Context.DynamicHash != originalDynamic {
+		t.Fatal("retry correction did not rebind the host control prefix while preserving dynamic Context")
 	}
 }
 
@@ -104,7 +116,7 @@ func TestConversationModelRetryProjectionUsesSettledFailureReceipt(t *testing.T)
 		t.Fatal(err)
 	}
 	projected, corrected, err := projection.Apply(input)
-	if err != nil || !corrected || len(projected.Messages) != 2 || !strings.Contains(projected.Messages[1].Content, "provider_tool_name_invalid") {
+	if err != nil || !corrected || len(projected.Messages) != 2 || !strings.Contains(projected.Messages[0].Content, "provider_tool_name_invalid") {
 		t.Fatalf("settled failure receipt did not produce a protocol correction: corrected=%t input=%+v err=%v", corrected, projected, err)
 	}
 }

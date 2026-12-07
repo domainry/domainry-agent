@@ -59,12 +59,32 @@ func (projection conversationModelRetryProjection) Apply(input agentsdk.Conversa
 		return agentsdk.ConversationStepRequest{}, false, fmt.Errorf("apply Conversation Model retry projection: frozen Tool contract changed")
 	}
 	projected := input
-	projected.Messages = append(slices.Clone(input.Messages), agentsdk.ConversationStepMessage{
-		Role:    "user",
+	messages := slices.Clone(input.Messages)
+	insertAt := 0
+	for insertAt < len(messages) && messages[insertAt].Role == "system" {
+		insertAt++
+	}
+	projected.Messages = slices.Insert(messages, insertAt, agentsdk.ConversationStepMessage{
+		Role:    "system",
 		Content: fmt.Sprintf(conversationModelProtocolRetryInstruction, projection.errorCode, projection.toolKey),
 	})
+	if input.ContextWindow != nil {
+		window := *input.ContextWindow
+		projected.ContextWindow = &window
+	}
+	if input.Compaction != nil {
+		compaction := *input.Compaction
+		projected.Compaction = &compaction
+	}
 	if input.Context != nil {
 		manifest := *input.Context
+		manifest.Sources = slices.Clone(input.Context.Sources)
+		manifest.Changes = slices.Clone(input.Context.Changes)
+		for index := range manifest.Sources {
+			if manifest.Sources[index].MessageIndex >= insertAt {
+				manifest.Sources[index].MessageIndex++
+			}
+		}
 		projected.Context = &manifest
 		updateConversationContextHashes(&projected)
 	}

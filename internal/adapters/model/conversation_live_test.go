@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -131,4 +132,56 @@ func TestGatewayLiveRequiredStrictExactTool(t *testing.T) {
 		t.Fatalf("live strict exact Tool arguments were incomplete: err=%v", err)
 	}
 	t.Logf("Gateway required strict exact Tool acceptance passed: model=%s", model.config.Model)
+}
+
+// Opt-in only: this sends one real request matching a required-Tool retry
+// after a completed prior Tool turn. It proves that the host correction stays
+// in the leading system prefix accepted by the production Gateway wire.
+func TestGatewayLiveRequiredStrictExactToolProtocolCorrection(t *testing.T) {
+	if os.Getenv("AGENT_CONVERSATION_LIVE") != "1" {
+		t.Skip("set AGENT_CONVERSATION_LIVE=1 and configure AGENT_PROVIDER_API_KEY for real model acceptance")
+	}
+	config := ConversationModelConfigFromEnvironment()
+	config.Provider = ConversationProviderGateway
+	if config.APIKey == "" {
+		config.APIKey = os.Getenv("AGENT_PROVIDER_API_KEY")
+	}
+	config.Protocol = ConversationProtocolChat
+	config.StructuredOutput = true
+	config.ToolChoiceMode = ConversationToolChoiceStrictExact
+	config.MaxOutputTokens = 2048
+	model, err := NewConversationModel(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := time.Now().UnixNano()
+	request := agentsdk.ConversationStepRequest{
+		ConversationID: fmt.Sprintf("live-protocol-correction-%d", nonce),
+		ModelIdentity:  model.ConversationModelIdentity(), ModelCapabilities: model.ConversationModelCapabilities(),
+		ReasoningEffort: config.DefaultReasoningEffort, IdempotencyKey: fmt.Sprintf("live-protocol-correction-%d", nonce),
+		MaxOutputBytes: 16 << 10, MaxOutputTokens: 2048, MaxArgumentBytes: 16 << 10, MaxToolCalls: 1,
+		Messages: []agentsdk.ConversationStepMessage{
+			{Role: "system", Content: "Use completed Tool evidence and obey the exact required Tool contract."},
+			{Role: "system", Content: "The previous response was rejected with provider_tool_name_invalid. Call publish_report exactly once as a native function call and return no prose."},
+			{Role: "user", Content: providerPrincipalContext("Publish the verified report.")},
+			{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: "read-call", Name: "read_record", Arguments: `{}`}}},
+			{Role: "tool", ToolCallID: "read-call", Content: providerToolContext(t, map[string]any{"context_type": "live_protocol_retry_source", "status": "completed", "content": map[string]any{"verified": true}})},
+		},
+		Tools: []agentsdk.ConversationToolDefinition{{
+			Key: "publish_report", Version: "1", Description: "Publish the verified report.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"summary":{"type":"string","minLength":1}},"required":["summary"],"additionalProperties":false}`),
+		}},
+		RequireToolCall: true,
+	}
+	result, err := model.StreamConversationStep(t.Context(), request, func(agentsdk.ConversationModelEvent) error { return nil })
+	if err != nil || result.FinishReason != "tool_calls" || result.Message.Content != "" || len(result.Message.ToolCalls) != 1 || result.Message.ToolCalls[0].Name != "publish_report" {
+		t.Fatalf("live strict protocol correction failed: finish=%s calls=%d err=%v", result.FinishReason, len(result.Message.ToolCalls), err)
+	}
+	var arguments struct {
+		Summary string `json:"summary"`
+	}
+	if err = json.Unmarshal([]byte(result.Message.ToolCalls[0].Arguments), &arguments); err != nil || strings.TrimSpace(arguments.Summary) == "" {
+		t.Fatalf("live strict protocol correction returned invalid arguments: %v", err)
+	}
+	t.Logf("Gateway required strict protocol correction passed: model=%s", model.config.Model)
 }

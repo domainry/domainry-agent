@@ -20,6 +20,24 @@ type conversationModelFailure struct {
 	details agentsdk.ConversationModelFailureDetails
 }
 
+type conversationHTTPStatusError struct {
+	status int
+	cause  error
+}
+
+func (failure *conversationHTTPStatusError) Error() string {
+	return fmt.Sprintf("conversation Provider returned HTTP status %d", failure.status)
+}
+
+func (failure *conversationHTTPStatusError) Unwrap() error { return failure.cause }
+
+// ConversationModelSafeDiagnostic deliberately exposes only the numeric HTTP
+// status. Provider response bodies, endpoints, headers and credentials stay at
+// the adapter boundary and never enter durable state or asynchronous logs.
+func (failure *conversationHTTPStatusError) ConversationModelSafeDiagnostic() string {
+	return fmt.Sprintf("http_status=%d", failure.status)
+}
+
 func (f *conversationModelFailure) Error() string { return f.err.Error() }
 func (f *conversationModelFailure) Unwrap() error { return f.err }
 func (f *conversationModelFailure) ConversationModelFailureDetails() agentsdk.ConversationModelFailureDetails {
@@ -108,12 +126,15 @@ func conversationHTTPError(status int, retryAfter time.Duration, responseBody ..
 			code = "model_image_input_unsupported"
 		}
 	default:
-		if status >= 500 {
+		if status >= 400 && status < 500 {
+			code = "provider_request_invalid"
+		} else if status >= 500 {
 			code = "provider_unavailable"
 			retryable = true
 		}
 	}
-	err := &agentsdk.Error{Class: "unavailable", Code: "agent.conversation." + code, Retryable: retryable}
+	coded := &agentsdk.Error{Class: "unavailable", Code: "agent.conversation." + code, Retryable: retryable}
+	err := &conversationHTTPStatusError{status: status, cause: coded}
 	return conversationFailureWithDetails(err, agentsdk.ConversationModelFailureDetails{Retryable: retryable, RetryAfter: retryAfter, ErrorCode: code})
 }
 

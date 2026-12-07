@@ -397,6 +397,47 @@ func TestConversationExecutionStrictExactToolChoiceAcceptsValidatedNativeCall(t 
 	}
 }
 
+func TestConversationExecutionStrictExactKeepsProtocolRetryInSystemPrefix(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+		var payload struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
+			t.Error(err)
+			return
+		}
+		if len(payload.Messages) != 4 || payload.Messages[0].Role != "system" || payload.Messages[1].Role != "system" || payload.Messages[2].Role != "system" || payload.Messages[3].Role != "user" {
+			t.Errorf("protocol retry escaped the leading system prefix: %+v", payload.Messages)
+		} else if !strings.Contains(payload.Messages[1].Content, "provider_tool_name_invalid") || !strings.Contains(payload.Messages[1].Content, "calculate") || !strings.Contains(payload.Messages[2].Content, "Call required host Tool calculate") {
+			t.Errorf("protocol retry or strict Tool control is missing: %+v", payload.Messages)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, strictChatResponse("tool_calls", "", "calculate", `{"expression":"1 + 2"}`))
+	}))
+	defer upstream.Close()
+	model, err := NewConversationModel(ConversationModelConfig{
+		Protocol: ConversationProtocolChat, URL: upstream.URL, Model: "strict-tool",
+		StructuredOutput: true, ToolChoiceMode: ConversationToolChoiceStrictExact,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := executionTestRequest(model)
+	request.RequireToolCall = true
+	request.Messages = []agentsdk.ConversationStepMessage{
+		{Role: "system", Content: "Use tools when needed."},
+		{Role: "system", Content: "HOST PROTOCOL RETRY: provider_tool_name_invalid; call calculate exactly once."},
+		{Role: "user", Content: providerPrincipalContext("Calculate 1 + 2")},
+	}
+	result, err := model.StreamConversationStep(t.Context(), request, func(agentsdk.ConversationModelEvent) error { return nil })
+	if err != nil || result.FinishReason != "tool_calls" || len(result.Message.ToolCalls) != 1 || result.Message.ToolCalls[0].Name != "calculate" {
+		t.Fatalf("strict protocol retry result=%+v err=%v", result, err)
+	}
+}
+
 func TestConversationExecutionStrictExactRejectsAssistantContentBeforePreview(t *testing.T) {
 	for name, content := range map[string]string{"json": `{"expression":"1 + 2"}`, "prose": "I will calculate it."} {
 		t.Run(name, func(t *testing.T) {

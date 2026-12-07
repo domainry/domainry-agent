@@ -425,6 +425,16 @@ func (s *conversationModelUseCases) runConversationModelEffect(ctx context.Conte
 		if projectionErr != nil {
 			return enterpriseconversation.ModelEffectResult{}, projectionErr
 		}
+		if corrected {
+			contextLimit := s.conversationContextLimit(ctx)
+			if correctedStep.ContextWindow != nil && correctedStep.ContextWindow.LimitBytes > 0 {
+				contextLimit = correctedStep.ContextWindow.LimitBytes
+			}
+			correctedStep, projectionErr = s.finalizeConversationStepContext(ctx, correctedStep, contextLimit)
+			if projectionErr != nil {
+				return enterpriseconversation.ModelEffectResult{}, fmt.Errorf("finalize corrected Conversation Model retry context: %w", projectionErr)
+			}
+		}
 		attemptStep = &correctedStep
 		if corrected && workBudget != nil {
 			measurement, _, measurementErr := s.conversationStepInputMeasurement(ctx, *attemptStep)
