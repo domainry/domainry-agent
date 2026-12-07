@@ -1,0 +1,11 @@
+{
+  "digest": "a2ebb47a22d04a98fa6efab091c6b435bd27e7a8a076663c98c61e2f15eb1e76",
+  "version": 2,
+  "source_commit": "b2f6a752291bae7e13765aab8125349055f74920",
+  "worktree": "clean",
+  "generated_artifacts": [
+    "docs/benchmarks/agent-release-candidate-inventory-2026-12-07-v37.json",
+    "docs/benchmarks/agent-release-source-manifest-2026-12-07-v36.json"
+  ],
+  "entries": null
+}
