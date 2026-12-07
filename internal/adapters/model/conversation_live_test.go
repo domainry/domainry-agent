@@ -162,7 +162,7 @@ func TestGatewayLiveRequiredStrictExactToolProtocolCorrection(t *testing.T) {
 		MaxOutputBytes: 16 << 10, MaxOutputTokens: 2048, MaxArgumentBytes: 16 << 10, MaxToolCalls: 1,
 		Messages: []agentsdk.ConversationStepMessage{
 			{Role: "system", Content: "Use completed Tool evidence and obey the exact required Tool contract."},
-			{Role: "system", Content: "The previous response was rejected with provider_tool_name_invalid. Call publish_report exactly once as a native function call and return no prose."},
+			{Role: "system", Content: "Host protocol correction attempt 2 for this unchanged step: the immediately preceding response was rejected with provider_tool_name_invalid. Do not repeat the rejected response. Call publish_report exactly once as a native function call and return no prose."},
 			{Role: "user", Content: providerPrincipalContext("Publish the verified report.")},
 			{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: "read-call", Name: "read_record", Arguments: `{}`}}},
 			{Role: "tool", ToolCallID: "read-call", Content: providerToolContext(t, map[string]any{"context_type": "live_protocol_retry_source", "status": "completed", "content": map[string]any{"verified": true}})},

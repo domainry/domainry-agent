@@ -597,8 +597,22 @@ func TestConversationExecutionProjectsRequiredToolProtocolCorrectionThroughEffec
 					break
 				}
 			}
-			if correction == nil || !strings.Contains(correction.Content, "create_item") {
+			if correction == nil || !strings.Contains(correction.Content, "create_item") || !strings.Contains(correction.Content, "attempt 1") {
 				return agentsdk.ConversationStepResult{}, fmt.Errorf("protocol retry did not reach the Provider input")
+			}
+			return agentsdk.ConversationStepResult{}, &retryableExecutionError{details: agentsdk.ConversationModelFailureDetails{
+				Retryable: true, ErrorCode: "provider_tool_name_invalid",
+			}}
+		case 3:
+			var correction *agentsdk.ConversationStepMessage
+			for index := range in.Messages {
+				if in.Messages[index].Role == "system" && strings.Contains(in.Messages[index].Content, "provider_tool_name_invalid") {
+					correction = &in.Messages[index]
+					break
+				}
+			}
+			if correction == nil || !strings.Contains(correction.Content, "create_item") || !strings.Contains(correction.Content, "attempt 2") {
+				return agentsdk.ConversationStepResult{}, fmt.Errorf("second protocol retry repeated the first correction")
 			}
 			return model.callResult(`{"title":"protocol-corrected"}`), nil
 		default:
@@ -629,7 +643,7 @@ func TestConversationExecutionProjectsRequiredToolProtocolCorrectionThroughEffec
 			executionAttempts++
 		}
 	}
-	if final.Status != "completed" || final.Metrics.ModelRetries != 1 || executionAttempts != 3 {
+	if final.Status != "completed" || final.Metrics.ModelRetries != 2 || executionAttempts != 4 {
 		t.Fatalf("protocol correction did not complete through the Model Effect: %+v", final)
 	}
 	host.mu.Lock()

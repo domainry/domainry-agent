@@ -429,7 +429,7 @@ func TestConversationExecutionStrictExactKeepsProtocolRetryInSystemPrefix(t *tes
 	request.RequireToolCall = true
 	request.Messages = []agentsdk.ConversationStepMessage{
 		{Role: "system", Content: "Use tools when needed."},
-		{Role: "system", Content: "HOST PROTOCOL RETRY: provider_tool_name_invalid; call calculate exactly once."},
+		{Role: "system", Content: "Host protocol correction attempt 2 for this unchanged step: provider_tool_name_invalid; do not repeat the rejected response and call calculate exactly once."},
 		{Role: "user", Content: providerPrincipalContext("Calculate 1 + 2")},
 	}
 	result, err := model.StreamConversationStep(t.Context(), request, func(agentsdk.ConversationModelEvent) error { return nil })

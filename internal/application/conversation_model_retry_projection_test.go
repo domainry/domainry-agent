@@ -74,8 +74,9 @@ func TestConversationModelRetryProjectionAddsBoundedProviderOnlyCorrection(t *te
 	originalStable, originalDynamic := input.Context.StablePrefixHash, input.Context.DynamicHash
 
 	projected, corrected, err := (conversationModelRetryProjection{
-		errorCode: "provider_tool_name_invalid",
-		toolKey:   "publish_report",
+		correctionOrdinal: 1,
+		errorCode:         "provider_tool_name_invalid",
+		toolKey:           "publish_report",
 	}).Apply(input)
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +85,7 @@ func TestConversationModelRetryProjectionAddsBoundedProviderOnlyCorrection(t *te
 		t.Fatalf("retry correction did not preserve the frozen input: corrected=%t projected=%d original=%d", corrected, len(projected.Messages), len(input.Messages))
 	}
 	correction := projected.Messages[1]
-	if correction.Role != "system" || !strings.Contains(correction.Content, "provider_tool_name_invalid") || !strings.Contains(correction.Content, "publish_report") {
+	if correction.Role != "system" || !strings.Contains(correction.Content, "attempt 1") || !strings.Contains(correction.Content, "provider_tool_name_invalid") || !strings.Contains(correction.Content, "publish_report") {
 		t.Fatalf("retry correction omitted the stable failure or exact Tool identity: %+v", correction)
 	}
 	if projected.Messages[2].ContextSourceKey != "principal" || projected.Context.Sources[0].MessageIndex != 2 || input.Context.Sources[0].MessageIndex != 1 {
@@ -115,6 +116,9 @@ func TestConversationModelRetryProjectionUsesSettledFailureReceipt(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if projection.correctionOrdinal != 1 {
+		t.Fatalf("first retry correction ordinal=%d", projection.correctionOrdinal)
+	}
 	projected, corrected, err := projection.Apply(input)
 	if err != nil || !corrected || len(projected.Messages) != 2 || !strings.Contains(projected.Messages[0].Content, "provider_tool_name_invalid") {
 		t.Fatalf("settled failure receipt did not produce a protocol correction: corrected=%t input=%+v err=%v", corrected, projected, err)
@@ -142,7 +146,40 @@ func TestConversationModelRetryProjectionOnlyCorrectsRequiredToolProtocolFailure
 		Messages: []agentsdk.ConversationStepMessage{{Role: "user", Content: "publish"}},
 		Tools:    []agentsdk.ConversationToolDefinition{{Key: "publish_report"}},
 	}
-	if _, corrected, err := (conversationModelRetryProjection{errorCode: "provider_tool_name_invalid", toolKey: "publish_report"}).Apply(input); err == nil || corrected {
+	required := input
+	required.RequireToolCall = true
+	if _, corrected, err := (conversationModelRetryProjection{errorCode: "provider_tool_name_invalid", toolKey: "publish_report"}).Apply(required); err == nil || corrected || !strings.Contains(err.Error(), "correction identity") {
+		t.Fatalf("invalid correction identity was not rejected precisely: corrected=%t err=%v", corrected, err)
+	}
+	if _, corrected, err := (conversationModelRetryProjection{correctionOrdinal: 1, errorCode: "provider_tool_name_invalid", toolKey: "publish_report"}).Apply(input); err == nil || corrected {
 		t.Fatalf("optional Tool request accepted a required-Tool correction: corrected=%t err=%v", corrected, err)
+	}
+}
+
+func TestConversationModelRetryProjectionEscalatesRepeatedCorrection(t *testing.T) {
+	input := agentsdk.ConversationStepRequest{
+		Messages:        []agentsdk.ConversationStepMessage{{Role: "user", Content: "publish"}},
+		Tools:           []agentsdk.ConversationToolDefinition{{Key: "publish_report"}},
+		RequireToolCall: true,
+		Context:         &agentsdk.ConversationContextManifest{Version: 1},
+	}
+	updateConversationContextHashes(&input)
+	first, corrected, err := (conversationModelRetryProjection{
+		correctionOrdinal: 1, errorCode: "provider_tool_finish_invalid", toolKey: "publish_report",
+	}).Apply(input)
+	if err != nil || !corrected {
+		t.Fatalf("first correction: corrected=%t err=%v", corrected, err)
+	}
+	second, corrected, err := (conversationModelRetryProjection{
+		correctionOrdinal: 2, errorCode: "provider_tool_finish_invalid", toolKey: "publish_report",
+	}).Apply(input)
+	if err != nil || !corrected {
+		t.Fatalf("second correction: corrected=%t err=%v", corrected, err)
+	}
+	if first.Messages[0].Content == second.Messages[0].Content || !strings.Contains(first.Messages[0].Content, "attempt 1") || !strings.Contains(second.Messages[0].Content, "attempt 2") {
+		t.Fatalf("repeated corrections were not ordinally distinct: first=%q second=%q", first.Messages[0].Content, second.Messages[0].Content)
+	}
+	if first.Context.StablePrefixHash == second.Context.StablePrefixHash || input.Messages[0].Role != "user" {
+		t.Fatal("ordinal correction did not rebind the Provider-visible Context without mutating the frozen input")
 	}
 }

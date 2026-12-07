@@ -9,15 +9,16 @@ import (
 	"github.com/domainry/domainry-agent/internal/harness"
 )
 
-const conversationModelProtocolRetryInstruction = "The previous response for this unchanged step was rejected by the host with error code %q because it violated the required native tool-call protocol. Return exactly one native call to tool %q with one JSON object matching its declared input schema. Do not return ordinary assistant text, invent another tool name, or claim that the tool already ran."
+const conversationModelProtocolRetryInstruction = "Host protocol correction attempt %d for this unchanged step: the immediately preceding response was rejected with error code %q because it violated the required native tool-call protocol. Do not repeat the rejected response. Return exactly one native call to tool %q with one JSON object matching its declared input schema. Do not return ordinary assistant text, invent another tool name, or claim that the tool already ran."
 
 // conversationModelRetryProjection owns the provider-visible correction for
 // one already-settled model protocol failure. It is compiled only from the
 // immutable Kernel Effect ledger and changes neither the frozen execution step
 // nor the user-visible conversation history.
 type conversationModelRetryProjection struct {
-	errorCode string
-	toolKey   string
+	correctionOrdinal int
+	errorCode         string
+	toolKey           string
 }
 
 func newConversationModelRetryProjection(state harness.State, attempt agentsdk.ConversationModelAttempt, input agentsdk.ConversationStepRequest) (conversationModelRetryProjection, error) {
@@ -48,14 +49,17 @@ func newConversationModelRetryProjection(state harness.State, attempt agentsdk.C
 	if !conversationModelProtocolRetryError(errorCode) || !input.RequireToolCall || len(input.Tools) != 1 {
 		return conversationModelRetryProjection{}, nil
 	}
-	return conversationModelRetryProjection{errorCode: errorCode, toolKey: input.Tools[0].Key}, nil
+	return conversationModelRetryProjection{correctionOrdinal: attempt.Number - 1, errorCode: errorCode, toolKey: input.Tools[0].Key}, nil
 }
 
 func (projection conversationModelRetryProjection) Apply(input agentsdk.ConversationStepRequest) (agentsdk.ConversationStepRequest, bool, error) {
-	if projection.errorCode == "" && projection.toolKey == "" {
+	if projection.correctionOrdinal == 0 && projection.errorCode == "" && projection.toolKey == "" {
 		return input, false, nil
 	}
-	if projection.errorCode == "" || projection.toolKey == "" || !input.RequireToolCall || len(input.Tools) != 1 || input.Tools[0].Key != projection.toolKey {
+	if projection.correctionOrdinal <= 0 || projection.errorCode == "" || projection.toolKey == "" {
+		return agentsdk.ConversationStepRequest{}, false, fmt.Errorf("apply Conversation Model retry projection: correction identity is invalid")
+	}
+	if !input.RequireToolCall || len(input.Tools) != 1 || input.Tools[0].Key != projection.toolKey {
 		return agentsdk.ConversationStepRequest{}, false, fmt.Errorf("apply Conversation Model retry projection: frozen Tool contract changed")
 	}
 	projected := input
@@ -66,7 +70,7 @@ func (projection conversationModelRetryProjection) Apply(input agentsdk.Conversa
 	}
 	projected.Messages = slices.Insert(messages, insertAt, agentsdk.ConversationStepMessage{
 		Role:    "system",
-		Content: fmt.Sprintf(conversationModelProtocolRetryInstruction, projection.errorCode, projection.toolKey),
+		Content: fmt.Sprintf(conversationModelProtocolRetryInstruction, projection.correctionOrdinal, projection.errorCode, projection.toolKey),
 	})
 	if input.ContextWindow != nil {
 		window := *input.ContextWindow
