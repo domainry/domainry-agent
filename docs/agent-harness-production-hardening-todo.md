@@ -176,7 +176,7 @@ Core 闭环后继续审计发现，原 `ModelQualityEvidence` 只有调用方提
 - [x] 建立生产模型评测执行入口：七类 Core adapter 统一从模型 source 获取每 Run 隔离实例，正式 CLI live 模式使用生产 HTTP adapter、本地 PostgreSQL 和不可变 Provider 调用批次，禁止 external evidence 在 runner 中被静默丢弃。
 - [x] 建立 PostgreSQL 可重复对照：每个 repeat 一个全新 schema workspace，case/arm 之间以单条集合 TRUNCATE 隔离并重新播种，结束只 DROP 一次；业务种子跨 arm 校验一致，runtime ID 允许隔离生成，种子漂移、模型 identity 漂移、endpoint/token/usage 证据漂移均直接失败并返回上游。
 - [x] 选择两个真正不同的模型家族或提供方：当前候选为 Z.AI `glm-5.3` 与用户指定的 DeepSeek `deepseek-v4-flash`；后者在 Verdent Gateway 的真实 served model 为 `deepseek-v4-flash-ga-260731`。历史 `deepseek-v4-pro` 证据继续保留但不冒充当前第二模型。模型家族分别绑定 upstream provider/family/model-card digest，实际 served model 由 Provider 批次从响应提取并跨 split 冻结，不能只改请求别名冒充第二家族。
-- 冻结基线已经建立：任务集、预算、价格表、验证器、工具集、策略和通过阈值由 Continuous Gate 的 `SourceCommit + SourceManifestDigest` 绑定；最终候选修复提交后必须重新生成 Source Manifest 和 Inventory，旧 v34/v35 只保留为对应源码的历史证据，不能与新源码拼接。
+- 冻结基线已经建立：任务集、预算、价格表、验证器、工具集、策略和通过阈值由 Continuous Gate 的 `SourceCommit + SourceManifestDigest` 绑定。当前正式候选为 Source Manifest `docs/benchmarks/agent-release-source-manifest-2026-12-07-v35.json`，绑定协议纠错修复提交 `0cb3b18cebc3cbb44efeb6d5482a03154b07b54d`、599 个生产输入和摘要 `926dc54842ddd9fc9ab1a980063ada42037a1e81b6b577343bb29c34f8014fee`；配套 Inventory `docs/benchmarks/agent-release-candidate-inventory-2026-12-07-v36.json` 摘要为 `c5f9793ce5f77659660fcf95a7afd109d6744cd21945ac7b11641eacd0ee9bc9`，明确记录生成前 `worktree=clean` 且变更条目为 0。旧 v34/v35 只保留为对应旧源码的历史证据，不能与新候选拼接。
 - [x] 模型质量 schema 与门禁已增加工具选择准确率、工具参数/schema 准确率和结构化输出遵循率；不得只用任务最终成功率掩盖错误调用。
 - [x] 模型质量 schema 与门禁已增加无效步骤率、冗余模型调用率和冗余工具调用率，区分必要重试与无意义循环。
 - [x] 模型质量 schema 与门禁已增加不确定性表达、正确拒绝和错误拒绝指标；错误完成声明继续保持零容忍。
