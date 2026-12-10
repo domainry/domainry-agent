@@ -450,6 +450,28 @@ func (provider *Provider) WritePrometheus(ctx context.Context, writer io.Writer)
 			}
 		}
 	}
+	if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_database Identity-free database lock and process-local connection pool pressure.\n# TYPE domainry_agent_database gauge"); err != nil {
+		return err
+	}
+	for _, metric := range []struct {
+		name  string
+		value float64
+	}{
+		{name: "pool_known", value: boolMetric(persistence.Database.PoolKnown)},
+		{name: "pool_max_open", value: float64(persistence.Database.PoolMaxOpen)},
+		{name: "pool_open", value: float64(persistence.Database.PoolOpen)},
+		{name: "pool_in_use", value: float64(persistence.Database.PoolInUse)},
+		{name: "pool_idle", value: float64(persistence.Database.PoolIdle)},
+		{name: "pool_wait_total", value: float64(persistence.Database.PoolWaitCount)},
+		{name: "pool_wait_ms_total", value: float64(persistence.Database.PoolWaitDuration) / float64(time.Millisecond)},
+		{name: "lock_known", value: boolMetric(persistence.Database.LockKnown)},
+		{name: "lock_waiters", value: float64(persistence.Database.LockWaiters)},
+		{name: "longest_lock_wait_ms", value: float64(persistence.Database.LongestLockWait) / float64(time.Millisecond)},
+	} {
+		if _, err = fmt.Fprintf(writer, "domainry_agent_database{metric=%q} %g\n", metric.name, metric.value); err != nil {
+			return err
+		}
+	}
 	if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_harness_sli Agent Harness SLI values from physical lifecycle and usage columns.\n# TYPE domainry_agent_harness_sli gauge"); err != nil {
 		return err
 	}

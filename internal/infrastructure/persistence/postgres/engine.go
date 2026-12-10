@@ -9,12 +9,14 @@ import (
 	"io"
 	"net"
 	"strings"
+	"time"
 
 	agentdriver "github.com/domainry/domainry-agent/internal/infrastructure/persistence/driver"
 	ormdriver "github.com/domainry/domainry-orm/driver"
 	ormpostgres "github.com/domainry/domainry-orm/postgres"
 	"github.com/domainry/domainry-orm/query"
 	ormschema "github.com/domainry/domainry-orm/schema"
+	"github.com/domainry/domainry-orm/sqlhost"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -54,6 +56,24 @@ func (engine Engine) ClassifyError(err error) ormdriver.ErrorKind {
 		return ormdriver.ErrorUnavailable
 	}
 	return ormdriver.ErrorUnknown
+}
+
+func (Engine) ObserveDatabaseRuntime(ctx context.Context, database sqlhost.Database) (agentdriver.DatabaseRuntimeStats, error) {
+	if database == nil {
+		return agentdriver.DatabaseRuntimeStats{}, fmt.Errorf("observe PostgreSQL runtime: database is required")
+	}
+	var waiters int
+	var longestMilliseconds float64
+	const statement = `SELECT COUNT(*),COALESCE(MAX(EXTRACT(EPOCH FROM (clock_timestamp()-query_start))*1000),0)
+FROM pg_stat_activity
+WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock'`
+	if err := database.QueryRowContext(ctx, statement).Scan(&waiters, &longestMilliseconds); err != nil {
+		return agentdriver.DatabaseRuntimeStats{}, fmt.Errorf("observe PostgreSQL lock waits: %w", err)
+	}
+	if waiters < 0 || longestMilliseconds < 0 {
+		return agentdriver.DatabaseRuntimeStats{}, fmt.Errorf("observe PostgreSQL lock waits: invalid result")
+	}
+	return agentdriver.DatabaseRuntimeStats{LockWaiters: waiters, LongestLockWait: time.Duration(longestMilliseconds * float64(time.Millisecond))}, nil
 }
 
 func (Engine) SupportsHarnessAtomicCommit() bool { return true }

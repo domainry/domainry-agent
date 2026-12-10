@@ -89,6 +89,11 @@ func TestAgentProviderPublishesLowCardinalityCapacityQueueAndSLO(t *testing.T) {
 		Release:           monitoringmodel.ReleaseQualitySLI{Active: true, Known: true, ModelFamilies: 2, ProviderCachePassed: true, MemoryPassed: true, CompactionPassed: true, OverallPassed: true},
 		Tenant:            monitoringmodel.TenantSLI{Observed: 2, PeakQueue: 7, PeakRunning: 3},
 		ActiveHarnessRuns: 3, ReadyRuns: 4, StaleLeases: 1, RetryScheduledRuns: 2, UnsettledEffects: 2,
+		Database: monitoringmodel.DatabaseSLI{
+			PoolKnown: true, PoolMaxOpen: 8, PoolOpen: 8, PoolInUse: 6, PoolIdle: 2,
+			PoolWaitCount: 11, PoolWaitDuration: 1250 * time.Millisecond,
+			LockKnown: true, LockWaiters: 3, LongestLockWait: 240 * time.Millisecond,
+		},
 	}
 	runtime := runtimeStub{snapshot: monitoringmodel.RuntimeSnapshot{
 		WorkerSlots: 4, WorkerRunning: true, ModelConfigured: true, ModelReady: true, ToolsConfigured: true, ToolsReady: true,
@@ -142,6 +147,10 @@ func TestAgentProviderPublishesLowCardinalityCapacityQueueAndSLO(t *testing.T) {
 		`domainry_agent_worker_lane{lane="general",metric="saturation"} 0.6666666666666666`,
 		`domainry_agent_worker_lane{lane="interactive",metric="capacity"} 1`,
 		`domainry_agent_worker_lane{lane="interactive",metric="saturation"} 1`,
+		`domainry_agent_database{metric="pool_wait_total"} 11`,
+		`domainry_agent_database{metric="pool_wait_ms_total"} 1250`,
+		`domainry_agent_database{metric="lock_waiters"} 3`,
+		`domainry_agent_database{metric="longest_lock_wait_ms"} 240`,
 		`domainry_owner_slo_bad{owner="agent",key="task_completion"} 1`,
 		`domainry_agent_harness_sli{dimension="effect",metric="uncertain_backlog",quantile=""} 1`,
 		`domainry_agent_harness_sli{dimension="effect",metric="execution_ms",quantile="0.99"} 800`,

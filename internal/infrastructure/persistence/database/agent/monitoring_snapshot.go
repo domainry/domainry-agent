@@ -12,6 +12,7 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
 	"github.com/domainry/domainry-agent/internal/harness"
+	agentdriver "github.com/domainry/domainry-agent/internal/infrastructure/persistence/driver"
 	"github.com/domainry/domainry-agent/internal/monitoringmodel"
 	"github.com/domainry/domainry-agent/internal/releasegovernance"
 	"github.com/domainry/domainry-orm/query"
@@ -177,6 +178,9 @@ func (s *ConversationStore) AgentMonitoringSnapshot(ctx context.Context, observe
 	if err = s.monitoringRuntimeStateSLI(ctx, observedAt, &snapshot); err != nil {
 		return monitoringmodel.PersistenceSnapshot{}, err
 	}
+	if err = s.monitoringDatabaseSLI(ctx, &snapshot); err != nil {
+		return monitoringmodel.PersistenceSnapshot{}, err
+	}
 	snapshot.UnsettledEffects, err = s.monitoringCount(ctx, harnessRunEffectTable, query.In("status",
 		string(harness.EffectStatePrepared), string(harness.EffectStateExecuting), string(harness.EffectStateUncertain),
 		string(harness.EffectStateCompensationPending), string(harness.EffectStateCompensating),
@@ -185,6 +189,41 @@ func (s *ConversationStore) AgentMonitoringSnapshot(ctx context.Context, observe
 		return monitoringmodel.PersistenceSnapshot{}, fmt.Errorf("count unsettled Harness Effects for drain: %w", err)
 	}
 	return snapshot, nil
+}
+
+type monitoringSQLDatabaseStats interface {
+	Stats() sql.DBStats
+}
+
+func (s *ConversationStore) monitoringDatabaseSLI(ctx context.Context, snapshot *monitoringmodel.PersistenceSnapshot) error {
+	if snapshot == nil || s == nil || s.store == nil || s.store.Database() == nil {
+		return fmt.Errorf("Agent monitoring database target is required")
+	}
+	if database, ok := s.store.Database().(monitoringSQLDatabaseStats); ok {
+		stats := database.Stats()
+		snapshot.Database.PoolKnown = true
+		snapshot.Database.PoolMaxOpen = stats.MaxOpenConnections
+		snapshot.Database.PoolOpen = stats.OpenConnections
+		snapshot.Database.PoolInUse = stats.InUse
+		snapshot.Database.PoolIdle = stats.Idle
+		snapshot.Database.PoolWaitCount = stats.WaitCount
+		snapshot.Database.PoolWaitDuration = stats.WaitDuration
+	}
+	observer, ok := s.store.DatabaseEngine().(agentdriver.DatabaseRuntimeObserver)
+	if !ok {
+		return nil
+	}
+	stats, err := observer.ObserveDatabaseRuntime(ctx, s.store.Database())
+	if err != nil {
+		return err
+	}
+	if stats.LockWaiters < 0 || stats.LongestLockWait < 0 {
+		return fmt.Errorf("Agent monitoring database lock stats are invalid")
+	}
+	snapshot.Database.LockKnown = true
+	snapshot.Database.LockWaiters = stats.LockWaiters
+	snapshot.Database.LongestLockWait = stats.LongestLockWait
+	return nil
 }
 
 // monitoringReleaseQualitySLI reads the active Release and its immutable

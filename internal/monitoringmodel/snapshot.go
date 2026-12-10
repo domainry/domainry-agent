@@ -54,6 +54,22 @@ type PersistenceSnapshot struct {
 	StaleLeases        int
 	RetryScheduledRuns int
 	UnsettledEffects   int
+	Database           DatabaseSLI
+}
+
+// DatabaseSLI exposes only database-wide aggregate resource pressure. Pool
+// wait counters are cumulative for the lifetime of the process-local sql.DB.
+type DatabaseSLI struct {
+	PoolKnown        bool
+	PoolMaxOpen      int
+	PoolOpen         int
+	PoolInUse        int
+	PoolIdle         int
+	PoolWaitCount    int64
+	PoolWaitDuration time.Duration
+	LockKnown        bool
+	LockWaiters      int
+	LongestLockWait  time.Duration
 }
 
 type LatencySLI struct {

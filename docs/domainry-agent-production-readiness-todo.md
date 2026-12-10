@@ -195,7 +195,7 @@
 
 - [ ] 输出 Ready Queue Claim P50/P95/P99。
 - [x] 输出 General/Interactive Lane 的配置容量、活跃数、排队数和饱和率。
-- [ ] 输出 PostgreSQL 锁等待数量、最长等待和连接池等待时间。
+- [x] 输出 PostgreSQL 锁等待数量、最长等待和连接池等待时间。
 - [ ] 输出 Lease Lost Rate、Takeover Count 和 Recovery Latency。
 - [ ] 输出 Projection Drift 与 Reconciliation Backlog，维度必须有固定基数。
 - [ ] 为新增指标增加 OpenMetrics 文本测试和物理数据来源测试。
@@ -205,6 +205,8 @@
 - `domainry_agent_worker_lane` 以固定的 `general|interactive` Lane 和 `capacity|active|queued|saturation` Metric 输出，不携带 Tenant、Run、用户或 Source 名称。
 - Capacity 来自不可变 Worker topology；Active 在真实执行/恢复临界区进入与退出时按 Lane 记账；Queued 读取上限固定为 16,384 的本地 wake channel。持久化 Ready Queue 继续由数据库监控负责，两者没有混成一个含糊的队列数字。
 - 阻塞执行测试已证明 General/Interactive 各自独立统计活跃与排队，OpenMetrics 文本测试固定了两条 Lane 的容量、活跃、排队和饱和率输出。PRD-004 的其他指标仍未完成。
+- `domainry_agent_database` 现在输出进程本地连接池的 max/open/in-use/idle、累计 wait count/wait duration，以及 PostgreSQL 数据库级 lock waiter 数量和最长等待。连接池数据直接来自 `sql.DB.Stats()`；锁等待由 PostgreSQL Engine 的可选 `DatabaseRuntimeObserver` 从 `pg_stat_activity` 聚合，Repository 不按数据库名称分支，SQLite/MySQL 也不提供伪锁指标。
+- PostgreSQL 物理来源测试同时制造真实行锁阻塞和真实连接池排队，证明指标不是静态配置值；OpenMetrics 文本测试固定了锁与池等待输出，所有标签均为固定 Metric 名称。
 
 验收标准：
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"time"
 
 	ormdriver "github.com/domainry/domainry-orm/driver"
 	"github.com/domainry/domainry-orm/query"
@@ -245,6 +246,18 @@ type AgentTaskAtomicClaimPlan struct {
 	SchedulerQueueKey   string
 	SchedulerTenantID   string
 	SchedulerUpdatedAt  int64
+}
+
+// DatabaseRuntimeStats contains database-wide, identity-free operational
+// facts. Concrete Engines may expose this optional capability without forcing
+// repositories to branch on a driver name.
+type DatabaseRuntimeStats struct {
+	LockWaiters     int
+	LongestLockWait time.Duration
+}
+
+type DatabaseRuntimeObserver interface {
+	ObserveDatabaseRuntime(context.Context, sqlhost.Database) (DatabaseRuntimeStats, error)
 }
 
 type AgentTaskSystemCandidatePlan struct {
