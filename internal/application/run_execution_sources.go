@@ -130,6 +130,14 @@ func (source *conversationRunExecutionSourceAdapter) executeNext(ctx context.Con
 	}
 	service := source.service
 	result := workerplatform.TickResult{}
+	recoveredMemory, err := service.recoverConversationMemoryCandidates(ctx)
+	if err != nil {
+		return result, err
+	}
+	if recoveredMemory {
+		result.Worked = true
+		result.ProcessedCount++
+	}
 	claim, found, err := service.repo.Claim(ctx, service.runtimeID, service.owner, service.options.Lease)
 	if err != nil {
 		// Shutdown cancellation still propagates to the Worker, but it is not a
@@ -140,19 +148,7 @@ func (source *conversationRunExecutionSourceAdapter) executeNext(ctx context.Con
 		return result, err
 	}
 	if !found {
-		// Ordinary execution delivers its own Memory candidates. Only probe the
-		// durable recovery projection after the ready Run queue is idle; probing
-		// before every successful Claim adds one empty database read per wakeup
-		// and races the normal delivery path.
-		recoveredMemory, recoveryErr := service.recoverConversationMemoryCandidates(ctx)
-		if recoveryErr != nil {
-			return result, recoveryErr
-		}
-		if recoveredMemory {
-			result.Worked = true
-			result.ProcessedCount++
-		}
-		return result, nil
+		return result, err
 	}
 	slog.InfoContext(ctx, "conversation_run_claimed", "run_id", claim.Run.ID, "run_attempt", claim.Run.Attempt, "fence", claim.Fence)
 	_, _, _, runTimeout := service.conversationRunLimits(claim)
