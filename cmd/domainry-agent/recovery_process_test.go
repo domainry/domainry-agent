@@ -106,9 +106,11 @@ func (process *recoveryDrillAgentProcess) waitReady(ctx context.Context, baseURL
 		select {
 		case exitErr := <-process.done:
 			process.done <- exitErr
-			return fmt.Errorf("recovery drill Agent exited before readiness; log=%s: %w", process.logPath, exitErr)
+			logTail, logErr := recoveryDrillLogTail(process.logPath, recoveryProcessDiagnosticBytes)
+			return fmt.Errorf("recovery drill Agent exited before readiness; log=%s log_error=%v: %w\n%s", process.logPath, logErr, exitErr, logTail)
 		case <-ctx.Done():
-			return fmt.Errorf("wait for recovery drill Agent readiness; log=%s: %w", process.logPath, ctx.Err())
+			logTail, logErr := recoveryDrillLogTail(process.logPath, recoveryProcessDiagnosticBytes)
+			return fmt.Errorf("wait for recovery drill Agent readiness; log=%s log_error=%v: %w\n%s", process.logPath, logErr, ctx.Err(), logTail)
 		case <-ticker.C:
 		}
 	}
@@ -1963,7 +1965,7 @@ func runRecoveryWriteEffectHelper(signalCtx context.Context) (runErr error) {
 	serviceCtx, stopService := context.WithCancel(context.WithoutCancel(signalCtx))
 	defer stopService()
 	service, err := conversationassembly.NewService(serviceCtx, repository, &recoveryWriteModel{}, "runtime", agentapplication.ConversationOptions{
-		ToolHost: host, ToolDefinitions: definitions, Workers: 1, Poll: 100 * time.Millisecond, Lease: 2 * time.Second,
+		ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: definitions, Workers: 1, Poll: 100 * time.Millisecond, Lease: 2 * time.Second,
 		RunTimeout: time.Minute, ExternalCallTimeout: 30 * time.Second, MaxInputBytes: 8192, MaxOutputBytes: 8192, ContextBytes: 32 << 10,
 	})
 	if err != nil {
