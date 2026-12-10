@@ -1980,6 +1980,11 @@ func TestReadyQueueFairnessStaysPhysicalAndBounded(t *testing.T) {
 		t.Fatal(err)
 	}
 	task := string(taskRaw)
+	for _, required := range []string{"selectNextAgentTaskTenant", "sharedworkerscope.TableName", "query.ExistsSubquery", "selectAgentTaskClaimCandidate"} {
+		if !strings.Contains(task, required) {
+			t.Errorf("Task system Ready Queue is missing scope-first global claim path %q", required)
+		}
+	}
 	for _, forbidden := range []string{"fairAgentRuns", "sampleLimit", "limit*4"} {
 		if strings.Contains(task, forbidden) {
 			t.Errorf("Task worker still uses sampled in-memory pseudo-fairness %q", forbidden)

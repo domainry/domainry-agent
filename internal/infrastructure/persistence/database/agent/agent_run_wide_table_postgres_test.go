@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/domainry/domainry-agent/internal/harness"
+	sharedworkerscope "github.com/domainry/domainry-foundation/workerscope"
 	"github.com/domainry/domainry-orm/query"
 )
 
@@ -249,6 +250,16 @@ func (analyzer *postgresAgentRunWideTableAnalyzer) seedRepresentativeRows(ctx co
 	if _, err := analyzer.fixture.store.Database().ExecContext(ctx, "ANALYZE "+scopeTable); err != nil {
 		return fmt.Errorf("analyze representative Ready Queue fairness scopes: %w", err)
 	}
+	workerScopeTable := analyzer.fixture.store.Renderer().Table(sharedworkerscope.TableName)
+	workerScopeStatement := `INSERT INTO ` + workerScopeTable + ` (owner,scope_key,last_error,updated_at)
+		SELECT $1,tenant_id,'',$2::bigint FROM ` + analyzer.fixture.store.Renderer().Table(agentRunTable) + `
+		WHERE run_kind='task' GROUP BY tenant_id`
+	if _, err := analyzer.fixture.store.Database().ExecContext(ctx, workerScopeStatement, agentTaskWorkerQueueKind, time.Now().UTC().UnixMilli()); err != nil {
+		return fmt.Errorf("seed representative Task worker scopes: %w", err)
+	}
+	if _, err := analyzer.fixture.store.Database().ExecContext(ctx, "ANALYZE "+workerScopeTable); err != nil {
+		return fmt.Errorf("analyze representative Task worker scopes: %w", err)
+	}
 	return nil
 }
 
@@ -307,7 +318,16 @@ func (analyzer *postgresAgentRunWideTableAnalyzer) measurePlans(ctx context.Cont
 		return nil, err
 	}
 	scopeTable := analyzer.fixture.store.Renderer().Table(agentRunSchedulerScopeTable)
-	scheduler, err := analyzer.explain(ctx, "scheduler_task", `SELECT scope_key,run_id,fencing_token,user_id FROM `+table+` AS ready_run WHERE tenant_id=$1 AND ((run_kind='task' AND status IN ('pending','retry_scheduled') AND ready_at<=$2) OR (run_kind='task' AND status='running' AND lease_expires_at<=$2)) ORDER BY ready_at ASC,created_at ASC,run_id ASC LIMIT 1`, "capacity-tenant", now)
+	scheduler, err := analyzer.explain(ctx, "scheduler_task_tenant_local", `SELECT scope_key,run_id,fencing_token,user_id FROM `+table+` AS ready_run WHERE tenant_id=$1 AND ((run_kind='task' AND status IN ('pending','retry_scheduled') AND ready_at<=$2) OR (run_kind='task' AND status='running' AND lease_expires_at<=$2)) ORDER BY ready_at ASC,created_at ASC,run_id ASC LIMIT 1`, "capacity-tenant", now)
+	if err != nil {
+		return nil, err
+	}
+	taskRepository := NewAgentTaskRunStore(analyzer.fixture.store)
+	globalTaskStatement, globalTaskArgs, err := taskRepository.nextAgentTaskTenantQuery(time.UnixMilli(now)).Build()
+	if err != nil {
+		return nil, fmt.Errorf("build measured global Task tenant selection: %w", err)
+	}
+	globalScheduler, err := analyzer.explain(ctx, "scheduler_task_global_tenant", globalTaskStatement, globalTaskArgs...)
 	if err != nil {
 		return nil, err
 	}
@@ -329,7 +349,7 @@ func (analyzer *postgresAgentRunWideTableAnalyzer) measurePlans(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
-	return []agentRunPlanEvidence{admission, scheduler, lease, ready, recovery, conversation}, nil
+	return []agentRunPlanEvidence{admission, scheduler, globalScheduler, lease, ready, recovery, conversation}, nil
 }
 
 func conversationReadyQueuePlanSQL(table, scopeTable string) string {
@@ -574,7 +594,7 @@ func durationMilliseconds(value time.Duration) float64 {
 }
 
 func TestPostgreSQLAgentRunWideTableMeasurement(t *testing.T) {
-	fixture := newPostgresHarnessFixture(t)
+	fixture := newPostgresAgentTaskFixture(t)
 	analyzer, err := newPostgresAgentRunWideTableAnalyzer(fixture, agentRunWideTableRowsPerKind)
 	if err != nil {
 		t.Fatal(err)
@@ -583,7 +603,7 @@ func TestPostgreSQLAgentRunWideTableMeasurement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if evidence.ColumnCount < 160 || evidence.IndexCount < 15 || len(evidence.Kinds) != 3 || len(evidence.Plans) != 6 || len(evidence.DecisionWrites) != 3 {
+	if evidence.ColumnCount < 160 || evidence.IndexCount < 15 || len(evidence.Kinds) != 3 || len(evidence.Plans) != 7 || len(evidence.DecisionWrites) != 3 {
 		t.Fatalf("incomplete Agent Run wide-table evidence: %+v", evidence)
 	}
 	for _, kind := range evidence.Kinds {
@@ -598,8 +618,11 @@ func TestPostgreSQLAgentRunWideTableMeasurement(t *testing.T) {
 		if plan.Name == "ready_queue_conversation" && (plan.SharedHitBlocks > 4096 || plan.ExecutionMilliseconds > 10) {
 			t.Fatalf("Conversation Ready Queue plan regressed: %+v", plan)
 		}
-		if plan.Name == "scheduler_task" && (!containsString(plan.Indexes, "idx_agent_run_task_claim_v1") || plan.SharedHitBlocks > 64 || plan.ExecutionMilliseconds > 1) {
+		if plan.Name == "scheduler_task_tenant_local" && (!containsString(plan.Indexes, "idx_agent_run_task_claim_v1") || plan.SharedHitBlocks > 64 || plan.ExecutionMilliseconds > 1) {
 			t.Fatalf("tenant-local Task Ready Queue plan regressed: %+v", plan)
+		}
+		if plan.Name == "scheduler_task_global_tenant" && (plan.SharedHitBlocks > 128 || plan.ExecutionMilliseconds > 2) {
+			t.Fatalf("global Task tenant selection plan regressed: %+v", plan)
 		}
 	}
 	for _, write := range evidence.DecisionWrites {

@@ -10,7 +10,14 @@ import (
 
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
+	sharedworkerscope "github.com/domainry/domainry-foundation/workerscope"
 	"github.com/domainry/domainry-orm/query"
+)
+
+const (
+	agentTaskWorkerScopeAlias    = "task_worker_scope"
+	agentTaskSchedulerScopeAlias = "task_scheduler_scope"
+	agentTaskEligibleRunAlias    = "eligible_task_run"
 )
 
 func (s *AgentTaskRunStore) ListAgentTaskRunsForWorker(ctx context.Context, scope agentpersistence.SystemScope, filter agentpersistence.AgentTaskRunFilter) ([]agentmodel.AgentTaskRun, error) {
@@ -89,21 +96,67 @@ func (s *AgentTaskRunStore) claimNextForWorkerOnce(ctx context.Context, owner st
 	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	builder := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).
-		Alias(runReadyQueueCandidateAlias).Projections(runReadyQueueProjections(runClaimCandidateColumns)...).Where(agentTaskEligiblePredicate(now)).Limit(1)
-	builder = applyRunReadyQueueFairness(builder, runReadyQueueKey(agentRunKindTask, ""), "")
-	statement, args, err := buildRunClaimQuery(s.store, builder)
-	if err != nil {
+	tenantID, tenantFound, err := s.selectNextAgentTaskTenant(ctx, tx, now)
+	if err != nil || !tenantFound {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	candidate, err := scanRunClaimCandidate(tx.QueryRowContext(ctx, statement, args...))
-	if errors.Is(err, sql.ErrNoRows) {
-		return agentpersistence.AgentTaskClaim{}, false, nil
-	}
-	if err != nil {
+	candidate, candidateFound, err := s.selectAgentTaskClaimCandidate(ctx, tx, tenantID, "", now)
+	if err != nil || !candidateFound {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
 	return s.claimAgentTaskCandidate(ctx, tx, turn, candidate, owner, now, duration)
+}
+
+// selectNextAgentTaskTenant makes each registered tenant participate once in
+// global fairness. The correlated EXISTS stops at the first eligible Run in
+// that tenant, so a deep backlog does not duplicate the same fairness key for
+// every queued Run. The queue clock serializes this choice with candidate claim
+// and scope advancement in the surrounding transaction.
+func (s *AgentTaskRunStore) selectNextAgentTaskTenant(ctx context.Context, tx *sql.Tx, now time.Time) (string, bool, error) {
+	builder := s.nextAgentTaskTenantQuery(now)
+	statement, args, err := builder.Build()
+	if err != nil {
+		return "", false, fmt.Errorf("build global Agent Task tenant selection: %w", err)
+	}
+	var tenantID string
+	if err = tx.QueryRowContext(ctx, statement, args...).Scan(&tenantID); errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	} else if err != nil {
+		return "", false, fmt.Errorf("select global Agent Task tenant: %w", err)
+	}
+	tenantID = strings.TrimSpace(tenantID)
+	if tenantID == "" {
+		return "", false, fmt.Errorf("selected global Agent Task tenant is empty")
+	}
+	return tenantID, true, nil
+}
+
+func (s *AgentTaskRunStore) nextAgentTaskTenantQuery(now time.Time) *query.SelectBuilder {
+	eligible := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Alias(agentTaskEligibleRunAlias).
+		Columns("run_id").Where(query.And(
+		agentTaskEligiblePredicate(now),
+		query.EqualExpressions(
+			query.QualifiedColumn(agentTaskEligibleRunAlias, "tenant_id"),
+			query.QualifiedColumn(agentTaskWorkerScopeAlias, "scope_key"),
+		),
+	)).Limit(1)
+	queueKey := runReadyQueueKey(agentRunKindTask, "")
+	return query.NewSelectBuilder(s.store.Renderer(), sharedworkerscope.TableName).Alias(agentTaskWorkerScopeAlias).
+		Projections(query.Project(query.QualifiedColumn(agentTaskWorkerScopeAlias, "scope_key"))).
+		Join(query.LeftJoin(agentRunSchedulerScopeTable, agentTaskSchedulerScopeAlias, query.And(
+			query.EqualValue(query.QualifiedColumn(agentTaskSchedulerScopeAlias, "queue_key"), queueKey),
+			query.EqualValue(query.QualifiedColumn(agentTaskSchedulerScopeAlias, "scope_kind"), "tenant"),
+			query.EqualExpressions(query.QualifiedColumn(agentTaskSchedulerScopeAlias, "tenant_key"), query.QualifiedColumn(agentTaskWorkerScopeAlias, "scope_key")),
+			query.EqualValue(query.QualifiedColumn(agentTaskSchedulerScopeAlias, "subject_key"), ""),
+		))).
+		Where(query.And(
+			query.EqualValue(query.QualifiedColumn(agentTaskWorkerScopeAlias, "owner"), agentTaskWorkerQueueKind),
+			query.ExistsSubquery(eligible),
+		)).
+		OrderBy(
+			query.AscendingExpression(query.Coalesce(query.QualifiedColumn(agentTaskSchedulerScopeAlias, "last_sequence"), query.Value(int64(0)))),
+			query.AscendingExpression(query.QualifiedColumn(agentTaskWorkerScopeAlias, "scope_key")),
+		).Limit(1)
 }
 
 func agentTaskSystemFilterPredicates(filter agentpersistence.AgentTaskRunFilter) []query.Predicate {

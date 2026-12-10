@@ -72,8 +72,8 @@ func TestTaskSystemWorkerUsesConstantDatabaseStagesAcrossTenants(t *testing.T) {
 			if counting.beginTx != 1 || counting.queries != 0 {
 				t.Fatalf("system claim stages transactions=%d out-of-transaction-queries=%d", counting.beginTx, counting.queries)
 			}
-			if statements := fixture.postgresql.StatementCount(); statements != 13 {
-				t.Fatalf("system claim batch size=%d PostgreSQL statements=%d want=13", size, statements)
+			if statements := fixture.postgresql.StatementCount(); statements != 14 {
+				t.Fatalf("system claim batch size=%d PostgreSQL statements=%d want=14", size, statements)
 			}
 		})
 	}
