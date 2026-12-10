@@ -69,10 +69,11 @@ func (runtime *RunRuntime) CapabilityDigest() harness.Digest {
 }
 
 type RunSession struct {
-	mu      sync.RWMutex
-	runtime *RunRuntime
-	lease   RunLease
-	state   harness.State
+	mu         sync.RWMutex
+	runtime    *RunRuntime
+	lease      RunLease
+	memoryRead bool
+	state      harness.State
 }
 
 func (runtime *RunRuntime) Open(ctx context.Context, lease RunLease) (*RunSession, error) {
@@ -83,13 +84,24 @@ func (runtime *RunRuntime) Open(ctx context.Context, lease RunLease) (*RunSessio
 	if err != nil {
 		return nil, fmt.Errorf("load Run Kernel state: %w", err)
 	}
+	return runtime.OpenCommitted(lease, committed, found)
+}
+
+// OpenCommitted opens the exact state returned by an atomic claim. The caller
+// must provide the same lease/fence that the database committed; every normal
+// identity, revision, digest and state invariant is still validated. Recovery
+// paths without this proof continue to use Open and reload durable state.
+func (runtime *RunRuntime) OpenCommitted(lease RunLease, committed harness.CommittedState, found bool) (*RunSession, error) {
+	if runtime == nil || runtime.kernel == nil || !runtime.stores.Valid() || runtime.clock == nil || !lease.valid() {
+		return nil, ErrRunLeaseInvalid
+	}
 	if !found || !committed.Valid() || committed.RunNamespace != lease.Namespace || committed.ScopeKey != lease.ScopeKey || committed.State.RunID() != lease.RunID {
 		return nil, ErrRunLeaseInvalid
 	}
 	if committed.Fence != lease.Fence {
 		return nil, harness.ErrFenceRejected
 	}
-	return &RunSession{runtime: runtime, lease: lease, state: committed.State.Clone()}, nil
+	return &RunSession{runtime: runtime, lease: lease, memoryRead: committed.MemoryRead, state: committed.State.Clone()}, nil
 }
 
 // OpenCurrent opens the presently committed fence for an authenticated
@@ -112,7 +124,19 @@ func (runtime *RunRuntime) OpenCurrent(ctx context.Context, namespace, scopeKey 
 	if !lease.valid() {
 		return nil, ErrRunLeaseInvalid
 	}
-	return &RunSession{runtime: runtime, lease: lease, state: committed.State.Clone()}, nil
+	return &RunSession{runtime: runtime, lease: lease, memoryRead: committed.MemoryRead, state: committed.State.Clone()}, nil
+}
+
+// MemoryRead reports the immutable Run policy compiled at admission. It is a
+// physical projection loaded with the Kernel state, not a runtime database
+// profile check or a mutable product preference.
+func (session *RunSession) MemoryRead() bool {
+	if session == nil {
+		return false
+	}
+	session.mu.RLock()
+	defer session.mu.RUnlock()
+	return session.memoryRead
 }
 
 func (session *RunSession) State() harness.State {
@@ -201,6 +225,17 @@ func (session *RunSession) Dispatch(ctx context.Context, prepared []harness.Prep
 	})
 }
 
+func (session *RunSession) DispatchStarted(ctx context.Context, prepared []harness.PreparedEffect, participants DecisionParticipants) (harness.Decision, error) {
+	owned := cloneRuntimePreparedEffects(prepared)
+	requests := make([]harness.EffectRequest, len(owned))
+	for index, effect := range owned {
+		requests[index] = effect.Request()
+	}
+	return session.advancePrepared(ctx, "dispatch started effects", participants, owned, func(sequence uint64, occurredAt int64) harness.Signal {
+		return harness.DispatchStartedSignal{Sequence: sequence, OccurredAt: occurredAt, Requests: requests}
+	})
+}
+
 func (session *RunSession) StartEffects(ctx context.Context, effectIDs []harness.EffectID, participants DecisionParticipants) (harness.Decision, error) {
 	owned := append([]harness.EffectID(nil), effectIDs...)
 	return session.advance(ctx, "start effects", participants, func(sequence uint64, occurredAt int64) harness.Signal {
@@ -212,6 +247,13 @@ func (session *RunSession) SettleEffects(ctx context.Context, settlements []harn
 	owned := cloneRuntimeSettlements(settlements)
 	return session.advance(ctx, "settle effects", participants, func(sequence uint64, occurredAt int64) harness.Signal {
 		return harness.EffectsSettledSignal{Sequence: sequence, OccurredAt: occurredAt, Settlements: owned}
+	})
+}
+
+func (session *RunSession) SettleEffectsComplete(ctx context.Context, settlements []harness.EffectSettlement, participants DecisionParticipants) (harness.Decision, error) {
+	owned := cloneRuntimeSettlements(settlements)
+	return session.advance(ctx, "settle effects and complete Run", participants, func(sequence uint64, occurredAt int64) harness.Signal {
+		return harness.EffectsSettledCompleteSignal{Sequence: sequence, OccurredAt: occurredAt, Settlements: owned}
 	})
 }
 

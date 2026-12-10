@@ -210,6 +210,15 @@ type taskRunExecutionSourceAdapter struct {
 	host modulehost.TaskHost
 }
 
+type taskRecoveryProjectionState interface {
+	loadPendingTaskWorkflowCompletion(context.Context) (agentmodel.AgentTaskRun, bool, error)
+	loadPendingTaskMemoryCandidateDelivery(context.Context) (agentmodel.AgentTaskRun, bool, error)
+}
+
+type taskClaimSessionState interface {
+	claimTaskWithSession(context.Context, string, string, string, time.Duration) (agentpersistence.AgentTaskClaim, *agentexecution.RunSession, bool, error)
+}
+
 func NewTaskRunExecutionSource(service *TaskExecutionService) RunExecutionSource {
 	if service == nil || service.runSource == nil {
 		return &taskRunExecutionSourceAdapter{}
@@ -257,40 +266,44 @@ func (source *taskRunExecutionSourceAdapter) Recover(ctx context.Context) (worke
 		return result, err
 	}
 	if found {
-		if err = source.executeClaim(ctx, claim); err != nil {
+		if err = source.executeClaim(ctx, claim, nil); err != nil {
 			return result, err
 		}
 		result.Worked, result.ProcessedCount, result.Attempt = true, 1, claim.Run.Attempt
+		// The ordinary execution path has already delivered workflow and Memory
+		// outcomes from the exact committed projection. Recovery scans are for a
+		// crash gap, so running both after every successful claim adds two empty
+		// database probes per Task and races the normal callback path. The Runtime
+		// drains durable claims until idle, then this source probes crash recovery.
+		return result, nil
 	}
-	terminal, err := source.state.ListForWorker(ctx, scope, agentpersistence.AgentTaskRunFilter{Statuses: []agentmodel.AgentTaskRunStatus{
-		agentmodel.AgentTaskRunSucceeded, agentmodel.AgentTaskRunManualReview, agentmodel.AgentTaskRunRejected,
-		agentmodel.AgentTaskRunNoResult, agentmodel.AgentTaskRunFailed, agentmodel.AgentTaskRunCancelled, agentmodel.AgentTaskRunDeadLetter,
-	}, Limit: 1})
+	recovery, ok := source.state.(taskRecoveryProjectionState)
+	if !ok {
+		return result, unavailable("agent.task.recovery_projection_unavailable")
+	}
+	terminal, terminalFound, err := recovery.loadPendingTaskWorkflowCompletion(ctx)
 	if err != nil {
 		return result, err
 	}
-	if len(terminal) == 1 {
-		run := terminal[0]
-		if run.ProcessID != "" && run.Reconciliation.Required && run.Reconciliation.State == "workflow_callback_pending" {
-			if source.outcomes == nil {
-				return result, unavailable("agent.task.outcome_coordinator_unavailable")
-			}
-			if err = source.outcomes.NotifyWorkflow(ctx, run); err != nil {
-				return result, err
-			}
-			result.Worked = true
-			result.ProcessedCount++
-		}
-	}
-	pendingMemory, err := source.state.ListForWorker(ctx, scope, agentpersistence.AgentTaskRunFilter{MemoryCandidatesPending: true, Limit: 1})
-	if err != nil {
-		return result, err
-	}
-	if len(pendingMemory) == 1 {
+	if terminalFound {
 		if source.outcomes == nil {
 			return result, unavailable("agent.task.outcome_coordinator_unavailable")
 		}
-		if err = source.outcomes.DeliverMemoryCandidates(ctx, pendingMemory[0]); err != nil {
+		if err = source.outcomes.NotifyWorkflow(ctx, terminal); err != nil {
+			return result, err
+		}
+		result.Worked = true
+		result.ProcessedCount++
+	}
+	pendingMemory, memoryFound, err := recovery.loadPendingTaskMemoryCandidateDelivery(ctx)
+	if err != nil {
+		return result, err
+	}
+	if memoryFound {
+		if source.outcomes == nil {
+			return result, unavailable("agent.task.outcome_coordinator_unavailable")
+		}
+		if err = source.outcomes.DeliverMemoryCandidates(ctx, pendingMemory); err != nil {
 			return result, err
 		}
 		result.Worked = true
@@ -306,15 +319,23 @@ func (source *taskRunExecutionSourceAdapter) Execute(ctx context.Context, locato
 	if source.taskHost() == nil {
 		return workerplatform.TickResult{}, nil
 	}
-	claim, found, err := source.state.ClaimTask(ctx, strings.TrimSpace(locator.TenantID), strings.TrimSpace(locator.RunID), source.workerID, source.leaseTTL)
+	var session *agentexecution.RunSession
+	var claim agentpersistence.AgentTaskClaim
+	var found bool
+	var err error
+	if state, ok := source.state.(taskClaimSessionState); ok {
+		claim, session, found, err = state.claimTaskWithSession(ctx, strings.TrimSpace(locator.TenantID), strings.TrimSpace(locator.RunID), source.workerID, source.leaseTTL)
+	} else {
+		claim, found, err = source.state.ClaimTask(ctx, strings.TrimSpace(locator.TenantID), strings.TrimSpace(locator.RunID), source.workerID, source.leaseTTL)
+	}
 	if err != nil || !found {
 		return workerplatform.TickResult{}, err
 	}
-	err = source.executeClaim(ctx, claim)
+	err = source.executeClaim(ctx, claim, session)
 	return workerplatform.TickResult{Worked: true, ProcessedCount: 1, Attempt: claim.Run.Attempt}, err
 }
 
-func (source *taskRunExecutionSourceAdapter) executeClaim(ctx context.Context, claim agentpersistence.AgentTaskClaim) (returnErr error) {
+func (source *taskRunExecutionSourceAdapter) executeClaim(ctx context.Context, claim agentpersistence.AgentTaskClaim, session *agentexecution.RunSession) (returnErr error) {
 	runTimeout := time.Duration(0)
 	if claim.Run.TimeoutSeconds > 0 {
 		runTimeout = time.Duration(claim.Run.TimeoutSeconds) * time.Second
@@ -329,5 +350,5 @@ func (source *taskRunExecutionSourceAdapter) executeClaim(ctx context.Context, c
 		return fmt.Errorf("guard Task Run %q lease: %w", claim.Run.ID, err)
 	}
 	defer func() { returnErr = errors.Join(returnErr, guard.Close()) }()
-	return source.executeClaimedRun(guard.Context(), claim)
+	return source.executeClaimedRun(withClaimedTaskKernelSession(guard.Context(), session), claim)
 }

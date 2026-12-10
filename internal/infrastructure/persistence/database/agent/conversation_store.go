@@ -795,7 +795,7 @@ func (s *ConversationStore) Messages(ctx context.Context, id string, in agentsdk
 	return out, errorsJoinClose(rows.Err(), rows)
 }
 func (s *ConversationStore) History(ctx context.Context, id string, after, through int64, limit int, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationMessage, error) {
-	if _, err := s.Get(ctx, id, a); err != nil {
+	if err := conversationAuthority(a); err != nil {
 		return nil, err
 	}
 	if limit <= 0 || limit > 1000 {

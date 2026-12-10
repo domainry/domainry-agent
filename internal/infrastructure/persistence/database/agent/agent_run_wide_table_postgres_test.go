@@ -250,6 +250,17 @@ func (analyzer *postgresAgentRunWideTableAnalyzer) seedRepresentativeRows(ctx co
 	if _, err := analyzer.fixture.store.Database().ExecContext(ctx, "ANALYZE "+scopeTable); err != nil {
 		return fmt.Errorf("analyze representative Ready Queue fairness scopes: %w", err)
 	}
+	conversationReadyQueue := analyzer.fixture.store.Renderer().Table(agentConversationReadyQueueTable)
+	conversationReadyStatement := `INSERT INTO ` + conversationReadyQueue + `
+		(runtime_id,tenant_id,owner_key,scope_key,conversation_id,run_id,ready_at,created_at,updated_at)
+		SELECT runtime_id,tenant_id,owner_key,scope_key,conversation_id,run_id,ready_at,created_at,updated_at
+		FROM ` + analyzer.fixture.store.Renderer().Table(agentRunTable) + ` WHERE run_kind='conversation'`
+	if _, err := analyzer.fixture.store.Database().ExecContext(ctx, conversationReadyStatement); err != nil {
+		return fmt.Errorf("seed representative Conversation Ready Queue rows: %w", err)
+	}
+	if _, err := analyzer.fixture.store.Database().ExecContext(ctx, "ANALYZE "+conversationReadyQueue); err != nil {
+		return fmt.Errorf("analyze representative Conversation Ready Queue rows: %w", err)
+	}
 	workerScopeTable := analyzer.fixture.store.Renderer().Table(sharedworkerscope.TableName)
 	workerScopeStatement := `INSERT INTO ` + workerScopeTable + ` (owner,scope_key,last_error,updated_at)
 		SELECT $1,tenant_id,'',$2::bigint FROM ` + analyzer.fixture.store.Renderer().Table(agentRunTable) + `
@@ -322,8 +333,21 @@ func (analyzer *postgresAgentRunWideTableAnalyzer) measurePlans(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
+	// Global tenant selection is most expensive near the end of a drain, not
+	// when every Task is eligible. Preserve one ready Task behind thousands of
+	// terminal siblings so the plan gate covers the production failure shape.
+	if _, err = analyzer.fixture.store.Database().ExecContext(ctx, `UPDATE `+table+` SET status='succeeded' WHERE run_kind='task' AND run_id<>$1`, "task-run-003999"); err != nil {
+		return nil, fmt.Errorf("seed terminal-heavy global Task tenant selection: %w", err)
+	}
+	readyQueue := analyzer.fixture.store.Renderer().Table(agentTaskReadyQueueTable)
+	if _, err = analyzer.fixture.store.Database().ExecContext(ctx, `INSERT INTO `+readyQueue+` (tenant_id,run_id,ready_at,created_at,updated_at) SELECT tenant_id,run_id,ready_at,created_at,updated_at FROM `+table+` WHERE run_kind='task'`); err != nil {
+		return nil, fmt.Errorf("seed Agent Task ready queue: %w", err)
+	}
+	if _, err = analyzer.fixture.store.Database().ExecContext(ctx, `DELETE FROM `+readyQueue+` WHERE run_id<>$1`, "task-run-003999"); err != nil {
+		return nil, fmt.Errorf("seed drained Agent Task ready queue: %w", err)
+	}
 	taskRepository := NewAgentTaskRunStore(analyzer.fixture.store)
-	globalTaskStatement, globalTaskArgs, err := taskRepository.nextAgentTaskTenantQuery(time.UnixMilli(now)).Build()
+	globalTaskStatement, globalTaskArgs, err := taskRepository.nextAgentTaskTenantQuery(time.UnixMilli(now), false).Build()
 	if err != nil {
 		return nil, fmt.Errorf("build measured global Task tenant selection: %w", err)
 	}
@@ -331,11 +355,20 @@ func (analyzer *postgresAgentRunWideTableAnalyzer) measurePlans(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
+	takeoverTaskStatement, takeoverTaskArgs, err := taskRepository.nextAgentTaskTenantQuery(time.UnixMilli(now), true).Build()
+	if err != nil {
+		return nil, fmt.Errorf("build measured global Task takeover tenant selection: %w", err)
+	}
+	takeoverScheduler, err := analyzer.explain(ctx, "scheduler_task_global_takeover", takeoverTaskStatement, takeoverTaskArgs...)
+	if err != nil {
+		return nil, err
+	}
 	lease, err := analyzer.explain(ctx, "lease_takeover", `SELECT scope_key,run_id,fencing_token,user_id FROM `+table+` WHERE run_kind='interactive' AND tenant_id=$1 AND run_id=$2 AND status='running' AND ready_at<=$3 AND lease_expires_at<=$3 LIMIT 1`, "tenant-001", "interactive-run-000001", now)
 	if err != nil {
 		return nil, err
 	}
-	ready, err := analyzer.explain(ctx, "ready_queue_conversation", conversationReadyQueuePlanSQL(table, scopeTable), "runtime-enterprise", now)
+	conversationReadyQueue := analyzer.fixture.store.Renderer().Table(agentConversationReadyQueueTable)
+	ready, err := analyzer.explain(ctx, "ready_queue_conversation", conversationReadyQueuePlanSQL(conversationReadyQueue, scopeTable), "runtime-enterprise", now)
 	if err != nil {
 		return nil, err
 	}
@@ -349,16 +382,16 @@ func (analyzer *postgresAgentRunWideTableAnalyzer) measurePlans(ctx context.Cont
 	if err != nil {
 		return nil, err
 	}
-	return []agentRunPlanEvidence{admission, scheduler, globalScheduler, lease, ready, recovery, conversation}, nil
+	return []agentRunPlanEvidence{admission, scheduler, globalScheduler, takeoverScheduler, lease, ready, recovery, conversation}, nil
 }
 
-func conversationReadyQueuePlanSQL(table, scopeTable string) string {
-	return `SELECT owner_key,conversation_id,run_id,tenant_id,fencing_token FROM ` + table + ` AS ready_run ` +
+func conversationReadyQueuePlanSQL(readyQueueTable, scopeTable string) string {
+	return `SELECT scope_key,run_id,conversation_id,runtime_id,tenant_id,owner_key FROM ` + readyQueueTable + ` AS ready_run ` +
 		`LEFT JOIN ` + scopeTable + ` AS ready_tenant_turn ON ready_tenant_turn.queue_key='conversation:' || $1 AND ready_tenant_turn.scope_kind='tenant' AND ready_tenant_turn.tenant_key=ready_run.tenant_id AND ready_tenant_turn.subject_key='' ` +
 		`LEFT JOIN ` + scopeTable + ` AS ready_subject_turn ON ready_subject_turn.queue_key='conversation:' || $1 AND ready_subject_turn.scope_kind='subject' AND ready_subject_turn.tenant_key=ready_run.tenant_id AND ready_subject_turn.subject_key=ready_run.owner_key ` +
-		`WHERE run_kind='conversation' AND runtime_id=$1 AND ready_at<=$2 AND (status='queued' OR (status='running' AND lease_expires_at<=$2)) ORDER BY COALESCE(ready_tenant_turn.last_sequence,0) ASC,` +
+		`WHERE ready_run.runtime_id=$1 AND ready_run.ready_at<=$2 ORDER BY COALESCE(ready_tenant_turn.last_sequence,0) ASC,` +
 		`COALESCE(ready_subject_turn.last_sequence,0) ASC,` +
-		`ready_at ASC,created_at ASC,run_id ASC LIMIT 1`
+		`ready_run.ready_at ASC,ready_run.created_at ASC,ready_run.run_id ASC LIMIT 1`
 }
 
 func (analyzer *postgresAgentRunWideTableAnalyzer) explain(ctx context.Context, name, statement string, arguments ...any) (agentRunPlanEvidence, error) {
@@ -603,7 +636,7 @@ func TestPostgreSQLAgentRunWideTableMeasurement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if evidence.ColumnCount < 160 || evidence.IndexCount < 15 || len(evidence.Kinds) != 3 || len(evidence.Plans) != 7 || len(evidence.DecisionWrites) != 3 {
+	if evidence.ColumnCount < 160 || evidence.IndexCount < 15 || len(evidence.Kinds) != 3 || len(evidence.Plans) != 8 || len(evidence.DecisionWrites) != 3 {
 		t.Fatalf("incomplete Agent Run wide-table evidence: %+v", evidence)
 	}
 	for _, kind := range evidence.Kinds {
@@ -623,6 +656,9 @@ func TestPostgreSQLAgentRunWideTableMeasurement(t *testing.T) {
 		}
 		if plan.Name == "scheduler_task_global_tenant" && (plan.SharedHitBlocks > 128 || plan.ExecutionMilliseconds > 2) {
 			t.Fatalf("global Task tenant selection plan regressed: %+v", plan)
+		}
+		if plan.Name == "scheduler_task_global_takeover" && (!containsString(plan.Indexes, "idx_agent_run_task_takeover_v1") || plan.SharedHitBlocks > 4096 || plan.ExecutionMilliseconds > 10) {
+			t.Fatalf("global Task takeover selection plan regressed: %+v", plan)
 		}
 	}
 	for _, write := range evidence.DecisionWrites {

@@ -476,7 +476,7 @@ func (replayer *Replayer) injectTimeout(state harness.State, occurredAt int64) (
 
 func effectBoundary(kind harness.SignalKind) bool {
 	switch kind {
-	case harness.SignalKindDispatch, harness.SignalKindEffectStarted, harness.SignalKindEffectsStarted, harness.SignalKindEffectSettled, harness.SignalKindEffectsSettled:
+	case harness.SignalKindDispatch, harness.SignalKindDispatchStarted, harness.SignalKindEffectStarted, harness.SignalKindEffectsStarted, harness.SignalKindEffectSettled, harness.SignalKindEffectsSettled, harness.SignalKindEffectsSettledComplete:
 		return true
 	default:
 		return false

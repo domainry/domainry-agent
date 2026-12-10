@@ -10,6 +10,7 @@ import (
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	agentdriver "github.com/domainry/domainry-agent/internal/infrastructure/persistence/driver"
 	"github.com/domainry/domainry-orm/query"
 )
 
@@ -308,26 +309,41 @@ func (s *ConversationStore) readFrozenExecutionStep(ctx context.Context, db conv
 }
 
 func (s *ConversationStore) stepSourceEdgeStatement(claim persistence.ConversationClaim, number int, sources []sdk.ConversationRunReference) (string, []any, bool, error) {
+	insert, err := conversationStepSourceInsert(claim, number, sources)
+	if err != nil || len(insert.Rows) == 0 {
+		return "", nil, false, err
+	}
+	builder := query.NewInsertBuilder(s.store.Renderer(), insert.Table).Columns(insert.Columns...)
+	for _, row := range insert.Rows {
+		builder.Values(row...)
+	}
+	statement, args, err := builder.Build()
+	return statement, args, true, err
+}
+
+func conversationStepSourceInsert(claim persistence.ConversationClaim, number int, sources []sdk.ConversationRunReference) (agentdriver.AtomicRowsInsert, error) {
 	limit := 64
 	if number == -1 {
 		limit = 256
 	}
 	if len(sources) > limit {
-		return "", nil, false, conversationError("bad_request", "source_limit_exceeded")
+		return agentdriver.AtomicRowsInsert{}, conversationError("bad_request", "source_limit_exceeded")
 	}
 	if len(sources) == 0 {
-		return "", nil, false, nil
+		return agentdriver.AtomicRowsInsert{}, nil
 	}
-	builder := query.NewInsertBuilder(s.store.Renderer(), conversationStepSourceTable).
-		Columns("owner_key", "conversation_id", "run_id", "step_no", "source_no", "source_conversation_id", "source_run_id", "before_step")
+	insert := agentdriver.AtomicRowsInsert{
+		Table:   conversationStepSourceTable,
+		Columns: []string{"owner_key", "conversation_id", "run_id", "step_no", "source_no", "source_conversation_id", "source_run_id", "before_step"},
+		Rows:    make([][]any, 0, len(sources)),
+	}
 	for index, ref := range sources {
 		if !personalMemoryKey(ref.ConversationID) || !personalMemoryKey(ref.RunID) || ref.BeforeStep < 0 || ref.BeforeStep > 257 {
-			return "", nil, false, conversationError("bad_request", "source_reference_invalid")
+			return agentdriver.AtomicRowsInsert{}, conversationError("bad_request", "source_reference_invalid")
 		}
-		builder.Values(conversationOwner(claim.Authority), claim.Run.ConversationID, claim.Run.ID, number, index, ref.ConversationID, ref.RunID, ref.BeforeStep)
+		insert.Rows = append(insert.Rows, []any{conversationOwner(claim.Authority), claim.Run.ConversationID, claim.Run.ID, number, index, ref.ConversationID, ref.RunID, ref.BeforeStep})
 	}
-	statement, args, err := builder.Build()
-	return statement, args, true, err
+	return insert, nil
 }
 
 func (s *ConversationStore) writeStepSourceEdges(ctx context.Context, tx *sql.Tx, claim persistence.ConversationClaim, number int, sources []sdk.ConversationRunReference) error {

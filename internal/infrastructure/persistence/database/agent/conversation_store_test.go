@@ -385,7 +385,7 @@ func TestConversationRestartLeaseFenceAndFrozenInput(t *testing.T) {
 		if migrate {
 			d, _ := ormdialect.New(ormdialect.SQLite)
 			applyOperationMigrations(t, db, d.WithSchema(""))
-			migrations, err := SchemaMigrations("sqlite", "")
+			migrations, err := schemaMigrationsForTest("sqlite", "")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -435,14 +435,17 @@ func TestConversationRestartLeaseFenceAndFrozenInput(t *testing.T) {
 	if err = db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(2 * time.Millisecond)
+	// Recovery probes are intentionally throttled to half the requested
+	// replacement lease. Wait past that explicit window instead of relying on
+	// unrelated database reads to make the probe due by accident.
+	time.Sleep(60 * time.Millisecond)
 	repo, db = open(false)
 	defer db.Close()
 	snapshot, err := repo.Run(ctx, c.ID, run.ID, a)
 	if err != nil || snapshot.DraftText != "durable partial" {
 		t.Fatal("draft lost on database reopen", err)
 	}
-	recovered, ok, err := repo.Claim(ctx, a.RuntimeID, "new", time.Minute)
+	recovered, ok, err := repo.Claim(ctx, a.RuntimeID, "new", 100*time.Millisecond)
 	if err != nil || !ok || recovered.Fence <= old.Fence || recovered.Run.Attempt != 2 || recovered.Run.DraftText != "" {
 		t.Fatalf("recovery %+v %v", recovered, err)
 	}

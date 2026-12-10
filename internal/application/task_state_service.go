@@ -35,18 +35,43 @@ type TaskStateService struct {
 // methods consume these fixed ports instead of repeatedly discovering optional
 // repository capabilities after work has already been admitted.
 type taskStatePorts struct {
-	commits           harnessports.CommitDecisionStore
-	preparedEffects   harnessports.PreparedEffectStore
-	batchCommits      harnessports.CommitDecisionBatchStore
-	childJoin         harnessports.ChildJoinStore
-	admission         enterprisetask.AdmissionRepository
-	childControls     enterprisetask.ChildControlRepository
-	approvalExpiry    enterprisetask.ApprovalExpiryRepository
-	memory            agentpersistence.AgentTaskMemoryRepository
-	directClaims      agentpersistence.AgentTaskRunDirectClaimRepository
-	systemWorker      agentpersistence.AgentTaskRunSystemWorkerRepository
-	runtimeValidation activeHarnessRuntimeValidator
-	descriptor        executionCapabilityDescriptor
+	commits               harnessports.CommitDecisionStore
+	preparedEffects       harnessports.PreparedEffectStore
+	batchCommits          harnessports.CommitDecisionBatchStore
+	childJoin             harnessports.ChildJoinStore
+	admission             enterprisetask.AdmissionRepository
+	childControls         enterprisetask.ChildControlRepository
+	approvalExpiry        enterprisetask.ApprovalExpiryRepository
+	memory                agentpersistence.AgentTaskMemoryRepository
+	directClaims          agentpersistence.AgentTaskRunDirectClaimRepository
+	activatedDirectClaims taskActivatedDirectClaimRepository
+	systemWorker          agentpersistence.AgentTaskRunSystemWorkerRepository
+	runtimeValidation     activeHarnessRuntimeValidator
+	executionProjection   taskExecutionProjectionRepository
+	workflowCompletion    taskWorkflowCompletionRepository
+	recoveryProjection    taskRecoveryProjectionRepository
+	descriptor            executionCapabilityDescriptor
+}
+
+type taskExecutionProjectionRepository interface {
+	LoadTaskExecutionProjection(context.Context, string, string) (agentmodel.AgentTaskRun, bool, error)
+}
+
+type taskActivatedDirectClaimRepository interface {
+	ClaimAgentTaskRunWithCommittedState(context.Context, string, string, string, time.Time, time.Duration) (agentpersistence.AgentTaskClaim, harness.CommittedState, bool, error)
+}
+
+type taskWorkflowCompletionRepository interface {
+	ClaimTaskWorkflowCompletionDelivery(context.Context, agentmodel.AgentTaskRun, int64, time.Time) (bool, error)
+	ReleaseTaskWorkflowCompletionDelivery(context.Context, agentmodel.AgentTaskRun, int64) (bool, error)
+	UpdateTaskWorkflowCompletionDelivered(context.Context, agentmodel.AgentTaskRun, int64) (bool, error)
+}
+
+const taskWorkflowCompletionDeliveryClaimTTL = 2 * time.Minute
+
+type taskRecoveryProjectionRepository interface {
+	LoadPendingTaskWorkflowCompletion(context.Context, time.Time) (agentmodel.AgentTaskRun, bool, error)
+	LoadPendingTaskMemoryCandidateDelivery(context.Context) (agentmodel.AgentTaskRun, bool, error)
 }
 
 func compileTaskStatePorts(repository agentpersistence.AgentTaskRunRepository) taskStatePorts {
@@ -60,8 +85,12 @@ func compileTaskStatePorts(repository agentpersistence.AgentTaskRunRepository) t
 	ports.approvalExpiry, _ = repository.(enterprisetask.ApprovalExpiryRepository)
 	ports.memory, _ = repository.(agentpersistence.AgentTaskMemoryRepository)
 	ports.directClaims, _ = repository.(agentpersistence.AgentTaskRunDirectClaimRepository)
+	ports.activatedDirectClaims, _ = repository.(taskActivatedDirectClaimRepository)
 	ports.systemWorker, _ = repository.(agentpersistence.AgentTaskRunSystemWorkerRepository)
 	ports.runtimeValidation, _ = repository.(activeHarnessRuntimeValidator)
+	ports.executionProjection, _ = repository.(taskExecutionProjectionRepository)
+	ports.workflowCompletion, _ = repository.(taskWorkflowCompletionRepository)
+	ports.recoveryProjection, _ = repository.(taskRecoveryProjectionRepository)
 	ports.descriptor = newExecutionCapabilityDescriptor([]executionCapabilityValue{
 		{"task-state-admission:v1", ports.admission},
 		{"task-state-approval-expiry:v1", ports.approvalExpiry},
@@ -73,9 +102,33 @@ func compileTaskStatePorts(repository agentpersistence.AgentTaskRunRepository) t
 		{"task-state-memory:v1", ports.memory},
 		{"task-state-prepared-effect:v1", ports.preparedEffects},
 		{"task-state-runtime-validation:v1", ports.runtimeValidation},
+		{"task-state-execution-projection:v1", ports.executionProjection},
+		{"task-state-workflow-completion:v1", ports.workflowCompletion},
+		{"task-state-recovery-projection:v1", ports.recoveryProjection},
 		{"task-state-system-worker:v1", ports.systemWorker},
 	})
 	return ports
+}
+
+func (s *TaskStateService) loadTaskExecutionProjection(ctx context.Context, tenantID, runID string) (agentmodel.AgentTaskRun, bool, error) {
+	if s == nil || s.ports.executionProjection == nil {
+		return agentmodel.AgentTaskRun{}, false, unavailable("agent.task.execution_projection_unavailable")
+	}
+	return s.ports.executionProjection.LoadTaskExecutionProjection(ctx, tenantID, runID)
+}
+
+func (s *TaskStateService) loadPendingTaskWorkflowCompletion(ctx context.Context) (agentmodel.AgentTaskRun, bool, error) {
+	if s == nil || s.ports.recoveryProjection == nil {
+		return agentmodel.AgentTaskRun{}, false, unavailable("agent.task.recovery_projection_unavailable")
+	}
+	return s.ports.recoveryProjection.LoadPendingTaskWorkflowCompletion(ctx, s.now().UTC().Add(-taskWorkflowCompletionDeliveryClaimTTL))
+}
+
+func (s *TaskStateService) loadPendingTaskMemoryCandidateDelivery(ctx context.Context) (agentmodel.AgentTaskRun, bool, error) {
+	if s == nil || s.ports.recoveryProjection == nil {
+		return agentmodel.AgentTaskRun{}, false, unavailable("agent.task.recovery_projection_unavailable")
+	}
+	return s.ports.recoveryProjection.LoadPendingTaskMemoryCandidateDelivery(ctx)
 }
 
 func (s *TaskStateService) FreezeMemoryContext(ctx context.Context, run agentmodel.AgentTaskRun, owner string, token int64, snapshot agentsdk.MemoryContextSnapshot) (agentmodel.AgentTaskRun, error) {
@@ -461,6 +514,25 @@ func taskRetryJitterKey(tenantID, runID string) string {
 }
 
 func (s *TaskStateService) Complete(ctx context.Context, run agentmodel.AgentTaskRun, owner string, token int64, completion agentpersistence.AgentTaskRunCompletion) (agentmodel.AgentTaskRun, error) {
+	completed, err := s.projectTaskCompletion(run, owner, token, completion)
+	if err != nil {
+		return agentmodel.AgentTaskRun{}, err
+	}
+	if s.runtimeErr != nil {
+		return agentmodel.AgentTaskRun{}, fmt.Errorf("initialize Task Run Runtime: %w", s.runtimeErr)
+	}
+	if s.runRuntime == nil {
+		return agentmodel.AgentTaskRun{}, unavailable("agent.task.run_runtime_unavailable")
+	}
+	transition, failureClass := taskTerminalKernelTransition(completed.Status)
+	err = s.commitClaimedTaskProjection(ctx, completed, agentmodel.AgentTaskRunRunning, owner, token, transition, failureClass, completed.LastErrorCode)
+	if err != nil {
+		return agentmodel.AgentTaskRun{}, err
+	}
+	return completed, nil
+}
+
+func (s *TaskStateService) projectTaskCompletion(run agentmodel.AgentTaskRun, owner string, token int64, completion agentpersistence.AgentTaskRunCompletion) (agentmodel.AgentTaskRun, error) {
 	if s == nil || s.repository == nil {
 		return agentmodel.AgentTaskRun{}, unavailable("agent.task.repository_unavailable")
 	}
@@ -477,17 +549,6 @@ func (s *TaskStateService) Complete(ctx context.Context, run agentmodel.AgentTas
 		run.Attempts[len(run.Attempts)-1].ErrorCode = run.LastErrorCode
 		run.Attempts[len(run.Attempts)-1].ExternalRunID = strings.TrimSpace(completion.ExternalRunID)
 	}
-	if s.runtimeErr != nil {
-		return agentmodel.AgentTaskRun{}, fmt.Errorf("initialize Task Run Runtime: %w", s.runtimeErr)
-	}
-	if s.runRuntime == nil {
-		return agentmodel.AgentTaskRun{}, unavailable("agent.task.run_runtime_unavailable")
-	}
-	transition, failureClass := taskTerminalKernelTransition(run.Status)
-	err := s.commitClaimedTaskProjection(ctx, run, agentmodel.AgentTaskRunRunning, owner, token, transition, failureClass, run.LastErrorCode)
-	if err != nil {
-		return agentmodel.AgentTaskRun{}, err
-	}
 	return run, nil
 }
 
@@ -499,11 +560,76 @@ func (s *TaskStateService) MarkWorkflowCompletionDelivered(ctx context.Context, 
 	if err != nil || !found {
 		return run, err
 	}
-	if !run.Status.Terminal() {
-		return run, conflict("agent.task.workflow_completion_not_terminal")
+	claimed, owned, err := s.claimWorkflowCompletionDelivery(ctx, run)
+	if err != nil || !owned {
+		return claimed, err
 	}
-	if !run.Reconciliation.Required && run.Reconciliation.State == "workflow_callback_delivered" {
-		return run, nil
+	return s.markWorkflowCompletionDelivered(ctx, claimed)
+}
+
+// claimWorkflowCompletionDelivery is the cross-process ownership boundary for
+// the external workflow callback. Both the normal executor and recovery worker
+// must win this durable CAS before calling the Host.
+func (s *TaskStateService) claimWorkflowCompletionDelivery(ctx context.Context, run agentmodel.AgentTaskRun) (agentmodel.AgentTaskRun, bool, error) {
+	if s == nil || s.repository == nil || s.ports.workflowCompletion == nil {
+		return agentmodel.AgentTaskRun{}, false, unavailable("agent.task.workflow_completion_projection_unavailable")
+	}
+	if !run.Status.Terminal() || run.ProcessID == "" || !run.Reconciliation.Required {
+		return run, false, conflict("agent.task.workflow_completion_not_pending")
+	}
+	now := s.now().UTC()
+	if run.Reconciliation.State == "workflow_callback_delivering" {
+		if run.Reconciliation.LastCheckedAt == nil || run.Reconciliation.LastCheckedAt.After(now.Add(-taskWorkflowCompletionDeliveryClaimTTL)) {
+			return run, false, nil
+		}
+	} else if run.Reconciliation.State != "workflow_callback_pending" {
+		return run, false, conflict("agent.task.workflow_completion_not_pending")
+	}
+	expectedRevision := run.Revision
+	run.Reconciliation.State = "workflow_callback_delivering"
+	run.Reconciliation.Reason = "workflow completion callback delivery is in progress"
+	run.Reconciliation.LastCheckedAt = &now
+	run.UpdatedAt, run.Revision = now, run.Revision+1
+	updated, err := s.ports.workflowCompletion.ClaimTaskWorkflowCompletionDelivery(ctx, run, expectedRevision, now.Add(-taskWorkflowCompletionDeliveryClaimTTL))
+	if err != nil || !updated {
+		return run, false, err
+	}
+	return run, true, nil
+}
+
+func (s *TaskStateService) releaseWorkflowCompletionDelivery(ctx context.Context, run agentmodel.AgentTaskRun) (agentmodel.AgentTaskRun, error) {
+	if s == nil || s.repository == nil || s.ports.workflowCompletion == nil {
+		return agentmodel.AgentTaskRun{}, unavailable("agent.task.workflow_completion_projection_unavailable")
+	}
+	if !run.Status.Terminal() || !run.Reconciliation.Required || run.Reconciliation.State != "workflow_callback_delivering" {
+		return run, conflict("agent.task.workflow_completion_delivery_not_owned")
+	}
+	expectedRevision := run.Revision
+	now := s.now().UTC()
+	run.Reconciliation.State = "workflow_callback_pending"
+	run.Reconciliation.Reason = "workflow completion callback has not been acknowledged"
+	run.Reconciliation.LastCheckedAt = &now
+	run.UpdatedAt, run.Revision = now, run.Revision+1
+	updated, err := s.ports.workflowCompletion.ReleaseTaskWorkflowCompletionDelivery(ctx, run, expectedRevision)
+	if err != nil {
+		return agentmodel.AgentTaskRun{}, err
+	}
+	if !updated {
+		return agentmodel.AgentTaskRun{}, conflict("agent.task.workflow_completion_delivery_conflict")
+	}
+	return run, nil
+}
+
+// markWorkflowCompletionDelivered records acknowledgement from the exact
+// terminal projection that was delivered to the workflow Host. The execution
+// path already owns that committed value, so reloading the whole Task Run here
+// would turn one acknowledgement into another management-model read.
+func (s *TaskStateService) markWorkflowCompletionDelivered(ctx context.Context, run agentmodel.AgentTaskRun) (agentmodel.AgentTaskRun, error) {
+	if s == nil || s.repository == nil {
+		return agentmodel.AgentTaskRun{}, unavailable("agent.task.repository_unavailable")
+	}
+	if !run.Status.Terminal() || run.Reconciliation.State != "workflow_callback_delivering" || !run.Reconciliation.Required {
+		return run, conflict("agent.task.workflow_completion_not_terminal")
 	}
 	expectedRevision := run.Revision
 	now := s.now().UTC()
@@ -512,12 +638,15 @@ func (s *TaskStateService) MarkWorkflowCompletionDelivered(ctx context.Context, 
 	run.Reconciliation.Reason = ""
 	run.Reconciliation.LastCheckedAt = &now
 	run.UpdatedAt, run.Revision = now, run.Revision+1
-	if err := s.repository.SaveTerminalOverride(ctx, run, expectedRevision); err != nil {
-		latest, found, getErr := s.Get(ctx, tenantID, runID)
-		if getErr == nil && found && latest.Status.Terminal() && !latest.Reconciliation.Required && latest.Reconciliation.State == "workflow_callback_delivered" {
-			return latest, nil
-		}
+	if s.ports.workflowCompletion == nil {
+		return agentmodel.AgentTaskRun{}, unavailable("agent.task.workflow_completion_projection_unavailable")
+	}
+	updated, err := s.ports.workflowCompletion.UpdateTaskWorkflowCompletionDelivered(ctx, run, expectedRevision)
+	if err != nil {
 		return agentmodel.AgentTaskRun{}, err
+	}
+	if !updated {
+		return agentmodel.AgentTaskRun{}, conflict("agent.task.workflow_completion_state_conflict")
 	}
 	return run, nil
 }

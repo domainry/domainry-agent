@@ -289,26 +289,14 @@ func conversationModelFailureWasSettled(cause error, attempt agentsdk.Conversati
 }
 
 func (s *conversationModelUseCases) generateConversationSummary(ctx context.Context, claim persistence.ConversationClaim, step int, input agentsdk.ConversationModelRequest, invocation enterpriseconversation.ModelInvocationBoundary) (agentsdk.ConversationModelResult, error) {
-	authorizationStage := "summary"
-	if input.Purpose == "memory" {
-		authorizationStage = "memory"
-	}
 	descriptor, err := s.currentConversationModelDescriptor(ctx)
 	if err != nil {
 		return agentsdk.ConversationModelResult{}, err
 	}
 	for {
-		recovering, recoveryErr := recoveringConversationModelEffect(ctx, claim, step)
+		_, recoveryErr := recoveringConversationModelEffect(ctx, claim, step)
 		if recoveryErr != nil {
 			return agentsdk.ConversationModelResult{}, recoveryErr
-		}
-		if !recovering {
-			if err := s.authorizeConversationClaim(ctx, claim, authorizationStage); err != nil {
-				return agentsdk.ConversationModelResult{}, err
-			}
-			if err := s.authorizeConversationModelInput(ctx, claim, input); err != nil {
-				return agentsdk.ConversationModelResult{}, err
-			}
 		}
 		attempt, err := s.beginConversationModelAttempt(ctx, claim, step)
 		if err != nil {

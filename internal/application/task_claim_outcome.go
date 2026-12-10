@@ -91,16 +91,25 @@ func (coordinator *taskClaimOutcomeCoordinator) NotifyWorkflow(ctx context.Conte
 func (coordinator *taskClaimOutcomeCoordinator) Settle(
 	ctx context.Context,
 	claim agentpersistence.AgentTaskClaim,
-	result agentsdk.TaskResult,
-	authorization modulehost.TaskAuthorization,
-	rawEvidenceRef string,
-	failureClass harness.FailureClass,
-	providerUncertain bool,
-	executeErr error,
+	executed taskProviderExecution,
 ) (taskClaimSettlement, error) {
 	if coordinator == nil || coordinator.state == nil || coordinator.results == nil {
 		return taskClaimSettlement{}, unavailable("agent.task.outcome_coordinator_unavailable")
 	}
+	if executed.Completed != nil {
+		completed := *executed.Completed
+		if completed.ID != claim.Run.ID || completed.TenantID != claim.Run.TenantID || !completed.Status.Terminal() {
+			return taskClaimSettlement{}, errors.Join(executed.Err, fmt.Errorf("committed Task terminal projection is invalid"))
+		}
+		var notifyErr error
+		if completed.ProcessID != "" {
+			notifyErr = coordinator.NotifyWorkflow(ctx, completed)
+		}
+		return taskClaimSettlement{}, errors.Join(executed.Err, notifyErr)
+	}
+	result, authorization := executed.Result, executed.Authorization
+	rawEvidenceRef, failureClass := executed.RawEvidenceRef, executed.FailureClass
+	providerUncertain, executeErr := executed.ProviderUncertain, executed.Err
 	run, refreshErr := coordinator.reloadClaimedTask(ctx, claim.Run, claim.Lease)
 	if refreshErr != nil {
 		return taskClaimSettlement{}, errors.Join(executeErr, refreshErr)

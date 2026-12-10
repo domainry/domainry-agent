@@ -5,10 +5,10 @@ import (
 	"strings"
 
 	"github.com/domainry/domainry-agent/internal/harness"
+	agentdriver "github.com/domainry/domainry-agent/internal/infrastructure/persistence/driver"
 	ormschema "github.com/domainry/domainry-orm/schema"
 
 	"github.com/domainry/domainry-agent-sdk/modulehost"
-	ormdialect "github.com/domainry/domainry-orm/dialect"
 )
 
 const (
@@ -19,16 +19,10 @@ const (
 // SchemaMigrations is the sole source of Agent-owned DDL. Embedded modules
 // submit it to the host registrar; standalone SaaS applies the same history to
 // its own database and migration ledger.
-func SchemaMigrations(driver, schema string) ([]modulehost.SchemaMigration, error) {
-	parsed, err := ormdialect.Parse(driver)
-	if err != nil {
-		return nil, fmt.Errorf("Agent database driver %q is unsupported: %w", driver, err)
+func SchemaMigrations(renderer modulehost.Dialect, engine agentdriver.Engine) ([]modulehost.SchemaMigration, error) {
+	if renderer == nil || engine == nil {
+		return nil, fmt.Errorf("Agent schema renderer and database Engine are required")
 	}
-	dialect, err := ormdialect.New(parsed.Name())
-	if err != nil {
-		return nil, fmt.Errorf("create Agent database dialect: %w", err)
-	}
-	renderer := dialect.WithSchema(schema)
 	statements := make([]string, 0, 16)
 	// Migration statement order is part of the host-owned checksum. Keep this
 	// source-owned history deterministic; ranging over a map here made the same
@@ -48,6 +42,8 @@ func SchemaMigrations(driver, schema string) ([]modulehost.SchemaMigration, erro
 		{name: agentReleaseRegressionTable, builder: agentReleaseRegressionTableBuilder(renderer)},
 		{name: agentRunSchedulerClockTable, builder: agentRunSchedulerClockTableBuilder(renderer)},
 		{name: agentRunSchedulerScopeTable, builder: agentRunSchedulerScopeTableBuilder(renderer)},
+		{name: agentTaskReadyQueueTable, builder: agentTaskReadyQueueTableBuilder(renderer)},
+		{name: agentConversationReadyQueueTable, builder: agentConversationReadyQueueTableBuilder(renderer)},
 		{name: agentRunTable, builder: agentRunTableBuilder(renderer)},
 		{name: harnessRunJournalTable, builder: harnessRunJournalTableBuilder(renderer)},
 		{name: harnessRunEffectTable, builder: harnessRunEffectTableBuilder(renderer)},
@@ -78,10 +74,9 @@ func SchemaMigrations(driver, schema string) ([]modulehost.SchemaMigration, erro
 	}{
 		{name: "idx_agent_run_harness_claim_v1", columns: []string{"harness_mode", "kernel_status", "ready_at", "lease_expires_at", "created_at", "run_id"}},
 		{name: "idx_agent_run_task_claim_v1", columns: []string{"run_kind", "tenant_id", "ready_at", "created_at", "run_id", "status", "lease_expires_at"}},
-		{name: "idx_agent_run_task_global_claim_v1", columns: []string{"run_kind", "status", "ready_at", "lease_expires_at", "created_at", "run_id"}},
-		{name: "idx_agent_run_interactive_claim_v1", columns: []string{"run_kind", "status", "ready_at", "lease_expires_at", "created_at", "run_id"}},
-		{name: "idx_agent_run_task_process_v1", columns: []string{"run_kind", "tenant_id", "process_id", "status"}},
-		{name: "idx_agent_run_task_key_v1", columns: []string{"run_kind", "tenant_id", "task_key", "status"}},
+		{name: "idx_agent_run_interactive_claim_v1", columns: []string{"run_kind", "tenant_id", "status", "ready_at", "lease_expires_at", "created_at", "run_id"}},
+		{name: "idx_agent_run_task_process_v1", columns: []string{"process_id", "run_kind", "tenant_id", "status", "created_at"}},
+		{name: "idx_agent_run_task_key_v1", columns: []string{"task_key", "run_kind", "tenant_id", "status", "created_at"}},
 		{name: "idx_agent_run_task_memory_sli_v1", columns: []string{"run_kind", "task_memory_present", "task_memory_frozen_at"}},
 		{name: "idx_agent_run_interactive_list_v1", columns: []string{"run_kind", "tenant_id", "user_id", "role_key", "status", "created_at"}},
 		{name: "idx_agent_run_parent_children_v1", columns: []string{"harness_relation_kind", "harness_parent_namespace", "harness_parent_scope_key", "harness_parent_run_id", "kernel_status", "created_at"}},
@@ -93,6 +88,25 @@ func SchemaMigrations(driver, schema string) ([]modulehost.SchemaMigration, erro
 		}
 		statements = append(statements, statement)
 	}
+	taskReadyIndex, _, buildErr := ormschema.NewIndex(renderer, "idx_agent_task_ready_claim_v1", agentTaskReadyQueueTable).
+		Columns("tenant_id", "ready_at", "created_at", "run_id").Build()
+	if buildErr != nil {
+		return nil, fmt.Errorf("build Agent Task ready queue index: %w", buildErr)
+	}
+	statements = append(statements, taskReadyIndex)
+	conversationReadyIndex, _, buildErr := ormschema.NewIndex(renderer, "idx_agent_conversation_ready_claim_v1", agentConversationReadyQueueTable).
+		Columns("runtime_id", "ready_at", "tenant_id", "owner_key", "created_at", "run_id").Build()
+	if buildErr != nil {
+		return nil, fmt.Errorf("build Agent Conversation ready queue index: %w", buildErr)
+	}
+	statements = append(statements, conversationReadyIndex)
+	dialectStatements, buildErr := engine.BuildAgentSchemaDialectStatements(renderer, agentdriver.AgentSchemaPlan{
+		RunTable: agentRunTable, SchedulerSequence: agentRunSchedulerSequence,
+	})
+	if buildErr != nil {
+		return nil, buildErr
+	}
+	statements = append(statements, dialectStatements...)
 	effectIndex, _, buildErr := ormschema.NewIndex(renderer, "idx_agent_run_effect_attempt_v1", harnessRunEffectTable).
 		Columns("run_namespace", "scope_key", "run_id", "handler_key", "attempt_number", "status").Build()
 	if buildErr != nil {
@@ -257,6 +271,7 @@ func agentRunSchedulerClockTableBuilder(renderer modulehost.Dialect) *ormschema.
 	return ormschema.NewTableWithRequiredColumns(renderer, agentRunSchedulerClockTable, physicalID()).IfNotExists().Columns(
 		required("queue_key", ormschema.TextKey(191)),
 		required("next_sequence", ormschema.BigInt()).DefaultValue(0),
+		required("last_recovery_at", ormschema.BigInt()).DefaultValue(0),
 		required("updated_at", ormschema.BigInt()).DefaultValue(0),
 	).PrimaryKey("id").Unique("queue_key")
 }
@@ -270,6 +285,30 @@ func agentRunSchedulerScopeTableBuilder(renderer modulehost.Dialect) *ormschema.
 		required("last_sequence", ormschema.BigInt()).DefaultValue(0),
 		required("updated_at", ormschema.BigInt()).DefaultValue(0),
 	).PrimaryKey("id").Unique("queue_key", "scope_kind", "tenant_key", "subject_key")
+}
+
+func agentTaskReadyQueueTableBuilder(renderer modulehost.Dialect) *ormschema.TableBuilder {
+	return ormschema.NewTableWithRequiredColumns(renderer, agentTaskReadyQueueTable, physicalID()).IfNotExists().Columns(
+		required("tenant_id", ormschema.TextKey(255)),
+		required("run_id", ormschema.TextKey(agentRunIndexKeyLength)),
+		required("ready_at", ormschema.BigInt()).DefaultValue(0),
+		required("created_at", ormschema.BigInt()).DefaultValue(0),
+		required("updated_at", ormschema.BigInt()).DefaultValue(0),
+	).PrimaryKey("id").Unique("tenant_id", "run_id")
+}
+
+func agentConversationReadyQueueTableBuilder(renderer modulehost.Dialect) *ormschema.TableBuilder {
+	return ormschema.NewTableWithRequiredColumns(renderer, agentConversationReadyQueueTable, physicalID()).IfNotExists().Columns(
+		required("runtime_id", ormschema.TextKey(255)),
+		required("tenant_id", ormschema.TextKey(255)),
+		required("owner_key", ormschema.TextKey(255)),
+		required("scope_key", ormschema.TextKey(255)),
+		required("conversation_id", ormschema.TextKey(255)),
+		required("run_id", ormschema.TextKey(agentRunIndexKeyLength)),
+		required("ready_at", ormschema.BigInt()).DefaultValue(0),
+		required("created_at", ormschema.BigInt()).DefaultValue(0),
+		required("updated_at", ormschema.BigInt()).DefaultValue(0),
+	).PrimaryKey("id").Unique("scope_key", "run_id")
 }
 
 const (
@@ -294,6 +333,9 @@ const (
 	harnessChildControlTable             = "_agent_run_child_controls"
 	agentRunSchedulerClockTable          = "_agent_run_scheduler_clocks"
 	agentRunSchedulerScopeTable          = "_agent_run_scheduler_scopes"
+	agentRunSchedulerSequence            = "_agent_run_scheduler_sequence"
+	agentTaskReadyQueueTable             = "_agent_task_ready_queue"
+	agentConversationReadyQueueTable     = "_agent_conversation_ready_queue"
 	agentTaskToolCallTable               = "_agent_task_tool_calls"
 	agentTaskOperatorActionTable         = "_agent_task_operator_actions"
 	agentTaskMemoryReceiptTable          = "_agent_task_memory_candidate_receipts"
@@ -528,6 +570,7 @@ func agentRunTableBuilder(renderer modulehost.Dialect) *ormschema.TableBuilder {
 		optional("harness_release_digest", ormschema.TextKey(64)),
 		required("harness_policy_revision", ormschema.TextKey(128)).DefaultValue(""),
 		optional("harness_policy_digest", ormschema.TextKey(64)),
+		required("harness_memory_read", ormschema.Boolean()).DefaultValue(false),
 		optional("harness_relation_kind", ormschema.TextKey(32)),
 		optional("harness_parent_namespace", ormschema.TextKey(64)),
 		optional("harness_parent_scope_key", ormschema.TextKey(255)),

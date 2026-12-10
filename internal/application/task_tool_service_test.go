@@ -48,9 +48,11 @@ type taskToolStateStub struct {
 	markErr    error
 	waited     bool
 	proposalID string
+	getCalls   int
 }
 
-func (s taskToolStateStub) Get(context.Context, string, string) (agentmodel.AgentTaskRun, bool, error) {
+func (s *taskToolStateStub) Get(context.Context, string, string) (agentmodel.AgentTaskRun, bool, error) {
+	s.getCalls++
 	return s.run, true, nil
 }
 
@@ -58,6 +60,29 @@ func (s *taskToolStateStub) MarkWorkflowCompletionDelivered(context.Context, str
 	s.marked = true
 	s.markCalls++
 	return s.run, s.markErr
+}
+
+func (s *taskToolStateStub) claimWorkflowCompletionDelivery(_ context.Context, run agentmodel.AgentTaskRun) (agentmodel.AgentTaskRun, bool, error) {
+	run.Reconciliation.Required = true
+	run.Reconciliation.State = "workflow_callback_delivering"
+	s.run = run
+	return run, true, nil
+}
+
+func (s *taskToolStateStub) releaseWorkflowCompletionDelivery(_ context.Context, run agentmodel.AgentTaskRun) (agentmodel.AgentTaskRun, error) {
+	run.Reconciliation.Required = true
+	run.Reconciliation.State = "workflow_callback_pending"
+	s.run = run
+	return run, nil
+}
+
+func (s *taskToolStateStub) markWorkflowCompletionDelivered(_ context.Context, run agentmodel.AgentTaskRun) (agentmodel.AgentTaskRun, error) {
+	s.marked = true
+	s.markCalls++
+	run.Reconciliation.Required = false
+	run.Reconciliation.State = "workflow_callback_delivered"
+	s.run = run
+	return run, s.markErr
 }
 
 func (s *taskToolStateStub) WaitForApproval(_ context.Context, run agentmodel.AgentTaskRun, owner string, token int64, proposalID string, evidence agentmodel.AgentTaskExecutionEvidence) (agentmodel.AgentTaskRun, error) {
@@ -265,6 +290,8 @@ func TestTaskExecutionNotifiesWorkflowAfterAgentTerminalState(t *testing.T) {
 	// The worker's local run predates fenced tool writes; the persisted run is
 	// the completion ledger. Database SaveRunning merges those writes at commit.
 	state.run.Evidence = agentmodel.AgentTaskExecutionEvidence{Model: "actual-model", ToolInvocationRefs: []string{"tool-1"}, ToolInvocations: []agentmodel.AgentTaskToolInvocationEvidence{{Ref: "tool-1", Tool: agentsdk.AgentToolKnowledgeSearch, Status: "executed", InputHash: "input", OutputHash: "output", Knowledge: taskKnowledgeFixture()}}}
+	state.run.ToolCallCount = 1
+	run.ToolCallCount = 1
 	if err := service.runSource.outcomes.NotifyWorkflow(t.Context(), run); err != nil {
 		t.Fatal(err)
 	}
@@ -277,8 +304,43 @@ func TestTaskExecutionNotifiesWorkflowAfterAgentTerminalState(t *testing.T) {
 	if state.markCalls != 1 {
 		t.Fatalf("workflow delivery was recorded %d times", state.markCalls)
 	}
+	if state.getCalls != 1 {
+		t.Fatalf("tool-bearing workflow delivery read state %d times", state.getCalls)
+	}
 	if len(host.completion.Evidence.ToolInvocations) != 1 || host.completion.Evidence.ToolInvocations[0].OutputHash != "output" || host.completion.Evidence.Model != "actual-model" || host.completion.Evidence.ToolInvocations[0].Knowledge == nil || host.completion.Evidence.ToolInvocations[0].Knowledge.Citations[0].DocumentID != "doc-a" {
 		t.Fatal("callback lost committed ledger", host.completion.Evidence)
+	}
+}
+
+type taskWorkflowCommittedStateStub struct {
+	taskToolStateStub
+	committed agentmodel.AgentTaskRun
+}
+
+func (s *taskWorkflowCommittedStateStub) markWorkflowCompletionDelivered(_ context.Context, run agentmodel.AgentTaskRun) (agentmodel.AgentTaskRun, error) {
+	s.marked = true
+	s.markCalls++
+	s.committed = run
+	return run, s.markErr
+}
+
+func TestTaskWorkflowNotifierUsesCommittedNoToolProjectionWithoutReload(t *testing.T) {
+	run := agentmodel.AgentTaskRun{
+		ID: "task-no-tool", TenantID: "tenant-1", ProcessID: "process-1", NodeInstanceID: "node-1",
+		TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunSucceeded,
+		Reconciliation: agentmodel.AgentTaskReconciliation{Required: true, State: "workflow_callback_pending"},
+	}
+	state := &taskWorkflowCommittedStateStub{taskToolStateStub: taskToolStateStub{run: run}}
+	host := &taskToolHostStub{}
+	service := NewTaskExecutionService(state, nil, "worker-1")
+	if err := service.BindHost(host); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.runSource.outcomes.NotifyWorkflow(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	if state.getCalls != 0 || state.markCalls != 1 || state.committed.ID != run.ID || host.completion.TaskRunID != run.ID {
+		t.Fatalf("get_calls=%d mark_calls=%d committed=%+v completion=%+v", state.getCalls, state.markCalls, state.committed, host.completion)
 	}
 }
 
@@ -313,7 +375,7 @@ func (s *taskCallbackReadState) Get(context.Context, string, string) (agentmodel
 func TestTaskWorkflowCallbackDoesNotAcknowledgeMissingOrForeignCommittedState(t *testing.T) {
 	for _, mode := range []string{"missing", "read error", "running", "foreign tenant", "foreign process", "foreign node", "foreign task"} {
 		t.Run(mode, func(t *testing.T) {
-			run := agentmodel.AgentTaskRun{ID: "run", TenantID: "tenant", ProcessID: "process", NodeInstanceID: "node", TaskKey: "task", TaskVersion: "1", Status: agentmodel.AgentTaskRunFailed}
+			run := agentmodel.AgentTaskRun{ID: "run", TenantID: "tenant", ProcessID: "process", NodeInstanceID: "node", TaskKey: "task", TaskVersion: "1", Status: agentmodel.AgentTaskRunFailed, ToolCallCount: 1}
 			s := &taskCallbackReadState{taskToolStateStub: taskToolStateStub{run: run}, found: true}
 			switch mode {
 			case "missing":

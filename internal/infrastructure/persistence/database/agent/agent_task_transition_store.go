@@ -130,6 +130,9 @@ func (s *AgentTaskRunStore) saveRunningOnce(ctx context.Context, run agentmodel.
 	if !updated {
 		return agentError("conflict", "agent.task.terminal_fence_rejected")
 	}
+	if err = s.syncAgentTaskReadyQueue(ctx, tx, run); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -187,6 +190,9 @@ func (s *AgentTaskRunStore) SaveWaitingApproval(ctx context.Context, run agentmo
 	if !updated {
 		return agentError("conflict", "agent.task.approval_state_conflict")
 	}
+	if err = s.syncAgentTaskReadyQueue(ctx, tx, run); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -221,6 +227,9 @@ func (s *AgentTaskRunStore) SaveTerminalOverride(ctx context.Context, run agentm
 	}
 	if !updated {
 		return agentError("conflict", "agent.task.override_state_conflict")
+	}
+	if err = s.syncAgentTaskReadyQueue(ctx, tx, run); err != nil {
+		return err
 	}
 	if err = s.persistPendingAgentTaskOperatorAction(ctx, tx, run); err != nil {
 		return err
@@ -290,8 +299,77 @@ func (s *AgentTaskRunStore) SaveOperationalTransition(ctx context.Context, run a
 	if !updated {
 		return agentError("conflict", "agent.task.operation_state_conflict")
 	}
+	if err = s.syncAgentTaskReadyQueue(ctx, tx, run); err != nil {
+		return err
+	}
 	if err = s.persistPendingAgentTaskOperatorAction(ctx, tx, run); err != nil {
 		return err
 	}
 	return tx.Commit()
+}
+
+func (s *AgentTaskRunStore) ClaimTaskWorkflowCompletionDelivery(ctx context.Context, run agentmodel.AgentTaskRun, expectedRevision int64, staleBefore time.Time) (bool, error) {
+	if !run.Status.Terminal() || !run.Reconciliation.Required || run.Reconciliation.State != "workflow_callback_delivering" || run.Reconciliation.LastCheckedAt == nil || expectedRevision <= 0 || run.Revision != expectedRevision+1 || staleBefore.IsZero() {
+		return false, agentError("bad_request", "agent.task.workflow_completion_claim_invalid")
+	}
+	payload, err := marshalAgentTaskValueSnapshot(run)
+	if err != nil {
+		return false, err
+	}
+	pending := query.Equal("task_reconciliation_state", "workflow_callback_pending")
+	staleDelivery := query.And(
+		query.Equal("task_reconciliation_state", "workflow_callback_delivering"),
+		query.LessThanOrEqual("task_reconciliation_checked_at", staleBefore.UTC().UnixMilli()),
+	)
+	builder := query.NewTenantUpdateBuilder(s.store.Renderer(), agentRunTable, run.TenantID).
+		Set("payload_json", payload).Set("updated_at", run.UpdatedAt.UnixMilli()).Where(query.And(
+		agentTaskStatusPredicate(run.ID, run.Status), query.Equal("task_revision", expectedRevision),
+		query.Equal("task_reconciliation_required", true), query.Or(pending, staleDelivery),
+	))
+	statement, args, err := setAgentTaskRuntimeProjection(builder, run).Build()
+	if err != nil {
+		return false, err
+	}
+	result, err := s.db.ExecContext(ctx, statement, args...)
+	if err != nil {
+		return false, err
+	}
+	return agentTaskExactlyOneRow(result)
+}
+
+func (s *AgentTaskRunStore) ReleaseTaskWorkflowCompletionDelivery(ctx context.Context, run agentmodel.AgentTaskRun, expectedRevision int64) (bool, error) {
+	if !run.Status.Terminal() || !run.Reconciliation.Required || run.Reconciliation.State != "workflow_callback_pending" || expectedRevision <= 0 || run.Revision != expectedRevision+1 {
+		return false, agentError("bad_request", "agent.task.workflow_completion_release_invalid")
+	}
+	return s.updateTaskWorkflowCompletionDelivery(ctx, run, expectedRevision, "workflow_callback_delivering")
+}
+
+// UpdateTaskWorkflowCompletionDelivered is the terminal acknowledgement path.
+// It accepts only the caller that owns the durable delivering revision.
+func (s *AgentTaskRunStore) UpdateTaskWorkflowCompletionDelivered(ctx context.Context, run agentmodel.AgentTaskRun, expectedRevision int64) (bool, error) {
+	if !run.Status.Terminal() || run.Reconciliation.Required || run.Reconciliation.State != "workflow_callback_delivered" || expectedRevision <= 0 || run.Revision != expectedRevision+1 {
+		return false, agentError("bad_request", "agent.task.workflow_completion_state_invalid")
+	}
+	return s.updateTaskWorkflowCompletionDelivery(ctx, run, expectedRevision, "workflow_callback_delivering")
+}
+
+func (s *AgentTaskRunStore) updateTaskWorkflowCompletionDelivery(ctx context.Context, run agentmodel.AgentTaskRun, expectedRevision int64, previousState string) (bool, error) {
+	payload, err := marshalAgentTaskValueSnapshot(run)
+	if err != nil {
+		return false, err
+	}
+	builder := query.NewTenantUpdateBuilder(s.store.Renderer(), agentRunTable, run.TenantID).
+		Set("payload_json", payload).Set("updated_at", run.UpdatedAt.UnixMilli()).Where(query.And(
+		agentTaskStatusPredicate(run.ID, run.Status), query.Equal("task_revision", expectedRevision),
+		query.Equal("task_reconciliation_required", true), query.Equal("task_reconciliation_state", previousState),
+	))
+	statement, args, err := setAgentTaskRuntimeProjection(builder, run).Build()
+	if err != nil {
+		return false, err
+	}
+	result, err := s.db.ExecContext(ctx, statement, args...)
+	if err != nil {
+		return false, err
+	}
+	return agentTaskExactlyOneRow(result)
 }

@@ -344,6 +344,10 @@ func TestConversationClaimSeparatesUnsettledModelFromSettledReceiptOnPostgreSQL(
 			if _, err = fixture.store.Database().ExecContext(t.Context(), statement, args...); err != nil {
 				t.Fatal(err)
 			}
+			clock := fixture.store.Renderer().Table(agentRunSchedulerClockTable)
+			if _, err = fixture.store.Database().ExecContext(t.Context(), "UPDATE "+clock+" SET last_recovery_at=0 WHERE queue_key=$1", runReadyQueueKey(agentRunKindConversation, authority.RuntimeID)); err != nil {
+				t.Fatal(err)
+			}
 			recovered, found, err := repository.Claim(t.Context(), authority.RuntimeID, "claim-model-recovery-"+scenario.name, time.Minute)
 			if err != nil || !found {
 				t.Fatalf("recovered=%+v found=%t err=%v", recovered, found, err)

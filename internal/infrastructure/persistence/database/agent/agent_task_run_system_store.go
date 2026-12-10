@@ -10,6 +10,7 @@ import (
 
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
+	agentdriver "github.com/domainry/domainry-agent/internal/infrastructure/persistence/driver"
 	sharedworkerscope "github.com/domainry/domainry-foundation/workerscope"
 	"github.com/domainry/domainry-orm/query"
 )
@@ -17,7 +18,8 @@ import (
 const (
 	agentTaskWorkerScopeAlias    = "task_worker_scope"
 	agentTaskSchedulerScopeAlias = "task_scheduler_scope"
-	agentTaskEligibleRunAlias    = "eligible_task_run"
+	agentTaskReadyRunAlias       = "ready_task_run"
+	agentTaskTakeoverRunAlias    = "takeover_task_run"
 )
 
 func (s *AgentTaskRunStore) ListAgentTaskRunsForWorker(ctx context.Context, scope agentpersistence.SystemScope, filter agentpersistence.AgentTaskRunFilter) ([]agentmodel.AgentTaskRun, error) {
@@ -59,6 +61,77 @@ func (s *AgentTaskRunStore) ListAgentTaskRunsForWorker(ctx context.Context, scop
 	return out, nil
 }
 
+func (s *AgentTaskRunStore) LoadPendingTaskWorkflowCompletion(ctx context.Context, staleBefore time.Time) (agentmodel.AgentTaskRun, bool, error) {
+	terminal := []any{
+		string(agentmodel.AgentTaskRunSucceeded), string(agentmodel.AgentTaskRunManualReview), string(agentmodel.AgentTaskRunRejected),
+		string(agentmodel.AgentTaskRunNoResult), string(agentmodel.AgentTaskRunFailed), string(agentmodel.AgentTaskRunCancelled), string(agentmodel.AgentTaskRunDeadLetter),
+	}
+	run, found, err := s.loadPendingTaskRecoveryProjection(ctx, query.And(
+		agentRunKindPredicate(agentRunKindTask), query.In("status", terminal...), query.NotEqual("process_id", ""),
+		query.Equal("task_reconciliation_required", true), query.Or(
+			query.Equal("task_reconciliation_state", "workflow_callback_pending"),
+			query.And(query.Equal("task_reconciliation_state", "workflow_callback_delivering"), query.LessThanOrEqual("task_reconciliation_checked_at", staleBefore.UTC().UnixMilli())),
+		),
+	))
+	if err != nil || !found {
+		return run, found, err
+	}
+	runs := []agentmodel.AgentTaskRun{run}
+	candidateAttempts, err := s.hydrateAgentTaskAttempts(ctx, s.db, runs)
+	if err != nil {
+		return agentmodel.AgentTaskRun{}, false, err
+	}
+	if memory := runs[0].Evidence.Memory; memory != nil && len(memory.Candidates) != 0 {
+		if err = s.hydrateAgentTaskMemoryCandidateReceipts(ctx, s.db, runs, candidateAttempts); err != nil {
+			return agentmodel.AgentTaskRun{}, false, err
+		}
+	}
+	if runs[0].ToolCallCount > 0 {
+		if err = s.hydrateAgentTaskToolInvocations(ctx, s.db, runs); err != nil {
+			return agentmodel.AgentTaskRun{}, false, err
+		}
+	}
+	if runs[0].Status == agentmodel.AgentTaskRunManualReview || runs[0].Status == agentmodel.AgentTaskRunRejected {
+		if err = s.hydrateAgentTaskOperatorActions(ctx, s.db, runs); err != nil {
+			return agentmodel.AgentTaskRun{}, false, err
+		}
+	}
+	return runs[0], true, nil
+}
+
+func (s *AgentTaskRunStore) LoadPendingTaskMemoryCandidateDelivery(ctx context.Context) (agentmodel.AgentTaskRun, bool, error) {
+	run, found, err := s.loadPendingTaskRecoveryProjection(ctx, query.And(
+		agentRunKindPredicate(agentRunKindTask), query.Equal("memory_candidate_state", memoryCandidateStatePending),
+	))
+	if err != nil || !found {
+		return run, found, err
+	}
+	runs := []agentmodel.AgentTaskRun{run}
+	candidateAttempts, err := s.hydrateAgentTaskAttempts(ctx, s.db, runs)
+	if err != nil {
+		return agentmodel.AgentTaskRun{}, false, err
+	}
+	if err = s.hydrateAgentTaskMemoryCandidateReceipts(ctx, s.db, runs, candidateAttempts); err != nil {
+		return agentmodel.AgentTaskRun{}, false, err
+	}
+	return runs[0], true, nil
+}
+
+func (s *AgentTaskRunStore) loadPendingTaskRecoveryProjection(ctx context.Context, predicate query.Predicate) (agentmodel.AgentTaskRun, bool, error) {
+	builder := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Alias(runReadyQueueCandidateAlias).
+		Projections(runReadyQueueProjections(agentTaskProjectionColumns())...).Where(predicate).Limit(1)
+	builder = applyRunReadyQueueFairness(builder, runReadyQueueKey(agentRunKindTask, ""), "")
+	statement, args, err := builder.Build()
+	if err != nil {
+		return agentmodel.AgentTaskRun{}, false, err
+	}
+	run, found, err := s.scanRun(s.db.QueryRowContext(ctx, statement, args...))
+	if err != nil || !found {
+		return run, found, err
+	}
+	return run, true, nil
+}
+
 func (s *AgentTaskRunStore) ClaimNextAgentTaskRunForWorker(ctx context.Context, scope agentpersistence.SystemScope, owner string, now time.Time, duration time.Duration) (agentpersistence.AgentTaskClaim, bool, error) {
 	if err := requireAgentTaskWorkerScope(scope); err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
@@ -87,6 +160,53 @@ func (s *AgentTaskRunStore) ClaimNextAgentTaskRunForWorker(ctx context.Context, 
 }
 
 func (s *AgentTaskRunStore) claimNextForWorkerOnce(ctx context.Context, owner string, now time.Time, duration time.Duration) (claim agentpersistence.AgentTaskClaim, found bool, returnErr error) {
+	if engine := s.store.DatabaseEngine(); engine != nil && engine.SupportsAgentTaskAtomicClaim() {
+		_, candidateFound, supported, candidateErr := s.selectAgentTaskSystemCandidate(ctx, s.db, now, duration, false)
+		if candidateErr != nil {
+			return agentpersistence.AgentTaskClaim{}, false, candidateErr
+		}
+		if supported && candidateFound {
+			tx, txErr := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+			if txErr != nil {
+				return agentpersistence.AgentTaskClaim{}, false, txErr
+			}
+			defer rollbackSQLTransaction(tx, "locked system Agent Task claim", &returnErr)
+			candidate, locked, lockSupported, lockErr := s.selectAgentTaskSystemCandidate(ctx, tx, now, duration, true)
+			if lockErr != nil {
+				return agentpersistence.AgentTaskClaim{}, false, lockErr
+			}
+			if !lockSupported {
+				return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("Agent Task system candidate lock is unsupported")
+			}
+			if !locked {
+				return agentpersistence.AgentTaskClaim{}, false, nil
+			}
+			claim, found, claimSupported, claimErr := s.claimAgentTaskCandidateAtomicallyWithDatabase(ctx, tx, candidate, owner, now, duration)
+			if claimErr != nil {
+				return agentpersistence.AgentTaskClaim{}, false, claimErr
+			}
+			if !claimSupported {
+				return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("Agent Task atomic system claim is unsupported")
+			}
+			if !found {
+				return agentpersistence.AgentTaskClaim{}, false, nil
+			}
+			if commitErr := tx.Commit(); commitErr != nil {
+				return agentpersistence.AgentTaskClaim{}, false, commitErr
+			}
+			return claim, true, nil
+		}
+		if supported && !candidateFound {
+			lastRecoveryAt, clockFound, clockErr := s.loadTaskRecoveryClock(ctx)
+			if clockErr != nil {
+				return agentpersistence.AgentTaskClaim{}, false, clockErr
+			}
+			turn := runReadyQueueTurn{queueKey: runReadyQueueKey(agentRunKindTask, ""), lastRecoveryAt: lastRecoveryAt}
+			if clockFound && !turn.recoveryProbeDue(now, duration) {
+				return agentpersistence.AgentTaskClaim{}, false, nil
+			}
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
@@ -96,8 +216,35 @@ func (s *AgentTaskRunStore) claimNextForWorkerOnce(ctx context.Context, owner st
 	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	tenantID, tenantFound, err := s.selectNextAgentTaskTenant(ctx, tx, now)
+	recoveryProbed := false
+	if turn.recoveryProbeDue(now, duration) {
+		probeLocked, lockErr := s.readyQueue.tryLockRecoveryProbe(ctx, tx, turn)
+		if lockErr != nil {
+			return agentpersistence.AgentTaskClaim{}, false, lockErr
+		}
+		if probeLocked {
+			tenantID, tenantFound, selectionErr := s.selectNextAgentTaskTenant(ctx, tx, now, true)
+			if selectionErr != nil {
+				return agentpersistence.AgentTaskClaim{}, false, selectionErr
+			}
+			if tenantFound {
+				candidate, candidateFound, candidateErr := s.selectAgentTaskTakeoverCandidate(ctx, tx, tenantID, now)
+				if candidateErr != nil || !candidateFound {
+					return agentpersistence.AgentTaskClaim{}, false, candidateErr
+				}
+				return s.claimAgentTaskCandidate(ctx, tx, turn, candidate, owner, now, duration)
+			}
+			if err = s.readyQueue.markRecoveryProbe(ctx, tx, turn, now); err != nil {
+				return agentpersistence.AgentTaskClaim{}, false, err
+			}
+			recoveryProbed = true
+		}
+	}
+	tenantID, tenantFound, err := s.selectNextAgentTaskTenant(ctx, tx, now, false)
 	if err != nil || !tenantFound {
+		if err == nil && recoveryProbed {
+			err = tx.Commit()
+		}
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
 	candidate, candidateFound, err := s.selectAgentTaskClaimCandidate(ctx, tx, tenantID, "", now)
@@ -107,13 +254,52 @@ func (s *AgentTaskRunStore) claimNextForWorkerOnce(ctx context.Context, owner st
 	return s.claimAgentTaskCandidate(ctx, tx, turn, candidate, owner, now, duration)
 }
 
+func (s *AgentTaskRunStore) loadTaskRecoveryClock(ctx context.Context) (int64, bool, error) {
+	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), agentRunSchedulerClockTable).
+		Columns("last_recovery_at").Where(query.Equal("queue_key", runReadyQueueKey(agentRunKindTask, ""))).Limit(1).Build()
+	if err != nil {
+		return 0, false, err
+	}
+	var lastRecoveryAt int64
+	if err = s.db.QueryRowContext(ctx, statement, args...).Scan(&lastRecoveryAt); errors.Is(err, sql.ErrNoRows) {
+		return 0, false, nil
+	} else if err != nil {
+		return 0, false, err
+	}
+	return lastRecoveryAt, true, nil
+}
+
+func (s *AgentTaskRunStore) selectAgentTaskSystemCandidate(ctx context.Context, database interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, now time.Time, duration time.Duration, lockCandidate bool) (runClaimCandidate, bool, bool, error) {
+	interval := duration / 2
+	if interval < time.Millisecond {
+		interval = time.Millisecond
+	}
+	plan := agentdriver.AgentTaskSystemCandidatePlan{
+		RunTable: agentRunTable, WorkerScopeTable: sharedworkerscope.TableName,
+		SchedulerClockTable: agentRunSchedulerClockTable, SchedulerScopeTable: agentRunSchedulerScopeTable,
+		ReturningColumns: runClaimCandidateColumns, QueueKey: runReadyQueueKey(agentRunKindTask, ""), WorkerOwner: agentTaskWorkerQueueKind,
+		ReadyAt: now.UTC().UnixMilli(), RecoveryStaleBefore: now.UTC().Add(-interval).UnixMilli(), LockCandidate: lockCandidate,
+	}
+	statement, args, supported, err := s.store.DatabaseEngine().BuildAgentTaskSystemCandidate(s.store.Renderer(), plan)
+	if err != nil || !supported {
+		return runClaimCandidate{}, false, supported, err
+	}
+	candidate, err := scanRunClaimCandidate(database.QueryRowContext(ctx, statement, args...))
+	if errors.Is(err, sql.ErrNoRows) {
+		return runClaimCandidate{}, false, true, nil
+	}
+	return candidate, err == nil, true, err
+}
+
 // selectNextAgentTaskTenant makes each registered tenant participate once in
 // global fairness. The correlated EXISTS stops at the first eligible Run in
 // that tenant, so a deep backlog does not duplicate the same fairness key for
 // every queued Run. The queue clock serializes this choice with candidate claim
 // and scope advancement in the surrounding transaction.
-func (s *AgentTaskRunStore) selectNextAgentTaskTenant(ctx context.Context, tx *sql.Tx, now time.Time) (string, bool, error) {
-	builder := s.nextAgentTaskTenantQuery(now)
+func (s *AgentTaskRunStore) selectNextAgentTaskTenant(ctx context.Context, tx *sql.Tx, now time.Time, takeover bool) (string, bool, error) {
+	builder := s.nextAgentTaskTenantQuery(now, takeover)
 	statement, args, err := builder.Build()
 	if err != nil {
 		return "", false, fmt.Errorf("build global Agent Task tenant selection: %w", err)
@@ -131,15 +317,29 @@ func (s *AgentTaskRunStore) selectNextAgentTaskTenant(ctx context.Context, tx *s
 	return tenantID, true, nil
 }
 
-func (s *AgentTaskRunStore) nextAgentTaskTenantQuery(now time.Time) *query.SelectBuilder {
-	eligible := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Alias(agentTaskEligibleRunAlias).
-		Columns("run_id").Where(query.And(
-		agentTaskEligiblePredicate(now),
-		query.EqualExpressions(
-			query.QualifiedColumn(agentTaskEligibleRunAlias, "tenant_id"),
+func (s *AgentTaskRunStore) nextAgentTaskTenantQuery(now time.Time, takeoverOnly bool) *query.SelectBuilder {
+	tenantMatches := func(alias string) query.Predicate {
+		return query.EqualExpressions(
+			query.QualifiedColumn(alias, "tenant_id"),
 			query.QualifiedColumn(agentTaskWorkerScopeAlias, "scope_key"),
-		),
+		)
+	}
+	ready := query.NewSelectBuilder(s.store.Renderer(), agentTaskReadyQueueTable).Alias(agentTaskReadyRunAlias).
+		Columns("run_id").Where(query.And(
+		query.LessThanOrEqual("ready_at", now.UnixMilli()),
+		tenantMatches(agentTaskReadyRunAlias),
 	)).Limit(1)
+	takeover := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Alias(agentTaskTakeoverRunAlias).
+		Columns("run_id").Where(query.And(
+		agentRunKindPredicate(agentRunKindTask),
+		query.Equal("status", string(agentmodel.AgentTaskRunRunning)),
+		query.LessThanOrEqual("lease_expires_at", now.UnixMilli()),
+		tenantMatches(agentTaskTakeoverRunAlias),
+	)).Limit(1)
+	eligible := query.Or(query.ExistsSubquery(ready))
+	if takeoverOnly {
+		eligible = query.Or(query.ExistsSubquery(takeover))
+	}
 	queueKey := runReadyQueueKey(agentRunKindTask, "")
 	return query.NewSelectBuilder(s.store.Renderer(), sharedworkerscope.TableName).Alias(agentTaskWorkerScopeAlias).
 		Projections(query.Project(query.QualifiedColumn(agentTaskWorkerScopeAlias, "scope_key"))).
@@ -151,7 +351,7 @@ func (s *AgentTaskRunStore) nextAgentTaskTenantQuery(now time.Time) *query.Selec
 		))).
 		Where(query.And(
 			query.EqualValue(query.QualifiedColumn(agentTaskWorkerScopeAlias, "owner"), agentTaskWorkerQueueKind),
-			query.ExistsSubquery(eligible),
+			eligible,
 		)).
 		OrderBy(
 			query.AscendingExpression(query.Coalesce(query.QualifiedColumn(agentTaskSchedulerScopeAlias, "last_sequence"), query.Value(int64(0)))),

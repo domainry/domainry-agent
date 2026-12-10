@@ -24,6 +24,13 @@ func (s *taskProviderInputState) Get(context.Context, string, string) (agentmode
 	return s.run, true, nil
 }
 
+func (s *taskProviderInputState) loadTaskExecutionProjection(context.Context, string, string) (agentmodel.AgentTaskRun, bool, error) {
+	if s.err != nil {
+		return agentmodel.AgentTaskRun{}, false, s.err
+	}
+	return s.run, true, nil
+}
+
 func TestTaskProviderInputUsesOnlyCurrentProductAttemptBudget(t *testing.T) {
 	run := agentmodel.AgentTaskRun{
 		ID: "task-budget", TenantID: "tenant", ProcessID: "process", NodeInstanceID: "node",

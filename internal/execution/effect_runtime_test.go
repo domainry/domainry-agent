@@ -330,7 +330,7 @@ func TestEffectRuntimeCrashPointRecoveryMatrixUsesReceiptsWithoutRepeatingBatchE
 	t.Run("before_receipt_commit", func(t *testing.T) {
 		value := newFixture(t, "before-receipt")
 		crash := errors.New("crash before receipt commit")
-		value.store.failCommit, value.store.failErr = value.store.commitCalls+3, crash
+		value.store.failCommit, value.store.failErr = value.store.commitCalls+2, crash
 		if _, err := value.runtime.RunBatch(t.Context(), value.session, value.requests, EffectDecisionParticipants{}); !errors.Is(err, crash) {
 			t.Fatalf("settlement crash error=%v", err)
 		}
@@ -378,8 +378,8 @@ func TestEffectRuntimePersistsBeforeTrueBatchExecutionAndSettlesOnce(t *testing.
 			if err != nil {
 				t.Fatal(err)
 			}
-			if calls := store.commitCalls - before; calls != 3 {
-				t.Fatalf("Effect lifecycle commits=%d want=3", calls)
+			if calls := store.commitCalls - before; calls != 2 {
+				t.Fatalf("Effect lifecycle commits=%d want=2", calls)
 			}
 			if len(run.PreparationOutcomes()) != size || len(run.ExecutionOutcomes()) != size || len(run.Settlements()) != size {
 				t.Fatalf("run collection sizes prepare=%d execute=%d settle=%d", len(run.PreparationOutcomes()), len(run.ExecutionOutcomes()), len(run.Settlements()))
@@ -431,7 +431,7 @@ func TestEffectRuntimeSettlesItemErrorsAndReturnsOriginalCause(t *testing.T) {
 	if !errors.Is(err, ErrEffectExecutionFailed) || !containsErrorText(err, "item execution unavailable") {
 		t.Fatalf("execution error=%v", err)
 	}
-	if calls := store.commitCalls - before; calls != 3 || len(run.Settlements()) != 3 {
+	if calls := store.commitCalls - before; calls != 2 || len(run.Settlements()) != 3 {
 		t.Fatalf("execution commits=%d settlements=%d", calls, len(run.Settlements()))
 	}
 	effects := session.State().Effects()
@@ -643,7 +643,7 @@ func TestEffectRuntimeExecutesCompensationAsIndependentTrueBatchEffects(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			if store.commitCalls-beforeCommits != 3 || len(run.Settlements()) != size || handler.executeCalls != beforeExecute || handler.executeBatchCalls != beforeBatchExecute {
+			if store.commitCalls-beforeCommits != 2 || len(run.Settlements()) != size || handler.executeCalls != beforeExecute || handler.executeBatchCalls != beforeBatchExecute {
 				t.Fatalf("compensation commits=%d settlements=%d execute=%d/%d batch_execute=%d/%d", store.commitCalls-beforeCommits, len(run.Settlements()), beforeExecute, handler.executeCalls, beforeBatchExecute, handler.executeBatchCalls)
 			}
 			if size == 1 && (handler.compensateCalls != 1 || handler.compensateBatchCalls != 0) || size > 1 && (handler.compensateCalls != 0 || handler.compensateBatchCalls != 1) {
@@ -826,12 +826,12 @@ func TestEffectRuntimeDistinguishesOwnerShutdownFromDurableCancellation(t *testi
 			}
 			commits := store.commitCalls - before
 			if fixture.wantState == harness.EffectStateExecuting {
-				if commits != 2 || len(run.Settlements()) != 0 {
+				if commits != 1 || len(run.Settlements()) != 0 {
 					t.Fatalf("shutdown commits=%d settlements=%d", commits, len(run.Settlements()))
 				}
 				return
 			}
-			if commits != 3 || len(run.Settlements()) != 1 || !errors.Is(err, ErrEffectExecutionFailed) {
+			if commits != 2 || len(run.Settlements()) != 1 || !errors.Is(err, ErrEffectExecutionFailed) {
 				t.Fatalf("business cancellation commits=%d settlements=%d err=%v", commits, len(run.Settlements()), err)
 			}
 		})

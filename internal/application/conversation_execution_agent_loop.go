@@ -168,14 +168,9 @@ func (s *conversationExecutionUseCases) advanceConversationExecutionStep(ctx con
 			if err = s.resumePendingConversationModelRetry(ctx); err != nil {
 				return false, err
 			}
-			recovering, recoveryErr := recoveringConversationModelEffect(ctx, claim, number)
+			_, recoveryErr := recoveringConversationModelEffect(ctx, claim, number)
 			if recoveryErr != nil {
 				return false, recoveryErr
-			}
-			if !recovering {
-				if err = s.reauthorizeExecutionInputs(ctx, claim, step); err != nil {
-					return false, err
-				}
 			}
 			var workBudget *enterpriseconversation.ModelWorkBudgetReservation
 			if claim.Run.BackgroundTask != nil && claim.Run.BackgroundTask.DelegationID != "" {

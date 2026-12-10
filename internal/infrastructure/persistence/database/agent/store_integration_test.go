@@ -51,7 +51,7 @@ func openAgentStoreWithDSN(t *testing.T, dsn string, maxConnections int) (*Store
 			}
 		}
 	}
-	migrations, err := SchemaMigrations("sqlite", "")
+	migrations, err := schemaMigrationsForTest("sqlite", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -17,17 +17,9 @@ func (s *conversationExecutionUseCases) generateConversationReply(ctx context.Co
 		return agentsdk.ConversationModelResult{}, err
 	}
 	for {
-		recovering, recoveryErr := recoveringConversationModelEffect(ctx, claim, -1)
+		_, recoveryErr := recoveringConversationModelEffect(ctx, claim, -1)
 		if recoveryErr != nil {
 			return agentsdk.ConversationModelResult{}, recoveryErr
-		}
-		if !recovering {
-			if err := s.authorizeConversationClaim(ctx, claim, "model"); err != nil {
-				return agentsdk.ConversationModelResult{}, err
-			}
-			if err := s.authorizeConversationModelInput(ctx, claim, input); err != nil {
-				return agentsdk.ConversationModelResult{}, err
-			}
 		}
 		attempt, err := s.beginConversationModelAttempt(ctx, claim, -1)
 		if err != nil {

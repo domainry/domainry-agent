@@ -284,9 +284,6 @@ func (s *ConversationStore) peerAgentCapacity(ctx context.Context, tx *sql.Tx, r
 	if run.Run.Agent == nil || run.Run.Agent.ID == "default" {
 		return true, 0, nil
 	}
-	if err := s.lockConversationTenantCapacity(ctx, tx, run.Authority); err != nil {
-		return false, 0, err
-	}
 	agent, err := s.conversationAgent(ctx, tx, run.Run.Agent.ID, run.Authority)
 	if err != nil {
 		var coded *agentsdk.Error

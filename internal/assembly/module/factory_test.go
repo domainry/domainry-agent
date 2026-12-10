@@ -49,6 +49,21 @@ func testFactory(options Options) *Factory {
 	return NewFactory(options)
 }
 
+func TestRunExecutionRecoveryIntervalPreventsDatabaseHotPolling(t *testing.T) {
+	for _, test := range []struct {
+		configured time.Duration
+		want       time.Duration
+	}{
+		{want: 500 * time.Millisecond},
+		{configured: 5 * time.Millisecond, want: 100 * time.Millisecond},
+		{configured: time.Second, want: time.Second},
+	} {
+		if got := runExecutionRecoveryInterval(test.configured); got != test.want {
+			t.Fatalf("recovery interval for %s = %s, want %s", test.configured, got, test.want)
+		}
+	}
+}
+
 func TestModuleMigrationCreatesUnifiedAgentTablesAndIndexes(t *testing.T) {
 	host := newHost(t, "unified-runs")
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -63,7 +78,7 @@ func TestModuleMigrationCreatesUnifiedAgentTablesAndIndexes(t *testing.T) {
 	if err := host.database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='_agent_runs'`).Scan(&count); err != nil || count != 1 {
 		t.Fatalf("unified run table=%d err=%v", count, err)
 	}
-	if err := host.database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name LIKE 'idx_agent_run_%'`).Scan(&count); err != nil || count != 26 {
+	if err := host.database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name LIKE 'idx_agent_run_%'`).Scan(&count); err != nil || count != 24 {
 		t.Fatalf("unified run indexes=%d err=%v", count, err)
 	}
 	if err := host.database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM pragma_table_info('_agent_runs') WHERE name IN ('harness_mode','harness_envelope_digest','harness_input_contract','harness_input_version','harness_input_digest','harness_spec_digest','harness_policy_revision','harness_policy_digest','harness_relation_kind','harness_parent_run_id','harness_parent_effect_id','harness_max_delegated_cost_units','harness_delegated_cost_units','harness_child_admission_revision','harness_admitted_child_count','harness_delegated_cost_reserved')`).Scan(&count); err != nil || count != 16 {

@@ -51,10 +51,38 @@ type TaskExecutionService struct {
 
 type taskProviderEffectSessionState interface {
 	openTaskProviderEffectSession(context.Context, agentmodel.AgentTaskRun, string, int64) (*execution.RunSession, error)
+	compileTaskTerminalProjection(agentmodel.AgentTaskRun, string, int64, agentpersistence.AgentTaskRunCompletion, uint64) (agentmodel.AgentTaskRun, execution.DecisionParticipants, error)
 }
 
 type taskCurrentEffectSessionState interface {
 	openCurrentTaskEffectSession(context.Context, agentmodel.AgentTaskRun) (*execution.RunSession, error)
+}
+
+type taskWorkflowCommittedState interface {
+	claimWorkflowCompletionDelivery(context.Context, agentmodel.AgentTaskRun) (agentmodel.AgentTaskRun, bool, error)
+	releaseWorkflowCompletionDelivery(context.Context, agentmodel.AgentTaskRun) (agentmodel.AgentTaskRun, error)
+	markWorkflowCompletionDelivered(context.Context, agentmodel.AgentTaskRun) (agentmodel.AgentTaskRun, error)
+}
+
+type taskExecutionProjectionState interface {
+	loadTaskExecutionProjection(context.Context, string, string) (agentmodel.AgentTaskRun, bool, error)
+}
+
+type claimedTaskExecutionContextKey struct{}
+
+func withClaimedTaskExecution(ctx context.Context, run agentmodel.AgentTaskRun) context.Context {
+	return context.WithValue(ctx, claimedTaskExecutionContextKey{}, run)
+}
+
+func claimedTaskExecution(ctx context.Context, reference enterprisetask.ProviderEffectReference) (agentmodel.AgentTaskRun, bool) {
+	if ctx == nil {
+		return agentmodel.AgentTaskRun{}, false
+	}
+	run, ok := ctx.Value(claimedTaskExecutionContextKey{}).(agentmodel.AgentTaskRun)
+	if !ok || run.ID != reference.TaskRunID || run.TenantID != reference.TenantID || run.Status != agentmodel.AgentTaskRunRunning {
+		return agentmodel.AgentTaskRun{}, false
+	}
+	return run, true
 }
 
 // taskProviderEffectCoordinator owns the durable Provider Effect session and
@@ -67,9 +95,19 @@ type taskProviderEffectCoordinator struct {
 	runtime          *execution.EffectRuntime
 }
 
-// taskWorkflowNotifier owns the exact terminal callback protocol. It reloads
-// committed Task evidence before delivery and acknowledges only after the Host
-// accepts that exact terminal projection.
+type taskProviderExecution struct {
+	Result            agentsdk.TaskResult
+	Authorization     modulehost.TaskAuthorization
+	RawEvidenceRef    string
+	FailureClass      agentharness.FailureClass
+	ProviderUncertain bool
+	Completed         *agentmodel.AgentTaskRun
+	Err               error
+}
+
+// taskWorkflowNotifier owns the exact terminal callback protocol. Tool-bearing
+// Tasks reload independently committed Tool evidence before delivery. Tasks
+// without Tools already carry the exact committed terminal projection.
 type taskWorkflowNotifier struct {
 	state agentpersistence.AgentTaskStateService
 	host  modulehost.TaskHost
@@ -570,32 +608,37 @@ func (s *taskRunExecutionSourceAdapter) executeClaimedRun(parent context.Context
 	if s.outcomes == nil {
 		return unavailable("agent.task.outcome_coordinator_unavailable")
 	}
-	result, authorization, rawEvidenceRef, failureClass, providerUncertain, executeErr := s.effects.Execute(parent, run, claim.Lease)
-	settlement, err := s.outcomes.Settle(parent, claim, result, authorization, rawEvidenceRef, failureClass, providerUncertain, executeErr)
+	executed := s.effects.Execute(parent, run, claim.Lease)
+	settlement, err := s.outcomes.Settle(parent, claim, executed)
 	traceOutcome, traceCode = settlement.TraceOutcome, settlement.TraceCode
 	return err
 }
 
-func (coordinator *taskProviderEffectCoordinator) Execute(ctx context.Context, run agentmodel.AgentTaskRun, lease agentmodel.AgentTaskLease) (agentsdk.TaskResult, modulehost.TaskAuthorization, string, agentharness.FailureClass, bool, error) {
+func (coordinator *taskProviderEffectCoordinator) Execute(ctx context.Context, run agentmodel.AgentTaskRun, lease agentmodel.AgentTaskLease) taskProviderExecution {
 	if coordinator == nil || coordinator.state == nil || coordinator.runtime == nil {
-		return agentsdk.TaskResult{}, modulehost.TaskAuthorization{}, "", "", false, unavailable("agent.task.provider_effect_unavailable")
+		return taskProviderExecution{Err: unavailable("agent.task.provider_effect_unavailable")}
 	}
 	s := coordinator
 	if s == nil || s.state == nil {
-		return agentsdk.TaskResult{}, modulehost.TaskAuthorization{}, "", "", false, unavailable("agent.task.repository_unavailable")
+		return taskProviderExecution{Err: unavailable("agent.task.repository_unavailable")}
 	}
 	runtime := s.runtime
 	state := s.providerSessions
 	if state == nil {
-		return agentsdk.TaskResult{}, modulehost.TaskAuthorization{}, "", "", false, unavailable("agent.task.provider_effect_state_unavailable")
+		return taskProviderExecution{Err: unavailable("agent.task.provider_effect_state_unavailable")}
 	}
+	// The winning claim already returned the fenced Task projection. Carry it
+	// through the in-process Effect call so ordinary execution does not reload
+	// the same immutable input. Recovery/Reconcile has no such context value and
+	// deliberately falls back to the durable execution projection.
+	ctx = withClaimedTaskExecution(ctx, run)
 	session, err := state.openTaskProviderEffectSession(ctx, run, lease.Owner, lease.FencingToken)
 	if err != nil {
-		return agentsdk.TaskResult{}, modulehost.TaskAuthorization{}, "", "", false, fmt.Errorf("open Task provider Effect session: %w", err)
+		return taskProviderExecution{Err: fmt.Errorf("open Task provider Effect session: %w", err)}
 	}
 	kernelAttempt := session.State().AttemptNumber()
 	if kernelAttempt == 0 {
-		return agentsdk.TaskResult{}, modulehost.TaskAuthorization{}, "", "", false, fmt.Errorf("Task provider Effect Kernel attempt is unavailable")
+		return taskProviderExecution{Err: fmt.Errorf("Task provider Effect Kernel attempt is unavailable")}
 	}
 	providerAttemptKey := taskProviderAttemptKey(run, kernelAttempt)
 	reference := enterprisetask.ProviderEffectReference{
@@ -604,50 +647,56 @@ func (coordinator *taskProviderEffectCoordinator) Execute(ctx context.Context, r
 		PreviousEvidence:       append([]agentmodel.AgentAuthorizationEvidence(nil), run.Evidence.Authorization...),
 		BusinessIdempotencyKey: strings.TrimSpace(run.IdempotencyKey), ProviderAttemptIdempotencyKey: providerAttemptKey,
 	}
-	if err = coordinator.ensureTaskMemorySnapshotEffect(ctx, session, run, reference); err != nil {
-		return agentsdk.TaskResult{}, modulehost.TaskAuthorization{}, "", "", false, err
+	if session.MemoryRead() {
+		if err = coordinator.ensureTaskMemorySnapshotEffect(ctx, session, run, reference); err != nil {
+			return taskProviderExecution{Err: err}
+		}
 	}
 	effectID := taskProviderEffectID(run.ID, kernelAttempt)
 	effect, err := enterprisetask.NewProviderEffectRequest(effectID, reference)
 	if err != nil {
-		return agentsdk.TaskResult{}, modulehost.TaskAuthorization{}, "", "", false, fmt.Errorf("compile Task provider Effect: %w", err)
+		return taskProviderExecution{Err: fmt.Errorf("compile Task provider Effect: %w", err)}
 	}
-	batch, runErr := runtime.RunBatch(ctx, session, []agentharness.EffectRequest{effect}, execution.EffectDecisionParticipants{})
+	terminal := &taskProviderTerminalCompiler{state: state, session: session, run: run, lease: lease, results: newTaskResultProjector(), enabled: !session.MemoryRead()}
+	batch, runErr := runtime.RunBatch(ctx, session, []agentharness.EffectRequest{effect}, execution.EffectDecisionParticipants{TerminalCompiler: terminal})
 	if errors.Is(runErr, execution.ErrEffectAlreadySettled) {
 		authorization, authorizationErr := loadTaskProviderEffectAuthorization(ctx, session, effect.ID)
 		if authorizationErr != nil {
-			return agentsdk.TaskResult{}, modulehost.TaskAuthorization{}, "", "", false, authorizationErr
+			return taskProviderExecution{Err: authorizationErr}
 		}
 		result, settledErr := restoreTaskEffect(session.State(), effect.ID)
 		if settledErr != nil {
-			return agentsdk.TaskResult{}, authorization, "", "", false, settledErr
+			return taskProviderExecution{Authorization: authorization, Err: settledErr}
 		}
 		outcome, decodeErr := enterprisetask.DecodeProviderEffectOutcome(result)
 		if decodeErr != nil {
-			return agentsdk.TaskResult{}, authorization, "", "", false, fmt.Errorf("decode settled Task provider Effect: %w", decodeErr)
+			return taskProviderExecution{Authorization: authorization, Err: fmt.Errorf("decode settled Task provider Effect: %w", decodeErr)}
 		}
-		return outcome.Result, authorization, outcome.RawEvidenceRef, outcome.FailureClass, result.Outcome() == agentharness.EffectOutcomeUncertain, nil
+		return taskProviderExecution{Result: outcome.Result, Authorization: authorization, RawEvidenceRef: outcome.RawEvidenceRef, FailureClass: outcome.FailureClass, ProviderUncertain: result.Outcome() == agentharness.EffectOutcomeUncertain}
 	}
 	outcomes := batch.ExecutionOutcomes()
 	if len(outcomes) != 1 || outcomes[0].Index != 0 || outcomes[0].EffectID != effect.ID {
 		if runErr != nil {
-			return agentsdk.TaskResult{}, modulehost.TaskAuthorization{}, "", "", false, runErr
+			return taskProviderExecution{Err: runErr}
 		}
-		return agentsdk.TaskResult{}, modulehost.TaskAuthorization{}, "", "", false, fmt.Errorf("Task provider Effect outcome mapping is invalid")
+		return taskProviderExecution{Err: fmt.Errorf("Task provider Effect outcome mapping is invalid")}
 	}
 	authorization, authorizationErr := taskProviderEffectAuthorization(batch, effect.ID)
 	if authorizationErr != nil {
-		return agentsdk.TaskResult{}, modulehost.TaskAuthorization{}, "", "", false, errors.Join(runErr, authorizationErr)
+		return taskProviderExecution{Err: errors.Join(runErr, authorizationErr)}
 	}
 	item := outcomes[0]
 	if !item.Result.Valid() {
-		return agentsdk.TaskResult{}, authorization, "", "", false, errors.Join(runErr, item.Err)
+		return taskProviderExecution{Authorization: authorization, Err: errors.Join(runErr, item.Err)}
 	}
 	outcome, decodeErr := enterprisetask.DecodeProviderEffectOutcome(item.Result)
 	if decodeErr != nil {
-		return agentsdk.TaskResult{}, authorization, "", "", false, errors.Join(runErr, fmt.Errorf("decode Task provider Effect: %w", decodeErr))
+		return taskProviderExecution{Authorization: authorization, Err: errors.Join(runErr, fmt.Errorf("decode Task provider Effect: %w", decodeErr))}
 	}
-	return outcome.Result, authorization, outcome.RawEvidenceRef, outcome.FailureClass, item.Result.Outcome() == agentharness.EffectOutcomeUncertain, errors.Join(runErr, item.Err)
+	return taskProviderExecution{
+		Result: outcome.Result, Authorization: authorization, RawEvidenceRef: outcome.RawEvidenceRef, FailureClass: outcome.FailureClass,
+		ProviderUncertain: item.Result.Outcome() == agentharness.EffectOutcomeUncertain, Completed: terminal.Completed(), Err: errors.Join(runErr, item.Err),
+	}
 }
 
 func (coordinator *taskProviderEffectCoordinator) ensureTaskMemorySnapshotEffect(ctx context.Context, session *execution.RunSession, run agentmodel.AgentTaskRun, reference enterprisetask.ProviderEffectReference) error {
@@ -982,9 +1031,17 @@ func (s *taskRunExecutionSourceAdapter) LoadTaskProviderEffectInput(ctx context.
 	if s == nil || s.state == nil {
 		return enterprisetask.ProviderEffectInput{}, unavailable("agent.task.repository_unavailable")
 	}
-	run, found, err := s.state.Get(ctx, reference.TenantID, reference.TaskRunID)
-	if err != nil {
-		return enterprisetask.ProviderEffectInput{}, fmt.Errorf("load Task provider projection: %w", err)
+	run, found := claimedTaskExecution(ctx, reference)
+	var err error
+	if !found {
+		executionState, ok := s.state.(taskExecutionProjectionState)
+		if !ok {
+			return enterprisetask.ProviderEffectInput{}, unavailable("agent.task.execution_projection_unavailable")
+		}
+		run, found, err = executionState.loadTaskExecutionProjection(ctx, reference.TenantID, reference.TaskRunID)
+		if err != nil {
+			return enterprisetask.ProviderEffectInput{}, fmt.Errorf("load Task provider projection: %w", err)
+		}
 	}
 	if !found || run.Status != agentmodel.AgentTaskRunRunning || run.ID != reference.TaskRunID || run.TenantID != reference.TenantID ||
 		run.ProcessID != reference.ProcessID || run.NodeInstanceID != reference.NodeInstanceID || run.TaskKey != reference.TaskKey || run.TaskVersion != reference.TaskVersion ||
@@ -1396,27 +1453,39 @@ func (notifier *taskWorkflowNotifier) Notify(ctx context.Context, run agentmodel
 	if notifier.state == nil {
 		return unavailable("agent.task.repository_unavailable")
 	}
-	// Tool calls commit independently under the task fence. SaveRunning merges
-	// their ledger into storage, but its caller's value can still predate those
-	// commits. Notify from the authoritative terminal run, on success, failure,
-	// cancellation and reconciliation alike; never acknowledge a stale snapshot.
-	committed, found, err := notifier.state.Get(ctx, run.TenantID, run.ID)
-	if err != nil {
+	// Tool calls commit independently under the Task fence, so the caller's
+	// value may predate their ledger. A zero ToolCallCount proves there is no
+	// independent Tool state to merge and avoids a full management-model read.
+	if run.ToolCallCount > 0 {
+		committed, found, err := notifier.state.Get(ctx, run.TenantID, run.ID)
+		if err != nil {
+			return err
+		}
+		if !found || committed.ID != run.ID || committed.TenantID != run.TenantID || committed.ProcessID != run.ProcessID || committed.NodeInstanceID != run.NodeInstanceID || committed.TaskKey != run.TaskKey || committed.TaskVersion != run.TaskVersion || !committed.Status.Terminal() {
+			return unavailable("agent.task.workflow_completion_state_unavailable")
+		}
+		run = committed
+	}
+	committedState, ok := notifier.state.(taskWorkflowCommittedState)
+	if !ok {
+		return unavailable("agent.task.workflow_completion_claim_unavailable")
+	}
+	claimed, owned, err := committedState.claimWorkflowCompletionDelivery(ctx, run)
+	if err != nil || !owned {
 		return err
 	}
-	if !found || committed.ID != run.ID || committed.TenantID != run.TenantID || committed.ProcessID != run.ProcessID || committed.NodeInstanceID != run.NodeInstanceID || committed.TaskKey != run.TaskKey || committed.TaskVersion != run.TaskVersion || !committed.Status.Terminal() {
-		return unavailable("agent.task.workflow_completion_state_unavailable")
-	}
-	run = committed
+	run = claimed
 	err = notifier.host.CompleteWorkflowTask(ctx, modulehost.WorkflowTaskCompletion{
 		TenantID: run.TenantID, TaskRunID: run.ID, ProcessID: run.ProcessID, NodeInstanceID: run.NodeInstanceID,
 		TaskKey: run.TaskKey, TaskVersion: run.TaskVersion, Identity: run.Identity,
 		Status: string(run.Status), Outcome: run.Outcome, Output: cloneTaskMap(run.Output), ErrorCode: run.LastErrorCode, Evidence: run.Evidence,
 	})
 	if err != nil {
-		return err
+		_, releaseErr := committedState.releaseWorkflowCompletionDelivery(ctx, run)
+		return errors.Join(err, releaseErr)
 	}
-	if _, err = notifier.state.MarkWorkflowCompletionDelivered(ctx, run.TenantID, run.ID); err != nil {
+	_, err = committedState.markWorkflowCompletionDelivered(ctx, run)
+	if err != nil {
 		return fmt.Errorf("record Task workflow completion delivery: %w", err)
 	}
 	return nil

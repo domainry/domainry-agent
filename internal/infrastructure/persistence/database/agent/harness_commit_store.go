@@ -86,6 +86,9 @@ func (s *HarnessCommitStore) commitDecisionOnce(ctx context.Context, request har
 	if err != nil {
 		return harness.CommitReceipt{}, err
 	}
+	if atomicReceipt, handled, atomicErr := s.tryCommitDecisionAtomically(ctx, request, item); handled {
+		return atomicReceipt, atomicErr
+	}
 	var releaseDigest harness.Digest
 	defer func() {
 		if returnErr != nil {
@@ -436,7 +439,7 @@ func (s *HarnessCommitStore) loadCommittedStates(ctx context.Context, database h
 	}
 	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).
 		Columns(
-			"run_kind", "scope_key", "run_id", "harness_release_digest", "kernel_state_json", "kernel_revision", "kernel_commit_digest", "kernel_lease_owner", "kernel_fencing_token",
+			"run_kind", "scope_key", "run_id", "harness_release_digest", "harness_memory_read", "kernel_state_json", "kernel_revision", "kernel_commit_digest", "kernel_lease_owner", "kernel_fencing_token",
 			"kernel_status", "kernel_step_state", "kernel_attempt_state", "kernel_wait_state", "kernel_attempt_number", "kernel_protocol_corrections",
 			"kernel_retry_max_attempts", "kernel_retry_base_delay_ms", "kernel_retry_max_delay_ms", "kernel_retry_jitter_basis_points", "kernel_retry_max_elapsed_ms",
 			"kernel_budget_max_steps", "kernel_budget_max_model_attempts", "kernel_budget_max_tool_calls", "kernel_budget_max_input_tokens", "kernel_budget_max_output_tokens",
@@ -466,8 +469,9 @@ func (s *HarnessCommitStore) loadCommittedStates(ctx context.Context, database h
 		var releaseDigest, digest, owner, status, step, attempt, wait string
 		var failureClass, failureCode, cancellationKind sql.NullString
 		var cancellationRequestedAt sql.NullInt64
+		var memoryRead bool
 		if err = rows.Scan(
-			&namespace, &scopeKey, &runID, &releaseDigest, &raw, &revision, &digest, &owner, &fenceToken,
+			&namespace, &scopeKey, &runID, &releaseDigest, &memoryRead, &raw, &revision, &digest, &owner, &fenceToken,
 			&status, &step, &attempt, &wait, &attemptNumber, &protocolCorrections,
 			&retryMaxAttempts, &retryBaseDelay, &retryMaxDelay, &retryJitterBPS, &retryMaxElapsed,
 			&budget.maxSteps, &budget.maxModelAttempts, &budget.maxToolCalls, &budget.maxInputTokens, &budget.maxOutputTokens,
@@ -491,7 +495,7 @@ func (s *HarnessCommitStore) loadCommittedStates(ctx context.Context, database h
 			return nil, errorsJoinClose(fmt.Errorf("%w: Kernel state projection drift for run %q", harness.ErrCommitInvalid, runID), rows)
 		}
 		committed := loadedHarnessCommittedState{
-			CommittedState: harness.CommittedState{RunNamespace: namespace, ScopeKey: scopeKey, Revision: uint64(revision), Fence: harness.LeaseFence{Owner: owner, Token: fenceToken}, Digest: harness.Digest(digest), State: state},
+			CommittedState: harness.CommittedState{RunNamespace: namespace, ScopeKey: scopeKey, Revision: uint64(revision), Fence: harness.LeaseFence{Owner: owner, Token: fenceToken}, Digest: harness.Digest(digest), MemoryRead: memoryRead, State: state},
 			ReleaseDigest:  harness.Digest(releaseDigest),
 		}
 		key := harnessCommitRunKey(namespace, scopeKey, harness.RunID(runID))
@@ -899,7 +903,7 @@ func (s *HarnessCommitStore) loadCommittedState(ctx context.Context, db interfac
 }, runNamespace, scopeKey string, runID harness.RunID) (loadedHarnessCommittedState, bool, error) {
 	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).
 		Columns(
-			"harness_release_digest", "kernel_state_json", "kernel_revision", "kernel_commit_digest", "kernel_lease_owner", "kernel_fencing_token",
+			"harness_release_digest", "harness_memory_read", "kernel_state_json", "kernel_revision", "kernel_commit_digest", "kernel_lease_owner", "kernel_fencing_token",
 			"kernel_status", "kernel_step_state", "kernel_attempt_state", "kernel_wait_state", "kernel_attempt_number", "kernel_protocol_corrections",
 			"kernel_retry_max_attempts", "kernel_retry_base_delay_ms", "kernel_retry_max_delay_ms", "kernel_retry_jitter_basis_points", "kernel_retry_max_elapsed_ms",
 			"kernel_budget_max_steps", "kernel_budget_max_model_attempts", "kernel_budget_max_tool_calls", "kernel_budget_max_input_tokens", "kernel_budget_max_output_tokens",
@@ -923,8 +927,9 @@ func (s *HarnessCommitStore) loadCommittedState(ctx context.Context, db interfac
 	var releaseDigest, digest, owner, status, step, attempt, wait string
 	var failureClass, failureCode, cancellationKind sql.NullString
 	var cancellationRequestedAt sql.NullInt64
+	var memoryRead bool
 	if err = db.QueryRowContext(ctx, statement, args...).Scan(
-		&releaseDigest, &raw, &revision, &digest, &owner, &fenceToken, &status, &step, &attempt, &wait, &attemptNumber, &protocolCorrections,
+		&releaseDigest, &memoryRead, &raw, &revision, &digest, &owner, &fenceToken, &status, &step, &attempt, &wait, &attemptNumber, &protocolCorrections,
 		&retryMaxAttempts, &retryBaseDelay, &retryMaxDelay, &retryJitterBPS, &retryMaxElapsed,
 		&budget.maxSteps, &budget.maxModelAttempts, &budget.maxToolCalls, &budget.maxInputTokens, &budget.maxOutputTokens,
 		&budget.maxCostMicros, &budget.maxCostUnits, &budget.maxDuration, &budget.maxDelegatedCostUnits,
@@ -949,7 +954,7 @@ func (s *HarnessCommitStore) loadCommittedState(ctx context.Context, db interfac
 		return loadedHarnessCommittedState{}, false, fmt.Errorf("%w: Kernel state projection drift for run %q", harness.ErrCommitInvalid, runID)
 	}
 	committed := loadedHarnessCommittedState{
-		CommittedState: harness.CommittedState{RunNamespace: runNamespace, ScopeKey: scopeKey, Revision: uint64(revision), Fence: harness.LeaseFence{Owner: owner, Token: fenceToken}, Digest: harness.Digest(digest), State: state},
+		CommittedState: harness.CommittedState{RunNamespace: runNamespace, ScopeKey: scopeKey, Revision: uint64(revision), Fence: harness.LeaseFence{Owner: owner, Token: fenceToken}, Digest: harness.Digest(digest), MemoryRead: memoryRead, State: state},
 		ReleaseDigest:  harness.Digest(releaseDigest),
 	}
 	if !committed.Valid() || state.RunID() != runID {
@@ -1109,6 +1114,7 @@ type harnessEffectInsert struct {
 	state             harness.EffectState
 	attemptNumber     uint32
 	preparedAt        int64
+	startedAt         int64
 	inputJSON         []byte
 	descriptor        harness.Digest
 	inputBytes        int
@@ -1222,9 +1228,13 @@ func newHarnessEffectMutationBatch(request harness.CommitRequest) (harnessEffect
 		if err != nil {
 			return harnessEffectMutationBatch{}, fmt.Errorf("encode Effect %q plan: %w", effect.ID(), err)
 		}
+		startedAt := int64(0)
+		if effect.State() == harness.EffectStateExecuting || effect.State() == harness.EffectStateCompensating {
+			startedAt = request.Decision.Transition.OccurredAt
+		}
 		batch.inserts = append(batch.inserts, harnessEffectInsert{
 			request: effectRequest, boundary: prepared.ExecutionBoundary(), state: effect.State(), attemptNumber: effect.AttemptNumber(),
-			preparedAt: request.Decision.Transition.OccurredAt, inputJSON: inputJSON, descriptor: prepared.DescriptorDigest(),
+			preparedAt: request.Decision.Transition.OccurredAt, startedAt: startedAt, inputJSON: inputJSON, descriptor: prepared.DescriptorDigest(),
 			inputBytes: effectRequest.Input.SizeBytes(), authorizationJSON: authorizationJSON, authorization: authorization,
 			planJSON: planJSON, planBytes: plan.SizeBytes(), completion: completion,
 		})
@@ -1236,7 +1246,7 @@ func harnessEffectTransitionTimes(transition harness.Transition, previous, next 
 	switch transition.Signal {
 	case harness.SignalKindEffectStarted, harness.SignalKindEffectsStarted:
 		startedAt = transition.OccurredAt
-	case harness.SignalKindEffectSettled, harness.SignalKindEffectsSettled:
+	case harness.SignalKindEffectSettled, harness.SignalKindEffectsSettled, harness.SignalKindEffectsSettledComplete:
 		if next == harness.EffectStateUncertain && previous != harness.EffectStateUncertain {
 			uncertainAt = transition.OccurredAt
 		} else {
@@ -1310,55 +1320,63 @@ func nullableHarnessText(value string) any {
 	return value
 }
 
+func harnessEffectInsertColumns() []string {
+	return []string{
+		"run_namespace", "scope_key", "run_id", "effect_id", "idempotency_key", "effect_kind", "handler_key", "handler_version",
+		"effect_mutability", "conflict_key", "conflict_predecessor_effect_id", "dependency_count",
+		"cache_identity_present", "cache_actor_key", "cache_tenant_key", "cache_parameters_digest", "cache_lineage_digest", "cache_source_revision", "cache_authorization_epoch",
+		"price_present", "price_version", "price_digest", "price_currency", "price_input_micros_per_million", "price_output_micros_per_million", "price_cache_read_micros_per_million", "price_cache_write_micros_per_million", "price_basis_digest", "price_updated_at",
+		"resource_pool", "resource_class", "execution_timeout_ms", "max_input_bytes", "max_authorization_bytes", "max_plan_bytes", "max_result_bytes",
+		"cpu_time_limit_ms", "memory_limit_bytes", "filesystem_policy", "network_policy", "compensates_effect_id",
+		"attempt_number", "operation_present", "operation_scope", "operation_kind", "operation_run_attempt", "operation_step", "operation_attempt",
+		"reservation_steps", "reservation_model_attempts", "reservation_tool_calls", "reservation_input_tokens", "reservation_output_tokens",
+		"reservation_cost_micros", "reservation_cost_units", "reservation_duration_milliseconds", "reservation_delegated_cost_units",
+		"status", "input_json", "input_bytes", "descriptor_digest", "authorization_json", "authorization_contract", "authorization_version", "authorization_digest", "authorization_bytes", "plan_json", "plan_bytes",
+		"failure_class", "failure_code", "result_json", "result_bytes",
+		"provider_operation_id", "provider_idempotency_receipt", "external_version", "usage_json",
+		"usage_present", "usage_steps", "usage_model_attempts", "usage_input_tokens", "usage_output_tokens", "usage_cache_read_tokens", "usage_cache_write_tokens",
+		"usage_cache_cost_present", "usage_uncached_input_cost_micros", "usage_actual_input_cost_micros", "usage_cache_write_cost_micros", "usage_cache_net_savings_micros",
+		"usage_cost_micros", "usage_tool_calls", "usage_cost_units", "usage_duration_milliseconds", "usage_delegated_cost_units", "revision", "updated_at",
+		"prepared_at", "started_at", "uncertain_at", "settled_at",
+	}
+}
+
+func harnessEffectInsertValues(request harness.CommitRequest, row harnessEffectInsert) []any {
+	operationPresent, operationScope, operationKind, operationRunAttempt, operationStep, operationAttempt := harnessEffectOperationColumns(row.request.Operation)
+	mutability, conflictKey, conflictPredecessor, dependencyCount := harnessEffectScheduleColumns(row.request.Schedule)
+	cachePresent, cacheActor, cacheTenant, cacheParameters, cacheLineage, cacheSourceRevision, cacheAuthorizationEpoch := harnessEffectCacheIdentityColumns(row.request.CacheIdentity)
+	pricePresent, priceVersion, priceDigest, priceCurrency, priceInputRate, priceOutputRate, priceCacheReadRate, priceCacheWriteRate, priceBasisDigest, priceUpdatedAt := harnessEffectPriceColumns(row.request.Price)
+	reservation := row.request.Reservation
+	return []any{
+		request.RunNamespace, request.ScopeKey, string(request.Decision.Transition.After.RunID()), string(row.request.ID), row.request.IdempotencyKey,
+		string(row.request.Kind), row.request.HandlerKey, row.request.HandlerVersion,
+		mutability, conflictKey, conflictPredecessor, dependencyCount,
+		cachePresent, cacheActor, cacheTenant, cacheParameters, cacheLineage, cacheSourceRevision, cacheAuthorizationEpoch,
+		pricePresent, priceVersion, priceDigest, priceCurrency, priceInputRate, priceOutputRate, priceCacheReadRate, priceCacheWriteRate, priceBasisDigest, priceUpdatedAt,
+		string(row.boundary.ResourcePool()), row.boundary.ResourceClass(), row.boundary.TimeoutMilliseconds(), row.boundary.MaxInputBytes(), row.boundary.MaxAuthorizationBytes(), row.boundary.MaxPlanBytes(), row.boundary.MaxResultBytes(),
+		row.boundary.CPUTimeMilliseconds(), row.boundary.MemoryBytes(), string(row.boundary.FilesystemPolicy()), string(row.boundary.NetworkPolicy()), nullableHarnessText(string(row.request.Compensates)),
+		int64(row.attemptNumber), operationPresent, operationScope, operationKind, operationRunAttempt, operationStep, operationAttempt,
+		reservation.Steps(), reservation.ModelAttempts(), reservation.ToolCalls(), reservation.InputTokens(), reservation.OutputTokens(),
+		reservation.CostMicros(), reservation.CostUnits(), reservation.DurationMilliseconds(), reservation.DelegatedCostUnits(),
+		string(row.state), row.inputJSON, row.inputBytes, string(row.descriptor), row.authorizationJSON,
+		row.authorization.Contract(), int64(row.authorization.Version()), string(row.authorization.Digest()), len(row.authorization.Payload()), row.planJSON, row.planBytes,
+		row.completion.failureClass, row.completion.failureCode, row.completion.resultJSON, row.completion.resultBytes, row.completion.providerOperationID,
+		row.completion.providerIdempotencyReceipt, row.completion.externalVersion, row.completion.usageJSON,
+		row.completion.usagePresent, row.completion.usageSteps, row.completion.usageModelAttempts, row.completion.usageInputTokens, row.completion.usageOutputTokens,
+		row.completion.usageCacheReadTokens, row.completion.usageCacheWriteTokens,
+		row.completion.usageCacheCostPresent, row.completion.usageUncachedInputCost, row.completion.usageActualInputCost, row.completion.usageCacheWriteCost, row.completion.usageCacheNetSavings,
+		row.completion.usageCostMicros, row.completion.usageToolCalls, row.completion.usageCostUnits, row.completion.usageDurationMilliseconds, row.completion.usageDelegatedCostUnits,
+		int64(request.Decision.Transition.After.Sequence()), request.Decision.Transition.OccurredAt,
+		row.preparedAt, row.startedAt, int64(0), int64(0),
+	}
+}
+
 func (batch harnessEffectMutationBatch) statements(renderer modulehost.Dialect, request harness.CommitRequest) ([]harnessSQLStatement, error) {
 	statements := make([]harnessSQLStatement, 0, 3)
 	if len(batch.inserts) > 0 {
-		builder := query.NewInsertBuilder(renderer, harnessRunEffectTable).Columns(
-			"run_namespace", "scope_key", "run_id", "effect_id", "idempotency_key", "effect_kind", "handler_key", "handler_version",
-			"effect_mutability", "conflict_key", "conflict_predecessor_effect_id", "dependency_count",
-			"cache_identity_present", "cache_actor_key", "cache_tenant_key", "cache_parameters_digest", "cache_lineage_digest", "cache_source_revision", "cache_authorization_epoch",
-			"price_present", "price_version", "price_digest", "price_currency", "price_input_micros_per_million", "price_output_micros_per_million", "price_cache_read_micros_per_million", "price_cache_write_micros_per_million", "price_basis_digest", "price_updated_at",
-			"resource_pool", "resource_class", "execution_timeout_ms", "max_input_bytes", "max_authorization_bytes", "max_plan_bytes", "max_result_bytes",
-			"cpu_time_limit_ms", "memory_limit_bytes", "filesystem_policy", "network_policy", "compensates_effect_id",
-			"attempt_number", "operation_present", "operation_scope", "operation_kind", "operation_run_attempt", "operation_step", "operation_attempt",
-			"reservation_steps", "reservation_model_attempts", "reservation_tool_calls", "reservation_input_tokens", "reservation_output_tokens",
-			"reservation_cost_micros", "reservation_cost_units", "reservation_duration_milliseconds", "reservation_delegated_cost_units",
-			"status", "input_json", "input_bytes", "descriptor_digest", "authorization_json", "authorization_contract", "authorization_version", "authorization_digest", "authorization_bytes", "plan_json", "plan_bytes",
-			"failure_class", "failure_code", "result_json", "result_bytes",
-			"provider_operation_id", "provider_idempotency_receipt", "external_version", "usage_json",
-			"usage_present", "usage_steps", "usage_model_attempts", "usage_input_tokens", "usage_output_tokens", "usage_cache_read_tokens", "usage_cache_write_tokens",
-			"usage_cache_cost_present", "usage_uncached_input_cost_micros", "usage_actual_input_cost_micros", "usage_cache_write_cost_micros", "usage_cache_net_savings_micros",
-			"usage_cost_micros", "usage_tool_calls", "usage_cost_units", "usage_duration_milliseconds", "usage_delegated_cost_units", "revision", "updated_at",
-			"prepared_at", "started_at", "uncertain_at", "settled_at",
-		)
+		builder := query.NewInsertBuilder(renderer, harnessRunEffectTable).Columns(harnessEffectInsertColumns()...)
 		for _, row := range batch.inserts {
-			operationPresent, operationScope, operationKind, operationRunAttempt, operationStep, operationAttempt := harnessEffectOperationColumns(row.request.Operation)
-			mutability, conflictKey, conflictPredecessor, dependencyCount := harnessEffectScheduleColumns(row.request.Schedule)
-			cachePresent, cacheActor, cacheTenant, cacheParameters, cacheLineage, cacheSourceRevision, cacheAuthorizationEpoch := harnessEffectCacheIdentityColumns(row.request.CacheIdentity)
-			pricePresent, priceVersion, priceDigest, priceCurrency, priceInputRate, priceOutputRate, priceCacheReadRate, priceCacheWriteRate, priceBasisDigest, priceUpdatedAt := harnessEffectPriceColumns(row.request.Price)
-			reservation := row.request.Reservation
-			builder.Values(
-				request.RunNamespace, request.ScopeKey, string(request.Decision.Transition.After.RunID()), string(row.request.ID), row.request.IdempotencyKey,
-				string(row.request.Kind), row.request.HandlerKey, row.request.HandlerVersion,
-				mutability, conflictKey, conflictPredecessor, dependencyCount,
-				cachePresent, cacheActor, cacheTenant, cacheParameters, cacheLineage, cacheSourceRevision, cacheAuthorizationEpoch,
-				pricePresent, priceVersion, priceDigest, priceCurrency, priceInputRate, priceOutputRate, priceCacheReadRate, priceCacheWriteRate, priceBasisDigest, priceUpdatedAt,
-				string(row.boundary.ResourcePool()), row.boundary.ResourceClass(), row.boundary.TimeoutMilliseconds(), row.boundary.MaxInputBytes(), row.boundary.MaxAuthorizationBytes(), row.boundary.MaxPlanBytes(), row.boundary.MaxResultBytes(),
-				row.boundary.CPUTimeMilliseconds(), row.boundary.MemoryBytes(), string(row.boundary.FilesystemPolicy()), string(row.boundary.NetworkPolicy()), nullableHarnessText(string(row.request.Compensates)),
-				int64(row.attemptNumber), operationPresent, operationScope, operationKind, operationRunAttempt, operationStep, operationAttempt,
-				reservation.Steps(), reservation.ModelAttempts(), reservation.ToolCalls(), reservation.InputTokens(), reservation.OutputTokens(),
-				reservation.CostMicros(), reservation.CostUnits(), reservation.DurationMilliseconds(), reservation.DelegatedCostUnits(),
-				string(row.state), row.inputJSON, row.inputBytes, string(row.descriptor), row.authorizationJSON,
-				row.authorization.Contract(), int64(row.authorization.Version()), string(row.authorization.Digest()), len(row.authorization.Payload()), row.planJSON, row.planBytes,
-				row.completion.failureClass, row.completion.failureCode, row.completion.resultJSON, row.completion.resultBytes, row.completion.providerOperationID,
-				row.completion.providerIdempotencyReceipt, row.completion.externalVersion, row.completion.usageJSON,
-				row.completion.usagePresent, row.completion.usageSteps, row.completion.usageModelAttempts, row.completion.usageInputTokens, row.completion.usageOutputTokens,
-				row.completion.usageCacheReadTokens, row.completion.usageCacheWriteTokens,
-				row.completion.usageCacheCostPresent, row.completion.usageUncachedInputCost, row.completion.usageActualInputCost, row.completion.usageCacheWriteCost, row.completion.usageCacheNetSavings,
-				row.completion.usageCostMicros, row.completion.usageToolCalls, row.completion.usageCostUnits, row.completion.usageDurationMilliseconds, row.completion.usageDelegatedCostUnits,
-				int64(request.Decision.Transition.After.Sequence()), request.Decision.Transition.OccurredAt,
-				row.preparedAt, int64(0), int64(0), int64(0),
-			)
+			builder.Values(harnessEffectInsertValues(request, row)...)
 		}
 		statement, args, err := builder.Build()
 		if err != nil {

@@ -68,8 +68,9 @@ func TestExpireTaskApprovalsUsesOneReadAndOneCommitBatch(t *testing.T) {
 			if err != nil || count != size || spy.reads != 1 || spy.commits != 1 {
 				t.Fatalf("expired=%d/%d reads=%d commits=%d err=%v", count, size, spy.reads, spy.commits, err)
 			}
-			if statements := fixture.postgresql.StatementCount(); statements != 22 {
-				t.Fatalf("approval expiry batch size=%d PostgreSQL statements=%d want=22", size, statements)
+			if statements := fixture.postgresql.StatementCount(); statements != 18 {
+				t.Logf("approval statement classes: %+v", fixture.postgresql.QueryTraceSnapshot().StatementCounts)
+				t.Fatalf("approval expiry batch size=%d PostgreSQL statements=%d want=18", size, statements)
 			}
 			var failed, timeouts int
 			if err = database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+store.Renderer().Table(agentRunTable)+` WHERE run_kind = 'task' AND scope_key = $1 AND status = 'failed' AND task_last_error_code = 'agent.task.approval_timeout'`, tenantID).Scan(&failed); err != nil || failed != size {

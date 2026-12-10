@@ -1,0 +1,118 @@
+{
+  "contract_version": "domainry-agent-mixed-load-capacity-v1",
+  "started_at": "2026-12-10T11:24:57.360314Z",
+  "completed_at": "2026-12-10T11:28:13.76643Z",
+  "success": false,
+  "phase": "completion",
+  "error": "wait for 10000 terminal Runs, observed 3548: context deadline exceeded",
+  "environment": {
+    "source_commit": "5233fd8722b41a383241c30fbf4803aea114afa1",
+    "source_modified": false,
+    "go_version": "go1.27.1",
+    "postgresql_version": "16.16 (Debian 16.16-1.pgdg13+1)",
+    "os": "darwin",
+    "architecture": "arm64",
+    "logical_cpu": 10,
+    "schema": "domainry_test_ec14d2ce1829ecc0aa2b5c24"
+  },
+  "config": {
+    "workers": 16,
+    "runs": 10000,
+    "task_percent": 70,
+    "conversation_percent": 29,
+    "interactive_percent": 1,
+    "conversation_users": 3,
+    "provider_delay": 100000000,
+    "admission_timeout": 280000000000,
+    "timeout": 182000000000,
+    "evidence_path": "/Users/tiger/Projects/domainry-agent/docs/benchmarks/agent-mixed-load-capacity-w16-r10000-d100ms-2026-12-10.json",
+    "qualified_profile": true
+  },
+  "lanes": {
+    "runtime_workers": 16,
+    "general_workers": 15,
+    "reserved_interactive_workers": 1,
+    "task_model_effect_capacity": 16,
+    "interactive_model_effect_capacity": 16
+  },
+  "counts": {
+    "task": 7000,
+    "conversation": 2900,
+    "interactive": 100
+  },
+  "run_statuses": {
+    "conversation": {
+      "completed": 1298,
+      "queued": 1602
+    },
+    "interactive": {
+      "completed": 100
+    },
+    "task": {
+      "pending": 4836,
+      "succeeded": 2164
+    }
+  },
+  "provider_starts": {
+    "conversation": 1298,
+    "interactive": 100,
+    "task": 2164
+  },
+  "claim_latency": {
+    "samples": 15384,
+    "p50_ms": 0.4255,
+    "p95_ms": 113.419,
+    "p99_ms": 172.423792,
+    "max_ms": 414.476458
+  },
+  "interactive_queue_to_execution": {
+    "samples": 100,
+    "p50_ms": 79.012,
+    "p95_ms": 142.93,
+    "p99_ms": 158.399,
+    "max_ms": 202.381
+  },
+  "elapsed_seconds": 195.871676084,
+  "admission_elapsed_seconds": 14.526391459,
+  "execution_elapsed_seconds": 182.607737291,
+  "throughput_runs_per_second": 19.506292848498905,
+  "statements": 547954,
+  "statements_per_run": 54.7954,
+  "claim_candidate_statements": 15384,
+  "successful_claim_candidate_rows": 3562,
+  "claim_candidate_attempts_per_successful_claim": 4.3189219539584505,
+  "query_errors": 0,
+  "transient_query_retries": 0,
+  "wal_bytes": 609404312,
+  "wal_bytes_per_run": 60940.4312,
+  "pool": {
+    "max_open": 8,
+    "wait_count": 180378,
+    "wait_duration_ms": 1253033,
+    "max_idle_closed": 0,
+    "max_lifetime_closed": 0,
+    "in_use_at_end": 0
+  },
+  "locks": {
+    "samples": 19500,
+    "max_waiters": 7,
+    "longest_wait_ms": 1459.908,
+    "sampler_errors": 0
+  },
+  "resources": {
+    "goroutines_start": 48,
+    "goroutines_peak": 155,
+    "goroutines_end": 5,
+    "heap_start_bytes": 6521032,
+    "heap_peak_bytes": 15793608,
+    "heap_end_bytes": 7501656,
+    "bounded": true
+  },
+  "effect_count": 5726,
+  "unsettled_effects": 0,
+  "duplicate_claims": 0,
+  "lost_runs": 6438,
+  "stale_leases": 6438,
+  "unexpected_business_effects": 0,
+  "interactive_started_while_general_blocked": true
+}

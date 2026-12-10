@@ -543,13 +543,17 @@ func (s *ConversationService) Delete(ctx context.Context, id string, revision in
 	return nil
 }
 func (s *ConversationService) Send(ctx context.Context, id string, in agentsdk.ConversationSend, a agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error) {
-	if err := s.authorizeCollaborationConversation(ctx, id, "manage", a); err != nil {
-		return agentsdk.ConversationRun{}, err
-	}
-	if err := s.authorizeCollaborationConversation(ctx, id, "execution_read", a); err != nil {
-		return agentsdk.ConversationRun{}, err
-	}
 	if err := s.authorize(a); err != nil {
+		return agentsdk.ConversationRun{}, err
+	}
+	conversation, err := s.repo.Get(ctx, id, a)
+	if err != nil {
+		return agentsdk.ConversationRun{}, err
+	}
+	if err = s.authorizeCollaborationConversationRecord(ctx, conversation, "manage", a); err != nil {
+		return agentsdk.ConversationRun{}, err
+	}
+	if err = s.authorizeCollaborationConversationRecord(ctx, conversation, "execution_read", a); err != nil {
 		return agentsdk.ConversationRun{}, err
 	}
 	if !conversationKey(in.ClientMessageID) {
@@ -563,10 +567,6 @@ func (s *ConversationService) Send(ctx context.Context, id string, in agentsdk.C
 	}
 	in.ExecutionAgent = nil
 	in.ExecutionLifecycle = nil
-	conversation, err := s.repo.Get(ctx, id, a)
-	if err != nil {
-		return agentsdk.ConversationRun{}, err
-	}
 	agentID := s.conversationExecutionAgentID(conversation)
 	if agentID != "" {
 		in.ExecutionAgent, err = s.freezeConversationAgent(ctx, agentID, a)

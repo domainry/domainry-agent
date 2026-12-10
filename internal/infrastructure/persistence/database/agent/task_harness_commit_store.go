@@ -95,6 +95,18 @@ func (handler taskStateProjectionHandler) ApplyHarnessProjections(ctx context.Co
 	if rows != int64(len(projections)) {
 		return fmt.Errorf("update Task state projection: %w", agentError("conflict", "agent.task.terminal_fence_rejected"))
 	}
+	queueRuns := make([]agentmodel.AgentTaskRun, 0, len(projected))
+	for index := range projected {
+		current := currents[taskProjectionKey(projected[index].TenantID, projected[index].ID)]
+		if agentTaskUsesReadyQueue(current.Status) || agentTaskUsesReadyQueue(projected[index].Status) {
+			queueRuns = append(queueRuns, projected[index])
+		}
+	}
+	if len(queueRuns) > 0 {
+		if err = handler.store.syncAgentTaskReadyQueueBatch(ctx, tx, queueRuns); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -131,7 +143,11 @@ func (handler taskStateProjectionHandler) loadCurrentBatch(ctx context.Context, 
 	if rowsErr != nil || closeErr != nil {
 		return nil, errors.Join(rowsErr, closeErr)
 	}
-	if err = handler.store.hydrateAgentTaskReadModel(ctx, tx, runs); err != nil {
+	desired := make([]agentmodel.AgentTaskRun, len(projections))
+	for index := range projections {
+		desired[index] = projections[index].Run
+	}
+	if err = handler.store.hydrateAgentTaskProjectionMemory(ctx, tx, runs, desired); err != nil {
 		return nil, err
 	}
 	for _, run := range runs {

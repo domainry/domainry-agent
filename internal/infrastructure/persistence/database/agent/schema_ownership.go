@@ -79,6 +79,18 @@ func SchemaOwnership() []schemaownership.Table {
 			DeletionPolicy:   "fairness scope rows may be deleted only after the corresponding runtime queue is retired and has no active runs",
 		},
 		{
+			Name: agentTaskReadyQueueTable, Owner: MigrationOwner, Kind: schemaownership.KindState, TenantScope: schemaownership.ScopeTenant,
+			RetentionClass: schemaownership.RetentionTechnicalTTL, PrimaryKey: []string{"id"},
+			BoundedQueryPath: "tenant plus ready_at/created_at/run identity; rows contain no Run payload and are removed atomically when the Task is claimed",
+			DeletionPolicy:   "ready rows are deleted on claim or any transition out of pending/retry-scheduled and otherwise follow the owning Task Run",
+		},
+		{
+			Name: agentConversationReadyQueueTable, Owner: MigrationOwner, Kind: schemaownership.KindState, TenantScope: schemaownership.ScopeTenant,
+			RetentionClass: schemaownership.RetentionTechnicalTTL, PrimaryKey: []string{"id"},
+			BoundedQueryPath: "runtime plus ready_at with tenant/owner fairness; exact scope/run identity resolves the fenced Conversation Run",
+			DeletionPolicy:   "ready rows are deleted on claim or terminal/waiting transition and otherwise follow the owning Conversation Run",
+		},
+		{
 			Name: agentRunTable, Owner: MigrationOwner, Kind: schemaownership.KindState, TenantScope: schemaownership.ScopeTenant,
 			RetentionClass: schemaownership.RetentionProduct, PrimaryKey: []string{"id"},
 			BoundedQueryPath: "run_kind plus tenant or owner/conversation scope; ready_at/created_at claim candidates use hot physical projections and exact fairness-scope lookups; kernel_retry_at and scheduler ready_at are separate; kernel/spec/handler digests form the indexed active-Runtime deployment gate; parent child-admission revision/count/delegated-cost counters are physical CAS fields",

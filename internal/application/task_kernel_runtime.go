@@ -17,6 +17,23 @@ import (
 
 type taskStateClock struct{ now func() time.Time }
 
+type claimedTaskKernelSessionContextKey struct{}
+
+func withClaimedTaskKernelSession(ctx context.Context, session *execution.RunSession) context.Context {
+	if ctx == nil || session == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, claimedTaskKernelSessionContextKey{}, session)
+}
+
+func claimedTaskKernelSession(ctx context.Context) (*execution.RunSession, bool) {
+	if ctx == nil {
+		return nil, false
+	}
+	session, ok := ctx.Value(claimedTaskKernelSessionContextKey{}).(*execution.RunSession)
+	return session, ok && session != nil
+}
+
 func (clock taskStateClock) Now() time.Time {
 	if clock.now == nil {
 		return time.Now().UTC()
@@ -24,40 +41,59 @@ func (clock taskStateClock) Now() time.Time {
 	return clock.now().UTC()
 }
 
-func (s *TaskStateService) activateClaim(ctx context.Context, claim agentpersistence.AgentTaskClaim, found bool, claimErr error) (agentpersistence.AgentTaskClaim, bool, error) {
+func validateActivatedTaskClaim(claim agentpersistence.AgentTaskClaim, found bool, claimErr error) (agentpersistence.AgentTaskClaim, bool, error) {
 	if claimErr != nil || !found {
 		return claim, found, claimErr
 	}
+	if claim.Run.Status != agentmodel.AgentTaskRunRunning || claim.Run.ID == "" || claim.Run.TenantID == "" ||
+		!claim.Run.Lease.Matches(claim.Lease.Owner, claim.Lease.FencingToken) || claim.Lease.Owner == "" || claim.Lease.FencingToken <= 0 {
+		return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("activated Task claim is invalid")
+	}
+	return claim, true, nil
+}
+
+func (s *TaskStateService) activateClaimSession(ctx context.Context, claim agentpersistence.AgentTaskClaim) (*execution.RunSession, error) {
 	if s.runtimeErr != nil {
-		return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("initialize Task Run Runtime: %w", s.runtimeErr)
+		return nil, fmt.Errorf("initialize Task Run Runtime: %w", s.runtimeErr)
 	}
 	if s.runRuntime == nil {
-		return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("Task Run Runtime is unavailable")
+		return nil, fmt.Errorf("Task Run Runtime is unavailable")
 	}
 	session, err := s.openClaimedTaskSession(ctx, claim.Run, claim.Lease.Owner, claim.Lease.FencingToken)
 	if err != nil {
-		return agentpersistence.AgentTaskClaim{}, false, err
+		return nil, err
 	}
 	switch session.State().Status() {
 	case harness.RunStateQueued:
 		if _, err = session.Start(ctx, execution.DecisionParticipants{}); err != nil {
-			return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("start claimed Task Run: %w", err)
+			return nil, fmt.Errorf("start claimed Task Run: %w", err)
 		}
 	case harness.RunStateRetryScheduled:
 		if _, err = session.RetryReady(ctx, execution.DecisionParticipants{}); err != nil {
-			return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("ready claimed Task retry: %w", err)
+			return nil, fmt.Errorf("ready claimed Task retry: %w", err)
 		}
 	case harness.RunStateRunning:
 		// An expired product lease was reclaimed with a new physical fence. The
 		// already-running Kernel attempt continues without inventing a new one.
 	case harness.RunStateWaiting:
 		if session.State().Wait() != harness.WaitStateReconciliation {
-			return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("Task Run Kernel wait state %q cannot be claimed", session.State().Wait())
+			return nil, fmt.Errorf("Task Run Kernel wait state %q cannot be claimed", session.State().Wait())
 		}
 		// EffectRuntime owns reconciliation settlement. Do not synthesize a Resume
 		// signal: recovering the uncertain Effect will atomically leave this wait.
 	default:
-		return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("Task Run Kernel state %q cannot be claimed", session.State().Status())
+		return nil, fmt.Errorf("Task Run Kernel state %q cannot be claimed", session.State().Status())
+	}
+	return session, nil
+}
+
+func (s *TaskStateService) activateClaim(ctx context.Context, claim agentpersistence.AgentTaskClaim, found bool, claimErr error) (agentpersistence.AgentTaskClaim, bool, error) {
+	claim, found, claimErr = validateActivatedTaskClaim(claim, found, claimErr)
+	if claimErr != nil || !found {
+		return claim, found, claimErr
+	}
+	if _, err := s.activateClaimSession(ctx, claim); err != nil {
+		return agentpersistence.AgentTaskClaim{}, false, err
 	}
 	return claim, true, nil
 }
@@ -72,11 +108,50 @@ func (s *TaskStateService) openClaimedTaskSession(ctx context.Context, run agent
 		RunID:     harness.RunID(run.ID),
 		Fence:     harness.LeaseFence{Owner: strings.TrimSpace(owner), Token: token},
 	}
+	if session, ok := claimedTaskKernelSession(ctx); ok {
+		committedLease, valid := session.Lease()
+		if !valid || committedLease != lease || session.State().RunID() != lease.RunID {
+			return nil, fmt.Errorf("claimed Task Run Kernel session does not match its lease")
+		}
+		return session, nil
+	}
 	session, err := s.runRuntime.Open(ctx, lease)
 	if err != nil {
 		return nil, fmt.Errorf("open Task Run Kernel session: %w", err)
 	}
 	return session, nil
+}
+
+func (s *TaskStateService) claimTaskWithSession(ctx context.Context, tenantID, runID, owner string, leaseDuration time.Duration) (agentpersistence.AgentTaskClaim, *execution.RunSession, bool, error) {
+	if s == nil || s.repository == nil {
+		return agentpersistence.AgentTaskClaim{}, nil, false, unavailable("agent.task.worker_unavailable")
+	}
+	tenantID, runID, owner = strings.TrimSpace(tenantID), strings.TrimSpace(runID), strings.TrimSpace(owner)
+	if s.ports.activatedDirectClaims == nil || !validTenant(tenantID) || runID == "" || owner == "" || leaseDuration <= 0 {
+		claim, found, err := s.ClaimTask(ctx, tenantID, runID, owner, leaseDuration)
+		return claim, nil, found, err
+	}
+	claim, committed, found, err := s.ports.activatedDirectClaims.ClaimAgentTaskRunWithCommittedState(ctx, tenantID, runID, owner, s.now().UTC(), leaseDuration)
+	claim, found, err = validateActivatedTaskClaim(claim, found, err)
+	if err != nil || !found {
+		return claim, nil, found, err
+	}
+	if !committed.Valid() {
+		session, activateErr := s.activateClaimSession(ctx, claim)
+		return claim, session, true, activateErr
+	}
+	if s.runRuntime == nil {
+		return agentpersistence.AgentTaskClaim{}, nil, false, fmt.Errorf("Task Run Runtime is unavailable")
+	}
+	lease := execution.RunLease{
+		Namespace: enterprisetask.RunNamespace, ScopeKey: enterprisetask.RunScopeKey(claim.Run.TenantID), RunID: harness.RunID(claim.Run.ID),
+		Fence: harness.LeaseFence{Owner: claim.Lease.Owner, Token: claim.Lease.FencingToken},
+	}
+	session, err := s.runRuntime.OpenCommitted(lease, committed, true)
+	if err != nil {
+		return agentpersistence.AgentTaskClaim{}, nil, false, fmt.Errorf("open atomically claimed Task Run Kernel session: %w", err)
+	}
+	return claim, session, true, nil
 }
 
 func (s *TaskStateService) openTaskProviderEffectSession(ctx context.Context, run agentmodel.AgentTaskRun, owner string, token int64) (*execution.RunSession, error) {

@@ -82,7 +82,7 @@ func harnessCommitTestInput(t testing.TB, contract string, value any) harness.In
 
 func harnessCommitTestRequest(scope string, fence harness.LeaseFence, decision harness.Decision) harness.CommitRequest {
 	request := harness.CommitRequest{RunNamespace: agentRunKindConversation, ScopeKey: scope, ExpectedRevision: decision.Transition.Before.Sequence(), Fence: fence, Decision: decision}
-	if decision.Transition.Signal == harness.SignalKindDispatch {
+	if decision.Transition.Signal == harness.SignalKindDispatch || decision.Transition.Signal == harness.SignalKindDispatchStarted {
 		request.PreparedEffects = make([]harness.PreparedEffect, len(decision.Effects))
 		for index, effect := range decision.Effects {
 			prepared, err := harness.NewPreparedEffect(effect, harness.NewDigest([]byte(effect.HandlerKey+"@"+effect.HandlerVersion)), effect.Input, effect.Input)

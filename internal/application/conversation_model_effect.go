@@ -16,6 +16,7 @@ import (
 )
 
 type conversationRunSessionContextKey struct{}
+type conversationRunClaimContextKey struct{}
 
 type conversationModelEffectHost struct {
 	service conversationToolUseCasesDependencies
@@ -81,6 +82,15 @@ func withConversationRunSession(ctx context.Context, session *execution.RunSessi
 func conversationRunSession(ctx context.Context) *execution.RunSession {
 	session, _ := ctx.Value(conversationRunSessionContextKey{}).(*execution.RunSession)
 	return session
+}
+
+func withConversationRunClaim(ctx context.Context, claim agentpersistence.ConversationClaim) context.Context {
+	return context.WithValue(ctx, conversationRunClaimContextKey{}, claim)
+}
+
+func conversationRunClaim(ctx context.Context) (agentpersistence.ConversationClaim, bool) {
+	claim, ok := ctx.Value(conversationRunClaimContextKey{}).(agentpersistence.ConversationClaim)
+	return claim, ok
 }
 
 func recoveringConversationModelEffect(ctx context.Context, claim agentpersistence.ConversationClaim, step int) (bool, error) {
@@ -323,13 +333,6 @@ func (s *conversationModelUseCases) modelEffectClaim(ctx context.Context, scope 
 	if s == nil || s.repo == nil {
 		return agentpersistence.ConversationClaim{}, fmt.Errorf("load Conversation Model Effect claim: repository is nil")
 	}
-	run, err := s.repo.Run(ctx, scope.ConversationID, scope.RunID, scope.Authority)
-	if err != nil {
-		return agentpersistence.ConversationClaim{}, fmt.Errorf("load Conversation Model Effect run: %w", err)
-	}
-	if run.ID != scope.RunID || run.ConversationID != scope.ConversationID {
-		return agentpersistence.ConversationClaim{}, conversationFailure("conflict", "run_changed")
-	}
 	session := conversationRunSession(ctx)
 	if session == nil {
 		return agentpersistence.ConversationClaim{}, fmt.Errorf("load Conversation Model Effect claim: Run session is unavailable")
@@ -337,6 +340,23 @@ func (s *conversationModelUseCases) modelEffectClaim(ctx context.Context, scope 
 	lease, valid := session.Lease()
 	expectedScope := enterpriseconversation.RunScopeKey(scope.Authority, scope.ConversationID)
 	if !valid || lease.Namespace != enterpriseconversation.RunNamespace || lease.ScopeKey != expectedScope || lease.RunID != harness.RunID(scope.RunID) {
+		return agentpersistence.ConversationClaim{}, conversationFailure("conflict", "run_changed")
+	}
+	if claimed, found := conversationRunClaim(ctx); found {
+		if claimed.Authority != scope.Authority || claimed.Run.ID != scope.RunID || claimed.Run.ConversationID != scope.ConversationID ||
+			claimed.Run.Attempt != scope.RunAttempt || claimed.Owner != lease.Fence.Owner || claimed.Fence != lease.Fence.Token {
+			return agentpersistence.ConversationClaim{}, conversationFailure("conflict", "run_changed")
+		}
+		return claimed, nil
+	}
+	// Durable Effect recovery can invoke the handler outside the ordinary
+	// orchestrator context. That path has no in-process claim proof and must
+	// reload the current product projection before using the Session fence.
+	run, err := s.repo.Run(ctx, scope.ConversationID, scope.RunID, scope.Authority)
+	if err != nil {
+		return agentpersistence.ConversationClaim{}, fmt.Errorf("load Conversation Model Effect run: %w", err)
+	}
+	if run.ID != scope.RunID || run.ConversationID != scope.ConversationID || run.Attempt != scope.RunAttempt {
 		return agentpersistence.ConversationClaim{}, conversationFailure("conflict", "run_changed")
 	}
 	return agentpersistence.ConversationClaim{Authority: scope.Authority, Run: run, Owner: lease.Fence.Owner, Fence: lease.Fence.Token}, nil

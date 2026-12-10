@@ -207,6 +207,33 @@ func (r taskRepository) ClaimAgentTaskRun(c context.Context, w, id, o string, n 
 	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/task-runs/claim", map[string]any{"tenant_id": w, "run_id": id, "owner": o, "now": n, "lease": l}, &out)
 	return out.Value, out.Found, err
 }
+func (r taskRepository) ClaimTaskWorkflowCompletionDelivery(c context.Context, run agentstate.AgentTaskRun, expectedRevision int64, staleBefore time.Time) (bool, error) {
+	var out struct {
+		Updated bool `json:"updated"`
+	}
+	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/task-runs/workflow-completion/claim", map[string]any{
+		"value": run, "expected_revision": expectedRevision, "stale_before": staleBefore,
+	}, &out)
+	return out.Updated, err
+}
+func (r taskRepository) ReleaseTaskWorkflowCompletionDelivery(c context.Context, run agentstate.AgentTaskRun, expectedRevision int64) (bool, error) {
+	var out struct {
+		Updated bool `json:"updated"`
+	}
+	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/task-runs/workflow-completion/release", map[string]any{
+		"value": run, "expected_revision": expectedRevision,
+	}, &out)
+	return out.Updated, err
+}
+func (r taskRepository) UpdateTaskWorkflowCompletionDelivered(c context.Context, run agentstate.AgentTaskRun, expectedRevision int64) (bool, error) {
+	var out struct {
+		Updated bool `json:"updated"`
+	}
+	err := r.client.persistenceCall(c, "/agent/v1/internal/execution-state/task-runs/workflow-completion/ack", map[string]any{
+		"value": run, "expected_revision": expectedRevision,
+	}, &out)
+	return out.Updated, err
+}
 func (r taskRepository) CreateInteractiveRun(c context.Context, v agentstate.AgentInteractiveRun) (agentstate.AgentInteractiveRun, bool, error) {
 	return agentstate.AgentInteractiveRun{}, false, fmt.Errorf("legacy Interactive Run admission without a frozen Harness envelope is not supported")
 }
@@ -291,6 +318,11 @@ var _ agentpersistence.AgentStateRepository = (*client)(nil)
 var _ agentpersistence.AgentTaskRunRepository = taskRepository{}
 var _ agentpersistence.AgentTaskRunSystemWorkerRepository = taskRepository{}
 var _ agentpersistence.AgentTaskRunDirectClaimRepository = taskRepository{}
+var _ interface {
+	ClaimTaskWorkflowCompletionDelivery(context.Context, agentstate.AgentTaskRun, int64, time.Time) (bool, error)
+	ReleaseTaskWorkflowCompletionDelivery(context.Context, agentstate.AgentTaskRun, int64) (bool, error)
+	UpdateTaskWorkflowCompletionDelivered(context.Context, agentstate.AgentTaskRun, int64) (bool, error)
+} = taskRepository{}
 var _ agentpersistence.AgentInteractiveRunRepository = taskRepository{}
 var _ enterpriseinteractive.ExecutionRepository = taskRepository{}
 var _ agentpersistence.AgentToolCallLedger = taskRepository{}

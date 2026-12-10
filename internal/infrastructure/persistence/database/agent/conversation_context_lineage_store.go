@@ -10,6 +10,7 @@ import (
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/dataaccess"
 	agentharness "github.com/domainry/domainry-agent/internal/harness"
+	agentdriver "github.com/domainry/domainry-agent/internal/infrastructure/persistence/driver"
 	"github.com/domainry/domainry-orm/query"
 )
 
@@ -261,18 +262,43 @@ func conversationContextLineageDigest(records []conversationContextLineageRecord
 }
 
 func (s *ConversationStore) writeContextLineage(ctx context.Context, tx *sql.Tx, claim agentpersistence.ConversationClaim, step int, inputRevision int64, records []conversationContextLineageRecord) error {
+	fragments, parents, err := conversationContextLineageInserts(claim, step, inputRevision, records)
+	if err != nil {
+		return err
+	}
+	inserts := append([]agentdriver.AtomicRowsInsert{fragments}, parents...)
+	for index, insert := range inserts {
+		if len(insert.Rows) == 0 {
+			continue
+		}
+		builder := query.NewInsertBuilder(s.store.Renderer(), insert.Table).Columns(insert.Columns...)
+		for _, row := range insert.Rows {
+			builder.Values(row...)
+		}
+		statement, args, buildErr := builder.Build()
+		if buildErr = conversationExec(ctx, tx, statement, args, buildErr); buildErr != nil {
+			if index == 0 {
+				return fmt.Errorf("insert context fragments: %w", buildErr)
+			}
+			return fmt.Errorf("insert context fragment parents: %w", buildErr)
+		}
+	}
+	return nil
+}
+
+func conversationContextLineageInserts(claim agentpersistence.ConversationClaim, step int, inputRevision int64, records []conversationContextLineageRecord) (agentdriver.AtomicRowsInsert, []agentdriver.AtomicRowsInsert, error) {
 	if len(records) == 0 {
-		return nil
+		return agentdriver.AtomicRowsInsert{}, nil, nil
 	}
 	if inputRevision < 1 || len(records) > conversationContextFragmentLimit {
-		return conversationError("bad_request", "context_lineage_invalid")
+		return agentdriver.AtomicRowsInsert{}, nil, conversationError("bad_request", "context_lineage_invalid")
 	}
 	owner := conversationOwner(claim.Authority)
-	fragments := query.NewInsertBuilder(s.store.Renderer(), conversationContextFragmentTable).Columns(
+	fragments := agentdriver.AtomicRowsInsert{Table: conversationContextFragmentTable, Columns: []string{
 		"owner_key", "conversation_id", "run_id", "step_no", "input_revision", "fragment_no", "message_no", "provider_visible",
 		"fragment_id", "fragment_kind", "trust_class", "origin_class", "origin_locator", "origin_locator_digest",
 		"source_revision", "source_digest", "scope_digest", "expires_at", "payload_digest", "lineage_digest", "fragment_digest", "fragment_json",
-	)
+	}, Rows: make([][]any, 0, len(records))}
 	type parentRow struct {
 		fragmentNo int
 		parentNo   int
@@ -282,34 +308,28 @@ func (s *ConversationStore) writeContextLineage(ctx context.Context, tx *sql.Tx,
 	for fragmentNo, record := range records {
 		fragment := record.fragment
 		origin := fragment.Origin()
-		fragments.Values(
+		fragments.Rows = append(fragments.Rows, []any{
 			owner, claim.Run.ConversationID, claim.Run.ID, step, inputRevision, fragmentNo, record.messageNo, record.providerVisible,
 			string(fragment.ID()), string(fragment.Kind()), string(fragment.Trust()), string(origin.Class), origin.Locator,
 			string(agentharness.NewDigest([]byte(origin.Locator))), origin.Revision, string(origin.Digest), string(fragment.ScopeDigest()),
 			fragment.ExpiresAt(), string(fragment.Payload().Digest()), string(fragment.LineageDigest()), string(fragment.Digest()), record.raw,
-		)
+		})
 		for parentNo, parent := range fragment.Parents() {
 			parentRows = append(parentRows, parentRow{fragmentNo: fragmentNo, parentNo: parentNo, parent: parent})
 		}
 	}
-	statement, args, err := fragments.Build()
-	if err = conversationExec(ctx, tx, statement, args, err); err != nil {
-		return fmt.Errorf("insert context fragments: %w", err)
-	}
+	parentInserts := make([]agentdriver.AtomicRowsInsert, 0, (len(parentRows)+conversationContextParentChunk-1)/conversationContextParentChunk)
 	for offset := 0; offset < len(parentRows); offset += conversationContextParentChunk {
 		end := min(offset+conversationContextParentChunk, len(parentRows))
-		parents := query.NewInsertBuilder(s.store.Renderer(), conversationContextParentTable).Columns(
+		parents := agentdriver.AtomicRowsInsert{Table: conversationContextParentTable, Columns: []string{
 			"owner_key", "conversation_id", "run_id", "step_no", "input_revision", "fragment_no", "parent_no", "parent_id", "parent_digest", "parent_trust",
-		)
+		}, Rows: make([][]any, 0, end-offset)}
 		for _, row := range parentRows[offset:end] {
-			parents.Values(owner, claim.Run.ConversationID, claim.Run.ID, step, inputRevision, row.fragmentNo, row.parentNo, string(row.parent.ID), string(row.parent.Digest), string(row.parent.Trust))
+			parents.Rows = append(parents.Rows, []any{owner, claim.Run.ConversationID, claim.Run.ID, step, inputRevision, row.fragmentNo, row.parentNo, string(row.parent.ID), string(row.parent.Digest), string(row.parent.Trust)})
 		}
-		statement, args, err = parents.Build()
-		if err = conversationExec(ctx, tx, statement, args, err); err != nil {
-			return fmt.Errorf("insert context fragment parents: %w", err)
-		}
+		parentInserts = append(parentInserts, parents)
 	}
-	return nil
+	return fragments, parentInserts, nil
 }
 
 type conversationContextScope struct {

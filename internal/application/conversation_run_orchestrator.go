@@ -207,6 +207,12 @@ func (admission *conversationRunAdmission) Admit(parent context.Context, claim p
 	if err == nil && admission.toolExecutionEnabled && admission.planningEnabled {
 		result.claim, err = admission.plans.ensureConversationRunPlan(result.ctx, claim, result.input)
 	}
+	if err == nil {
+		// Effect authorization and invocation share this exact claimed product
+		// projection with the already-open Run Session. The Effect host validates
+		// identity, attempt and fence before reusing it.
+		result.ctx = withConversationRunClaim(result.ctx, result.claim)
+	}
 	result.cause = err
 	return result, nil
 }

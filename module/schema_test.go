@@ -17,8 +17,8 @@ func TestMySQLSchemaBaselineChecksumsArePinned(t *testing.T) {
 		name     string
 		checksum string
 	}{
-		1:  {"agent_foundation", "cafddf6ff403e3a80e3633a7ad56454e71a1f3adcb81c50f70c9fe798f12684f"},
-		2:  {"agent_conversations", "7857252ff474cf763e2532a06f869ffbd6e7a9ec47b1355fe08b8ca3908ee918"},
+		1:  {"agent_foundation", "d204429747620b8f88b703fea2acc58628a147443fa3a6f5769b8123c1f8fda9"},
+		2:  {"agent_conversations", "f893acd2d0b98ceb7d16dc87c283112630b43c6a563161e66fa42a3d4ed9a374"},
 		3:  {"agent_conversation_execution", "1a613ac2eb66bc389c5e98a08b87638a807b5d212b4c75e9a099dd5b378d90d9"},
 		4:  {"agent_conversation_interactions", "43ee17b0b3fc45bd0a6e900190524bde4c243ca70ca7b88a7694ae6fb8049cf8"},
 		6:  {"agent_conversation_artifacts", "6ab27125cbdcab1ffc2763c471230bdd8443e844540c33c55e41d2244306e161"},
@@ -82,7 +82,7 @@ func TestModulePublishesOnlyAgentOwnedSchema(t *testing.T) {
 	if err := schemaownership.ValidateAll(tables); err != nil {
 		t.Fatal(err)
 	}
-	if len(tables) != 51 || !slices.Equal(OwnedTables(), schemaownership.Names(tables)) {
+	if len(tables) != 53 || !slices.Equal(OwnedTables(), schemaownership.Names(tables)) {
 		t.Fatalf("Agent schema ownership=%d tables=%v", len(tables), OwnedTables())
 	}
 	for _, table := range tables {

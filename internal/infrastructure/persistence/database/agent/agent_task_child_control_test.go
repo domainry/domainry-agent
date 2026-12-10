@@ -108,8 +108,9 @@ func TestTaskChildControlProcessorClaimsAndCommitsTenChildrenAsOneDurableBatch(t
 	if err != nil || !worked {
 		t.Fatalf("worked=%t err=%v", worked, err)
 	}
-	if statements := fixture.postgresql.StatementCount(); statements != 28 {
-		t.Fatalf("Task child control batch used %d PostgreSQL statements, want 28", statements)
+	if statements := fixture.postgresql.StatementCount(); statements != 25 {
+		t.Logf("child-control statement classes: %+v", fixture.postgresql.QueryTraceSnapshot().StatementCounts)
+		t.Fatalf("Task child control batch used %d PostgreSQL statements, want 25", statements)
 	}
 	var delivered, attempts, deliveredResults int
 	if err = database.QueryRowContext(t.Context(), `SELECT COUNT(*),SUM(delivery_attempts) FROM `+store.Renderer().Table(harnessChildControlTable)+` WHERE parent_run_id=$1 AND delivery_status='delivered'`, parent.RunID()).Scan(&delivered, &attempts); err != nil {

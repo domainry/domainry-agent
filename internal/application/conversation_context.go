@@ -330,9 +330,12 @@ func (s *conversationContextUseCases) buildConversationContext(ctx context.Conte
 	if err != nil {
 		return agentsdk.ConversationModelRequest{}, err
 	}
-	summary, err := s.repo.Summary(ctx, c.ID, claim.Authority)
-	if err != nil {
-		return agentsdk.ConversationModelRequest{}, err
+	var summary agentsdk.ConversationSummary
+	if c.SummaryID != "" {
+		summary, err = s.repo.Summary(ctx, c.ID, claim.Authority)
+		if err != nil {
+			return agentsdk.ConversationModelRequest{}, err
+		}
 	}
 	if summary.ID != "" && summary.Version != conversationSummaryFormatVersion {
 		return agentsdk.ConversationModelRequest{}, fmt.Errorf("unsupported conversation summary version %d", summary.Version)

@@ -78,7 +78,9 @@ func TestTaskMemoryCandidateUncertaintyPreventsTerminalAnswerCommit(t *testing.T
 	if err := coordinator.BindEffects(effects); err != nil {
 		t.Fatal(err)
 	}
-	_, err := coordinator.Settle(t.Context(), agentpersistence.AgentTaskClaim{Run: run, Lease: run.Lease}, result, authorization, "receipt", harness.FailureClass(""), false, nil)
+	_, err := coordinator.Settle(t.Context(), agentpersistence.AgentTaskClaim{Run: run, Lease: run.Lease}, taskProviderExecution{
+		Result: result, Authorization: authorization, RawEvidenceRef: "receipt", FailureClass: harness.FailureClass(""),
+	})
 	if !errors.Is(err, uncertain) {
 		t.Fatalf("uncertain candidate delivery error=%v", err)
 	}
@@ -116,7 +118,9 @@ func TestTaskMemoryCandidateTerminalRejectionKeepsAnswerAndReceipt(t *testing.T)
 	if err := coordinator.BindEffects(effects); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := coordinator.Settle(t.Context(), agentpersistence.AgentTaskClaim{Run: run, Lease: run.Lease}, result, authorization, "receipt", harness.FailureClass(""), false, nil); err != nil {
+	if _, err := coordinator.Settle(t.Context(), agentpersistence.AgentTaskClaim{Run: run, Lease: run.Lease}, taskProviderExecution{
+		Result: result, Authorization: authorization, RawEvidenceRef: "receipt", FailureClass: harness.FailureClass(""),
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if effects.executeCalls != 1 || state.completeCalls != 1 || state.receiptCalls != 1 || state.lastCompletion.Status != agentmodel.AgentTaskRunSucceeded || len(state.recordedReceipts) != 1 || state.recordedReceipts[0] != receipt {

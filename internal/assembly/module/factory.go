@@ -249,7 +249,7 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 	if err := host.Migrations().ApplyOwnedMigrations(ctx, shareddefinition.MigrationOwner, definitionMigrations); err != nil {
 		return nil, fmt.Errorf("apply shared Definition migrations: %w", err)
 	}
-	migrations, err := agentstore.SchemaMigrations(host.Migrations().Driver(), host.Migrations().Schema())
+	migrations, err := agentinfra.SchemaMigrations(host.Migrations().Driver(), host.Migrations().Schema())
 	if err != nil {
 		return nil, err
 	}
@@ -349,10 +349,7 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 		}
 		runSources = append(runSources, binding.conversationRunSlot)
 	}
-	recoveryInterval := conversationOptions.Poll
-	if recoveryInterval <= 0 {
-		recoveryInterval = 500 * time.Millisecond
-	}
+	recoveryInterval := runExecutionRecoveryInterval(conversationOptions.Poll)
 	binding.runExecution, err = agentapplication.NewRunExecutionRuntime(runWorkers, recoveryInterval, runSources...)
 	if err != nil {
 		return nil, fmt.Errorf("assemble Agent Run execution runtime: %w", err)
@@ -490,6 +487,13 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 	binding.monitoring = monitoringProvider
 	opened = true
 	return binding, nil
+}
+
+func runExecutionRecoveryInterval(configured time.Duration) time.Duration {
+	if configured <= 0 {
+		return 500 * time.Millisecond
+	}
+	return max(configured, 100*time.Millisecond)
 }
 
 func registerConfiguredReleaseManifest(ctx context.Context, store *agentstore.Store, path, sourcePath, provenancePath, evidenceIndexPath, gatePath string, configured agentharness.Digest) (agentharness.Digest, error) {

@@ -31,6 +31,32 @@ func (s *AgentTaskRunStore) hydrateAgentTaskReadModel(ctx context.Context, datab
 	return s.hydrateAgentTaskOperatorActions(ctx, database, runs)
 }
 
+// hydrateAgentTaskProjectionMemory loads only the external memory receipts
+// needed to merge a Harness state projection. Tool invocations, operator
+// actions and the complete attempt history are read-model concerns; loading
+// them for every Kernel commit creates four empty-table reads for simple Tasks.
+func (s *AgentTaskRunStore) hydrateAgentTaskProjectionMemory(ctx context.Context, database harnessQueryContext, runs, desired []agentmodel.AgentTaskRun) error {
+	if len(runs) != len(desired) {
+		return fmt.Errorf("Task Memory projection batch is invalid")
+	}
+	needsReceipts := false
+	for index := range runs {
+		currentMemory, desiredMemory := runs[index].Evidence.Memory, desired[index].Evidence.Memory
+		if currentMemory != nil && len(currentMemory.Candidates) > 0 || desiredMemory != nil && len(desiredMemory.Candidates) > 0 {
+			needsReceipts = true
+			break
+		}
+	}
+	if !needsReceipts {
+		return nil
+	}
+	candidateAttempts, err := s.hydrateAgentTaskAttempts(ctx, database, runs)
+	if err != nil {
+		return err
+	}
+	return s.hydrateAgentTaskMemoryCandidateReceipts(ctx, database, runs, candidateAttempts)
+}
+
 func (s *AgentTaskRunStore) hydrateAgentTaskToolInvocations(ctx context.Context, database harnessQueryContext, runs []agentmodel.AgentTaskRun) error {
 	if s == nil || s.store == nil || database == nil || len(runs) == 0 {
 		return nil

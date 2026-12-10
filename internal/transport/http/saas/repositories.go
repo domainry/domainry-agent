@@ -1,6 +1,7 @@
 package saas
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"time"
@@ -13,6 +14,12 @@ import (
 	"github.com/domainry/domainry-agent/internal/harness"
 	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
+
+type taskWorkflowCompletionRepository interface {
+	ClaimTaskWorkflowCompletionDelivery(context.Context, agentstate.AgentTaskRun, int64, time.Time) (bool, error)
+	ReleaseTaskWorkflowCompletionDelivery(context.Context, agentstate.AgentTaskRun, int64) (bool, error)
+	UpdateTaskWorkflowCompletionDelivered(context.Context, agentstate.AgentTaskRun, int64) (bool, error)
+}
 
 func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, operation string) {
 	if s.config.Repositories == nil {
@@ -371,6 +378,53 @@ func (s *Server) repositoryOperation(w http.ResponseWriter, r *http.Request, ope
 			return
 		}
 		writeJSON(w, 200, map[string]any{"value": value, "found": found})
+	case "task.workflow_completion_claim":
+		var input struct {
+			Value            agentstate.AgentTaskRun `json:"value"`
+			ExpectedRevision int64                   `json:"expected_revision"`
+			StaleBefore      time.Time               `json:"stale_before"`
+		}
+		if err := decode(r, &input); err != nil {
+			bad(err)
+			return
+		}
+		repository, ok := tasks.(taskWorkflowCompletionRepository)
+		if !ok {
+			writeError(w, 503, "agent.saas.repository_unavailable", "Task workflow completion repository unavailable")
+			return
+		}
+		updated, err := repository.ClaimTaskWorkflowCompletionDelivery(r.Context(), input.Value, input.ExpectedRevision, input.StaleBefore)
+		if err != nil {
+			fail(err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"updated": updated})
+	case "task.workflow_completion_release", "task.workflow_completion_ack":
+		var input struct {
+			Value            agentstate.AgentTaskRun `json:"value"`
+			ExpectedRevision int64                   `json:"expected_revision"`
+		}
+		if err := decode(r, &input); err != nil {
+			bad(err)
+			return
+		}
+		repository, ok := tasks.(taskWorkflowCompletionRepository)
+		if !ok {
+			writeError(w, 503, "agent.saas.repository_unavailable", "Task workflow completion repository unavailable")
+			return
+		}
+		var updated bool
+		var err error
+		if operation == "task.workflow_completion_release" {
+			updated, err = repository.ReleaseTaskWorkflowCompletionDelivery(r.Context(), input.Value, input.ExpectedRevision)
+		} else {
+			updated, err = repository.UpdateTaskWorkflowCompletionDelivered(r.Context(), input.Value, input.ExpectedRevision)
+		}
+		if err != nil {
+			fail(err)
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"updated": updated})
 	case "interactive.create_harness":
 		var input struct {
 			Value    agentstate.AgentInteractiveRun `json:"value"`

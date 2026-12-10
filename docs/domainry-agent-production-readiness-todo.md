@@ -32,14 +32,54 @@
 
 根本问题：当前 Ready Queue、Kernel Commit 和 Worker Lane 分别有测试，但缺少 Task、Conversation、Interactive、Effect 同时运行时的容量边界。没有这组数据，无法判断是否需要调度锁分片或进一步拆分资源池。
 
+#### 2026-12-11 本机 PostgreSQL 热路径结论
+
+- 普通 Task 热路径已经依次删除：无 Memory 时的伪 Effect、Prepared/Started 双提交、Provider Settled/Run Complete 双提交、首 Claim 空侧表水合、Provider 输入管理视图水合、Workflow ACK 通用终态事务，以及原子 Claim 返回最新 Kernel 状态后对同一状态的重复读取。
+- 真实 Module + Runtime + PostgreSQL、16 Worker、8 个数据库连接、1,000 个普通 Task、Provider 延迟 100ms 的硬门禁结果为 `7.393 SQL/Run`、`131.129 Run/s`；1,000 个 Workflow Callback 全部完成，重复 Claim、丢 Run、旧 Lease、错误业务副作用和未结 Effect 均为 `0`。证据：`/tmp/domainry-agent-ordinary-task-budget-expiry-optimized.json`。
+- PostgreSQL 普通 Task 的确定性业务边界为：Admission `1`、Claim+Kernel Start `2`、Provider Dispatch `1`、Provider Settle+Run Complete `1`、Workflow Callback Claim `1`、Workflow ACK `1`，合计 `7` 次数据库往返。余下约 `0.393 SQL/Run` 是 Worker 共用的事务控制、空闲恢复探测和少量候选竞争，不是每个 Run 固定执行的业务阶段。
+- 2026-12-11 使用当前工作区重新执行相同 1,000 Run 硬门禁，结果仍为 `7.393 SQL/Run`、`129.776 Run/s`，正确性计数仍全部为 `0`。其中固定业务路径为 `7,000` 条 SQL，另有约 `0.078 SQL/Run` 的候选竞争和约 `0.315 SQL/Run` 的恢复/维护探测及事务控制；继续降低后者会直接改变掉队 Run 与崩溃接管延迟，不能仅为压低指标放宽恢复 SLA。证据：`/tmp/domainry-agent-ordinary-task-budget-current-worktree.json`。
+- Ready Queue 终态同步原先按每个 Task 单独执行 `DELETE`，Child Control 一次处理 10 个子任务时因此形成 10 次队列删除。现在同一 Harness Commit 使用一次集合删除和一次多行 upsert；10 个子任务的固定 SQL 从 `34` 降为 `25`，1/10/100 条 Approval 过期仍固定为 `18`。普通 1,000 Task 复测为 `7.388 SQL/Run`、`129.453 Run/s`，正确性计数全部为 `0`；相对 `7.393` 的 5 条差异属于后台探测时序波动，不代表确定性路径低于 7。证据：`/tmp/domainry-agent-ordinary-task-budget-after-batch-ready-queue.json`。
+- 对 `8.856 SQL/Run` 是否还能继续优化已按 SQL 指纹复核。当前工作区再次执行 1,000 个普通 Task 为 `7.399 SQL/Run`、`129.811 Run/s`，其中固定业务路径仍恰好为 `7,000` 条 SQL；额外 `399` 条由 `79` 次候选竞争和恢复/维护轮询、事务控制构成，正确性计数全部为 `0`。在现有“Go 纯状态机 + PostgreSQL 唯一事实源 + Workflow 外部回调防重 CAS”语义下，固定 7 次已是合理下限；不得为了把 7 改成 6 而把 Kernel 逻辑复制进 SQL、取消外部回调领取，或放宽崩溃接管 SLA。证据：`/tmp/domainry-agent-ordinary-task-budget-current-final.json`。
+- Conversation Interaction 过期维护曾在容量配置的 `5ms` Run Poll 下每 `50ms` 打开一次空只读事务；正常 Interaction TTL 为 `24h`，该频率没有业务价值。过期探测现在不会早于“首个 Interaction 可能过期”的时间，短 TTL 仍保持短周期，普通 TTL 最快每秒一次。相同口径下由 `7.868` 降为 `7.393 SQL/Run`，减少 `475` 条 SQL；剩余高于确定性边界的约 `0.393 SQL/Run` 主要来自崩溃恢复探测和少量 Claim 竞争。
+- 普通 Conversation 已建立独立 1,000 Run 诊断口径。根因不是 PostgreSQL 单表并发能力，而是一个业务 Run 被 Application/Repository 拆成大量重复读取和小事务：旧基线为 `140.434 SQL/Run`，第一轮收敛后仍为 `113.877 SQL/Run`、`19.337 Run/s`。
+- Conversation 输入授权现由 PostgreSQL Engine 用单条原子 CTE 同时更新 Authorization Epoch、Run Event Sequence 和不可变 Event；普通一次模型执行的 3 次授权由每次约 7 条 SQL 收敛为每次 1 条。Model Input 冻结也由 PostgreSQL Engine 用单条 CTE 同时提交 Step Input、Context Lineage、`context.assembled` Event 和 Run Context，SQLite/MySQL 仍由各自 Engine 实现同一 Port 的事务语义，Repository 未按数据库名称分支。
+- Conversation Ready Queue 投影启用后，普通 Send 会写投影，但 Background Task 与 Peer/Delegation 两个独立 Run Admission 入口曾只插入 `_agent_runs`，导致这些 queued Run 永远无法被新 Claim 查询看到。现在所有生产级 queued Conversation Run 入口都在同一事务内写 Ready Queue；计划任务、后台任务、共享 Agent、Peer/委派和 Follow-up 的定向生命周期测试均已通过。根因是新增热路径投影时只改了普通入口，没有审计全部生产者，不是 PostgreSQL 并发或锁问题。
+- 同时删除了终态消息事务内重复的 Conversation 读写、`Send` 中对同一实体的重复协作授权读取、无 Summary 时的空 Summary 读取、History 前置根表读取，以及新 Run 的事务型空 Model Input 探测。`ConversationStore.Get` 的主查询由约 `13.27` 次/Run 降到约 `6.64` 次/Run。
+- 最新真实 Module + Runtime + PostgreSQL、16 Worker、8 个数据库连接、1,000 个普通 Conversation、Provider 延迟 100ms 的结果为 `78.140 SQL/Run`、`24.221 Run/s`；相对 `113.877` 再减少 `31.4%`，相对最初 `140.434` 减少 `44.4%`。重复 Claim、丢 Run、旧 Lease、Query Error、错误业务副作用和未结 Effect 均为 `0`。证据：`/tmp/domainry-agent-ordinary-conversation-profile-atomic-model-input-1000.json`。
+- Conversation 调度时钟曾实验用进程内集合跳过重复的 `INSERT ... ON CONFLICT DO NOTHING`。全量测试证明数据库被重建而 Store 继续存活时，内存集合会误报时钟仍存在，导致 Ready Queue 无法领取；该实验已撤销。调度时钟存在性继续只由数据库决定，不用进程内缓存替代持久化事实。
+- Conversation 容量守卫曾在同一 Claim 中先由共享 Agent 并发检查获取、再由租户 Running 上限重复 `TryLock`；SQLite 下第二次获取被当作“租户忙”吞掉，后台 Run 会永久停在 `queued`。现在一个 Claim 最多获取一次租户守卫并在同一事务内复用；启用容量控制的新 Ready Run 在入队事务中预建守卫，而“先入队、后配置容量”的 Run 会在首次 Claim 时补建缺失守卫。自定义 Agent、Scheduled Background、Human Attention、Feedback Improvement 和 SQLite 全评测包均已覆盖，原先 5 秒稳定超时的场景分别约 `0.25`–`0.71s` 完成。
+- 曾实验把 Conversation 的 Kernel Start 和 Journal 一并塞入 Claim 事务。SQL 指纹显示它只净省约 `1 SQL/Run`，却会扩大持有公平调度行的事务临界区；该实验已撤销，不作为优化方案。后续 Conversation 收敛必须在释放调度临界区后合并读取/提交，不能把较重的 Kernel Commit 放进全局公平领取事务。本机单轮吞吐在 `20`–`50 Run/s` 间波动，吞吐结论必须使用固定 Runner 的 baseline/candidate 同机多样本，当前只冻结可重复的 SQL 指纹差异。
+- Conversation 尚未达到可接受的最终放大比。当前每 Run 仍约有 `6.5 BEGIN`、`6.1 COMMIT`、`6.2 Run SELECT`、`5.0 Run UPDATE` 和 `6.0 Event/Message INSERT`；下一轮必须继续按 Decision 合并 Claim/Execution/Terminal 边界，不能用扩大连接池掩盖往返放大。
+- 原子 Claim 返回的 `RunID / Fence / Revision / Kernel State` 已有 PostgreSQL 契约测试；`RunRuntime.OpenCommitted` 也有“存储读取严格为 0”测试。查询证据现在分别标记 Claim Candidate 与 `harness_committed_state`，不得通过改变统计口径隐藏重复读。
+- Task Kernel 在 Revision 0 时以状态摘要作为 `kernel_commit_digest`，第一次 Decision 后该列按协议改为完整 CommitRequest 摘要。Claim 曾在所有 Revision 上都拿状态 JSON 重算并比较，导致合法的重试、Lease 接管和 Provider 取消恢复被误判为物理投影漂移；现在只在 Revision 0 校验状态摘要，Revision > 0 继续由 Journal/CommitRequest 摘要与 Fence 约束，接管和取消恢复测试已通过。
+- Task 根快照按设计不保存 Provider/Memory Candidate 明细，Effect 表才是候选事实源。终态 Projection 曾只看根快照决定是否水合，因而在需要提交 Candidate 时得到空集合并拒绝合法终态；现在当前或目标 Projection 任一携带 Candidate 都会从 Effect 表水合，普通无 Memory Task 不增加 SQL。
+- PostgreSQL 宽表性能门禁曾继续测旧的 `_agent_runs` Conversation Claim SQL，而生产已改用 `_agent_conversation_ready_queue`，导致门禁与真实热路径脱节。门禁现会灌入并 `ANALYZE` 独立 Ready Queue，再执行生产等价公平查询；4,000 条 Conversation 行下由旧路径本轮 `10.46ms / 3,049 shared hits` 变为真实路径 `1.595ms / 111 shared hits`。整个 `internal/infrastructure/persistence/database/agent` PostgreSQL 测试包已在同一轮执行中通过（`77.436s`）。
+- 同口径诊断矩阵（98% Task / 1% Conversation / 1% Interactive、Provider 延迟 100ms，因工作区未形成候选提交，使用 999/9,999 Runs，**不是冻结基线**）：
+  - 999 Runs：16/64/128 Worker 分别为 `127.639 / 385.982 / 493.633 Run/s`，`9.428 / 9.204 / 10.869 SQL/Run`。
+  - 9,999 Runs：16/64/128 Worker 分别为 `127.671 / 200.690 / 194.757 Run/s`，`9.395 / 9.200 / 9.309 SQL/Run`。
+  - 三档正确性错误均为 `0`。长负载下 128 Worker 已慢于 64 Worker，连接池累计等待由约 `1,862s` 增至 `5,224s`；本机 8 连接下的合理点是 64 Worker，继续增加 Worker 只会放大排队。
+- 70% Task / 29% Conversation / 1% Interactive 的独立诊断达到 `46`–`52 SQL/Run`。这不代表 Task 优化回退，而是说明 Conversation 仍有显著读写放大，必须在增量预算中单独治理，不能与普通 Task 的 `7.393` 混成一个数字。
+- PostgreSQL 单表本身不会把不同 Run 串行化；当前长负载拐点来自本机 8 连接池、恢复探测和少数共享调度行的竞争。生产连接池与 PostgreSQL 参数仍需在部署环境复测，但不能替代代码侧往返收敛。
+- 数据库特有 DDL 已从通用 `schema.go` 移回具体 Engine：PostgreSQL Engine 负责 sequence 与 partial takeover index，SQLite Engine 负责 partial index，MySQL Engine 负责完整复合索引。SaaS Workflow Callback 的领取/释放/确认也已补齐远端 CAS Port，Module/SaaS 不再因部署方式丢失终态投影能力。当前工作区已通过带本地 PostgreSQL 的 `go test ./...`、`go vet ./...`、`go build ./...` 和 `git diff --check`。
+
+新增 P0 收敛项：
+
+- [x] 按数据库方言装配独立 Engine；Application/Harness/Repository 热路径不再按数据库名称分支。
+- [ ] PostgreSQL 使用单条原子 CTE/RETURNING 完成同一 Decision 的 CAS、Journal、Effect 和业务 Projection；SQLite/MySQL 由各自 Engine 实现同一 Port 语义。
+- [x] 合并普通 Task 的 Claim 与 Kernel Start，避免领取后再次读取并单独提交 Start。
+- [x] 新执行直接复用已领取的不可变 Provider 输入；只有租约接管/崩溃恢复才从数据库重建，不在正常路径重复读取完整 Run。
+- [x] 普通成功路径保留五个业务边界：Admission、Claim+Start、Provider Dispatch、Provider Settle+Run Complete、Workflow ACK；Workflow 外部调用增加数据库 CAS 领取，不新增业务状态边界，并阻止正常线程与恢复线程重复回调。
+- [x] 以“单 Provider、无 Tool、无 Memory、无审批、无重试”的 Task 为硬门禁：完整 Run 最多 `10` 次数据库往返，越低越好；BEGIN/COMMIT、空表查询和恢复扫描均计入，不修改统计口径掩盖结果。当前实测 `7.393 SQL/Run`。
+- [ ] Tool、Memory、审批、失败、重试和租约接管分别建立增量预算，不得让复杂路径成本重新无条件施加到普通 Run。
+
 实现范围：
 
-- [ ] 使用可控制延迟的本地 Mock Provider，支持 `100ms`、`1s`、`10s` 三档响应时间。
-- [ ] 同时产生 Task、Conversation 和 Interactive Run，允许配置各类负载比例。
+- [x] 使用可控制延迟的本地 Mock Provider，支持 `100ms`、`1s`、`10s` 三档响应时间。
+- [x] 同时产生 Task、Conversation 和 Interactive Run，允许配置各类负载比例。
 - [ ] 第一档矩阵：16/64/128 Worker，1,000/10,000 排队 Run。
-- [ ] 在 General Lane 被长 Task 占满时持续注入 Interactive Run。
-- [ ] 输出结构化 JSON 证据，不以终端日志作为唯一结果。
-- [ ] 记录 Ready Queue Claim P50/P95/P99、Interactive 入队到执行 P50/P95/P99、吞吐量、SQL/Run、WAL/Run、连接池等待、数据库锁等待、Goroutine 和 Heap。
+- [x] 在 General Lane 被长 Task 占满时注入 Interactive Run，并验证其在 Provider Gate 释放前已由保留 Lane 启动。
+- [x] 输出结构化 JSON 证据，不以终端日志作为唯一结果。
+- [x] 记录 Ready Queue Claim P50/P95/P99、Interactive 入队到执行 P50/P95/P99、吞吐量、SQL/Run、WAL/Run、连接池等待、数据库锁等待、Goroutine 和 Heap。
 - [ ] 所有结果绑定源码提交、Go 版本、PostgreSQL 版本、CPU、Worker 数和负载参数。
 
 验收标准：

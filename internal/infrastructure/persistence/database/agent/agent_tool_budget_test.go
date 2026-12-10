@@ -10,14 +10,19 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
+	"github.com/domainry/domainry-agent/internal/harness"
 )
 
 func TestPostgreSQLTaskBudgetReservationsAreAtomicAndFenced(t *testing.T) {
 	store := newPostgresAgentTaskFixture(t).store
-	repo := NewAgentTaskRunStore(store)
+	repo := newTestAgentTaskRunStore(t, store)
 	now := time.Now().UTC()
-	run := agentmodel.AgentTaskRun{ID: "budget", TenantID: "tenant", TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunPending, IdempotencyKey: "budget", MaxAttempts: 1, MaxToolCalls: 4, MaxCostUnits: 5, CreatedAt: now, UpdatedAt: now}
-	if _, _, err := createAgentTestTaskRun(t, repo, run); err != nil {
+	run := agentmodel.AgentTaskRun{ID: "budget", TenantID: "tenant", TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunPending, IdempotencyKey: "budget", MaxAttempts: 2, MaxToolCalls: 4, MaxCostUnits: 5, CreatedAt: now, UpdatedAt: now}
+	retryPolicy, err := harness.NewRetryPolicy(harness.RetryPolicySpec{MaxAttempts: 2, BaseDelayMillis: 1, MaxDelayMillis: 1, MaxElapsedMillis: 60_000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = repo.CreateTaskRun(t.Context(), run, agentTestRunEnvelopeWithRetry(t, run.ID, harness.RunModeTask, retryPolicy)); err != nil {
 		t.Fatal(err)
 	}
 	claim, found, err := repo.ClaimNextAgentTaskRunForWorker(t.Context(), persistence.SystemScope{Kind: persistence.AgentSystemScopeKindGlobal, Purpose: "budget test"}, "worker", now, time.Minute)
@@ -52,7 +57,7 @@ func TestPostgreSQLTaskBudgetReservationsAreAtomicAndFenced(t *testing.T) {
 	}
 	// Reopen the repository over the same committed state: the budget is not
 	// an in-memory counter that a service restart resets.
-	repo = NewAgentTaskRunStore(store)
+	repo = newTestAgentTaskRunStore(t, store)
 	if _, count, err := repo.BeginAgentToolCall(t.Context(), start); err == nil || count != 2 {
 		t.Fatalf("restart lost durable usage: count=%d err=%v", count, err)
 	}
@@ -60,29 +65,13 @@ func TestPostgreSQLTaskBudgetReservationsAreAtomicAndFenced(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("load first attempt: found=%v err=%v", found, err)
 	}
-	terminalAt := now.Add(time.Second)
-	firstAttempt.Status = agentmodel.AgentTaskRunCancelled
-	firstAttempt.Outcome = "cancelled"
-	firstAttempt.CompletedAt = &terminalAt
-	firstAttempt.UpdatedAt = terminalAt
+	retryAt := now.Add(time.Second)
+	firstAttempt.Status = agentmodel.AgentTaskRunRetryScheduled
+	firstAttempt.NextAttemptAt = &retryAt
+	firstAttempt.UpdatedAt = retryAt
 	firstAttempt.Revision++
-	if err := repo.SaveRunning(t.Context(), firstAttempt, claim.Lease.Owner, claim.Lease.FencingToken); err != nil {
-		t.Fatalf("finish first attempt: %v", err)
-	}
-	terminal, found, err := repo.Get(t.Context(), run.TenantID, run.ID)
-	if err != nil || !found {
-		t.Fatalf("load terminal task: found=%v err=%v", found, err)
-	}
-	expectedRevision := terminal.Revision
-	terminal.Status = agentmodel.AgentTaskRunPending
-	terminal.Outcome = ""
-	terminal.CompletedAt = nil
-	terminal.UpdatedAt = terminalAt.Add(time.Second)
-	terminal.Revision++
-	if err := repo.SaveOperationalTransition(t.Context(), terminal, agentmodel.AgentTaskRunCancelled, expectedRevision); err != nil {
-		t.Fatalf("schedule manual retry: %v", err)
-	}
-	secondClaim, found, err := repo.ClaimAgentTaskRun(t.Context(), run.TenantID, run.ID, "worker-2", terminalAt.Add(2*time.Second), time.Minute)
+	scheduleAgentTestTaskRetry(t, repo, firstAttempt, retryAt)
+	secondClaim, found, err := repo.ClaimAgentTaskRun(t.Context(), run.TenantID, run.ID, "worker-2", retryAt, time.Minute)
 	if err != nil || !found || secondClaim.Run.Attempt != 2 {
 		t.Fatalf("claim second attempt: claim=%+v found=%v err=%v", secondClaim, found, err)
 	}

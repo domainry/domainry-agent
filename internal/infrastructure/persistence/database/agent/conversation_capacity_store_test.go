@@ -94,6 +94,92 @@ func TestConversationReadyQueuePersistsTenantAndUserFairness(t *testing.T) {
 	})
 }
 
+func TestConversationExecutionCapacityUsesOnePostgreSQLStatement(t *testing.T) {
+	fixture := newPostgresAgentTaskFixture(t)
+	repo := newTestConversationStore(t, fixture.store)
+	a := conversationTestAuthority()
+	b := a
+	b.UserID = "capacity-user-b"
+	for index, authority := range []agentsdk.ConversationAuthority{a, b} {
+		clientID := fmt.Sprintf("capacity-statement-%d", index)
+		conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: clientID}, authority)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = repo.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: clientID + "-message", Message: "queued"}, authority); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fixture.postgresql.ResetStatementCount()
+	capacity, err := repo.ConversationExecutionCapacity(t.Context(), a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if capacity.UserQueued != 1 || capacity.TenantQueued != 2 || capacity.UserRunning != 0 || capacity.TenantRunning != 0 {
+		t.Fatalf("capacity=%+v", capacity)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 1 {
+		t.Fatalf("Conversation execution capacity statements=%d want=1", statements)
+	}
+}
+
+func TestConversationClaimReusesCapacityGuardForCustomAgent(t *testing.T) {
+	store, _ := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	if err := repo.ConfigureConversationExecutionLimits(agentsdk.ConversationExecutionLimits{
+		MaxQueuedPerUser: 8, MaxQueuedPerTenant: 16, MaxRunningPerUser: 1, MaxRunningPerTenant: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	authority := conversationTestAuthority()
+	agent, err := repo.WriteConversationAgent(t.Context(), "", agentsdk.ConversationAgentWrite{
+		ClientID: "capacity-guard-agent", Name: "Capacity guard agent", ModelKey: "default", Enabled: true, MaxConcurrent: 1,
+	}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "capacity-guard-conversation", AgentID: agent.ID}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := &agentsdk.ConversationAgentSnapshot{ID: agent.ID, Revision: agent.Revision}
+	run, err := repo.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{
+		ClientMessageID: "capacity-guard-message", Message: "claim once", ExecutionAgent: snapshot,
+	}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, found, err := repo.Claim(t.Context(), authority.RuntimeID, "capacity-guard-worker", time.Minute)
+	if err != nil || !found || claim.Run.ID != run.ID {
+		t.Fatalf("custom Agent claim=%+v found=%v err=%v", claim, found, err)
+	}
+}
+
+func TestConversationClaimAfterCapacityConfiguredWithExistingReadyRun(t *testing.T) {
+	store, _ := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	authority := conversationTestAuthority()
+	conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "capacity-after-ready"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := repo.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{
+		ClientMessageID: "capacity-after-ready-message", Message: "survive runtime configuration",
+	}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.ConfigureConversationExecutionLimits(agentsdk.ConversationExecutionLimits{
+		MaxQueuedPerUser: 8, MaxQueuedPerTenant: 16, MaxRunningPerUser: 1, MaxRunningPerTenant: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claim, found, err := repo.Claim(t.Context(), authority.RuntimeID, "capacity-after-ready-worker", time.Minute)
+	if err != nil || !found || claim.Run.ID != run.ID {
+		t.Fatalf("existing Ready Run claim=%+v found=%v err=%v", claim, found, err)
+	}
+}
+
 func TestConversationReadyQueueFairnessWritesStayConstantWithQueueWidth(t *testing.T) {
 	changes := map[int]int64{}
 	for _, width := range []int{3, 100} {
@@ -164,7 +250,13 @@ func TestConversationReadyQueueOldestEligibleRunPreventsStarvation(t *testing.T)
 	if _, err := database.ExecContext(t.Context(), `UPDATE _agent_runs SET ready_at=?, created_at=? WHERE run_kind='conversation' AND run_id=?`, old, old, low.ID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := database.ExecContext(t.Context(), `UPDATE _agent_conversation_ready_queue SET ready_at=?, created_at=? WHERE run_id=?`, old, old, low.ID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := database.ExecContext(t.Context(), `UPDATE _agent_runs SET ready_at=?, created_at=? WHERE run_kind='conversation' AND run_id=?`, now.UnixMilli(), now.UnixMilli(), high.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.ExecContext(t.Context(), `UPDATE _agent_conversation_ready_queue SET ready_at=?, created_at=? WHERE run_id=?`, now.UnixMilli(), now.UnixMilli(), high.ID); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := database.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelSerializable})

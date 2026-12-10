@@ -74,6 +74,9 @@ func (handler interactiveTaskHandoffProjectionHandler) ApplyHarnessProjections(c
 	if _, err = tx.ExecContext(ctx, insert, insertArgs...); err != nil {
 		return err
 	}
+	if err = handler.store.syncAgentTaskReadyQueue(ctx, tx, task); err != nil {
+		return err
+	}
 	if err = RegisterAgentTaskWorkerScope(ctx, handler.store.store, tx, task.TenantID, task.UpdatedAt); err != nil {
 		return err
 	}

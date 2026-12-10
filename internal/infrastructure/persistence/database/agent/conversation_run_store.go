@@ -382,6 +382,15 @@ func (s *ConversationStore) saveRunState(ctx context.Context, tx *sql.Tx, v, old
 	if err = conversationCAS(ctx, tx, q, args, err); err != nil {
 		return err
 	}
+	if v.Run.Status == "queued" {
+		if err = s.persistConversationReadyQueue(ctx, tx, conversationReadyCandidateFromRow(v), 0, v.Run.CreatedAt.UnixMilli(), v.Run.UpdatedAt.UnixMilli()); err != nil {
+			return err
+		}
+	} else if old.Run.Status == "queued" || old.Owner == "" {
+		if err = s.removeConversationReadyQueue(ctx, tx, conversationRunScopeKey(v.Authority, v.Run.ConversationID), v.Run.ID); err != nil {
+			return err
+		}
+	}
 	if old.Run.Status == "running" && v.Run.Terminal() && conversationRunAgentID(old.Run) != "default" {
 		return s.wakeConversationAgentReadyQueue(ctx, tx, old)
 	}
@@ -402,6 +411,21 @@ func (s *ConversationStore) wakeConversationAgentReadyQueue(ctx context.Context,
 	}
 	if _, err = tx.ExecContext(ctx, statement, args...); err != nil {
 		return fmt.Errorf("wake Conversation Agent Ready Queue: %w", err)
+	}
+	wakeRunAlias := "conversation_wake_run"
+	wakeCandidate := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Alias(wakeRunAlias).Columns("run_id").Where(query.And(
+		agentRunKindPredicate(agentRunKindConversation), scope, query.Equal("conversation_agent_id", conversationRunAgentID(released.Run)),
+		query.Equal("status", "queued"), query.Equal("ready_at", int64(0)), query.Equal("kernel_retry_at", int64(0)),
+		query.EqualExpressions(query.QualifiedColumn(wakeRunAlias, "scope_key"), query.TableColumn(agentConversationReadyQueueTable, "scope_key")),
+		query.EqualExpressions(query.QualifiedColumn(wakeRunAlias, "run_id"), query.TableColumn(agentConversationReadyQueueTable, "run_id")),
+	)).Limit(1)
+	queueStatement, queueArgs, queueErr := query.NewUpdateBuilder(s.store.Renderer(), agentConversationReadyQueueTable).
+		Set("ready_at", int64(0)).Set("updated_at", time.Now().UTC().UnixMilli()).Where(query.ExistsSubquery(wakeCandidate)).Build()
+	if queueErr != nil {
+		return fmt.Errorf("build Conversation ready projection wake-up: %w", queueErr)
+	}
+	if _, queueErr = tx.ExecContext(ctx, queueStatement, queueArgs...); queueErr != nil {
+		return fmt.Errorf("wake Conversation ready projection: %w", queueErr)
 	}
 	return nil
 }
@@ -589,7 +613,10 @@ func (s *ConversationStore) enqueueConversationRun(ctx context.Context, id strin
 		values := appendHarnessAdmissionValues(baseValues, harnessAdmission, v.Owner, v.Fence, v.Run.CreatedAt.UnixMilli(), v.Run.UpdatedAt.UnixMilli(), payload)
 		q, args, err = query.NewInsertBuilder(s.store.Renderer(), agentRunTable).Columns(columns...).Values(values...).Build()
 		out = v.Run
-		return conversationExec(ctx, tx, q, args, err)
+		if err = conversationExec(ctx, tx, q, args, err); err != nil {
+			return err
+		}
+		return s.persistConversationReadyQueue(ctx, tx, conversationReadyCandidateFromRow(v), 0, v.Run.CreatedAt.UnixMilli(), v.Run.UpdatedAt.UnixMilli())
 	})
 	return out, err
 }
@@ -605,23 +632,46 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 		if turnErr != nil {
 			return turnErr
 		}
-		candidate, candidateFound, candidateErr := s.selectConversationClaimCandidate(ctx, tx, runtimeID, now)
+		var candidate conversationClaimCandidate
+		candidateFound := false
+		var candidateErr error
+		if turn.recoveryProbeDue(now, ttl) {
+			probeLocked, lockErr := s.readyQueue.tryLockRecoveryProbe(ctx, tx, turn)
+			if lockErr != nil {
+				return lockErr
+			}
+			if probeLocked {
+				candidate, candidateFound, candidateErr = s.selectConversationTakeoverCandidate(ctx, tx, runtimeID, now)
+				if candidateErr != nil {
+					return candidateErr
+				}
+				if !candidateFound {
+					if candidateErr = s.readyQueue.markRecoveryProbe(ctx, tx, turn, now); candidateErr != nil {
+						return candidateErr
+					}
+				}
+			}
+		}
+		if !candidateFound {
+			candidate, candidateFound, candidateErr = s.selectConversationClaimCandidate(ctx, tx, runtimeID, now)
+		}
 		if candidateErr != nil || !candidateFound {
 			return candidateErr
 		}
-		authority, authorityErr := candidate.authority()
-		if authorityErr != nil {
-			return authorityErr
-		}
+		authority := candidate.row.Authority
 		if authority.RuntimeID != runtimeID {
 			return conversationError("forbidden", "runtime_denied")
 		}
-		old, loadErr := s.runRow(ctx, tx, candidate.conversationID, candidate.runID, authority)
-		if loadErr != nil {
-			return fmt.Errorf("load selected Conversation Ready Queue row: %w", loadErr)
-		}
+		old := candidate.row
 		if old.Fence != candidate.fence || old.Run.Status != candidate.status || string(old.KernelStatus) != candidate.kernelStatus || conversationRunAgentID(old.Run) != candidate.agentID {
 			return fmt.Errorf("Conversation Ready Queue physical projection drift for run %q", candidate.runID)
+		}
+		capacityGuard, capacityErr := s.acquireConversationClaimCapacityGuard(ctx, tx, old)
+		if capacityErr != nil {
+			return capacityErr
+		}
+		if !capacityGuard {
+			return nil
 		}
 		available, nextReadyAt, capacityErr := s.peerAgentCapacity(ctx, tx, old)
 		if capacityErr != nil {
@@ -629,16 +679,6 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 		}
 		if !available {
 			return s.deferConversationClaimCandidate(ctx, tx, old, nextReadyAt, now)
-		}
-		if capacityErr = s.checkConversationRunningCapacity(ctx, tx, old.Authority); capacityErr != nil {
-			var coded *agentsdk.Error
-			if errors.As(capacityErr, &coded) && coded.Class == "rate_limited" {
-				// A concurrent claimant consumed the slot after the correlated
-				// lightweight count. Returning no claim preserves the repository
-				// contract; the next query excludes the now-saturated tenant.
-				return nil
-			}
-			return capacityErr
 		}
 		conversation, getErr := s.get(ctx, tx, old.Run.ConversationID, old.Authority)
 		if getErr != nil {
@@ -654,6 +694,7 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 		resumingRetry := old.KernelStatus == harness.RunStateRetryScheduled
 		recoveringSettledModelAttempt := false
 		if old.Run.Status == "running" && old.ModelPresent && old.ModelRunAttempt == old.Run.Attempt && old.ModelAttempt > 0 {
+			var loadErr error
 			recoveringSettledModelAttempt, loadErr = s.settledConversationModelAttempt(ctx, tx, old)
 			if loadErr != nil {
 				return loadErr
@@ -665,6 +706,15 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 			v.Run.Attempt++
 			v.Run.DraftText, v.Run.DraftBytes = "", 0
 			v.ModelPresent, v.ModelRunAttempt, v.ModelStep, v.ModelAttempt = false, 0, 0, 0
+		}
+		if capacityErr = s.checkConversationRunningCapacity(ctx, tx, old.Authority); capacityErr != nil {
+			var coded *agentsdk.Error
+			if errors.As(capacityErr, &coded) && coded.Class == "rate_limited" {
+				// The guarded capacity snapshot observed that another Run already
+				// used the last slot. No write has occurred, so release the candidate.
+				return nil
+			}
+			return capacityErr
 		}
 		if eventErr := s.event(ctx, tx, &v, "run.started", map[string]any{
 			"attempt": v.Run.Attempt, "recovered": old.Run.Status == "running", "retry_resume": resumingRetry,
@@ -796,30 +846,36 @@ func (s *ConversationStore) DeferConversationRunRetry(ctx context.Context, claim
 	if readyAt.IsZero() || readyAt.UnixMilli() <= 0 || claim.Run.ID == "" || claim.Run.ConversationID == "" || claim.Owner == "" || claim.Fence <= 0 {
 		return conversationError("bad_request", "retry_schedule_invalid")
 	}
-	now := time.Now().UTC().UnixMilli()
-	statement, args, err := query.NewUpdateBuilder(s.store.Renderer(), agentRunTable).
-		Set("lease_owner", "").Set("lease_expires_at", 0).Set("kernel_lease_owner", "").
-		Where(query.And(
-			conversationRunScope(claim.Authority, claim.Run.ConversationID), query.Equal("run_id", claim.Run.ID),
-			query.Equal("status", "running"), query.Equal("lease_owner", claim.Owner), query.Equal("fencing_token", claim.Fence),
-			query.GreaterThan("lease_expires_at", now), query.Equal("kernel_status", string(harness.RunStateRetryScheduled)),
-			query.Equal("ready_at", readyAt.UnixMilli()), query.Equal("kernel_retry_at", readyAt.UnixMilli()),
-		)).Build()
-	if err != nil {
-		return fmt.Errorf("build Conversation retry lease release: %w", err)
-	}
-	result, err := s.store.Database().ExecContext(ctx, statement, args...)
-	if err != nil {
-		return fmt.Errorf("release Conversation retry lease: %w", err)
-	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("inspect Conversation retry lease release: %w", err)
-	}
-	if affected != 1 {
-		return conversationError("conflict", "lease_lost")
-	}
-	return nil
+	return s.transaction(ctx, func(tx *sql.Tx) error {
+		now := time.Now().UTC()
+		statement, args, err := query.NewUpdateBuilder(s.store.Renderer(), agentRunTable).
+			Set("lease_owner", "").Set("lease_expires_at", 0).Set("kernel_lease_owner", "").
+			Where(query.And(
+				conversationRunScope(claim.Authority, claim.Run.ConversationID), query.Equal("run_id", claim.Run.ID),
+				query.Equal("status", "running"), query.Equal("lease_owner", claim.Owner), query.Equal("fencing_token", claim.Fence),
+				query.GreaterThan("lease_expires_at", now.UnixMilli()), query.Equal("kernel_status", string(harness.RunStateRetryScheduled)),
+				query.Equal("ready_at", readyAt.UnixMilli()), query.Equal("kernel_retry_at", readyAt.UnixMilli()),
+			)).Build()
+		if err != nil {
+			return fmt.Errorf("build Conversation retry lease release: %w", err)
+		}
+		result, err := tx.ExecContext(ctx, statement, args...)
+		if err != nil {
+			return fmt.Errorf("release Conversation retry lease: %w", err)
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return fmt.Errorf("inspect Conversation retry lease release: %w", err)
+		}
+		if affected != 1 {
+			return conversationError("conflict", "lease_lost")
+		}
+		candidate := conversationReadyCandidate{
+			scopeKey: conversationRunScopeKey(claim.Authority, claim.Run.ConversationID), runID: claim.Run.ID, conversationID: claim.Run.ConversationID,
+			runtimeID: claim.Authority.RuntimeID, tenantID: conversationRunTenantKey(claim.Authority), ownerKey: conversationOwner(claim.Authority),
+		}
+		return s.persistConversationReadyQueue(ctx, tx, candidate, readyAt.UnixMilli(), claim.Run.CreatedAt.UnixMilli(), now.UnixMilli())
+	})
 }
 func (s *ConversationStore) AppendEvent(ctx context.Context, claim agentpersistence.ConversationClaim, kind string, data map[string]any) error {
 	return s.transaction(ctx, func(tx *sql.Tx) error {
@@ -1047,13 +1103,9 @@ func (s *ConversationStore) finishConversationRun(ctx context.Context, tx *sql.T
 		step := conversationResultMessageStep(v.Run, result.Content)
 		generation := conversationMessageGeneration(v, step)
 		generation.Status = "completed"
-		m, messageErr := s.generatedMessage(ctx, tx, &v, generation, result.Content)
+		m, messageErr := s.generatedMessageWithConversation(ctx, tx, &v, generation, result.Content, &c)
 		if messageErr != nil {
 			return messageErr
-		}
-		c, err = s.get(ctx, tx, v.Run.ConversationID, v.Authority)
-		if err != nil {
-			return err
 		}
 		v.Run.AssistantMessageID = m.ID
 		c.LastSeq = m.Seq

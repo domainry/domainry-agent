@@ -772,24 +772,24 @@ func (s *conversationExecutionUseCases) finalizeConversationRunPlan(ctx context.
 	if claim.Run.Plan == nil {
 		return code, nil
 	}
-	current, err := s.repo.Run(ctx, claim.Run.ConversationID, claim.Run.ID, claim.Authority)
-	if err != nil {
-		return code, err
-	}
-	updates, finalCode := conversationRunPlanTerminalUpdates(current.Plan, code)
+	// Every accepted progress mutation updates this claimed Plan only after its
+	// fenced database transaction commits. The Worker owns the Run until terminal
+	// commit, and a recovery Worker receives the latest Plan in its new Claim, so
+	// rebuilding the complete Run audit view here is both redundant and expensive.
+	updates, finalCode := conversationRunPlanTerminalUpdates(claim.Run.Plan, code)
 	if len(updates) == 0 {
 		return finalCode, nil
 	}
 	batch := newConversationRunProgressBatch(s.repositoryCapabilities().execution.runProgressBatch, claim, len(updates))
 	for _, update := range updates {
-		if err = batch.Add(dataaccess.ConversationRunProgressAppend{
+		if err := batch.Add(dataaccess.ConversationRunProgressAppend{
 			Attempt: claim.Run.Attempt, ProgressKey: update.key, Status: update.status,
 			Detail: update.detail, CallID: update.callID, UpdatedAt: time.Now().UTC(),
 		}); err != nil {
 			return finalCode, err
 		}
 	}
-	if err = batch.Append(ctx); err != nil {
+	if err := batch.Append(ctx); err != nil {
 		return finalCode, err
 	}
 	return finalCode, nil

@@ -2,6 +2,7 @@ package module
 
 import (
 	"github.com/domainry/domainry-agent-sdk/modulehost"
+	agentinfra "github.com/domainry/domainry-agent/internal/infrastructure/persistence"
 	agentstore "github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/agent"
 	"github.com/domainry/domainry-foundation/schemaownership"
 )
@@ -16,5 +17,5 @@ func OwnedTables() []string { return schemaownership.Names(SchemaOwnership()) }
 // verification. Module startup calls the same function before constructing its
 // private Store; callers do not receive or inject a Store object.
 func SchemaMigrations(driver, schema string) ([]modulehost.SchemaMigration, error) {
-	return agentstore.SchemaMigrations(driver, schema)
+	return agentinfra.SchemaMigrations(driver, schema)
 }

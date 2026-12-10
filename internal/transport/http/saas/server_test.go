@@ -48,6 +48,7 @@ type completeExecutionRepositoryStub struct {
 	agentpersistence.AgentTaskRunDirectClaimRepository
 	agentpersistence.AgentInteractiveRunRepository
 	agentpersistence.AgentToolCallLedger
+	taskWorkflowCompletionRepository
 }
 
 type readyDialogStateStub struct {

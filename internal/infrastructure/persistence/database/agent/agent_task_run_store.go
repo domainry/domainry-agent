@@ -97,13 +97,46 @@ func (s *AgentTaskRunStore) create(ctx context.Context, run agentmodel.AgentTask
 	if buildErr != nil {
 		return agentmodel.AgentTaskRun{}, false, buildErr
 	}
-	_, err = s.db.ExecContext(ctx, statement, args...)
+	atomicAdmission, atomicErr := s.commitAgentTaskAdmissionAtomically(ctx, run, agentTaskRunColumns(), values)
+	if atomicErr != nil {
+		return agentmodel.AgentTaskRun{}, false, atomicErr
+	}
+	if atomicAdmission.Supported {
+		if atomicAdmission.Applied {
+			return run, false, nil
+		}
+		return s.loadReplayedTaskAdmission(ctx, run, envelope, agentError("conflict", "agent.task.idempotency_conflict"))
+	}
+	tx, txErr := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: agentTaskTransitionIsolation})
+	if txErr != nil {
+		return agentmodel.AgentTaskRun{}, false, txErr
+	}
+	_, err = tx.ExecContext(ctx, statement, args...)
 	if err == nil {
-		if registerErr := RegisterAgentTaskWorkerScope(ctx, s.store, s.db, run.TenantID, run.UpdatedAt); registerErr != nil {
+		if queueErr := s.syncAgentTaskReadyQueue(ctx, tx, run); queueErr != nil {
+			if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+				queueErr = errors.Join(queueErr, fmt.Errorf("rollback Agent Task admission after Ready Queue failure: %w", rollbackErr))
+			}
+			return agentmodel.AgentTaskRun{}, false, queueErr
+		}
+		if registerErr := RegisterAgentTaskWorkerScope(ctx, s.store, tx, run.TenantID, run.UpdatedAt); registerErr != nil {
+			if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+				registerErr = errors.Join(registerErr, fmt.Errorf("rollback Agent Task admission after Worker Scope failure: %w", rollbackErr))
+			}
 			return agentmodel.AgentTaskRun{}, false, registerErr
+		}
+		if commitErr := tx.Commit(); commitErr != nil {
+			return agentmodel.AgentTaskRun{}, false, commitErr
 		}
 		return run, false, nil
 	}
+	if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
+		return agentmodel.AgentTaskRun{}, false, errors.Join(err, fmt.Errorf("rollback Agent Task admission: %w", rollbackErr))
+	}
+	return s.loadReplayedTaskAdmission(ctx, run, envelope, err)
+}
+
+func (s *AgentTaskRunStore) loadReplayedTaskAdmission(ctx context.Context, run agentmodel.AgentTaskRun, envelope *harness.RunEnvelope, cause error) (agentmodel.AgentTaskRun, bool, error) {
 	existing, found, getErr := s.getByIdempotency(ctx, run.TenantID, run.IdempotencyKey)
 	if getErr == nil && found {
 		if envelope != nil {
@@ -123,7 +156,7 @@ func (s *AgentTaskRunStore) create(ctx context.Context, run agentmodel.AgentTask
 	if getErr != nil {
 		return agentmodel.AgentTaskRun{}, false, fmt.Errorf("read replayed Agent Task Run: %w", getErr)
 	}
-	return agentmodel.AgentTaskRun{}, false, err
+	return agentmodel.AgentTaskRun{}, false, cause
 }
 
 func prepareAgentTaskAdmissionFence(run agentmodel.AgentTaskRun) agentmodel.AgentTaskRun {
@@ -143,8 +176,9 @@ func (s *AgentTaskRunStore) getHarnessRunEnvelope(ctx context.Context, tenantID,
 	var relationKind, parentNamespace, parentScopeKey, parentRunID, parentEffectID, joinPolicy sql.NullString
 	var parentRowID sql.NullInt64
 	var maxDepth, maxFanOut, maxParallelChildren, maxDelegatedCost, delegatedCost, lineageDepth int64
+	var memoryRead bool
 	if err := s.db.QueryRowContext(ctx, statement, args...).Scan(
-		&raw, &envelopeDigest, &mode, &inputContract, &inputVersion, &inputDigest, &specDigest, &kernelDigest, &handlerDigest, &releaseDigest, &policyRevision, &policyDigest,
+		&raw, &envelopeDigest, &mode, &inputContract, &inputVersion, &inputDigest, &specDigest, &kernelDigest, &handlerDigest, &releaseDigest, &policyRevision, &policyDigest, &memoryRead,
 		&relationKind, &parentNamespace, &parentScopeKey, &parentRunID, &parentEffectID, &parentRowID, &joinPolicy, &maxDepth, &maxFanOut, &maxParallelChildren, &maxDelegatedCost, &delegatedCost, &lineageDepth,
 	); err == sql.ErrNoRows {
 		return harness.RunEnvelope{}, false, nil
@@ -158,7 +192,7 @@ func (s *AgentTaskRunStore) getHarnessRunEnvelope(ctx context.Context, tenantID,
 	if err := unmarshalDurableJSON(raw, &envelope); err != nil {
 		return harness.RunEnvelope{}, false, fmt.Errorf("decode Task Harness envelope: %w", err)
 	}
-	if err := validateHarnessEnvelopeProjection(envelope, raw, envelopeDigest, mode, inputContract, inputVersion, inputDigest, specDigest, kernelDigest, handlerDigest, releaseDigest, policyRevision, policyDigest,
+	if err := validateHarnessEnvelopeProjection(envelope, raw, envelopeDigest, mode, inputContract, inputVersion, inputDigest, specDigest, kernelDigest, handlerDigest, releaseDigest, policyRevision, policyDigest, memoryRead,
 		relationKind, parentNamespace, parentScopeKey, parentRunID, parentEffectID, parentRowID, joinPolicy, maxDepth, maxFanOut, maxParallelChildren, maxDelegatedCost, delegatedCost, lineageDepth); err != nil {
 		return harness.RunEnvelope{}, false, fmt.Errorf("validate Harness envelope projection: %w", err)
 	}
@@ -177,6 +211,26 @@ func (s *AgentTaskRunStore) Get(ctx context.Context, tenantID, runID string) (ag
 	}
 	runs := []agentmodel.AgentTaskRun{run}
 	if err = s.hydrateAgentTaskReadModel(ctx, s.db, runs); err != nil {
+		return agentmodel.AgentTaskRun{}, false, err
+	}
+	return runs[0], true, nil
+}
+
+// LoadTaskExecutionProjection loads only state needed to invoke the Provider.
+// Tool evidence is an execution dependency only after at least one Tool call;
+// management-only attempts, operator actions and Memory receipts stay cold.
+func (s *AgentTaskRunStore) LoadTaskExecutionProjection(ctx context.Context, tenantID, runID string) (agentmodel.AgentTaskRun, bool, error) {
+	statement, args, err := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, strings.TrimSpace(tenantID)).
+		Columns(agentTaskProjectionColumns()...).Where(query.And(agentRunKindPredicate(agentRunKindTask), query.Equal("run_id", strings.TrimSpace(runID)))).Limit(1).Build()
+	if err != nil {
+		return agentmodel.AgentTaskRun{}, false, err
+	}
+	run, found, err := s.scanRun(s.db.QueryRowContext(ctx, statement, args...))
+	if err != nil || !found || run.ToolCallCount == 0 {
+		return run, found, err
+	}
+	runs := []agentmodel.AgentTaskRun{run}
+	if err = s.hydrateAgentTaskToolInvocations(ctx, s.db, runs); err != nil {
 		return agentmodel.AgentTaskRun{}, false, err
 	}
 	return runs[0], true, nil
@@ -507,7 +561,18 @@ func agentTaskEligiblePredicate(now time.Time) query.Predicate {
 	)
 }
 
-func agentTaskClaimUpdate(store *Store, tenantID, runID, owner string, token, priorToken int64, expires, now time.Time) (string, []any, error) {
+func agentTaskClaimUpdate(store *Store, tenantID, runID, owner string, token, priorToken int64, expires, now time.Time, activation *harnessBatchCommitItem) (string, []any, bool, error) {
+	builder, err := agentTaskClaimUpdateBuilder(store, tenantID, runID, owner, token, priorToken, expires, now, activation)
+	if err != nil {
+		return "", nil, false, err
+	}
+	return store.DatabaseEngine().BuildAgentTaskClaimUpdate(builder, agentTaskProjectionColumns())
+}
+
+func agentTaskClaimUpdateBuilder(store *Store, tenantID, runID, owner string, token, priorToken int64, expires, now time.Time, activation *harnessBatchCommitItem) (*query.UpdateBuilder, error) {
+	if store == nil || store.DatabaseEngine() == nil {
+		return nil, fmt.Errorf("Agent Task claim database engine is unavailable")
+	}
 	builder := query.NewTenantUpdateBuilder(store.Renderer(), agentRunTable, tenantID).
 		Set("status", string(agentmodel.AgentTaskRunRunning)).Set("lease_owner", owner).Set("fencing_token", token).
 		Set("kernel_lease_owner", owner).Set("kernel_fencing_token", token).
@@ -518,7 +583,12 @@ func agentTaskClaimUpdate(store *Store, tenantID, runID, owner string, token, pr
 		Where(query.And(
 			query.Equal("run_id", runID), query.Equal("fencing_token", priorToken), agentTaskEligiblePredicate(now),
 		))
-	return builder.Build()
+	if activation != nil {
+		for _, assignment := range harnessRunAtomicAssignments(activation.request, activation.commitDigest, activation.stateJSON) {
+			builder.Set(assignment.Column, assignment.Value)
+		}
+	}
+	return builder, nil
 }
 
 func agentTaskStatusUpdate(store *Store, run agentmodel.AgentTaskRun, payload []byte, expectedStatus agentmodel.AgentTaskRunStatus, expectedRevision int64, additional ...query.Predicate) (string, []any, error) {

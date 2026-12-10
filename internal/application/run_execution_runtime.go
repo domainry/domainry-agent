@@ -173,18 +173,65 @@ type RunExecutionRuntime struct {
 	generalSources     []RunExecutionSource
 	interactiveSources []RunExecutionSource
 
-	mu              sync.Mutex
-	cancel          context.CancelFunc
-	phase           runExecutionRuntimePhase
-	active          int
-	idle            chan struct{}
-	workersDone     chan struct{}
-	drainStartedAt  time.Time
-	drainTimeouts   uint64
-	commitFailures  uint64
-	wg              sync.WaitGroup
-	generalNext     atomic.Uint64
-	interactiveNext atomic.Uint64
+	mu                  sync.Mutex
+	cancel              context.CancelFunc
+	phase               runExecutionRuntimePhase
+	active              int
+	idle                chan struct{}
+	workersDone         chan struct{}
+	drainStartedAt      time.Time
+	drainTimeouts       uint64
+	commitFailures      uint64
+	wg                  sync.WaitGroup
+	generalNext         atomic.Uint64
+	interactiveNext     atomic.Uint64
+	generalRecovery     runExecutionRecoveryLane
+	interactiveRecovery runExecutionRecoveryLane
+}
+
+// runExecutionRecoveryLane prevents N idle Worker timers from turning one
+// durable recovery probe into N concurrent database scans. A known dropped
+// wakeup or observed backlog opens the lane for parallel recovery; a complete
+// idle rotation closes it and restores one probe per recovery interval.
+type runExecutionRecoveryLane struct {
+	mu        sync.Mutex
+	nextProbe time.Time
+	draining  bool
+}
+
+func (lane *runExecutionRecoveryLane) begin(now time.Time, interval time.Duration) bool {
+	if lane == nil {
+		return true
+	}
+	lane.mu.Lock()
+	defer lane.mu.Unlock()
+	if lane.draining {
+		return true
+	}
+	if now.Before(lane.nextProbe) {
+		return false
+	}
+	lane.nextProbe = now.Add(interval)
+	return true
+}
+
+func (lane *runExecutionRecoveryLane) markDraining() {
+	if lane == nil {
+		return
+	}
+	lane.mu.Lock()
+	lane.draining = true
+	lane.mu.Unlock()
+}
+
+func (lane *runExecutionRecoveryLane) markIdle(now time.Time, interval time.Duration) {
+	if lane == nil {
+		return
+	}
+	lane.mu.Lock()
+	lane.draining = false
+	lane.nextProbe = now.Add(interval)
+	lane.mu.Unlock()
 }
 
 type runExecutionRuntimePhase uint8
@@ -194,6 +241,13 @@ type runExecutionRuntimePhase uint8
 // this limit shared with ConversationOptions validation so Assembly cannot
 // accept a topology that the runtime later rejects.
 const maxRunExecutionWorkers = 128
+
+// runExecutionWakeBufferCapacity is deliberately independent of Worker count.
+// The qualified capacity matrix admits up to 10,000 Runs before releasing the
+// controlled Provider; changing Worker count must not silently change how many
+// Runs use the committed-locator path versus durable recovery. The buffer stays
+// bounded and recovery remains the source of truth after overflow or restart.
+const runExecutionWakeBufferCapacity = 16 * 1024
 
 const (
 	runExecutionRuntimeStopped runExecutionRuntimePhase = iota
@@ -277,8 +331,8 @@ func NewRunExecutionRuntime(workers int, recoveryInterval time.Duration, sources
 	runtime := &RunExecutionRuntime{
 		workers: workers, generalWorkers: generalWorkers, interactiveWorkers: interactiveWorkers,
 		recoveryInterval:   recoveryInterval,
-		generalWakeups:     make(chan RunExecutionLocator, max(64, workers*64)),
-		interactiveWakeups: make(chan RunExecutionLocator, max(64, workers*64)),
+		generalWakeups:     make(chan RunExecutionLocator, runExecutionWakeBufferCapacity),
+		interactiveWakeups: make(chan RunExecutionLocator, runExecutionWakeBufferCapacity),
 		sources:            byName, ordered: ordered, generalSources: generalSources, interactiveSources: interactiveSources,
 	}
 	runtime.idle = closedSignal()
@@ -319,11 +373,11 @@ func (runtime *RunExecutionRuntime) Start(parent context.Context) error {
 	runtime.workersDone = make(chan struct{})
 	for index := 0; index < runtime.generalWorkers; index++ {
 		runtime.wg.Add(1)
-		go runtime.worker(ctx, "general", index, runtime.generalWakeups, runtime.generalSources, &runtime.generalNext)
+		go runtime.worker(ctx, "general", index, runtime.generalWakeups, runtime.generalSources, &runtime.generalNext, &runtime.generalRecovery)
 	}
 	for index := 0; index < runtime.interactiveWorkers; index++ {
 		runtime.wg.Add(1)
-		go runtime.worker(ctx, "interactive", index, runtime.interactiveWakeups, runtime.interactiveSources, &runtime.interactiveNext)
+		go runtime.worker(ctx, "interactive", index, runtime.interactiveWakeups, runtime.interactiveSources, &runtime.interactiveNext, &runtime.interactiveRecovery)
 	}
 	workersDone := runtime.workersDone
 	go func() {
@@ -344,13 +398,16 @@ func (runtime *RunExecutionRuntime) Wake(locator RunExecutionLocator) {
 		return
 	}
 	wakeups := runtime.generalWakeups
+	recovery := &runtime.generalRecovery
 	if locator.Source == interactiveRunExecutionSource {
 		wakeups = runtime.interactiveWakeups
+		recovery = &runtime.interactiveRecovery
 	}
 	select {
 	case wakeups <- locator:
 	default:
 		// Wakeups are explicitly lossy. Periodic recovery claims the durable row.
+		recovery.markDraining()
 	}
 }
 
@@ -430,11 +487,10 @@ func (runtime *RunExecutionRuntime) Drain(ctx context.Context) (RunExecutionDrai
 	}
 }
 
-func (runtime *RunExecutionRuntime) worker(ctx context.Context, lane string, index int, wakeups <-chan RunExecutionLocator, sources []RunExecutionSource, next *atomic.Uint64) {
+func (runtime *RunExecutionRuntime) worker(ctx context.Context, lane string, index int, wakeups <-chan RunExecutionLocator, sources []RunExecutionSource, next *atomic.Uint64, recovery *runExecutionRecoveryLane) {
 	defer runtime.wg.Done()
 	recoverTick := func(tickContext context.Context) (workerplatform.TickResult, error) {
-		result, err := runtime.recoverFrom(tickContext, sources, next)
-		return runtime.handleHarnessCommitFailure(tickContext, "recovery", result, err)
+		return runtime.drainRecovery(tickContext, wakeups, sources, next, recovery)
 	}
 	executeTick := func(tickContext context.Context, locator RunExecutionLocator) (workerplatform.TickResult, error) {
 		result, err := runtime.execute(tickContext, locator)
@@ -444,6 +500,52 @@ func (runtime *RunExecutionRuntime) worker(ctx context.Context, lane string, ind
 		Owner: "agent", Name: fmt.Sprintf("run_execution_%s_%02d", lane, index),
 	}, runtime.recoveryInterval, wakeups, recoverTick, executeTick)
 	<-done
+}
+
+// drainRecovery keeps a worker on the durable queue while any source is still
+// producing work. Wakeups are intentionally lossy, so a recovery pass that
+// stops after one Run would make the recovery interval a throughput limit once
+// the in-memory wake buffer fills. A full idle rotation preserves source
+// fairness and proves that the durable backlog has actually been drained.
+func (runtime *RunExecutionRuntime) drainRecovery(ctx context.Context, wakeups <-chan RunExecutionLocator, sources []RunExecutionSource, next *atomic.Uint64, recovery *runExecutionRecoveryLane) (workerplatform.TickResult, error) {
+	if len(sources) == 0 || next == nil {
+		return workerplatform.TickResult{}, nil
+	}
+	if len(wakeups) > 0 || !recovery.begin(time.Now(), runtime.recoveryInterval) {
+		return workerplatform.TickResult{}, nil
+	}
+	active := append([]RunExecutionSource(nil), sources...)
+	var total workerplatform.TickResult
+	defer func() { recovery.markIdle(time.Now(), runtime.recoveryInterval) }()
+	for len(active) > 0 {
+		// A committed locator is the authoritative fast path for newly admitted
+		// work. Starting a global durable claim while locators are queued makes
+		// both paths race for the same Run: one wins the fence CAS and the other
+		// still pays for a candidate read and a failed claim. Yield here so the
+		// worker loop consumes queued locators first. Recovery remains responsible
+		// for dropped wakeups, retries and process-restart backlog once the channel
+		// is empty.
+		if len(wakeups) > 0 {
+			return total, nil
+		}
+		index := int((next.Add(1) - 1) % uint64(len(active)))
+		result, err := runtime.recoverSource(ctx, active[index])
+		result, err = runtime.handleHarnessCommitFailure(ctx, "recovery", result, err)
+		total.ProcessedCount += result.ProcessedCount
+		if result.Attempt > total.Attempt {
+			total.Attempt = result.Attempt
+		}
+		if err != nil {
+			return total, err
+		}
+		if result.Worked {
+			total.Worked = true
+			recovery.markDraining()
+			continue
+		}
+		active = append(active[:index], active[index+1:]...)
+	}
+	return total, nil
 }
 
 // handleHarnessCommitFailure is the terminal owner for background Run commit
@@ -493,14 +595,21 @@ func (runtime *RunExecutionRuntime) recoverFrom(ctx context.Context, sources []R
 	if len(sources) == 0 || next == nil {
 		return workerplatform.TickResult{}, nil
 	}
+	index := int((next.Add(1) - 1) % uint64(len(sources)))
+	return runtime.recoverSource(ctx, sources[index])
+}
+
+func (runtime *RunExecutionRuntime) recoverSource(ctx context.Context, source RunExecutionSource) (workerplatform.TickResult, error) {
+	if source == nil {
+		return workerplatform.TickResult{}, nil
+	}
 	if !runtime.beginOperation() {
 		return workerplatform.TickResult{}, nil
 	}
 	defer runtime.endOperation()
-	index := int((next.Add(1) - 1) % uint64(len(sources)))
-	result, err := sources[index].Recover(ctx)
+	result, err := source.Recover(ctx)
 	if err != nil {
-		return result, fmt.Errorf("recover %s Run: %w", sources[index].Name(), err)
+		return result, fmt.Errorf("recover %s Run: %w", source.Name(), err)
 	}
 	return result, nil
 }

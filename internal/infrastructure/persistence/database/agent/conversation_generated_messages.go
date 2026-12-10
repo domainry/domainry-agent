@@ -60,6 +60,15 @@ func (s *ConversationStore) generatedMessagesOwnTail(ctx context.Context, tx *sq
 // A model generation has one stable message identity. New steps/retries allocate
 // new identities; only a prefix extension of this generation may change its text.
 func (s *ConversationStore) generatedMessage(ctx context.Context, tx *sql.Tx, row *conversationRunRow, generation agentsdk.ConversationMessageGeneration, content string) (agentsdk.ConversationMessage, error) {
+	return s.generatedMessageWithConversation(ctx, tx, row, generation, content, nil)
+}
+
+// generatedMessageWithConversation reuses a Conversation projection already
+// loaded and owned by the caller's transaction. When conversation is nil the
+// method retains the standalone behavior used by execution events and persists
+// LastSeq itself. A caller that supplies conversation must persist it once with
+// its other aggregate mutations before committing the transaction.
+func (s *ConversationStore) generatedMessageWithConversation(ctx context.Context, tx *sql.Tx, row *conversationRunRow, generation agentsdk.ConversationMessageGeneration, content string, conversation *agentsdk.Conversation) (agentsdk.ConversationMessage, error) {
 	id := "msg_" + conversationStringsHash(row.Run.ID, strconv.Itoa(generation.RunAttempt), strconv.Itoa(generation.Step), strconv.Itoa(generation.ModelAttempt))[:32]
 	predicate := query.And(conversationItemScope(row.Authority, row.Run.ConversationID, conversationItemMessage), query.Equal("reference_id", id))
 	var previous agentsdk.ConversationMessage
@@ -82,6 +91,9 @@ func (s *ConversationStore) generatedMessage(ctx context.Context, tx *sql.Tx, ro
 		content = previous.Content
 	}
 	if found {
+		if conversation != nil && previous.Seq > conversation.LastSeq {
+			return previous, conversationError("conflict", "message_projection_drift")
+		}
 		if previous.Generation == nil || !strings.HasPrefix(content, previous.Content) || previous.Generation.Status != "generating" && (content != previous.Content || generation.Status != previous.Generation.Status) {
 			return previous, conversationError("conflict", "generated_message_conflict")
 		}
@@ -92,19 +104,26 @@ func (s *ConversationStore) generatedMessage(ctx context.Context, tx *sql.Tx, ro
 		q, args, e := query.NewUpdateBuilder(s.store.Renderer(), conversationItemTable).Set("payload_json", conversationMessagePayloadParam(previous)).Set("message_has_content", strings.TrimSpace(previous.Content) != "").Set("search_text", conversationMessageSearchText(previous)).Where(predicate).Build()
 		return previous, conversationCAS(ctx, tx, q, args, e)
 	}
-	c, err := s.get(ctx, tx, row.Run.ConversationID, row.Authority)
-	if err != nil {
-		return previous, err
+	persistConversation := conversation == nil
+	if conversation == nil {
+		loaded, loadErr := s.get(ctx, tx, row.Run.ConversationID, row.Authority)
+		if loadErr != nil {
+			return previous, loadErr
+		}
+		conversation = &loaded
 	}
-	m := agentsdk.ConversationMessage{ID: id, ConversationID: c.ID, RunID: row.Run.ID, Seq: c.LastSeq + 1, Role: "assistant", Content: content, Generation: &generation, CreatedAt: time.Now().UTC()}
+	m := agentsdk.ConversationMessage{ID: id, ConversationID: conversation.ID, RunID: row.Run.ID, Seq: conversation.LastSeq + 1, Role: "assistant", Content: content, Generation: &generation, CreatedAt: time.Now().UTC()}
 	if row.Run.BackgroundTask != nil {
 		m.BackgroundTaskID = row.Run.BackgroundTask.TaskID
 	}
 	if err = s.insertMessage(ctx, tx, m, row.Authority); err != nil {
 		return m, err
 	}
-	c.LastSeq = m.Seq
-	return m, s.save(ctx, tx, c, c.Revision, row.Authority)
+	conversation.LastSeq = m.Seq
+	if !persistConversation {
+		return m, nil
+	}
+	return m, s.save(ctx, tx, *conversation, conversation.Revision, row.Authority)
 }
 
 func (s *ConversationStore) interruptGeneratedMessages(ctx context.Context, tx *sql.Tx, row *conversationRunRow) error {

@@ -170,6 +170,9 @@ func (s *ConversationStore) launchConversationPeerMessage(ctx context.Context, r
 				if err = conversationExec(ctx, tx, q, args, err); err != nil {
 					return err
 				}
+				if err = s.persistConversationReadyQueue(ctx, tx, conversationReadyCandidateFromRow(run), 0, run.Run.CreatedAt.UnixMilli(), run.Run.UpdatedAt.UnixMilli()); err != nil {
+					return err
+				}
 				out = run.Run
 				return nil
 			}

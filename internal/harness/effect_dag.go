@@ -79,7 +79,7 @@ func (dag EffectDAG) Nodes() []EffectDAGNode {
 // EffectDAG exposes the exact graph recorded by a Dispatch Decision. Runtime
 // executes the same frozen schedule carried by each PreparedEffect.
 func (decision Decision) EffectDAG() (EffectDAG, error) {
-	if decision.Transition.Signal != SignalKindDispatch || len(decision.Effects) == 0 {
+	if decision.Transition.Signal != SignalKindDispatch && decision.Transition.Signal != SignalKindDispatchStarted || len(decision.Effects) == 0 {
 		return EffectDAG{}, ErrEffectScheduleInvalid
 	}
 	return NewEffectDAG(decision.Effects)

@@ -34,10 +34,11 @@ const (
 // events at each durable lifecycle boundary without taking ownership of the
 // lifecycle ordering itself.
 type EffectDecisionParticipants struct {
-	Dispatch DecisionParticipants
-	Start    DecisionParticipants
-	Settle   DecisionParticipants
-	Compiler EffectParticipantCompiler
+	Dispatch         DecisionParticipants
+	Start            DecisionParticipants
+	Settle           DecisionParticipants
+	Compiler         EffectParticipantCompiler
+	TerminalCompiler EffectTerminalParticipantCompiler
 }
 
 // EffectParticipantCompiler is a pure product adapter. It may only compile
@@ -46,6 +47,13 @@ type EffectDecisionParticipants struct {
 type EffectParticipantCompiler interface {
 	CompileStartEffects(context.Context, []harness.PreparedEffect) (DecisionParticipants, error)
 	CompileSettleEffects(context.Context, []harness.PreparedEffect, []harnessports.EffectExecutionOutcome, []harness.EffectSettlement) (DecisionParticipants, error)
+}
+
+// EffectTerminalParticipantCompiler may fuse a conclusive successful Effect
+// settlement with the product Run's terminal projection. It is deliberately a
+// separate capability: ordinary Effects settle without terminating their Run.
+type EffectTerminalParticipantCompiler interface {
+	CompileTerminalEffects(context.Context, []harness.PreparedEffect, []harnessports.EffectExecutionOutcome, []harness.EffectSettlement) (DecisionParticipants, bool, error)
 }
 
 // EffectBatchRun is an immutable report of the work observed by EffectRuntime.
@@ -201,10 +209,19 @@ func (runtime *EffectRuntime) RunBatch(ctx context.Context, session *RunSession,
 		prepared[index] = outcome.Prepared.Clone()
 	}
 
-	if _, err = session.Dispatch(ctx, prepared, participants.Dispatch); err != nil {
-		return run, fmt.Errorf("persist prepared Effect collection: %w", err)
+	startParticipants := cloneDecisionParticipants(participants.Start)
+	if participants.Compiler != nil {
+		compiled, compileErr := participants.Compiler.CompileStartEffects(ctx, cloneRuntimePreparedEffects(prepared))
+		if compileErr != nil {
+			return run, fmt.Errorf("compile start Effect participants: %w", compileErr)
+		}
+		startParticipants = mergeDecisionParticipants(startParticipants, compiled)
 	}
-	return runtime.runPreparedBatch(ctx, session, prepared, run, participants, true, false)
+	dispatchParticipants := mergeDecisionParticipants(cloneDecisionParticipants(participants.Dispatch), startParticipants)
+	if _, err = session.DispatchStarted(ctx, prepared, dispatchParticipants); err != nil {
+		return run, fmt.Errorf("persist executing Effect collection: %w", err)
+	}
+	return runtime.runPreparedBatch(ctx, session, prepared, run, participants, false, false)
 }
 
 func (runtime *EffectRuntime) compileRuntimeRequests(state harness.State, requests []harness.EffectRequest) ([]harness.EffectRequest, error) {
@@ -331,7 +348,22 @@ func (runtime *EffectRuntime) runPreparedBatch(ctx context.Context, session *Run
 		}
 		settleParticipants = mergeDecisionParticipants(settleParticipants, compiled)
 	}
-	_, settleErr := session.SettleEffects(settlementCtx, settlements, settleParticipants)
+	complete := false
+	if participants.TerminalCompiler != nil {
+		compiled, terminal, compileErr := participants.TerminalCompiler.CompileTerminalEffects(settlementCtx, cloneRuntimePreparedEffects(prepared), cloneExecutionOutcomes(execution), cloneRuntimeSettlements(settlements))
+		if compileErr != nil {
+			cancel()
+			return run, errors.Join(fmt.Errorf("compile terminal Effect participants: %w", compileErr), itemErr)
+		}
+		settleParticipants = mergeDecisionParticipants(settleParticipants, compiled)
+		complete = terminal
+	}
+	var settleErr error
+	if complete {
+		_, settleErr = session.SettleEffectsComplete(settlementCtx, settlements, settleParticipants)
+	} else {
+		_, settleErr = session.SettleEffects(settlementCtx, settlements, settleParticipants)
+	}
 	cancel()
 	if settleErr != nil {
 		return run, errors.Join(fmt.Errorf("settle Effect collection: %w", settleErr), itemErr)

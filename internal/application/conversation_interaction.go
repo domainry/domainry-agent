@@ -332,12 +332,22 @@ func conversationInteractionCancelMutation(projection enterpriseconversation.Int
 func (runtime *conversationMaintenanceRuntime) expireConversationInteractions(ctx context.Context, repo persistence.ConversationInteractionRepository) {
 	defer runtime.wg.Done()
 	s := runtime.service
-	interval := max(50*time.Millisecond, min(s.options.Poll, time.Minute))
+	interval := conversationInteractionExpiryInterval(s.options.Poll, s.options.InteractionTTL)
 	done := workerplatform.StartNamedLoop(ctx, workerplatform.Identity{Owner: "agent", Name: "conversation_interaction_expiration"}, interval, func(tickCtx context.Context) (workerplatform.TickResult, error) {
 		processed, err := repo.ExpireInteractions(tickCtx, s.runtimeID, 100)
 		return workerplatform.TickResult{Worked: processed > 0, ProcessedCount: processed}, err
 	})
 	<-done
+}
+
+func conversationInteractionExpiryInterval(poll, ttl time.Duration) time.Duration {
+	// A newly created Interaction cannot expire before its TTL. Polling an empty
+	// expiry index faster than that only creates database traffic; with the
+	// capacity profile's 5ms Run poll and the normal 24h Interaction TTL it used
+	// to open a read-only transaction every 50ms. Keep short-TTL deployments
+	// responsive, while bounding ordinary expiry maintenance at one probe per
+	// second unless the configured Run poll is intentionally slower.
+	return max(min(poll, time.Minute), min(ttl, time.Second))
 }
 
 var _ agentsdk.ConversationInteractionService = (*ConversationService)(nil)

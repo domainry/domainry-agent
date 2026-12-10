@@ -31,29 +31,31 @@ func NewStateMachineKernel() *StateMachineKernel { return &StateMachineKernel{} 
 type SignalKind string
 
 const (
-	SignalKindStart               SignalKind = "start"
-	SignalKindDispatch            SignalKind = "dispatch"
-	SignalKindEffectStarted       SignalKind = "effect_started"
-	SignalKindEffectsStarted      SignalKind = "effects_started"
-	SignalKindEffectSettled       SignalKind = "effect_settled"
-	SignalKindEffectsSettled      SignalKind = "effects_settled"
-	SignalKindWait                SignalKind = "wait"
-	SignalKindResume              SignalKind = "resume"
-	SignalKindRestart             SignalKind = "restart"
-	SignalKindScheduleRetry       SignalKind = "schedule_retry"
-	SignalKindRetryReady          SignalKind = "retry_ready"
-	SignalKindProtocolCorrection  SignalKind = "protocol_correction"
-	SignalKindChildJoin           SignalKind = "child_join"
-	SignalKindComplete            SignalKind = "complete"
-	SignalKindFail                SignalKind = "fail"
-	SignalKindRequestCancellation SignalKind = "request_cancellation"
-	SignalKindCancel              SignalKind = "cancel"
-	SignalKindTimeout             SignalKind = "timeout"
+	SignalKindStart                  SignalKind = "start"
+	SignalKindDispatch               SignalKind = "dispatch"
+	SignalKindDispatchStarted        SignalKind = "dispatch_started"
+	SignalKindEffectStarted          SignalKind = "effect_started"
+	SignalKindEffectsStarted         SignalKind = "effects_started"
+	SignalKindEffectSettled          SignalKind = "effect_settled"
+	SignalKindEffectsSettled         SignalKind = "effects_settled"
+	SignalKindEffectsSettledComplete SignalKind = "effects_settled_complete"
+	SignalKindWait                   SignalKind = "wait"
+	SignalKindResume                 SignalKind = "resume"
+	SignalKindRestart                SignalKind = "restart"
+	SignalKindScheduleRetry          SignalKind = "schedule_retry"
+	SignalKindRetryReady             SignalKind = "retry_ready"
+	SignalKindProtocolCorrection     SignalKind = "protocol_correction"
+	SignalKindChildJoin              SignalKind = "child_join"
+	SignalKindComplete               SignalKind = "complete"
+	SignalKindFail                   SignalKind = "fail"
+	SignalKindRequestCancellation    SignalKind = "request_cancellation"
+	SignalKindCancel                 SignalKind = "cancel"
+	SignalKindTimeout                SignalKind = "timeout"
 )
 
 func (kind SignalKind) Valid() bool {
 	switch kind {
-	case SignalKindStart, SignalKindDispatch, SignalKindEffectStarted, SignalKindEffectsStarted, SignalKindEffectSettled, SignalKindEffectsSettled,
+	case SignalKindStart, SignalKindDispatch, SignalKindDispatchStarted, SignalKindEffectStarted, SignalKindEffectsStarted, SignalKindEffectSettled, SignalKindEffectsSettled, SignalKindEffectsSettledComplete,
 		SignalKindWait, SignalKindResume, SignalKindRestart, SignalKindScheduleRetry, SignalKindRetryReady, SignalKindProtocolCorrection,
 		SignalKindChildJoin, SignalKindComplete, SignalKindFail, SignalKindRequestCancellation, SignalKindCancel, SignalKindTimeout:
 		return true
@@ -112,6 +114,20 @@ type DispatchSignal struct {
 
 func (signal DispatchSignal) kernelSignal() signalHeader {
 	return newSignalHeader(SignalKindDispatch, signal.Sequence, signal.OccurredAt)
+}
+
+// DispatchStartedSignal durably registers a prepared Effect collection as
+// executing in one decision. No external action exists between the old
+// Dispatch and EffectsStarted decisions, so persisting that internal hand-off
+// separately only widens the database protocol without improving recovery.
+type DispatchStartedSignal struct {
+	Sequence   uint64
+	OccurredAt int64
+	Requests   []EffectRequest
+}
+
+func (signal DispatchStartedSignal) kernelSignal() signalHeader {
+	return newSignalHeader(SignalKindDispatchStarted, signal.Sequence, signal.OccurredAt)
 }
 
 type EffectStartedSignal struct {
@@ -187,6 +203,19 @@ type EffectsSettledSignal struct {
 	Sequence    uint64
 	OccurredAt  int64
 	Settlements []EffectSettlement
+}
+
+// EffectsSettledCompleteSignal records a successful Effect collection and
+// completes its Run in the same durable decision. There is no recoverable
+// external boundary between those two internal state changes.
+type EffectsSettledCompleteSignal struct {
+	Sequence    uint64
+	OccurredAt  int64
+	Settlements []EffectSettlement
+}
+
+func (signal EffectsSettledCompleteSignal) kernelSignal() signalHeader {
+	return newSignalHeader(SignalKindEffectsSettledComplete, signal.Sequence, signal.OccurredAt)
 }
 
 func (signal EffectsSettledSignal) kernelSignal() signalHeader {
@@ -731,7 +760,8 @@ func (decision Decision) Validate() error {
 	if err := decision.Transition.Validate(); err != nil {
 		return err
 	}
-	if decision.Transition.Signal != SignalKindDispatch && len(decision.Effects) != 0 || decision.Transition.Signal == SignalKindDispatch && len(decision.Effects) == 0 {
+	dispatch := decision.Transition.Signal == SignalKindDispatch || decision.Transition.Signal == SignalKindDispatchStarted
+	if !dispatch && len(decision.Effects) != 0 || dispatch && len(decision.Effects) == 0 {
 		return ErrIllegalTransition
 	}
 	if !validEffectDelta(decision.Transition.Before.effects, decision.Transition.After.effects, decision.Transition.Signal, decision.Effects) {
@@ -856,7 +886,7 @@ func validSignalShape(before, after State, signal SignalKind) bool {
 	switch signal {
 	case SignalKindStart:
 		return before.status == RunStateQueued && after.status == RunStateRunning && after.step == StepStateRunning && after.attempt == AttemptStateRunning && after.wait == WaitStateNone && after.attemptNumber == 1
-	case SignalKindDispatch, SignalKindEffectStarted, SignalKindEffectsStarted:
+	case SignalKindDispatch, SignalKindDispatchStarted, SignalKindEffectStarted, SignalKindEffectsStarted:
 		return sameRunPosition(before, after) && after.status == RunStateRunning
 	case SignalKindEffectSettled, SignalKindEffectsSettled:
 		if sameRunPosition(before, after) {
@@ -867,6 +897,10 @@ func validSignalShape(before, after State, signal SignalKind) bool {
 		leftReconciliation := before.status == RunStateWaiting && before.step == StepStateWaiting && before.attempt == AttemptStateUncertain && before.wait == WaitStateReconciliation &&
 			after.status == RunStateRunning && after.step == StepStateRunning && after.attempt == AttemptStateRunning && after.wait == WaitStateNone && before.attemptNumber == after.attemptNumber
 		return enteredReconciliation || leftReconciliation
+	case SignalKindEffectsSettledComplete:
+		return before.status == RunStateRunning && before.step == StepStateRunning && before.attempt == AttemptStateRunning && before.wait == WaitStateNone &&
+			after.status == RunStateCompleted && after.step == StepStateSucceeded && after.attempt == AttemptStateSucceeded && after.wait == WaitStateNone &&
+			before.attemptNumber == after.attemptNumber
 	case SignalKindWait:
 		ordinary := before.attempt == AttemptStateRunning && after.attempt == AttemptStateRunning && after.wait != WaitStateNone && after.wait != WaitStateReconciliation
 		reconciliation := before.attempt == AttemptStateRunning && after.attempt == AttemptStateUncertain && after.wait == WaitStateReconciliation
@@ -919,7 +953,7 @@ func validEffectDelta(before, after []EffectSnapshot, signal SignalKind, request
 	for _, effect := range after {
 		afterByID[effect.ID()] = effect
 	}
-	if signal == SignalKindDispatch {
+	if signal == SignalKindDispatch || signal == SignalKindDispatchStarted {
 		if len(after) != len(before)+len(requests) {
 			return false
 		}
@@ -932,12 +966,18 @@ func validEffectDelta(before, after []EffectSnapshot, signal SignalKind, request
 		for _, request := range requests {
 			effect, found := afterByID[request.ID]
 			expected := EffectStatePrepared
+			if signal == SignalKindDispatchStarted {
+				expected = EffectStateExecuting
+			}
 			if request.Compensates != "" {
 				parent, parentFound := beforeByID[request.Compensates]
 				if !parentFound || parent.state != EffectStateSucceeded {
 					return false
 				}
 				expected = EffectStateCompensationPending
+				if signal == SignalKindDispatchStarted {
+					expected = EffectStateCompensating
+				}
 			}
 			if !request.Valid() || beforeByID[request.ID].valid() || !found || effect.state != expected || effect.receipt != nil || !reflectEffectRequest(effect.request, request) || seenKeys[request.IdempotencyKey] {
 				return false
@@ -965,7 +1005,7 @@ func validEffectDelta(before, after []EffectSnapshot, signal SignalKind, request
 			if !validStart || current.receipt != nil {
 				return false
 			}
-		case SignalKindEffectSettled, SignalKindEffectsSettled:
+		case SignalKindEffectSettled, SignalKindEffectsSettled, SignalKindEffectsSettledComplete:
 			if !previous.state.CanTransition(current.state) {
 				return false
 			}
@@ -984,7 +1024,7 @@ func validEffectDelta(before, after []EffectSnapshot, signal SignalKind, request
 	switch signal {
 	case SignalKindEffectStarted, SignalKindEffectSettled:
 		return changed == 1
-	case SignalKindEffectsStarted, SignalKindEffectsSettled:
+	case SignalKindEffectsStarted, SignalKindEffectsSettled, SignalKindEffectsSettledComplete:
 		return changed > 0
 	case SignalKindCancel, SignalKindFail:
 		return true
@@ -1012,6 +1052,8 @@ func (kernel *StateMachineKernel) Advance(current State, signal Signal) (Decisio
 		err = advanceStart(&next)
 	case DispatchSignal:
 		requests, err = advanceDispatch(&next, value.Requests)
+	case DispatchStartedSignal:
+		requests, err = advanceDispatchStarted(&next, value.Requests)
 	case EffectStartedSignal:
 		err = advanceEffectStarted(&next, value.EffectID)
 	case EffectsStartedSignal:
@@ -1020,6 +1062,10 @@ func (kernel *StateMachineKernel) Advance(current State, signal Signal) (Decisio
 		err = advanceEffectSettled(&next, value)
 	case EffectsSettledSignal:
 		err = advanceEffectsSettled(&next, value.Settlements)
+	case EffectsSettledCompleteSignal:
+		if err = advanceEffectsSettled(&next, value.Settlements); err == nil {
+			err = advanceComplete(&next, WaitStateNone)
+		}
 	case WaitSignal:
 		err = advanceWait(&next, value.Reason)
 	case ResumeSignal:
@@ -1164,6 +1210,21 @@ func advanceDispatch(state *State, requests []EffectRequest) ([]EffectRequest, e
 		return nil, err
 	}
 	state.budgetReserved = reserved
+	return cloned, nil
+}
+
+func advanceDispatchStarted(state *State, requests []EffectRequest) ([]EffectRequest, error) {
+	cloned, err := advanceDispatch(state, requests)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]EffectID, len(cloned))
+	for index := range cloned {
+		ids[index] = cloned[index].ID
+	}
+	if err = advanceEffectsStarted(state, ids); err != nil {
+		return nil, err
+	}
 	return cloned, nil
 }
 

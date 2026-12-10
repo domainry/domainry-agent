@@ -1260,6 +1260,9 @@ func (s *ConversationStore) launchConversationTask(ctx context.Context, runtimeI
 				if err = conversationExec(ctx, tx, q, args, err); err != nil {
 					return err
 				}
+				if err = s.persistConversationReadyQueue(ctx, tx, conversationReadyCandidateFromRow(run), 0, run.Run.CreatedAt.UnixMilli(), run.Run.UpdatedAt.UnixMilli()); err != nil {
+					return err
+				}
 				q, args, err = setConversationTaskPhysical(query.NewUpdateBuilder(s.store.Renderer(), conversationTaskTable), plan.Task).Set("updated_at", now.UnixMilli()).Set("payload_json", conversationTaskPayloadParam(plan.Task)).Where(query.And(conversationTaskPredicate(conversationOwner(authority), task.ID), query.Equal("status", agentsdk.ConversationTaskStatusQueued))).Build()
 				if err = conversationCAS(ctx, tx, q, args, err); err != nil {
 					return err

@@ -7,7 +7,9 @@ import (
 	"strings"
 	"time"
 
+	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	agentdriver "github.com/domainry/domainry-agent/internal/infrastructure/persistence/driver"
 	"github.com/domainry/domainry-orm/query"
 )
 
@@ -22,6 +24,9 @@ func (s *ConversationStore) AdmitConversationInput(ctx context.Context, claim ag
 	authorizationEpoch = strings.TrimSpace(authorizationEpoch)
 	if step < -1 || step >= 256 || inputRevision != conversationContextInputRevision || authorizationEpoch == "" || !validConversationAuthorizationEpoch(authorizationEpoch) {
 		return false, conversationError("bad_request", "input_admission_invalid")
+	}
+	if changed, supported, err := s.admitConversationInputAtomically(ctx, claim, step, inputRevision, authorizationEpoch); supported {
+		return changed, err
 	}
 	changed := false
 	err := s.claimedRunTransaction(ctx, func(tx *sql.Tx) error {
@@ -69,6 +74,50 @@ func (s *ConversationStore) AdmitConversationInput(ctx context.Context, claim ag
 		return nil
 	})
 	return changed, err
+}
+
+func (s *ConversationStore) admitConversationInputAtomically(ctx context.Context, claim agentpersistence.ConversationClaim, step int, inputRevision int64, authorizationEpoch string) (bool, bool, error) {
+	if s == nil || s.store == nil || s.store.DatabaseEngine() == nil {
+		return false, false, nil
+	}
+	now := time.Now().UTC()
+	event := agentsdk.ConversationEvent{
+		RunID: claim.Run.ID, Type: "context.input_admitted", CreatedAt: now,
+		Data: map[string]any{
+			"attempt": claim.Run.Attempt, "step": step, "input_revision": inputRevision, "authorization_epoch": authorizationEpoch,
+		},
+	}
+	payload, err := marshalDurableJSON(event)
+	if err != nil {
+		return false, true, fmt.Errorf("encode Conversation input admission event: %w", err)
+	}
+	result, err := s.store.DatabaseEngine().CommitConversationInputAdmission(ctx, s.store.Database(), s.store.Renderer(), agentdriver.ConversationInputAdmissionPlan{
+		RunTable: agentRunTable, InputTable: conversationStepInputTable, ItemTable: conversationItemTable,
+		RunKind: agentRunKindConversation, ScopeKey: conversationRunScopeKey(claim.Authority, claim.Run.ConversationID), OwnerKey: conversationOwner(claim.Authority),
+		ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID, RunStatus: "running", LeaseOwner: claim.Owner,
+		Fence: claim.Fence, LeaseValidAfter: now.UnixMilli(), ExpectedAttempt: claim.Run.Attempt, Step: step,
+		InputRevision: inputRevision, InputFrozenStatus: "frozen", AuthorizationEpoch: authorizationEpoch,
+		EventItemKind: conversationItemRunEvent, EventPayloadJSON: string(payload), OccurredAt: now.UnixMilli(),
+	})
+	if err != nil || !result.Supported {
+		return false, result.Supported, err
+	}
+	switch result.Outcome {
+	case agentdriver.ConversationInputAdmissionApplied:
+		return true, true, nil
+	case agentdriver.ConversationInputAdmissionReplayed:
+		return false, true, nil
+	case agentdriver.ConversationInputAdmissionLeaseLost:
+		return false, true, conversationError("conflict", "lease_lost")
+	case agentdriver.ConversationInputAdmissionMissing:
+		return false, true, conversationError("conflict", "input_snapshot_missing")
+	case agentdriver.ConversationInputAdmissionInvalidated:
+		return false, true, conversationError("conflict", "input_invalidated")
+	case agentdriver.ConversationInputAdmissionDrift:
+		return false, true, conversationError("conflict", "input_projection_drift")
+	default:
+		return false, true, conversationError("conflict", "input_admission_conflict")
+	}
 }
 
 // InvalidateConversationInput durably closes one frozen input revision after

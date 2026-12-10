@@ -16,6 +16,7 @@ func validateHarnessEnvelopeProjection(
 	envelopeDigest, mode, inputContract sql.NullString,
 	inputVersion int64,
 	inputDigest, specDigest, kernelDigest, handlerDigest, releaseDigest, policyRevision, policyDigest sql.NullString,
+	memoryRead bool,
 	relationKind, parentNamespace, parentScopeKey, parentRunID, parentEffectID sql.NullString,
 	parentRowID sql.NullInt64,
 	joinPolicy sql.NullString,
@@ -33,7 +34,8 @@ func validateHarnessEnvelopeProjection(
 		!handlerDigest.Valid || handlerDigest.String != string(spec.HandlerDigest()) ||
 		!releaseDigest.Valid || releaseDigest.String != string(spec.ReleaseDigest()) ||
 		!policyRevision.Valid || policyRevision.String != policy.Revision() ||
-		!policyDigest.Valid || policyDigest.String != string(policy.Digest()) {
+		!policyDigest.Valid || policyDigest.String != string(policy.Digest()) ||
+		memoryRead != policy.MemoryPolicy().Read {
 		return fmt.Errorf("validate Harness envelope snapshot identity: %w", errHarnessEnvelopeProjectionDrift)
 	}
 	parent := envelope.Parent()

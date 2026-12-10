@@ -1,0 +1,118 @@
+{
+  "contract_version": "domainry-agent-mixed-load-capacity-v1",
+  "started_at": "2026-12-10T11:24:18.619362Z",
+  "completed_at": "2026-12-10T11:24:34.379621Z",
+  "success": true,
+  "phase": "complete",
+  "environment": {
+    "source_commit": "5233fd8722b41a383241c30fbf4803aea114afa1",
+    "source_modified": false,
+    "go_version": "go1.27.1",
+    "postgresql_version": "16.16 (Debian 16.16-1.pgdg13+1)",
+    "os": "darwin",
+    "architecture": "arm64",
+    "logical_cpu": 10,
+    "schema": "domainry_test_60b69c8abc2e817ec6cae6e1"
+  },
+  "config": {
+    "workers": 16,
+    "runs": 1000,
+    "task_percent": 70,
+    "conversation_percent": 29,
+    "interactive_percent": 1,
+    "conversation_users": 1,
+    "provider_delay": 100000000,
+    "admission_timeout": 55000000000,
+    "timeout": 45200000000,
+    "evidence_path": "/Users/tiger/Projects/domainry-agent/docs/benchmarks/agent-mixed-load-capacity-w16-r1000-d100ms-2026-12-10.json",
+    "qualified_profile": true
+  },
+  "lanes": {
+    "runtime_workers": 16,
+    "general_workers": 15,
+    "reserved_interactive_workers": 1,
+    "task_model_effect_capacity": 16,
+    "interactive_model_effect_capacity": 16
+  },
+  "counts": {
+    "task": 700,
+    "conversation": 290,
+    "interactive": 10
+  },
+  "run_statuses": {
+    "conversation": {
+      "completed": 290
+    },
+    "interactive": {
+      "completed": 10
+    },
+    "task": {
+      "succeeded": 700
+    }
+  },
+  "provider_starts": {
+    "conversation": 290,
+    "interactive": 10,
+    "task": 700
+  },
+  "claim_latency": {
+    "samples": 3157,
+    "p50_ms": 0.472458,
+    "p95_ms": 4.546958,
+    "p99_ms": 18.6835,
+    "max_ms": 128.660875
+  },
+  "interactive_queue_to_execution": {
+    "samples": 10,
+    "p50_ms": 34.778,
+    "p95_ms": 42.804,
+    "p99_ms": 42.804,
+    "max_ms": 43.612
+  },
+  "elapsed_seconds": 15.324812959,
+  "admission_elapsed_seconds": 1.510952959,
+  "execution_elapsed_seconds": 13.824555709,
+  "throughput_runs_per_second": 72.33505517641949,
+  "statements": 129130,
+  "statements_per_run": 129.13,
+  "claim_candidate_statements": 3157,
+  "successful_claim_candidate_rows": 1000,
+  "claim_candidate_attempts_per_successful_claim": 3.157,
+  "query_errors": 0,
+  "transient_query_retries": 1,
+  "transient_query_error_samples": [
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"commit\""
+  ],
+  "wal_bytes": 128821576,
+  "wal_bytes_per_run": 128821.576,
+  "pool": {
+    "max_open": 8,
+    "wait_count": 21425,
+    "wait_duration_ms": 34275,
+    "max_idle_closed": 0,
+    "max_lifetime_closed": 0,
+    "in_use_at_end": 0
+  },
+  "locks": {
+    "samples": 1530,
+    "max_waiters": 7,
+    "longest_wait_ms": 195.35,
+    "sampler_errors": 0
+  },
+  "resources": {
+    "goroutines_start": 50,
+    "goroutines_peak": 131,
+    "goroutines_end": 5,
+    "heap_start_bytes": 5858904,
+    "heap_peak_bytes": 15143352,
+    "heap_end_bytes": 7228272,
+    "bounded": true
+  },
+  "effect_count": 1700,
+  "unsettled_effects": 0,
+  "duplicate_claims": 0,
+  "lost_runs": 0,
+  "stale_leases": 0,
+  "unexpected_business_effects": 0,
+  "interactive_started_while_general_blocked": true
+}

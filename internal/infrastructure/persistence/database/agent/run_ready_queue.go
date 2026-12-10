@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/domainry/domainry-agent-sdk/modulehost"
 	"github.com/domainry/domainry-orm/query"
 )
 
@@ -14,13 +15,22 @@ import (
 // claim path. Cold payloads and immutable Harness envelopes are loaded only
 // after this row wins its fenced CAS.
 type runClaimCandidate struct {
-	scopeKey string
-	runID    string
-	fence    int64
-	userID   sql.NullString
+	scopeKey           string
+	runID              string
+	fence              int64
+	userID             sql.NullString
+	status             string
+	kernelRevision     int64
+	kernelStatus       string
+	kernelCommitDigest string
+	kernelStateJSON    []byte
+	memoryRead         bool
 }
 
-var runClaimCandidateColumns = []string{"scope_key", "run_id", "fencing_token", "user_id"}
+var runClaimCandidateColumns = []string{
+	"scope_key", "run_id", "fencing_token", "user_id", "status",
+	"kernel_revision", "kernel_status", "kernel_commit_digest", "kernel_state_json", "harness_memory_read",
+}
 
 func runReadyQueueProjections(columns []string) []query.Projection {
 	projections := make([]query.Projection, len(columns))
@@ -32,10 +42,14 @@ func runReadyQueueProjections(columns []string) []query.Projection {
 
 func scanRunClaimCandidate(row rowScanner) (runClaimCandidate, error) {
 	var candidate runClaimCandidate
-	if err := row.Scan(&candidate.scopeKey, &candidate.runID, &candidate.fence, &candidate.userID); err != nil {
+	if err := row.Scan(
+		&candidate.scopeKey, &candidate.runID, &candidate.fence, &candidate.userID, &candidate.status,
+		&candidate.kernelRevision, &candidate.kernelStatus, &candidate.kernelCommitDigest, &candidate.kernelStateJSON, &candidate.memoryRead,
+	); err != nil {
 		return runClaimCandidate{}, err
 	}
-	if candidate.scopeKey == "" || candidate.runID == "" || candidate.fence < 0 {
+	if candidate.scopeKey == "" || candidate.runID == "" || candidate.fence < 0 || candidate.status == "" ||
+		candidate.kernelRevision < 0 || candidate.kernelStatus == "" || candidate.kernelCommitDigest == "" || len(candidate.kernelStateJSON) == 0 {
 		return runClaimCandidate{}, fmt.Errorf("Ready Queue claim candidate is invalid")
 	}
 	return candidate, nil
@@ -89,8 +103,73 @@ func runReadyQueueFIFOOrder() []query.Order {
 type runReadyQueueScheduler struct{ store *Store }
 
 type runReadyQueueTurn struct {
-	queueKey string
-	current  int64
+	queueKey       string
+	current        int64
+	lastRecoveryAt int64
+}
+
+func (turn runReadyQueueTurn) recoveryProbeDue(now time.Time, lease time.Duration) bool {
+	interval := lease / 2
+	if interval < time.Millisecond {
+		interval = time.Millisecond
+	}
+	return turn.lastRecoveryAt <= now.UTC().Add(-interval).UnixMilli()
+}
+
+func (scheduler *runReadyQueueScheduler) markRecoveryProbe(ctx context.Context, tx *sql.Tx, turn runReadyQueueTurn, now time.Time) error {
+	if scheduler == nil || scheduler.store == nil || tx == nil || turn.queueKey == "" || turn.current < 0 || turn.lastRecoveryAt < 0 || now.IsZero() {
+		return fmt.Errorf("Ready Queue recovery probe is invalid")
+	}
+	statement, args, err := query.NewUpdateBuilder(scheduler.store.Renderer(), agentRunSchedulerClockTable).
+		Set("last_recovery_at", now.UTC().UnixMilli()).Set("updated_at", now.UTC().UnixMilli()).
+		Where(query.And(
+			query.Equal("queue_key", turn.queueKey),
+			query.Equal("last_recovery_at", turn.lastRecoveryAt),
+		)).Build()
+	if err != nil {
+		return fmt.Errorf("build Ready Queue recovery probe: %w", err)
+	}
+	result, err := tx.ExecContext(ctx, statement, args...)
+	if err != nil {
+		return fmt.Errorf("mark Ready Queue recovery probe: %w", err)
+	}
+	updated, err := agentTaskExactlyOneRow(result)
+	if err != nil {
+		return fmt.Errorf("inspect Ready Queue recovery probe: %w", err)
+	}
+	if !updated {
+		return fmt.Errorf("Ready Queue recovery lock was lost")
+	}
+	return nil
+}
+
+func (scheduler *runReadyQueueScheduler) ensureClock(ctx context.Context, executor modulehost.Executor, kind, runtimeID string, now time.Time) error {
+	if scheduler == nil || scheduler.store == nil || executor == nil || strings.TrimSpace(kind) == "" || now.IsZero() {
+		return fmt.Errorf("Ready Queue clock admission is invalid")
+	}
+	queueKey := runReadyQueueKey(kind, runtimeID)
+	statement, args, err := query.NewInsertBuilder(scheduler.store.Renderer(), agentRunSchedulerClockTable).
+		Columns("queue_key", "next_sequence", "last_recovery_at", "updated_at").
+		Values(queueKey, int64(0), int64(0), now.UTC().UnixMilli()).
+		OnConflictDoNothing("queue_key").Build()
+	if err != nil {
+		return fmt.Errorf("build Ready Queue clock admission: %w", err)
+	}
+	if _, err = executor.ExecContext(ctx, statement, args...); err != nil {
+		return fmt.Errorf("admit Ready Queue clock: %w", err)
+	}
+	return nil
+}
+
+func (scheduler *runReadyQueueScheduler) tryLockRecoveryProbe(ctx context.Context, tx *sql.Tx, turn runReadyQueueTurn) (bool, error) {
+	if scheduler == nil || scheduler.store == nil || tx == nil || turn.queueKey == "" || turn.lastRecoveryAt < 0 {
+		return false, fmt.Errorf("Ready Queue recovery lock is invalid")
+	}
+	engine := scheduler.store.DatabaseEngine()
+	if engine == nil {
+		return false, fmt.Errorf("Ready Queue database engine is unavailable")
+	}
+	return engine.TryLockReadyQueueRecovery(ctx, tx, scheduler.store.Renderer(), agentRunSchedulerClockTable, turn.queueKey, turn.lastRecoveryAt)
 }
 
 func (scheduler *runReadyQueueScheduler) advanceTurns(ctx context.Context, tx *sql.Tx, turn runReadyQueueTurn, kind, runtimeID, tenantID, subjectID string, now time.Time) error {
@@ -98,7 +177,7 @@ func (scheduler *runReadyQueueScheduler) advanceTurns(ctx context.Context, tx *s
 		return fmt.Errorf("Ready Queue fairness turn is invalid")
 	}
 	queueKey := runReadyQueueKey(kind, runtimeID)
-	if turn.queueKey != queueKey || turn.current < 0 || turn.current == 1<<63-1 {
+	if turn.queueKey != queueKey || turn.current <= 0 {
 		return fmt.Errorf("Ready Queue fairness turn reservation is invalid")
 	}
 	switch kind {
@@ -106,34 +185,19 @@ func (scheduler *runReadyQueueScheduler) advanceTurns(ctx context.Context, tx *s
 	default:
 		return fmt.Errorf("Ready Queue fairness run kind %q is invalid", kind)
 	}
-	next := turn.current + 1
-	updateClock, updateClockArgs, err := query.NewUpdateBuilder(scheduler.store.Renderer(), agentRunSchedulerClockTable).
-		Set("next_sequence", next).Set("updated_at", now.UTC().UnixMilli()).
-		Where(query.And(query.Equal("queue_key", queueKey), query.Equal("next_sequence", turn.current))).Build()
-	if err != nil {
-		return fmt.Errorf("build Ready Queue clock advance: %w", err)
-	}
-	clockResult, err := tx.ExecContext(ctx, updateClock, updateClockArgs...)
-	if err != nil {
-		return fmt.Errorf("advance Ready Queue clock: %w", err)
-	}
-	advanced, err := agentTaskExactlyOneRow(clockResult)
-	if err != nil {
-		return fmt.Errorf("inspect Ready Queue clock advance: %w", err)
-	}
-	if !advanced {
-		return fmt.Errorf("Ready Queue clock %q changed concurrently", queueKey)
-	}
+	sequence := turn.current
 	updatedAt := now.UTC().UnixMilli()
 	scopes := query.NewInsertBuilder(scheduler.store.Renderer(), agentRunSchedulerScopeTable).
 		Columns("queue_key", "scope_kind", "tenant_key", "subject_key", "last_sequence", "updated_at").
-		Values(queueKey, "tenant", tenantID, "", next, updatedAt)
+		Values(queueKey, "tenant", tenantID, "", sequence, updatedAt)
 	if subjectID = strings.TrimSpace(subjectID); subjectID != "" {
-		scopes.Values(queueKey, "subject", tenantID, subjectID, next, updatedAt)
+		scopes.Values(queueKey, "subject", tenantID, subjectID, sequence, updatedAt)
 	}
+	currentSequence := query.QualifiedColumn(agentRunSchedulerScopeTable, "last_sequence")
+	monotonic := query.CaseWhen(query.LessThanValue(currentSequence, sequence), sequence).Else(currentSequence)
 	statement, args, err := scopes.OnConflictDoUpdate(
 		[]string{"queue_key", "scope_kind", "tenant_key", "subject_key"},
-		query.Assign("last_sequence", next), query.Assign("updated_at", updatedAt),
+		query.AssignExpression("last_sequence", monotonic), query.Assign("updated_at", updatedAt),
 	).Build()
 	if err != nil {
 		return fmt.Errorf("build Ready Queue fairness scope advance: %w", err)
@@ -152,41 +216,25 @@ func runReadyQueueKey(kind, runtimeID string) string {
 	return queueKey
 }
 
-// lockTurn establishes the queue-wide lock before a claimant can lock any Run
-// row. The fixed clock -> Run order prevents the fairness projection from
-// waiting on a peer that is itself waiting on the clock. The sequence advances
-// only after a candidate is claimed, so an empty poll does not consume a turn.
+// lockTurn reserves a fairness sequence using the database-specific engine.
+// PostgreSQL uses a non-transactional sequence, so a slow claim never holds a
+// queue-wide clock row until commit. MySQL and SQLite retain their native
+// row-serialization implementations behind the same composition-time engine.
 func (scheduler *runReadyQueueScheduler) lockTurn(ctx context.Context, tx *sql.Tx, kind, runtimeID string, now time.Time) (runReadyQueueTurn, error) {
 	if scheduler == nil || scheduler.store == nil || tx == nil || strings.TrimSpace(kind) == "" || now.IsZero() {
 		return runReadyQueueTurn{}, fmt.Errorf("Ready Queue clock lock is invalid")
 	}
 	queueKey := runReadyQueueKey(kind, runtimeID)
-	insert, insertArgs, err := query.NewInsertBuilder(scheduler.store.Renderer(), agentRunSchedulerClockTable).
-		Columns("queue_key", "next_sequence", "updated_at").Values(queueKey, int64(0), now.UTC().UnixMilli()).
-		OnConflictDoNothing("queue_key").Build()
+	engine := scheduler.store.DatabaseEngine()
+	if engine == nil {
+		return runReadyQueueTurn{}, fmt.Errorf("Ready Queue database engine is unavailable")
+	}
+	sequence, lastRecoveryAt, err := engine.ReserveReadyQueueTurn(ctx, tx, scheduler.store.Renderer(), agentRunSchedulerClockTable, queueKey, now.UTC().UnixMilli())
 	if err != nil {
-		return runReadyQueueTurn{}, fmt.Errorf("build Ready Queue clock admission: %w", err)
+		return runReadyQueueTurn{}, err
 	}
-	if _, err = tx.ExecContext(ctx, insert, insertArgs...); err != nil {
-		return runReadyQueueTurn{}, fmt.Errorf("admit Ready Queue clock: %w", err)
-	}
-	selectBuilder := query.NewSelectBuilder(scheduler.store.Renderer(), agentRunSchedulerClockTable).
-		Columns("next_sequence").Where(query.Equal("queue_key", queueKey)).Limit(1)
-	if scheduler.store.Profile() != nil && scheduler.store.Profile().Capabilities().RowLock {
-		selectBuilder, err = scheduler.store.Profile().ApplyClaimLock(selectBuilder, false)
-		if err != nil {
-			return runReadyQueueTurn{}, fmt.Errorf("apply Ready Queue clock lock: %w", err)
-		}
-	}
-	selectStatement, selectArgs, err := selectBuilder.Build()
-	if err != nil {
-		return runReadyQueueTurn{}, fmt.Errorf("build Ready Queue clock read: %w", err)
-	}
-	turn := runReadyQueueTurn{queueKey: queueKey}
-	if err = tx.QueryRowContext(ctx, selectStatement, selectArgs...).Scan(&turn.current); err != nil {
-		return runReadyQueueTurn{}, fmt.Errorf("read Ready Queue clock: %w", err)
-	}
-	if turn.current < 0 || turn.current == 1<<63-1 {
+	turn := runReadyQueueTurn{queueKey: queueKey, current: sequence, lastRecoveryAt: lastRecoveryAt}
+	if turn.current <= 0 || turn.lastRecoveryAt < 0 {
 		return runReadyQueueTurn{}, fmt.Errorf("Ready Queue clock %q is exhausted", queueKey)
 	}
 	return turn, nil

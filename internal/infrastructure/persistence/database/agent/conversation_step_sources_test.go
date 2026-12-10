@@ -52,7 +52,7 @@ func TestConversationStepSourcesSurviveDatabaseReopenAndCannotChangeOnReplay(t *
 	repo, db := open()
 	d, _ := ormdialect.New(ormdialect.SQLite)
 	applyOperationMigrations(t, db, d.WithSchema(""))
-	migrations, err := SchemaMigrations("sqlite", "")
+	migrations, err := schemaMigrationsForTest("sqlite", "")
 	if err != nil {
 		t.Fatal(err)
 	}

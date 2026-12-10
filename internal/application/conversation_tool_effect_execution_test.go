@@ -343,8 +343,8 @@ func TestConversationExecutionUsesOneEffectLifecycleForCurrentModelStep(t *testi
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := len(store.commits) - before; got != 3 {
-				t.Fatalf("Effect lifecycle commits=%d want=3", got)
+			if got := len(store.commits) - before; got != 2 {
+				t.Fatalf("Effect lifecycle commits=%d want=2", got)
 			}
 			if len(results) != size || len(session.State().Effects()) != size {
 				t.Fatalf("results=%d Effects=%d want=%d", len(results), len(session.State().Effects()), size)
@@ -370,9 +370,9 @@ func TestConversationExecutionUsesOneEffectLifecycleForCurrentModelStep(t *testi
 			} else if host.authorizeCalls != 0 || host.invokeCalls != 0 || host.authorizeBatchCalls != 2 || host.invokeBatchCalls != 1 {
 				t.Fatalf("batch external calls authorize=%d invoke=%d batch_authorize=%d batch_invoke=%d", host.authorizeCalls, host.invokeCalls, host.authorizeBatchCalls, host.invokeBatchCalls)
 			}
-			dispatch, started, settled := store.commits[before], store.commits[before+1], store.commits[before+2]
-			if len(dispatch.PreparedEffects) != size || len(started.Projections) != 1 || len(settled.Projections) != 1 {
-				t.Fatalf("collection commits prepared=%d start projections=%d settle projections=%d", len(dispatch.PreparedEffects), len(started.Projections), len(settled.Projections))
+			dispatchStarted, settled := store.commits[before], store.commits[before+1]
+			if dispatchStarted.Decision.Transition.Signal != harness.SignalKindDispatchStarted || len(dispatchStarted.PreparedEffects) != size || len(dispatchStarted.Projections) != 1 || len(settled.Projections) != 1 {
+				t.Fatalf("collection commits signal=%s prepared=%d start projections=%d settle projections=%d", dispatchStarted.Decision.Transition.Signal, len(dispatchStarted.PreparedEffects), len(dispatchStarted.Projections), len(settled.Projections))
 			}
 		})
 	}
@@ -538,7 +538,7 @@ func TestConversationExecutionDispatchesMixedHandlersWithoutLegacyFallback(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(results) != 2 || results[0].Status != "completed" || results[1].Status != "completed" || len(store.commits) != 4 {
+	if len(results) != 2 || results[0].Status != "completed" || results[1].Status != "completed" || len(store.commits) != 3 {
 		t.Fatalf("mixed results=%+v commits=%d", results, len(store.commits))
 	}
 	// Each immutable Handler owns a different Tool contract, so the Dispatcher
@@ -578,7 +578,7 @@ func TestConversationLifecycleToolStagesRemainInsideEffectJournal(t *testing.T) 
 	if len(results) != 1 || results[0].Status != "completed" || policyCalls != 1 || observerCalls != 1 || host.invokeCalls != 1 {
 		t.Fatalf("results=%+v policy=%d observer=%d invokes=%d", results, policyCalls, observerCalls, host.invokeCalls)
 	}
-	if len(store.commits) != 4 || len(session.State().Effects()) != 1 || session.State().Effects()[0].State() != harness.EffectStateSucceeded {
+	if len(store.commits) != 3 || len(session.State().Effects()) != 1 || session.State().Effects()[0].State() != harness.EffectStateSucceeded {
 		t.Fatalf("commits=%d Effects=%+v", len(store.commits), session.State().Effects())
 	}
 }
@@ -659,7 +659,7 @@ func TestConversationCodingUsesGenericEffectLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Coding Effect failed after %d personal authorizations: %v", host.authorizeCalls, err)
 	}
-	if len(results) != 1 || results[0].Status != "completed" || len(store.commits)-before != 3 {
+	if len(results) != 1 || results[0].Status != "completed" || len(store.commits)-before != 2 {
 		t.Fatalf("Coding Effect results=%+v lifecycle commits=%d", results, len(store.commits)-before)
 	}
 	if host.invokeCalls != 0 || len(coding.requests) != 1 || coding.requests[0].Tool != definition.Key || coding.requests[0].Reconcile || coding.requests[0].IdempotencyKey == "" {

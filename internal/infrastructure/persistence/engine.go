@@ -49,6 +49,18 @@ func Renderer(driver, schema string) (modulehost.Dialect, error) {
 	return dialect.WithSchema(strings.TrimSpace(schema)), nil
 }
 
+func SchemaMigrations(driver, schema string) ([]modulehost.SchemaMigration, error) {
+	renderer, err := Renderer(driver, schema)
+	if err != nil {
+		return nil, err
+	}
+	profile, _, err := engineFor(driver)
+	if err != nil {
+		return nil, err
+	}
+	return agentstore.SchemaMigrations(renderer, profile)
+}
+
 func NewAgentStore(database modulehost.Database, renderer modulehost.Dialect, driver, installationID string) (*agentstore.Store, error) {
 	profile, _, err := engineFor(driver)
 	if err != nil {
@@ -101,7 +113,7 @@ func EnsureSchema(ctx context.Context, database modulehost.Database, driver, sch
 	if err := registrar.ApplyOwnedMigrations(ctx, shareddefinition.MigrationOwner, definitionMigrations); err != nil {
 		return fmt.Errorf("apply shared Definition migrations: %w", err)
 	}
-	agentMigrations, err := agentstore.SchemaMigrations(driver, schema)
+	agentMigrations, err := agentstore.SchemaMigrations(renderer, profile)
 	if err != nil {
 		return fmt.Errorf("build Agent migrations: %w", err)
 	}

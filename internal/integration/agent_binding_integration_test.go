@@ -23,8 +23,6 @@ import (
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
 	agentprovider "github.com/domainry/domainry-agent/internal/adapters/model"
 	agentapplication "github.com/domainry/domainry-agent/internal/application"
-	enterprisetask "github.com/domainry/domainry-agent/internal/enterprise/task"
-	agentharness "github.com/domainry/domainry-agent/internal/harness"
 	agentinfra "github.com/domainry/domainry-agent/internal/infrastructure/persistence"
 	agentstore "github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/agent"
 	"github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/artifactkernel"
@@ -133,16 +131,16 @@ func TestPublicAgentBindingPersistsRecoversAndExecutesWithHostAuthority(t *testi
 			if providerRequest.authorization != "Bearer "+providerAPIKey || metadata["execution_credential"] != hostCredentialPrefix+"tenant-a" || metadata["execution_credential"] == callerCredential {
 				t.Fatalf("provider request crossed the wrong credential boundary: auth=%q metadata=%+v", providerRequest.authorization, metadata)
 			}
-			// Memory Snapshot and Provider are distinct Effects. Each Prepare
-			// freezes its authorization decision and each Execute reauthorizes at
-			// its own external boundary. Credential minting remains provider-only.
-			if authorizations, credentials := host.callCounts(); authorizations != 4 || credentials != 1 {
+			// This Task has no Memory contract, so only the Provider Effect exists.
+			// Its Prepare and Execute boundaries authorize independently while
+			// credential minting remains provider-only.
+			if authorizations, credentials := host.callCounts(); authorizations != 2 || credentials != 1 {
 				t.Fatalf("host calls authorize=%d credential=%d", authorizations, credentials)
 			}
 			if calls := harness.external.startCount("recover-run"); calls != 1 {
 				t.Fatalf("concurrent idempotent submissions started provider %d times", calls)
 			}
-			assertTaskMemorySnapshotSettledBeforeProviderDispatch(t, harness.database, run.ID)
+			assertTaskWithoutMemoryDispatchesProviderDirectly(t, harness.database, run.ID)
 
 			wrongTenant := waitForSinglePoll(t, second.TaskRunner(), "tenant-b/recover-run", "command-recover-run")
 			if wrongTenant.Status != agentsdk.ProviderRunUnknown || wrongTenant.ErrorCode != "agent.task.not_found" {
@@ -252,45 +250,20 @@ func newBindingHarness(t *testing.T, mode agentsdk.DeploymentMode) *bindingHarne
 	return harness
 }
 
-func assertTaskMemorySnapshotSettledBeforeProviderDispatch(t *testing.T, database *sql.DB, runID string) {
+func assertTaskWithoutMemoryDispatchesProviderDirectly(t *testing.T, database *sql.DB, runID string) {
 	t.Helper()
 	if database == nil {
 		t.Fatal("Task integration database is unavailable")
 	}
-	readEffectID := func(handlerKey string) string {
-		var effectID string
-		if err := database.QueryRowContext(t.Context(), `SELECT effect_id FROM _agent_run_effects WHERE run_namespace='task' AND run_id=? AND handler_key=?`, runID, handlerKey).Scan(&effectID); err != nil {
-			t.Fatalf("read Task Effect %q: %v", handlerKey, err)
-		}
-		return effectID
-	}
-	memoryEffectID := readEffectID(enterprisetask.MemorySnapshotEffectHandlerKey)
-	providerEffectID := readEffectID(enterprisetask.ProviderEffectHandlerKey)
-	rows, err := database.QueryContext(t.Context(), `SELECT sequence,signal_kind,commit_json FROM _agent_run_journal WHERE run_namespace='task' AND run_id=? ORDER BY sequence`, runID)
-	if err != nil {
+	var memoryEffects, providerEffects int
+	if err := database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM _agent_run_effects WHERE run_namespace='task' AND run_id=? AND handler_key='task.memory.snapshot'`, runID).Scan(&memoryEffects); err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	var memorySettled, providerDispatched int64
-	for rows.Next() {
-		var sequence int64
-		var signalKind string
-		var commitJSON []byte
-		if err = rows.Scan(&sequence, &signalKind, &commitJSON); err != nil {
-			t.Fatal(err)
-		}
-		if signalKind == string(agentharness.SignalKindEffectsSettled) && strings.Contains(string(commitJSON), memoryEffectID) && memorySettled == 0 {
-			memorySettled = sequence
-		}
-		if signalKind == string(agentharness.SignalKindDispatch) && strings.Contains(string(commitJSON), providerEffectID) && providerDispatched == 0 {
-			providerDispatched = sequence
-		}
-	}
-	if err = rows.Err(); err != nil {
+	if err := database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM _agent_run_effects WHERE run_namespace='task' AND run_id=? AND handler_key='task.provider'`, runID).Scan(&providerEffects); err != nil {
 		t.Fatal(err)
 	}
-	if memorySettled == 0 || providerDispatched == 0 || memorySettled >= providerDispatched {
-		t.Fatalf("Task Memory Snapshot was not settled before Provider dispatch: memory=%d provider=%d", memorySettled, providerDispatched)
+	if memoryEffects != 0 || providerEffects != 1 {
+		t.Fatalf("Task Effects memory=%d provider=%d, want 0/1", memoryEffects, providerEffects)
 	}
 }
 

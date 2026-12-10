@@ -79,7 +79,7 @@ func (request CommitRequest) Validate() error {
 }
 
 func validPreparedEffects(decision Decision, prepared []PreparedEffect) bool {
-	if decision.Transition.Signal != SignalKindDispatch {
+	if decision.Transition.Signal != SignalKindDispatch && decision.Transition.Signal != SignalKindDispatchStarted {
 		return len(prepared) == 0
 	}
 	if len(prepared) != len(decision.Effects) {
@@ -155,6 +155,7 @@ type CommittedState struct {
 	Revision     uint64     `json:"revision"`
 	Fence        LeaseFence `json:"fence"`
 	Digest       Digest     `json:"digest"`
+	MemoryRead   bool       `json:"memory_read"`
 	State        State      `json:"state"`
 }
 

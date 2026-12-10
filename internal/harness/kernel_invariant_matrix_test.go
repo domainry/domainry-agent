@@ -66,6 +66,10 @@ func TestKernelEverySignalKindPreservesDecisionInvariants(t *testing.T) {
 	single = advance(single, EffectSettledSignal{Sequence: 4, OccurredAt: 40, EffectID: settled.EffectID, Outcome: settled.Outcome, Receipt: settled.Receipt})
 	_ = advance(single, CompleteSignal{Sequence: 5, OccurredAt: 50})
 
+	atomic := advance(newState("invariant-atomic-dispatch"), StartSignal{Sequence: 1, OccurredAt: 10})
+	atomic = advance(atomic, DispatchStartedSignal{Sequence: 2, OccurredAt: 20, Requests: []EffectRequest{effect("atomic", EffectKindModel)}})
+	_ = advance(atomic, EffectsSettledCompleteSignal{Sequence: 3, OccurredAt: 30, Settlements: []EffectSettlement{success("atomic")}})
+
 	waiting := advance(newState("invariant-wait"), StartSignal{Sequence: 1, OccurredAt: 10})
 	waiting = advance(waiting, WaitSignal{Sequence: 2, OccurredAt: 20, Reason: WaitStateInteraction})
 	waiting = advance(waiting, ResumeSignal{Sequence: 3, OccurredAt: 30, Reason: WaitStateInteraction})
@@ -116,7 +120,7 @@ func TestKernelEverySignalKindPreservesDecisionInvariants(t *testing.T) {
 	_ = advance(timedOut, TimeoutSignal{Sequence: 2, OccurredAt: 20, Cause: deadline, Cancellation: kernelTestCancellation(t, CancellationKindTimeout, 20)})
 
 	want := []SignalKind{
-		SignalKindStart, SignalKindDispatch, SignalKindEffectStarted, SignalKindEffectsStarted, SignalKindEffectSettled, SignalKindEffectsSettled,
+		SignalKindStart, SignalKindDispatch, SignalKindDispatchStarted, SignalKindEffectStarted, SignalKindEffectsStarted, SignalKindEffectSettled, SignalKindEffectsSettled, SignalKindEffectsSettledComplete,
 		SignalKindWait, SignalKindResume, SignalKindRestart, SignalKindScheduleRetry, SignalKindRetryReady, SignalKindProtocolCorrection,
 		SignalKindChildJoin, SignalKindComplete, SignalKindFail, SignalKindRequestCancellation, SignalKindCancel, SignalKindTimeout,
 	}

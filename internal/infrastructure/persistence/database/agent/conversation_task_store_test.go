@@ -29,6 +29,9 @@ func insertConversationTaskProjectionFixture(t *testing.T, store *Store, authori
 func TestScheduledConversationTaskAcceptanceIsIdempotentOwnerScopedAndUsesExistingWorkerQueue(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
+	if err := repo.ConfigureConversationExecutionLimits(agentsdk.ConversationExecutionLimits{MaxQueuedPerUser: 8, MaxQueuedPerTenant: 16, MaxRunningPerUser: 1, MaxRunningPerTenant: 1}); err != nil {
+		t.Fatal(err)
+	}
 	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "scheduled-conversation", Title: "每周整理"}, authority)
 	if err != nil {
@@ -70,6 +73,9 @@ func TestScheduledConversationTaskAcceptanceIsIdempotentOwnerScopedAndUsesExisti
 	other.Authority.UserID = "other"
 	if _, err = repo.AcceptScheduledConversationTask(t.Context(), other, prepared); err == nil {
 		t.Fatal("cross-owner scheduled acceptance succeeded")
+	}
+	if _, err = store.Database().ExecContext(t.Context(), `DELETE FROM _worker_scopes WHERE owner = ?`, conversationCapacityOwner); err != nil {
+		t.Fatal(err)
 	}
 	launch, launched, err := repo.LaunchConversationTaskWithHarness(t.Context(), authority.RuntimeID, backgroundHarnessCompiler{t: t})
 	var frozenSchema map[string]any

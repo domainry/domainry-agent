@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +32,37 @@ type runExecutionSourceStub struct {
 type validatingRunExecutionSource struct {
 	*runExecutionSourceStub
 	validationErr error
+}
+
+type recoveryBacklogSource struct {
+	mu         sync.Mutex
+	name       string
+	remaining  int
+	recoveries int
+	drained    chan struct{}
+}
+
+func (source *recoveryBacklogSource) Name() string {
+	if source.name != "" {
+		return source.name
+	}
+	return "task"
+}
+func (source *recoveryBacklogSource) Recover(context.Context) (workerplatform.TickResult, error) {
+	source.mu.Lock()
+	defer source.mu.Unlock()
+	source.recoveries++
+	if source.remaining == 0 {
+		return workerplatform.TickResult{}, nil
+	}
+	source.remaining--
+	if source.remaining == 0 {
+		close(source.drained)
+	}
+	return workerplatform.TickResult{Worked: true, ProcessedCount: 1}, nil
+}
+func (*recoveryBacklogSource) Execute(context.Context, RunExecutionLocator) (workerplatform.TickResult, error) {
+	return workerplatform.TickResult{}, nil
 }
 
 func (source *validatingRunExecutionSource) ValidateActiveRuns(context.Context) error {
@@ -116,6 +148,127 @@ func TestRunExecutionRuntimeOwnsRecoveryAndWakeExecution(t *testing.T) {
 	}
 	if err = runtime.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestRunExecutionRuntimeDrainsDurableBacklogWithoutWaitingForAnotherRecoveryInterval(t *testing.T) {
+	source := &recoveryBacklogSource{remaining: 4, drained: make(chan struct{})}
+	runtime, err := NewRunExecutionRuntime(1, time.Hour, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = runtime.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = runtime.Close() })
+	select {
+	case <-source.drained:
+	case <-time.After(time.Second):
+		t.Fatal("durable backlog waited for the next recovery interval")
+	}
+}
+
+func TestRunExecutionRuntimeYieldsRecoveryToQueuedCommittedWakeups(t *testing.T) {
+	source := &recoveryBacklogSource{remaining: 1, drained: make(chan struct{})}
+	wakeups := make(chan RunExecutionLocator, 1)
+	wakeups <- RunExecutionLocator{Source: taskRunExecutionSource, TenantID: "tenant", RunID: "run"}
+	runtime := &RunExecutionRuntime{phase: runExecutionRuntimeRunning, idle: closedSignal()}
+	var next atomic.Uint64
+
+	result, err := runtime.drainRecovery(t.Context(), wakeups, []RunExecutionSource{source}, &next, &runExecutionRecoveryLane{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Worked || result.ProcessedCount != 0 {
+		t.Fatalf("recovery result=%+v while a committed wakeup was queued", result)
+	}
+	source.mu.Lock()
+	recoveries := source.recoveries
+	source.mu.Unlock()
+	if recoveries != 0 {
+		t.Fatalf("recoveries=%d while a committed wakeup was queued", recoveries)
+	}
+
+	<-wakeups
+	result, err = runtime.drainRecovery(t.Context(), wakeups, []RunExecutionSource{source}, &next, &runExecutionRecoveryLane{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Worked || result.ProcessedCount != 1 {
+		t.Fatalf("recovery result=%+v after committed wakeups drained", result)
+	}
+}
+
+func TestRunExecutionRuntimeRateLimitsIdleRecoveryPerLane(t *testing.T) {
+	source := &recoveryBacklogSource{drained: make(chan struct{})}
+	runtime := &RunExecutionRuntime{phase: runExecutionRuntimeRunning, idle: closedSignal(), recoveryInterval: time.Hour}
+	wakeups := make(chan RunExecutionLocator)
+	var next atomic.Uint64
+	recovery := &runExecutionRecoveryLane{}
+
+	if _, err := runtime.drainRecovery(t.Context(), wakeups, []RunExecutionSource{source}, &next, recovery); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runtime.drainRecovery(t.Context(), wakeups, []RunExecutionSource{source}, &next, recovery); err != nil {
+		t.Fatal(err)
+	}
+	source.mu.Lock()
+	recoveries := source.recoveries
+	source.mu.Unlock()
+	if recoveries != 1 {
+		t.Fatalf("idle lane recoveries=%d want=1 within one recovery interval", recoveries)
+	}
+}
+
+func TestRunExecutionRuntimeWakeBufferCapacityIsIndependentOfWorkerCount(t *testing.T) {
+	for _, workers := range []int{2, 16, 64, 128} {
+		runtime, err := NewRunExecutionRuntime(workers, time.Second, newRunExecutionSourceStub(taskRunExecutionSource))
+		if err != nil {
+			t.Fatalf("workers=%d: %v", workers, err)
+		}
+		if got := cap(runtime.generalWakeups); got != runExecutionWakeBufferCapacity {
+			t.Fatalf("workers=%d general wake capacity=%d want=%d", workers, got, runExecutionWakeBufferCapacity)
+		}
+		if got := cap(runtime.interactiveWakeups); got != runExecutionWakeBufferCapacity {
+			t.Fatalf("workers=%d interactive wake capacity=%d want=%d", workers, got, runExecutionWakeBufferCapacity)
+		}
+	}
+}
+
+func TestRunExecutionRuntimeDropsIdleSourceFromCurrentDrainPass(t *testing.T) {
+	busy := &recoveryBacklogSource{remaining: 4, drained: make(chan struct{})}
+	idle := &recoveryBacklogSource{name: "conversation", drained: make(chan struct{})}
+	runtime, err := NewRunExecutionRuntime(1, time.Hour, busy, idle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = runtime.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = runtime.Close() })
+	select {
+	case <-busy.drained:
+	case <-time.After(time.Second):
+		t.Fatal("busy source backlog was not drained")
+	}
+	deadline := time.Now().Add(time.Second)
+	for {
+		busy.mu.Lock()
+		busyRecoveries := busy.recoveries
+		busy.mu.Unlock()
+		idle.mu.Lock()
+		idleRecoveries := idle.recoveries
+		idle.mu.Unlock()
+		if busyRecoveries >= 5 {
+			if idleRecoveries != 1 {
+				t.Fatalf("idle source recoveries=%d, want 1 while busy source drained", idleRecoveries)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("busy source did not reach its final idle probe")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 

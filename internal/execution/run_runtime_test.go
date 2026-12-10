@@ -17,6 +17,7 @@ func (clock fixedRunClock) Now() time.Time { return clock.value }
 
 type runtimeCommitStore struct {
 	current     harness.CommittedState
+	loadCalls   int
 	commitCalls int
 	err         error
 	failCommit  int
@@ -26,6 +27,7 @@ type runtimeCommitStore struct {
 }
 
 func (store *runtimeCommitStore) LoadCommittedState(_ context.Context, namespace, scope string, runID harness.RunID) (harness.CommittedState, bool, error) {
+	store.loadCalls++
 	if store.err != nil {
 		return harness.CommittedState{}, false, store.err
 	}
@@ -33,6 +35,48 @@ func (store *runtimeCommitStore) LoadCommittedState(_ context.Context, namespace
 		return harness.CommittedState{}, false, nil
 	}
 	return store.current, true, nil
+}
+
+func TestRunRuntimeOpenCommittedUsesClaimedStateWithoutReload(t *testing.T) {
+	state, err := harness.NewState(harness.RunID("claimed-run"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fence := harness.LeaseFence{Owner: "worker-1", Token: 7}
+	committed := harness.CommittedState{
+		RunNamespace: "task", ScopeKey: "tenant-1", Revision: state.Sequence(), Fence: fence,
+		Digest: harness.NewDigest([]byte("claimed")), MemoryRead: true, State: state,
+	}
+	store := &runtimeCommitStore{current: committed, prepared: make(map[harness.EffectID]harness.PreparedEffect)}
+	runtime, err := NewRunRuntime(harness.NewStateMachineKernel(), runtimeTestRunStores(t, store), fixedRunClock{value: time.UnixMilli(100)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := RunLease{Namespace: committed.RunNamespace, ScopeKey: committed.ScopeKey, RunID: state.RunID(), Fence: fence}
+	session, err := runtime.OpenCommitted(lease, committed, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.loadCalls != 0 {
+		t.Fatalf("OpenCommitted durable loads=%d want=0", store.loadCalls)
+	}
+	if session.lease != lease || !session.state.Equal(state) || !session.memoryRead {
+		t.Fatalf("session did not preserve atomic claim state: %+v", session)
+	}
+
+	wrongFence := lease
+	wrongFence.Fence.Token++
+	if _, err = runtime.OpenCommitted(wrongFence, committed, true); !errors.Is(err, harness.ErrFenceRejected) {
+		t.Fatalf("wrong fence error=%v want=%v", err, harness.ErrFenceRejected)
+	}
+	wrongRun := lease
+	wrongRun.RunID = harness.RunID("other-run")
+	if _, err = runtime.OpenCommitted(wrongRun, committed, true); !errors.Is(err, ErrRunLeaseInvalid) {
+		t.Fatalf("wrong Run identity error=%v want=%v", err, ErrRunLeaseInvalid)
+	}
+	if store.loadCalls != 0 {
+		t.Fatalf("rejected OpenCommitted durable loads=%d want=0", store.loadCalls)
+	}
 }
 
 func (store *runtimeCommitStore) CommitDecision(_ context.Context, request harness.CommitRequest) (harness.CommitReceipt, error) {
@@ -195,6 +239,37 @@ func TestRunRuntimeCommitsEffectCollectionsOncePerPhase(t *testing.T) {
 				t.Fatalf("status=%s", session.State().Status())
 			}
 		})
+	}
+}
+
+func TestRunSessionSettlesEffectsAndCompletesInOneCommit(t *testing.T) {
+	session, store := newRuntimeTestSession(t, "run-settle-complete")
+	if _, err := session.Start(t.Context(), DecisionParticipants{}); err != nil {
+		t.Fatal(err)
+	}
+	input := runtimeTestInput(t, "test.settle-complete", map[string]any{"ok": true})
+	request := harness.EffectRequest{ID: "effect-1", IdempotencyKey: "effect:1", Kind: harness.EffectKindModel, HandlerKey: "model", HandlerVersion: "1", Input: input}
+	prepared, err := harness.NewPreparedEffect(request, harness.NewDigest([]byte("model@1")), input, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = session.DispatchStarted(t.Context(), []harness.PreparedEffect{prepared}, DecisionParticipants{}); err != nil {
+		t.Fatal(err)
+	}
+	result := runtimeTestInput(t, "test.settle-complete-result", map[string]any{"answer": "ok"})
+	receipt, err := harness.NewEffectReceipt(harness.EffectReceiptSpec{Result: result})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := store.commitCalls
+	if _, err = session.SettleEffectsComplete(t.Context(), []harness.EffectSettlement{{EffectID: request.ID, Outcome: harness.EffectOutcomeSucceeded, Receipt: &receipt}}, DecisionParticipants{}); err != nil {
+		t.Fatal(err)
+	}
+	if calls := store.commitCalls - before; calls != 1 {
+		t.Fatalf("settle+complete commits=%d want=1", calls)
+	}
+	if session.State().Status() != harness.RunStateCompleted || store.lastRequest.Decision.Transition.Signal != harness.SignalKindEffectsSettledComplete {
+		t.Fatalf("status=%s signal=%s", session.State().Status(), store.lastRequest.Decision.Transition.Signal)
 	}
 }
 

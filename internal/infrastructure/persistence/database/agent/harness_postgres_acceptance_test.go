@@ -16,10 +16,12 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	agentmodel "github.com/domainry/domainry-agent-sdk/state"
 	agentexecution "github.com/domainry/domainry-agent/internal/execution"
 	"github.com/domainry/domainry-agent/internal/harness"
 	agentpostgres "github.com/domainry/domainry-agent/internal/infrastructure/persistence/postgres"
 	"github.com/domainry/domainry-agent/internal/testsupport/databasetest"
+	sharedworkerscope "github.com/domainry/domainry-foundation/workerscope"
 	ormdialect "github.com/domainry/domainry-orm/dialect"
 	"github.com/domainry/domainry-orm/query"
 )
@@ -76,7 +78,7 @@ func newPostgresHarnessFixture(testingContext testing.TB) *postgresHarnessFixtur
 		testingContext.Fatalf("initialize Agent PostgreSQL dialect: %v", err)
 	}
 	renderer := baseDialect.WithSchema(postgresql.Schema())
-	migrations, err := SchemaMigrations("postgres", postgresql.Schema())
+	migrations, err := schemaMigrationsForTest("postgres", postgresql.Schema())
 	if err != nil {
 		testingContext.Fatalf("compile Agent PostgreSQL schema: %v", err)
 	}
@@ -93,6 +95,247 @@ func newPostgresHarnessFixture(testingContext testing.TB) *postgresHarnessFixtur
 	}
 	postgresql.ResetStatementCount()
 	return &postgresHarnessFixture{postgresql: postgresql, store: store, commits: commits, kernel: harness.NewStateMachineKernel()}
+}
+
+func TestHarnessCommitStorePostgreSQLOrdinaryStartAndDispatchUseOneStatementEach(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	runID := harness.RunID("atomic-ordinary-run")
+	scope := "atomic-ordinary-scope"
+	fence := harness.LeaseFence{Owner: "atomic-ordinary-worker", Token: 1}
+	state, err := harness.NewState(runID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedHarnessCommitRun(t, fixture.store, scope, runID, fence)
+
+	started, err := fixture.kernel.Advance(state, harness.StartSignal{Sequence: 1, OccurredAt: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.postgresql.ResetStatementCount()
+	if _, err = fixture.commits.CommitDecision(t.Context(), harnessCommitTestRequest(scope, fence, started)); err != nil {
+		t.Fatalf("commit atomic Start: %v", err)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 1 {
+		t.Fatalf("atomic Start statements=%d want=1", statements)
+	}
+
+	effect := harness.EffectRequest{
+		ID: "atomic-provider-effect", IdempotencyKey: "atomic-provider-attempt", Kind: harness.EffectKindModel,
+		HandlerKey: "atomic-provider", HandlerVersion: "1", Input: harnessCommitTestInput(t, "test.atomic.provider", map[string]any{"run_id": runID}),
+	}
+	dispatched, err := fixture.kernel.Advance(started.Transition.After, harness.DispatchStartedSignal{Sequence: 2, OccurredAt: 20, Requests: []harness.EffectRequest{effect}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.postgresql.ResetStatementCount()
+	if _, err = fixture.commits.CommitDecision(t.Context(), harnessCommitTestRequest(scope, fence, dispatched)); err != nil {
+		t.Fatalf("commit atomic DispatchStarted: %v", err)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 1 {
+		t.Fatalf("atomic DispatchStarted statements=%d want=1", statements)
+	}
+
+	var effectStatus string
+	if err = fixture.postgresql.Database().QueryRowContext(t.Context(), "SELECT status FROM "+fixture.store.Renderer().Table(harnessRunEffectTable)+" WHERE run_namespace=$1 AND scope_key=$2 AND run_id=$3 AND effect_id=$4", agentRunKindConversation, scope, runID, effect.ID).Scan(&effectStatus); err != nil {
+		t.Fatal(err)
+	}
+	if effectStatus != string(harness.EffectStateExecuting) {
+		t.Fatalf("atomic Provider Effect status=%q", effectStatus)
+	}
+}
+
+func TestPostgreSQLConversationInputAdmissionUsesOneStatement(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	repository, authority := fixture.prepareConversationClaims(t, 1, false)
+	claim, found, err := repository.Claim(t.Context(), authority.RuntimeID, "input-admission-worker", time.Minute)
+	if err != nil || !found {
+		t.Fatalf("claim Conversation Run found=%t err=%v", found, err)
+	}
+	input := agentsdk.ConversationModelRequest{
+		Purpose: "reply", Messages: []agentsdk.ConversationModelMessage{{Role: "user", Content: "atomic input admission"}},
+	}
+	if _, frozen, freezeErr := repository.ModelInput(t.Context(), claim, &input); freezeErr != nil || !frozen {
+		t.Fatalf("freeze Conversation Model input found=%t err=%v", frozen, freezeErr)
+	}
+	var beforeSequence int64
+	if err = fixture.store.Database().QueryRowContext(t.Context(), "SELECT event_seq FROM "+fixture.store.Renderer().Table(agentRunTable)+" WHERE run_kind=$1 AND scope_key=$2 AND run_id=$3", agentRunKindConversation, conversationRunScopeKey(claim.Authority, claim.Run.ConversationID), claim.Run.ID).Scan(&beforeSequence); err != nil {
+		t.Fatal(err)
+	}
+
+	epoch := strings.Repeat("a", 64)
+	fixture.postgresql.ResetStatementCount()
+	changed, err := repository.AdmitConversationInput(t.Context(), claim, -1, conversationContextInputRevision, epoch)
+	if err != nil || !changed {
+		t.Fatalf("atomic input admission changed=%t err=%v", changed, err)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 1 {
+		t.Fatalf("atomic input admission statements=%d want=1", statements)
+	}
+
+	fixture.postgresql.ResetStatementCount()
+	changed, err = repository.AdmitConversationInput(t.Context(), claim, -1, conversationContextInputRevision, epoch)
+	if err != nil || changed {
+		t.Fatalf("replayed input admission changed=%t err=%v", changed, err)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 1 {
+		t.Fatalf("replayed input admission statements=%d want=1", statements)
+	}
+
+	var savedEpoch string
+	if err = fixture.store.Database().QueryRowContext(t.Context(), "SELECT authorization_epoch FROM "+fixture.store.Renderer().Table(conversationStepInputTable)+" WHERE owner_key=$1 AND conversation_id=$2 AND run_id=$3 AND step_no=$4", conversationOwner(claim.Authority), claim.Run.ConversationID, claim.Run.ID, -1).Scan(&savedEpoch); err != nil || savedEpoch != epoch {
+		t.Fatalf("saved authorization epoch=%q err=%v", savedEpoch, err)
+	}
+	var eventSequence int64
+	var eventPayload []byte
+	if err = fixture.store.Database().QueryRowContext(t.Context(), "SELECT seq,payload_json FROM "+fixture.store.Renderer().Table(conversationItemTable)+" WHERE owner_key=$1 AND conversation_id=$2 AND item_kind=$3 AND run_id=$4 AND seq=$5", conversationOwner(claim.Authority), claim.Run.ConversationID, conversationItemRunEvent, claim.Run.ID, beforeSequence+1).Scan(&eventSequence, &eventPayload); err != nil {
+		t.Fatal(err)
+	}
+	var event agentsdk.ConversationEvent
+	if err = unmarshalDurableJSON(eventPayload, &event); err != nil || eventSequence != beforeSequence+1 || event.Seq != eventSequence || event.Type != "context.input_admitted" {
+		t.Fatalf("atomic input admission event sequence=%d event=%+v err=%v", eventSequence, event, err)
+	}
+}
+
+func TestPostgreSQLConversationModelInputFreezeUsesOneStatement(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	repository, authority := fixture.prepareConversationClaims(t, 1, false)
+	claim, found, err := repository.Claim(t.Context(), authority.RuntimeID, "model-input-freeze-worker", time.Minute)
+	if err != nil || !found {
+		t.Fatalf("claim Conversation Run found=%t err=%v", found, err)
+	}
+	input := agentsdk.ConversationModelRequest{
+		Purpose: "reply", IdempotencyKey: "atomic-model-input", MaxOutputBytes: 1024,
+		Messages:      []agentsdk.ConversationModelMessage{{Role: "system", Content: "Answer safely."}, {Role: "user", Content: "freeze atomically"}},
+		Sources:       &agentsdk.ConversationSources{Version: 1, Runs: []agentsdk.ConversationRunReference{{ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID, BeforeStep: 0}}},
+		ContextWindow: &agentsdk.ConversationContextWindow{LimitBytes: 65536, InputBytes: 4096, PressurePermille: 62},
+	}
+	fixture.postgresql.ResetStatementCount()
+	frozen, saved, err := repository.ModelInput(t.Context(), claim, &input)
+	if err != nil || !saved || frozen.IdempotencyKey != input.IdempotencyKey {
+		t.Fatalf("atomic model input freeze saved=%t input=%+v err=%v", saved, frozen, err)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 1 {
+		t.Fatalf("atomic model input freeze statements=%d want=1", statements)
+	}
+
+	var inputs, sources, fragments, parents, events int
+	owner := conversationOwner(claim.Authority)
+	database := fixture.store.Database()
+	if err = database.QueryRowContext(t.Context(), "SELECT count(*) FROM "+fixture.store.Renderer().Table(conversationStepInputTable)+" WHERE owner_key=$1 AND conversation_id=$2 AND run_id=$3 AND step_no=-1", owner, claim.Run.ConversationID, claim.Run.ID).Scan(&inputs); err != nil {
+		t.Fatal(err)
+	}
+	if err = database.QueryRowContext(t.Context(), "SELECT count(*) FROM "+fixture.store.Renderer().Table(conversationStepSourceTable)+" WHERE owner_key=$1 AND conversation_id=$2 AND run_id=$3 AND step_no=-1", owner, claim.Run.ConversationID, claim.Run.ID).Scan(&sources); err != nil {
+		t.Fatal(err)
+	}
+	if err = database.QueryRowContext(t.Context(), "SELECT count(*) FROM "+fixture.store.Renderer().Table(conversationContextFragmentTable)+" WHERE owner_key=$1 AND conversation_id=$2 AND run_id=$3 AND step_no=-1", owner, claim.Run.ConversationID, claim.Run.ID).Scan(&fragments); err != nil {
+		t.Fatal(err)
+	}
+	if err = database.QueryRowContext(t.Context(), "SELECT count(*) FROM "+fixture.store.Renderer().Table(conversationContextParentTable)+" WHERE owner_key=$1 AND conversation_id=$2 AND run_id=$3 AND step_no=-1", owner, claim.Run.ConversationID, claim.Run.ID).Scan(&parents); err != nil {
+		t.Fatal(err)
+	}
+	if err = database.QueryRowContext(t.Context(), "SELECT count(*) FROM "+fixture.store.Renderer().Table(conversationItemTable)+" WHERE owner_key=$1 AND conversation_id=$2 AND run_id=$3 AND item_kind=$4 AND payload_json LIKE '%context.assembled%'", owner, claim.Run.ConversationID, claim.Run.ID, conversationItemRunEvent).Scan(&events); err != nil {
+		t.Fatal(err)
+	}
+	if inputs != 1 || sources != 1 || fragments < 4 || parents < 3 || events != 1 {
+		t.Fatalf("atomic model input projections inputs=%d sources=%d fragments=%d parents=%d events=%d", inputs, sources, fragments, parents, events)
+	}
+	replayed, replayedFound, replayErr := repository.ModelInput(t.Context(), claim, &input)
+	if replayErr != nil || !replayedFound || replayed.Sources == nil || len(replayed.Sources.Runs) != 1 || replayed.Sources.Runs[0] != input.Sources.Runs[0] {
+		t.Fatalf("replayed atomic model input lost sources: found=%t input=%+v err=%v", replayedFound, replayed, replayErr)
+	}
+}
+
+func TestPostgreSQLOrdinaryTaskAdmissionAndDirectClaimStatementBudget(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	workerMigrations, err := sharedworkerscope.SchemaMigrationsForDialect(fixture.store.Renderer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = (databasetest.PostgreSQLMigrationBatch{}).Apply(t.Context(), fixture.postgresql.Database(), workerMigrations); err != nil {
+		t.Fatal(err)
+	}
+	repository := newTestAgentTaskRunStore(t, fixture.store)
+	now := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+	run := agentmodel.AgentTaskRun{
+		ID: "atomic-admission-claim-run", TenantID: "atomic-admission-claim-tenant", ProcessID: "process-1", NodeInstanceID: "node-1",
+		TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunPending, IdempotencyKey: "atomic-admission-claim-command",
+		MaxAttempts: 1, CreatedAt: now, UpdatedAt: now, Revision: 1,
+	}
+	fixture.postgresql.ResetStatementCount()
+	created, replayed, err := createAgentTestTaskRun(t, repository, run)
+	if err != nil || replayed || created.ID != run.ID {
+		t.Fatalf("create=%+v replayed=%v err=%v", created, replayed, err)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 1 {
+		t.Fatalf("ordinary Task admission statements=%d want=1", statements)
+	}
+
+	fixture.postgresql.ResetStatementCount()
+	claim, committed, found, err := repository.ClaimAgentTaskRunWithCommittedState(t.Context(), run.TenantID, run.ID, "worker-1", now.Add(time.Millisecond), time.Minute)
+	if err != nil || !found || claim.Run.Status != agentmodel.AgentTaskRunRunning || claim.Run.Attempt != 1 {
+		t.Fatalf("claim=%+v found=%v err=%v", claim, found, err)
+	}
+	if !committed.Valid() || committed.RunNamespace != agentRunKindTask || committed.ScopeKey != run.TenantID ||
+		committed.State.RunID() != harness.RunID(run.ID) || committed.State.Status() != harness.RunStateRunning ||
+		committed.Revision != committed.State.Sequence() || committed.Fence.Owner != claim.Lease.Owner ||
+		committed.Fence.Token != claim.Lease.FencingToken {
+		t.Fatalf("atomic claim committed state drift: claim=%+v committed=%+v", claim, committed)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 2 {
+		t.Fatalf("ordinary Task direct Claim+Start statements=%d want=2", statements)
+	}
+}
+
+func TestPostgreSQLWorkflowCallbackClaimAndAcknowledgementUseOneStatementEach(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	workerMigrations, err := sharedworkerscope.SchemaMigrationsForDialect(fixture.store.Renderer())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = (databasetest.PostgreSQLMigrationBatch{}).Apply(t.Context(), fixture.postgresql.Database(), workerMigrations); err != nil {
+		t.Fatal(err)
+	}
+	repository := newTestAgentTaskRunStore(t, fixture.store)
+	now := time.Date(2026, 12, 10, 15, 0, 0, 0, time.UTC)
+	completedAt := now.Add(-time.Second)
+	run := agentmodel.AgentTaskRun{
+		ID: "atomic-workflow-callback-run", TenantID: "atomic-workflow-callback-tenant", ProcessID: "process-1", NodeInstanceID: "node-1",
+		TaskKey: "review", TaskVersion: "1", Status: agentmodel.AgentTaskRunSucceeded, Outcome: "success", IdempotencyKey: "atomic-workflow-callback-command",
+		MaxAttempts: 1, CreatedAt: now.Add(-time.Minute), UpdatedAt: completedAt, CompletedAt: &completedAt, Revision: 4,
+		Reconciliation: agentmodel.AgentTaskReconciliation{Required: true, State: "workflow_callback_pending", Reason: "workflow completion callback has not been acknowledged"},
+	}
+	created, replayed, err := createAgentTestTaskRun(t, repository, run)
+	if err != nil || replayed {
+		t.Fatalf("create replayed=%v err=%v", replayed, err)
+	}
+	claimed := created
+	claimed.Reconciliation.State = "workflow_callback_delivering"
+	claimed.Reconciliation.Reason = "workflow completion callback delivery is in progress"
+	claimed.Reconciliation.LastCheckedAt = &now
+	claimed.UpdatedAt, claimed.Revision = now, claimed.Revision+1
+	fixture.postgresql.ResetStatementCount()
+	owned, err := repository.ClaimTaskWorkflowCompletionDelivery(t.Context(), claimed, created.Revision, now.Add(-2*time.Minute))
+	if err != nil || !owned {
+		t.Fatalf("callback owned=%v err=%v", owned, err)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 1 {
+		t.Fatalf("workflow callback claim statements=%d want=1", statements)
+	}
+
+	delivered := claimed
+	delivered.Reconciliation.Required = false
+	delivered.Reconciliation.State = "workflow_callback_delivered"
+	delivered.Reconciliation.Reason = ""
+	delivered.UpdatedAt, delivered.Revision = now.Add(time.Millisecond), delivered.Revision+1
+	fixture.postgresql.ResetStatementCount()
+	acknowledged, err := repository.UpdateTaskWorkflowCompletionDelivered(t.Context(), delivered, claimed.Revision)
+	if err != nil || !acknowledged {
+		t.Fatalf("callback acknowledged=%v err=%v", acknowledged, err)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 1 {
+		t.Fatalf("workflow callback acknowledgement statements=%d want=1", statements)
+	}
 }
 
 func (fixture *postgresHarnessFixture) prepareDispatchRequests(testingContext testing.TB, prefix string, requestCount, effectCount int) []harness.CommitRequest {
@@ -784,15 +1027,15 @@ func (fixture *postgresHarnessFixture) prepareConversationClaims(testingContext 
 	if _, err = fixture.store.Database().ExecContext(testingContext.Context(), statement, args...); err != nil {
 		testingContext.Fatalf("expire PostgreSQL leases as one batch: %v", err)
 	}
+	clock := fixture.store.Renderer().Table(agentRunSchedulerClockTable)
+	if _, err = fixture.store.Database().ExecContext(testingContext.Context(), "UPDATE "+clock+" SET last_recovery_at=0 WHERE queue_key=$1", runReadyQueueKey(agentRunKindConversation, authority.RuntimeID)); err != nil {
+		testingContext.Fatalf("make PostgreSQL lease recovery probe due: %v", err)
+	}
 	return repository, authority
 }
 
 func TestConversationReadyQueuePostgreSQLStatementBudget(t *testing.T) {
-	const (
-		claims                 = 3
-		statementsPerClaim     = int64(12)
-		expectedStatementCount = int64(claims) * statementsPerClaim
-	)
+	const claims = 3
 	for _, takeover := range []bool{false, true} {
 		t.Run(fmt.Sprintf("takeover_%t", takeover), func(t *testing.T) {
 			fixture := newPostgresHarnessFixture(t)
@@ -803,8 +1046,12 @@ func TestConversationReadyQueuePostgreSQLStatementBudget(t *testing.T) {
 					t.Fatalf("claim PostgreSQL Ready Queue run %d: found=%t err=%v", index, found, err)
 				}
 			}
-			if statements := fixture.postgresql.StatementCount(); statements != expectedStatementCount {
-				t.Fatalf("PostgreSQL Ready Queue statements=%d claims=%d takeover=%t want=%d", statements, claims, takeover, expectedStatementCount)
+			expected := int64(36)
+			if takeover {
+				expected = 30
+			}
+			if statements := fixture.postgresql.StatementCount(); statements != expected {
+				t.Fatalf("PostgreSQL Ready Queue statements=%d claims=%d takeover=%t want=%d", statements, claims, takeover, expected)
 			}
 		})
 	}
@@ -888,7 +1135,7 @@ func TestConversationReadyQueuePostgreSQLConcurrentClaimsRemainUnique(t *testing
 	}
 }
 
-func TestConversationReadyQueuePostgreSQLClockWaitIsObservableAndBounded(t *testing.T) {
+func TestConversationReadyQueuePostgreSQLSequenceDoesNotWaitOnClockRow(t *testing.T) {
 	fixture := newPostgresHarnessFixture(t)
 	repository, authority := fixture.prepareConversationClaims(t, 1, false)
 	database := fixture.store.Database()
@@ -916,36 +1163,72 @@ func TestConversationReadyQueuePostgreSQLClockWaitIsObservableAndBounded(t *test
 		_, found, claimErr := repository.Claim(t.Context(), authority.RuntimeID, "postgres-clock-wait-worker", time.Minute)
 		result <- claimResult{found: found, err: claimErr}
 	}()
-	waitObserved := false
-	deadline := time.Now().Add(2 * time.Second)
-	for !waitObserved && time.Now().Before(deadline) {
-		var waiters int
-		if err = database.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%' || $1 || '%'`, agentRunSchedulerClockTable).Scan(&waiters); err != nil {
-			t.Fatal(err)
-		}
-		waitObserved = waiters > 0
-		if !waitObserved {
-			time.Sleep(10 * time.Millisecond)
-		}
-	}
-	if !waitObserved {
-		t.Fatal("PostgreSQL did not expose the blocked Ready Queue clock claimant")
-	}
-	if err = blocker.Commit(); err != nil {
-		t.Fatal(err)
-	}
 	select {
 	case claimed := <-result:
 		if claimed.err != nil || !claimed.found {
-			t.Fatalf("claim after clock release found=%v err=%v", claimed.found, claimed.err)
+			t.Fatalf("claim while clock row is locked found=%v err=%v", claimed.found, claimed.err)
 		}
-		if waited := time.Since(startedAt); waited > 2*time.Second {
-			t.Fatalf("Ready Queue clock waiter resumed in %s, want <=2s", waited)
-		} else {
-			t.Logf("Ready Queue clock lock wait observed and released in %s", waited)
+		if elapsed := time.Since(startedAt); elapsed > 2*time.Second {
+			t.Fatalf("Ready Queue sequence claim took %s while legacy clock row was locked", elapsed)
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("Ready Queue claimant did not resume after the clock lock was released")
+		t.Fatal("PostgreSQL Ready Queue claim waited on the legacy clock row")
+	}
+	if err = blocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConversationCapacityPostgreSQLBusyGuardDoesNotOccupyPoolConnection(t *testing.T) {
+	fixture := newPostgresAgentTaskFixture(t)
+	repository := newTestConversationStore(t, fixture.store)
+	if err := repository.ConfigureConversationExecutionLimits(agentsdk.ConversationExecutionLimits{
+		MaxQueuedPerUser: 8, MaxQueuedPerTenant: 16, MaxRunningPerUser: 4, MaxRunningPerTenant: 4,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	authority := conversationTestAuthority()
+	conversation, err := repository.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "postgres-capacity-skip-locked"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repository.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "postgres-capacity-message", Message: "claim"}, authority); err != nil {
+		t.Fatal(err)
+	}
+	tenantKey := conversationStringsHash(authority.RuntimeID, authority.TenantID)
+	scopeKey := authority.RuntimeID + ":" + tenantKey
+	blocker, err := fixture.store.Database().BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback() }()
+	statement := "SELECT checkpoint FROM " + fixture.store.Renderer().Table(sharedworkerscope.TableName) + " WHERE owner=$1 AND scope_key=$2 FOR UPDATE"
+	var checkpoint int64
+	if err = blocker.QueryRowContext(t.Context(), statement, conversationCapacityOwner, scopeKey).Scan(&checkpoint); err != nil {
+		t.Fatal(err)
+	}
+	type claimResult struct {
+		found bool
+		err   error
+	}
+	result := make(chan claimResult, 1)
+	go func() {
+		_, found, claimErr := repository.Claim(t.Context(), authority.RuntimeID, "postgres-capacity-worker", time.Minute)
+		result <- claimResult{found: found, err: claimErr}
+	}()
+	select {
+	case claimed := <-result:
+		if claimed.err != nil || claimed.found {
+			t.Fatalf("claim against busy capacity guard found=%v err=%v", claimed.found, claimed.err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Conversation claim occupied a PostgreSQL connection waiting on the busy capacity guard")
+	}
+	if err = blocker.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, claimErr := repository.Claim(t.Context(), authority.RuntimeID, "postgres-capacity-worker", time.Minute); claimErr != nil || !found {
+		t.Fatalf("claim after capacity guard release found=%v err=%v", found, claimErr)
 	}
 }
 

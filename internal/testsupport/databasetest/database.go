@@ -5,6 +5,7 @@ package databasetest
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"database/sql/driver"
 	"encoding/hex"
@@ -121,6 +122,9 @@ type QueryTraceSnapshot struct {
 	ClaimStatements       int64
 	ClaimRows             int64
 	ClaimDurations        []time.Duration
+	ClaimDurationsByKind  map[string][]time.Duration
+	StatementCounts       map[string]int64
+	StatementFingerprints map[string]int64
 }
 
 func (database *PostgreSQL) QueryTraceSnapshot() QueryTraceSnapshot {
@@ -183,13 +187,17 @@ type statementCounter struct {
 	claimRows        atomic.Int64
 	mu               sync.Mutex
 	claims           []time.Duration
+	claimsByKind     map[string][]time.Duration
 	errorSamples     []string
 	transientSamples []string
+	statementCounts  sync.Map
+	statementQueries sync.Map
 }
 
 type queryTraceStart struct {
 	startedAt time.Time
 	claim     bool
+	claimKind string
 	statement string
 }
 
@@ -197,14 +205,61 @@ type queryTraceContextKey struct{}
 
 func (counter *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	counter.total.Add(1)
+	shape := queryTraceStatementShape(data.SQL)
+	value, _ := counter.statementCounts.LoadOrStore(shape, &atomic.Int64{})
+	value.(*atomic.Int64).Add(1)
+	fingerprint := queryTraceStatementFingerprint(data.SQL)
+	queryValue, _ := counter.statementQueries.LoadOrStore(fingerprint, &atomic.Int64{})
+	queryValue.(*atomic.Int64).Add(1)
 	normalized := strings.ToUpper(data.SQL)
+	lockedClaim := strings.Contains(normalized, "_AGENT_RUNS") && strings.Contains(normalized, "FOR UPDATE") &&
+		strings.Contains(normalized, "SKIP LOCKED")
+	atomicClaim := strings.Contains(normalized, "WITH UPDATED_RUN AS (UPDATE") && strings.Contains(normalized, "QUEUE_DELETE AS") &&
+		strings.Contains(normalized, "SCOPE_WRITE AS")
 	start := queryTraceStart{
 		startedAt: time.Now(),
-		claim: strings.Contains(normalized, "_AGENT_RUNS") && strings.Contains(normalized, "FOR UPDATE") &&
-			strings.Contains(normalized, "SKIP LOCKED"),
+		claim:     lockedClaim || atomicClaim,
+		claimKind: readyQueueClaimKind(normalized, data.Args),
 		statement: boundedQueryTraceStatement(data.SQL),
 	}
 	return context.WithValue(ctx, queryTraceContextKey{}, start)
+}
+
+func queryTraceStatementShape(statement string) string {
+	normalized := strings.Join(strings.Fields(statement), " ")
+	operation := "OTHER"
+	if fields := strings.Fields(normalized); len(fields) > 0 {
+		operation = strings.ToUpper(fields[0])
+	}
+	upper := strings.ToUpper(normalized)
+	switch {
+	case operation == "WITH" && strings.Contains(upper, "ADMITTED_RUN AS (INSERT INTO") && strings.Contains(upper, "WORKER_SCOPE_WRITE AS"):
+		return "WITH task_admission"
+	case operation == "WITH" && strings.Contains(upper, "UPDATED_RUN AS (UPDATE") && strings.Contains(upper, "QUEUE_DELETE AS") && strings.Contains(upper, "SCOPE_WRITE AS"):
+		return "WITH task_claim"
+	case operation == "SELECT" && strings.Contains(upper, "JOIN LATERAL") && strings.Contains(upper, "_WORKER_SCOPES") && strings.Contains(upper, "KERNEL_STATE_JSON"):
+		return "SELECT task_system_candidate"
+	case operation == "SELECT" && strings.Contains(upper, "_AGENT_RUNS") && strings.Contains(upper, "HARNESS_RELEASE_DIGEST") &&
+		strings.Contains(upper, "HARNESS_MEMORY_READ") && strings.Contains(upper, "KERNEL_STATE_JSON"):
+		return "SELECT harness_committed_state"
+	case operation == "SELECT" && strings.Contains(upper, "_AGENT_RUNS") && strings.Contains(upper, "KERNEL_STATE_JSON") &&
+		(strings.Contains(upper, `AS "READY_RUN"`) || strings.Contains(upper, "AS READY_RUN")):
+		return "SELECT task_direct_candidate"
+	case operation == "SELECT" && strings.Contains(upper, "_AGENT_RUN_SCHEDULER_CLOCKS") && strings.Contains(upper, "LAST_RECOVERY_AT"):
+		return "SELECT task_recovery_clock"
+	case operation == "SELECT" && strings.Contains(upper, "TASK_RECONCILIATION_STATE"):
+		return "SELECT task_workflow_recovery"
+	case operation == "SELECT" && strings.Contains(upper, "MEMORY_CANDIDATE_STATE"):
+		return "SELECT task_memory_recovery"
+	}
+	table := "other"
+	if marker := strings.Index(normalized, ".\""); marker >= 0 {
+		start := marker + 2
+		if end := strings.IndexByte(normalized[start:], '"'); end > 0 {
+			table = normalized[start : start+end]
+		}
+	}
+	return operation + " " + table
 }
 
 func (counter *statementCounter) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
@@ -235,8 +290,32 @@ func (counter *statementCounter) TraceQueryEnd(ctx context.Context, _ *pgx.Conn,
 		counter.claimRows.Add(1)
 	}
 	counter.mu.Lock()
-	counter.claims = append(counter.claims, time.Since(start.startedAt))
+	duration := time.Since(start.startedAt)
+	counter.claims = append(counter.claims, duration)
+	if counter.claimsByKind == nil {
+		counter.claimsByKind = make(map[string][]time.Duration, 3)
+	}
+	counter.claimsByKind[start.claimKind] = append(counter.claimsByKind[start.claimKind], duration)
 	counter.mu.Unlock()
+}
+
+func readyQueueClaimKind(normalized string, args []any) string {
+	for _, argument := range args {
+		value, ok := argument.(string)
+		if !ok {
+			continue
+		}
+		switch strings.ToLower(strings.TrimSpace(value)) {
+		case "task", "conversation", "interactive":
+			return strings.ToLower(strings.TrimSpace(value))
+		}
+	}
+	for _, kind := range []string{"task", "conversation", "interactive"} {
+		if strings.Contains(normalized, "'"+strings.ToUpper(kind)+"'") {
+			return kind
+		}
+	}
+	return "unknown"
 }
 
 func queryTraceErrorSample(err error, start queryTraceStart, traced bool) string {
@@ -255,6 +334,12 @@ func boundedQueryTraceStatement(statement string) string {
 	return statement
 }
 
+func queryTraceStatementFingerprint(statement string) string {
+	normalized := strings.Join(strings.Fields(statement), " ")
+	digest := sha256.Sum256([]byte(normalized))
+	return hex.EncodeToString(digest[:8]) + " " + boundedQueryTraceStatement(normalized)
+}
+
 func (counter *statementCounter) reset() {
 	counter.total.Store(0)
 	counter.errors.Store(0)
@@ -263,9 +348,18 @@ func (counter *statementCounter) reset() {
 	counter.claimRows.Store(0)
 	counter.mu.Lock()
 	counter.claims = nil
+	counter.claimsByKind = nil
 	counter.errorSamples = nil
 	counter.transientSamples = nil
 	counter.mu.Unlock()
+	counter.statementCounts.Range(func(key, _ any) bool {
+		counter.statementCounts.Delete(key)
+		return true
+	})
+	counter.statementQueries.Range(func(key, _ any) bool {
+		counter.statementQueries.Delete(key)
+		return true
+	})
 }
 
 func (counter *statementCounter) snapshot() QueryTraceSnapshot {
@@ -275,9 +369,25 @@ func (counter *statementCounter) snapshot() QueryTraceSnapshot {
 	}
 	counter.mu.Lock()
 	snapshot.ClaimDurations = append(snapshot.ClaimDurations, counter.claims...)
+	if len(counter.claimsByKind) > 0 {
+		snapshot.ClaimDurationsByKind = make(map[string][]time.Duration, len(counter.claimsByKind))
+		for kind, durations := range counter.claimsByKind {
+			snapshot.ClaimDurationsByKind[kind] = append([]time.Duration(nil), durations...)
+		}
+	}
 	snapshot.ErrorSamples = append(snapshot.ErrorSamples, counter.errorSamples...)
 	snapshot.TransientErrorSamples = append(snapshot.TransientErrorSamples, counter.transientSamples...)
 	counter.mu.Unlock()
+	snapshot.StatementCounts = make(map[string]int64)
+	counter.statementCounts.Range(func(key, value any) bool {
+		snapshot.StatementCounts[key.(string)] = value.(*atomic.Int64).Load()
+		return true
+	})
+	snapshot.StatementFingerprints = make(map[string]int64)
+	counter.statementQueries.Range(func(key, value any) bool {
+		snapshot.StatementFingerprints[key.(string)] = value.(*atomic.Int64).Load()
+		return true
+	})
 	return snapshot
 }
 

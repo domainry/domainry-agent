@@ -24,6 +24,7 @@ type harnessAdmissionRecord struct {
 	releaseDigest               string
 	policyRevision              string
 	policyDigest                string
+	memoryRead                  bool
 	relationKind                any
 	parentNamespace             any
 	parentScopeKey              any
@@ -85,6 +86,7 @@ func newHarnessAdmissionRecord(runID harness.RunID, envelope *harness.RunEnvelop
 		record.releaseDigest = string(spec.ReleaseDigest())
 		record.policyRevision = policy.Revision()
 		record.policyDigest = string(policy.Digest())
+		record.memoryRead = policy.MemoryPolicy().Read
 		if parent := envelope.Parent(); parent != nil {
 			record.relationKind = string(parent.Kind)
 			record.parentNamespace = parent.Namespace
@@ -145,7 +147,7 @@ func harnessEnvelopeProjectionColumns() []string {
 	return []string{
 		"harness_envelope_json", "harness_envelope_digest", "harness_mode",
 		"harness_input_contract", "harness_input_version", "harness_input_digest",
-		"harness_spec_digest", "harness_kernel_digest", "harness_handler_digest", "harness_release_digest", "harness_policy_revision", "harness_policy_digest",
+		"harness_spec_digest", "harness_kernel_digest", "harness_handler_digest", "harness_release_digest", "harness_policy_revision", "harness_policy_digest", "harness_memory_read",
 		"harness_relation_kind", "harness_parent_namespace", "harness_parent_scope_key", "harness_parent_run_id", "harness_parent_effect_id", "harness_parent_row_id",
 		"harness_join_policy", "harness_max_depth", "harness_max_fan_out", "harness_max_parallel_children", "harness_max_delegated_cost_units", "harness_delegated_cost_units", "harness_lineage_depth",
 	}
@@ -165,7 +167,7 @@ func (record harnessAdmissionRecord) values() []any {
 	return []any{
 		record.envelopeJSON, record.envelopeDigest, record.mode,
 		record.inputContract, record.inputVersion, record.inputDigest,
-		record.specDigest, record.kernelDigest, record.handlerDigest, record.releaseDigest, record.policyRevision, record.policyDigest,
+		record.specDigest, record.kernelDigest, record.handlerDigest, record.releaseDigest, record.policyRevision, record.policyDigest, record.memoryRead,
 		record.relationKind, record.parentNamespace, record.parentScopeKey, record.parentRunID, record.parentEffectID, record.parentRowID,
 		record.joinPolicy, record.maxDepth, record.maxFanOut, record.maxParallelChildren, record.maxDelegatedCost, record.delegatedCost, record.lineageDepth,
 		int64(0), record.stateJSON, record.stateDigest,

@@ -88,7 +88,7 @@ func TestInteractiveModelCallUsesDurableEffectRuntime(t *testing.T) {
 	if err != nil || result.Run.Status != agentmodel.AgentInteractiveRunCompleted || result.Result.Message != "durable answer" || runner.calls != 1 {
 		t.Fatalf("result=%+v provider_calls=%d err=%v", result, runner.calls, err)
 	}
-	for _, signal := range []harness.SignalKind{harness.SignalKindDispatch, harness.SignalKindEffectsStarted, harness.SignalKindEffectsSettled, harness.SignalKindComplete} {
+	for _, signal := range []harness.SignalKind{harness.SignalKindDispatchStarted, harness.SignalKindEffectsSettled, harness.SignalKindComplete} {
 		var count int
 		if err = database.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM _agent_run_journal WHERE run_namespace = 'interactive' AND run_id = ? AND signal_kind = ?`, result.Run.ID, string(signal)).Scan(&count); err != nil || count != 1 {
 			t.Fatalf("Interactive signal %s count=%d err=%v", signal, count, err)

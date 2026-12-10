@@ -13,7 +13,7 @@ func TestSchemaOwnershipMatchesEveryFreshAgentTableAndPrimaryKey(t *testing.T) {
 	if err := schemaownership.ValidateAll(tables); err != nil {
 		t.Fatal(err)
 	}
-	migrations, err := SchemaMigrations("sqlite", "")
+	migrations, err := schemaMigrationsForTest("sqlite", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -110,7 +110,8 @@ func agentExecutionRepositoriesReady(repository agentpersistence.AgentTaskRunRep
 	_, directClaim := repository.(agentpersistence.AgentTaskRunDirectClaimRepository)
 	_, interactive := repository.(agentpersistence.AgentInteractiveRunRepository)
 	_, toolLedger := repository.(agentpersistence.AgentToolCallLedger)
-	return systemWorker && directClaim && interactive && toolLedger
+	_, workflowCompletion := repository.(taskWorkflowCompletionRepository)
+	return systemWorker && directClaim && interactive && toolLedger && workflowCompletion
 }
 func (s *Server) Handler() http.Handler {
 	return s.handler
