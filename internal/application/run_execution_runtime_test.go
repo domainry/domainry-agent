@@ -12,6 +12,7 @@ import (
 
 	agentexecution "github.com/domainry/domainry-agent/internal/execution"
 	"github.com/domainry/domainry-agent/internal/harness"
+	"github.com/domainry/domainry-agent/internal/monitoringmodel"
 	workerplatform "github.com/domainry/domainry-foundation/worker"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -149,6 +150,45 @@ func TestRunExecutionRuntimeOwnsRecoveryAndWakeExecution(t *testing.T) {
 	if err = runtime.Close(); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestRunExecutionRuntimeReportsBoundedLaneCapacityActivityAndQueue(t *testing.T) {
+	general := &laneProbeRunExecutionSource{name: taskRunExecutionSource, entered: make(chan RunExecutionLocator, 1), release: make(chan struct{})}
+	interactive := &laneProbeRunExecutionSource{name: interactiveRunExecutionSource, entered: make(chan RunExecutionLocator, 1), release: make(chan struct{})}
+	runtime, err := NewRunExecutionRuntime(2, time.Hour, general, interactive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = runtime.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	released := false
+	t.Cleanup(func() {
+		if !released {
+			close(general.release)
+			close(interactive.release)
+		}
+		_ = runtime.Close()
+	})
+	runtime.Wake(RunExecutionLocator{Source: taskRunExecutionSource, TenantID: "tenant", RunID: "general-active"})
+	runtime.Wake(RunExecutionLocator{Source: interactiveRunExecutionSource, TenantID: "tenant", RunID: "interactive-active"})
+	for name, entered := range map[string]<-chan RunExecutionLocator{"general": general.entered, "interactive": interactive.entered} {
+		select {
+		case <-entered:
+		case <-time.After(time.Second):
+			t.Fatalf("%s lane did not become active", name)
+		}
+	}
+	runtime.Wake(RunExecutionLocator{Source: taskRunExecutionSource, TenantID: "tenant", RunID: "general-queued"})
+	runtime.Wake(RunExecutionLocator{Source: interactiveRunExecutionSource, TenantID: "tenant", RunID: "interactive-queued"})
+	snapshot := runtime.AgentRuntimeMonitoringSnapshot()
+	if snapshot.GeneralLane != (monitoringmodel.WorkerLaneSnapshot{Capacity: 1, Active: 1, Queued: 1}) ||
+		snapshot.InteractiveLane != (monitoringmodel.WorkerLaneSnapshot{Capacity: 1, Active: 1, Queued: 1}) || snapshot.ActiveExecution != 2 {
+		t.Fatalf("Worker lane snapshot=%+v", snapshot)
+	}
+	close(general.release)
+	close(interactive.release)
+	released = true
 }
 
 func TestRunExecutionRuntimeDrainsDurableBacklogWithoutWaitingForAnotherRecoveryInterval(t *testing.T) {

@@ -158,7 +158,7 @@
 - [x] Claim 事务执行期间中断 PostgreSQL 连接，验证没有重复所有者。
 - [x] Heartbeat 续租期间短暂中断连接，验证有界重试、超时和 Fence 行为。
 - [x] 模拟 Commit 已成功但客户端未收到响应，按持久化事实恢复而不是重复 Decision。
-- [ ] 模拟 Outbox settlement 响应丢失，验证重复投递不重复业务结果。
+- [ ] BLOCKED：模拟 Outbox settlement 响应丢失，验证重复投递不重复业务结果。当前生产代码只持久化/搬运 Harness Outbox 值并提供 PostgreSQL Claim/Settle Store，没有生产 Outbox producer、publisher、consumer 或 Worker 装配；在明确业务消息合同前不得用测试假消费者冒充生产去重语义。
 - [x] 在外部 Tool 已完成但回执未落库时重启 Worker，验证进入 Reconciliation。
 - [x] 在等待审批、等待确认状态下重启服务，验证等待事实和授权边界不丢失。
 - [x] 重启本地 PostgreSQL 后启动同版本 Worker，验证 Ready、Running、Retry Scheduled 和 Stale Lease Run 均安全收敛。
@@ -194,11 +194,17 @@
 实现范围：
 
 - [ ] 输出 Ready Queue Claim P50/P95/P99。
-- [ ] 输出 General/Interactive Lane 的配置容量、活跃数、排队数和饱和率。
+- [x] 输出 General/Interactive Lane 的配置容量、活跃数、排队数和饱和率。
 - [ ] 输出 PostgreSQL 锁等待数量、最长等待和连接池等待时间。
 - [ ] 输出 Lease Lost Rate、Takeover Count 和 Recovery Latency。
 - [ ] 输出 Projection Drift 与 Reconciliation Backlog，维度必须有固定基数。
 - [ ] 为新增指标增加 OpenMetrics 文本测试和物理数据来源测试。
+
+#### 2026-12-11 Worker Lane 监控结论
+
+- `domainry_agent_worker_lane` 以固定的 `general|interactive` Lane 和 `capacity|active|queued|saturation` Metric 输出，不携带 Tenant、Run、用户或 Source 名称。
+- Capacity 来自不可变 Worker topology；Active 在真实执行/恢复临界区进入与退出时按 Lane 记账；Queued 读取上限固定为 16,384 的本地 wake channel。持久化 Ready Queue 继续由数据库监控负责，两者没有混成一个含糊的队列数字。
+- 阻塞执行测试已证明 General/Interactive 各自独立统计活跃与排队，OpenMetrics 文本测试固定了两条 Lane 的容量、活跃、排队和饱和率输出。PRD-004 的其他指标仍未完成。
 
 验收标准：
 

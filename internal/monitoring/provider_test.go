@@ -93,6 +93,8 @@ func TestAgentProviderPublishesLowCardinalityCapacityQueueAndSLO(t *testing.T) {
 	runtime := runtimeStub{snapshot: monitoringmodel.RuntimeSnapshot{
 		WorkerSlots: 4, WorkerRunning: true, ModelConfigured: true, ModelReady: true, ToolsConfigured: true, ToolsReady: true,
 		Draining: true, ActiveExecution: 2, DrainTimeouts: 1,
+		GeneralLane:     monitoringmodel.WorkerLaneSnapshot{Capacity: 3, Active: 2, Queued: 5},
+		InteractiveLane: monitoringmodel.WorkerLaneSnapshot{Capacity: 1, Active: 1, Queued: 2},
 	}}
 	provider, err := NewProvider(Sources{Persistence: persistenceStub{snapshot: persistence}, Conversation: func() RuntimeSource { return runtime }, Control: &controlStateStub{}}, "module")
 	if err != nil {
@@ -134,6 +136,12 @@ func TestAgentProviderPublishesLowCardinalityCapacityQueueAndSLO(t *testing.T) {
 		`domainry_owner_capacity_current{owner="agent",key="tenant_queue",unit="runs"} 7`,
 		`domainry_owner_queue_depth{owner="agent",key="task"} 7`,
 		`domainry_agent_task_waiting{reason="needs_reconciliation"} 1`,
+		`domainry_agent_worker_lane{lane="general",metric="capacity"} 3`,
+		`domainry_agent_worker_lane{lane="general",metric="active"} 2`,
+		`domainry_agent_worker_lane{lane="general",metric="queued"} 5`,
+		`domainry_agent_worker_lane{lane="general",metric="saturation"} 0.6666666666666666`,
+		`domainry_agent_worker_lane{lane="interactive",metric="capacity"} 1`,
+		`domainry_agent_worker_lane{lane="interactive",metric="saturation"} 1`,
 		`domainry_owner_slo_bad{owner="agent",key="task_completion"} 1`,
 		`domainry_agent_harness_sli{dimension="effect",metric="uncertain_backlog",quantile=""} 1`,
 		`domainry_agent_harness_sli{dimension="effect",metric="execution_ms",quantile="0.99"} 800`,

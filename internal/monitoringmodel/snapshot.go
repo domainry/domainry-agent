@@ -151,6 +151,15 @@ type TenantSLI struct {
 	Observed, PeakQueue, PeakRunning int
 }
 
+// WorkerLaneSnapshot contains only process-local bounded counters. Lane is a
+// fixed topology dimension; it never carries a tenant, Run, user, or source
+// identity into monitoring labels.
+type WorkerLaneSnapshot struct {
+	Capacity int
+	Active   int
+	Queued   int
+}
+
 type RuntimeSnapshot struct {
 	WorkerSlots                          int
 	WorkerRunning                        bool
@@ -160,6 +169,7 @@ type RuntimeSnapshot struct {
 	ToolsReady                           bool
 	Draining                             bool
 	ActiveExecution                      int
+	GeneralLane, InteractiveLane         WorkerLaneSnapshot
 	DrainTimeouts, HarnessCommitFailures uint64
 }
 
@@ -174,6 +184,12 @@ func MergeRuntime(snapshots ...RuntimeSnapshot) RuntimeSnapshot {
 		out.ToolsReady = out.ToolsReady || snapshot.ToolsReady
 		out.Draining = out.Draining || snapshot.Draining
 		out.ActiveExecution += snapshot.ActiveExecution
+		out.GeneralLane.Capacity += snapshot.GeneralLane.Capacity
+		out.GeneralLane.Active += snapshot.GeneralLane.Active
+		out.GeneralLane.Queued += snapshot.GeneralLane.Queued
+		out.InteractiveLane.Capacity += snapshot.InteractiveLane.Capacity
+		out.InteractiveLane.Active += snapshot.InteractiveLane.Active
+		out.InteractiveLane.Queued += snapshot.InteractiveLane.Queued
 		out.DrainTimeouts += snapshot.DrainTimeouts
 		out.HarnessCommitFailures += snapshot.HarnessCommitFailures
 	}

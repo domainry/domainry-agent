@@ -177,6 +177,8 @@ type RunExecutionRuntime struct {
 	cancel              context.CancelFunc
 	phase               runExecutionRuntimePhase
 	active              int
+	generalActive       int
+	interactiveActive   int
 	idle                chan struct{}
 	workersDone         chan struct{}
 	drainStartedAt      time.Time
@@ -603,10 +605,14 @@ func (runtime *RunExecutionRuntime) recoverSource(ctx context.Context, source Ru
 	if source == nil {
 		return workerplatform.TickResult{}, nil
 	}
-	if !runtime.beginOperation() {
+	lane := "general"
+	if source.Name() == interactiveRunExecutionSource {
+		lane = "interactive"
+	}
+	if !runtime.beginOperation(lane) {
 		return workerplatform.TickResult{}, nil
 	}
-	defer runtime.endOperation()
+	defer runtime.endOperation(lane)
 	result, err := source.Recover(ctx)
 	if err != nil {
 		return result, fmt.Errorf("recover %s Run: %w", source.Name(), err)
@@ -618,10 +624,14 @@ func (runtime *RunExecutionRuntime) execute(ctx context.Context, locator RunExec
 	if err := ctx.Err(); err != nil {
 		return workerplatform.TickResult{}, err
 	}
-	if !runtime.beginOperation() {
+	lane := "general"
+	if locator.Source == interactiveRunExecutionSource {
+		lane = "interactive"
+	}
+	if !runtime.beginOperation(lane) {
 		return workerplatform.TickResult{}, nil
 	}
-	defer runtime.endOperation()
+	defer runtime.endOperation(lane)
 	source, exists := runtime.sources[locator.Source]
 	if !exists {
 		return workerplatform.TickResult{}, fmt.Errorf("unknown Run execution source %q", locator.Source)
@@ -633,7 +643,7 @@ func (runtime *RunExecutionRuntime) execute(ctx context.Context, locator RunExec
 	return result, nil
 }
 
-func (runtime *RunExecutionRuntime) beginOperation() bool {
+func (runtime *RunExecutionRuntime) beginOperation(lane string) bool {
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
 	if runtime.phase != runExecutionRuntimeRunning {
@@ -643,16 +653,32 @@ func (runtime *RunExecutionRuntime) beginOperation() bool {
 		runtime.idle = make(chan struct{})
 	}
 	runtime.active++
+	if lane == "interactive" {
+		runtime.interactiveActive++
+	} else {
+		runtime.generalActive++
+	}
 	return true
 }
 
-func (runtime *RunExecutionRuntime) endOperation() {
+func (runtime *RunExecutionRuntime) endOperation(lane string) {
 	runtime.mu.Lock()
 	defer runtime.mu.Unlock()
 	if runtime.active <= 0 {
 		panic("Run execution runtime active operation underflow")
 	}
 	runtime.active--
+	if lane == "interactive" {
+		if runtime.interactiveActive <= 0 {
+			panic("Run execution runtime Interactive lane active operation underflow")
+		}
+		runtime.interactiveActive--
+	} else {
+		if runtime.generalActive <= 0 {
+			panic("Run execution runtime General lane active operation underflow")
+		}
+		runtime.generalActive--
+	}
 	if runtime.active == 0 {
 		close(runtime.idle)
 	}
@@ -673,6 +699,12 @@ func (runtime *RunExecutionRuntime) AgentRuntimeMonitoringSnapshot() monitoringm
 	return monitoringmodel.RuntimeSnapshot{
 		WorkerSlots: runtime.workers, WorkerRunning: runtime.phase != runExecutionRuntimeStopped,
 		Draining: runtime.phase == runExecutionRuntimeDraining, ActiveExecution: runtime.active,
+		GeneralLane: monitoringmodel.WorkerLaneSnapshot{
+			Capacity: runtime.generalWorkers, Active: runtime.generalActive, Queued: len(runtime.generalWakeups),
+		},
+		InteractiveLane: monitoringmodel.WorkerLaneSnapshot{
+			Capacity: runtime.interactiveWorkers, Active: runtime.interactiveActive, Queued: len(runtime.interactiveWakeups),
+		},
 		DrainTimeouts: runtime.drainTimeouts, HarnessCommitFailures: runtime.commitFailures,
 	}
 }

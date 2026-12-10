@@ -417,12 +417,37 @@ func (provider *Provider) WritePrometheus(ctx context.Context, writer io.Writer)
 	if err != nil {
 		return err
 	}
+	runtime := provider.sources.runtimeSnapshot()
 	if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_task_waiting Current Agent work by bounded waiting reason.\n# TYPE domainry_agent_task_waiting gauge"); err != nil {
 		return err
 	}
 	for _, reason := range []string{"queued", "retry_scheduled", "waiting_approval", "waiting_confirmation", "waiting_user", "needs_reconciliation"} {
 		if _, err = fmt.Fprintf(writer, "domainry_agent_task_waiting{reason=%q} %d\n", reason, persistence.WaitingByReason[reason]); err != nil {
 			return err
+		}
+	}
+	if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_worker_lane Bounded process-local Worker lane capacity, activity, queue, and saturation.\n# TYPE domainry_agent_worker_lane gauge"); err != nil {
+		return err
+	}
+	for _, lane := range []struct {
+		name     string
+		snapshot monitoringmodel.WorkerLaneSnapshot
+	}{
+		{name: "general", snapshot: runtime.GeneralLane},
+		{name: "interactive", snapshot: runtime.InteractiveLane},
+	} {
+		for _, metric := range []struct {
+			name  string
+			value float64
+		}{
+			{name: "capacity", value: float64(lane.snapshot.Capacity)},
+			{name: "active", value: float64(lane.snapshot.Active)},
+			{name: "queued", value: float64(lane.snapshot.Queued)},
+			{name: "saturation", value: workerLaneSaturation(lane.snapshot)},
+		} {
+			if _, err = fmt.Fprintf(writer, "domainry_agent_worker_lane{lane=%q,metric=%q} %g\n", lane.name, metric.name, metric.value); err != nil {
+				return err
+			}
 		}
 	}
 	if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_harness_sli Agent Harness SLI values from physical lifecycle and usage columns.\n# TYPE domainry_agent_harness_sli gauge"); err != nil {
@@ -560,7 +585,6 @@ func (provider *Provider) WritePrometheus(ctx context.Context, writer io.Writer)
 		{"tenant", "peak_running", "", float64(persistence.Tenant.PeakRunning)},
 		{"tenant", "success_rate", "", successRate(persistence.CompletionGood, persistence.CompletionTotal)},
 	}
-	runtime := provider.sources.runtimeSnapshot()
 	for _, value := range []struct {
 		metric string
 		value  float64
@@ -615,6 +639,17 @@ func (provider *Provider) WritePrometheus(ctx context.Context, writer io.Writer)
 		}
 	}
 	return nil
+}
+
+func workerLaneSaturation(lane monitoringmodel.WorkerLaneSnapshot) float64 {
+	if lane.Capacity <= 0 || lane.Active <= 0 {
+		return 0
+	}
+	value := float64(lane.Active) / float64(lane.Capacity)
+	if value > 1 {
+		return 1
+	}
+	return value
 }
 
 func boolMetric(value bool) float64 {
