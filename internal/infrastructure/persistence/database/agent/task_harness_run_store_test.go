@@ -366,6 +366,12 @@ func TestTaskApprovalResolutionCompletesExactWaitInOneAtomicCommit(t *testing.T)
 		t.Fatal(err)
 	}
 	assertTaskPhysicalState(t, database, created.ID, agentmodel.AgentTaskRunWaitingApproval, harness.RunStateWaiting, claim.Lease.Owner, claim.Lease.FencingToken)
+	repository = newTestAgentTaskRunStore(t, store)
+	service = agentapplication.NewTaskStateServiceWithClock(repository, func() time.Time { return now })
+	restarted, found, err := repository.Get(t.Context(), created.TenantID, created.ID)
+	if err != nil || !found || restarted.Status != agentmodel.AgentTaskRunWaitingApproval || restarted.Approval == nil || restarted.Approval.Status != "pending" || restarted.Approval.ProposalID != "proposal-atomic" {
+		t.Fatalf("approval wait changed across service restart: run=%+v found=%v err=%v", restarted, found, err)
+	}
 
 	if _, err = database.ExecContext(t.Context(), `CREATE TRIGGER fail_task_approval_projection BEFORE UPDATE ON _agent_runs WHEN NEW.run_kind = 'task' AND NEW.status = 'succeeded' BEGIN SELECT RAISE(ABORT, 'injected Task approval projection failure'); END`); err != nil {
 		t.Fatal(err)

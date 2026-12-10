@@ -221,6 +221,17 @@ func TestConversationConfirmationPortUsesDurableExactApproval(t *testing.T) {
 			if i == nil || len(i.Operations) != 2 || current.count() != 0 {
 				t.Fatal("missing frozen list or effect before approval")
 			}
+			pendingID, pendingRevision, pendingHash := i.ID, i.Revision, i.ArgumentsHash
+			s.Close()
+			s, err = conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waiting = waitConversationState(t, s, c.ID, run.ID, "waiting_confirmation")
+			i = waiting.Interaction
+			if i == nil || i.ID != pendingID || i.Revision != pendingRevision || i.ArgumentsHash != pendingHash || len(i.Operations) != 2 || current.count() != 0 {
+				t.Fatalf("pending confirmation changed across service restart: %+v", i)
+			}
 			defs, _ := base.ConversationTools(t.Context(), a)
 			forged := sdk.ConversationToolRequest{Authority: a, ConversationID: c.ID, RunID: run.ID, Step: i.Step, Call: sdk.ConversationToolCall{ID: i.CallID, Name: i.Tool, Arguments: i.Arguments}, Definition: defs[0], ConfirmationID: i.ID, Confirmation: &sdk.ConversationConfirmation{ID: i.ID, UserID: a.UserID, ActionKey: i.ActionKey, ToolVersion: i.ToolVersion, ArgumentsHash: i.ArgumentsHash, ApprovedAt: time.Now()}}
 			if ok, _ := current.verifier.VerifyConversationToolConfirmation(t.Context(), forged); ok {
