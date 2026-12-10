@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -104,8 +105,28 @@ func (database *PostgreSQL) StatementCount() int64 {
 
 func (database *PostgreSQL) ResetStatementCount() {
 	if database != nil && database.statements != nil {
-		database.statements.total.Store(0)
+		database.statements.reset()
 	}
+}
+
+// QueryTraceSnapshot is bounded test evidence captured by the pgx query
+// tracer. ClaimDurations contains only Ready Queue candidate SELECTs, which
+// are recognizable by their durable table and SKIP LOCKED clause.
+type QueryTraceSnapshot struct {
+	Statements      int64
+	Errors          int64
+	TransientErrors int64
+	ErrorSamples    []string
+	ClaimStatements int64
+	ClaimRows       int64
+	ClaimDurations  []time.Duration
+}
+
+func (database *PostgreSQL) QueryTraceSnapshot() QueryTraceSnapshot {
+	if database == nil || database.statements == nil {
+		return QueryTraceSnapshot{}
+	}
+	return database.statements.snapshot()
 }
 
 func namespace(testingContext testing.TB) string {
@@ -153,14 +174,85 @@ func openPostgreSQL(testingContext testing.TB, dsn string) (*sql.DB, *statementC
 	return database, statements
 }
 
-type statementCounter struct{ total atomic.Int64 }
-
-func (counter *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
-	counter.total.Add(1)
-	return ctx
+type statementCounter struct {
+	total        atomic.Int64
+	errors       atomic.Int64
+	transient    atomic.Int64
+	claimsTotal  atomic.Int64
+	claimRows    atomic.Int64
+	mu           sync.Mutex
+	claims       []time.Duration
+	errorSamples []string
 }
 
-func (*statementCounter) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+type queryTraceStart struct {
+	startedAt time.Time
+	claim     bool
+}
+
+type queryTraceContextKey struct{}
+
+func (counter *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	counter.total.Add(1)
+	normalized := strings.ToUpper(data.SQL)
+	start := queryTraceStart{
+		startedAt: time.Now(),
+		claim: strings.Contains(normalized, "_AGENT_RUNS") && strings.Contains(normalized, "FOR UPDATE") &&
+			strings.Contains(normalized, "SKIP LOCKED"),
+	}
+	return context.WithValue(ctx, queryTraceContextKey{}, start)
+}
+
+func (counter *statementCounter) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	if data.Err != nil && !errors.Is(data.Err, context.Canceled) && !errors.Is(data.Err, context.DeadlineExceeded) && !errors.Is(data.Err, sql.ErrNoRows) {
+		var postgresError *pgconn.PgError
+		if errors.As(data.Err, &postgresError) && postgresError.Code == "40001" {
+			counter.transient.Add(1)
+		} else {
+			counter.errors.Add(1)
+			counter.mu.Lock()
+			if len(counter.errorSamples) < 16 {
+				counter.errorSamples = append(counter.errorSamples, data.Err.Error())
+			}
+			counter.mu.Unlock()
+		}
+	}
+	start, ok := ctx.Value(queryTraceContextKey{}).(queryTraceStart)
+	if !ok || !start.claim {
+		return
+	}
+	counter.claimsTotal.Add(1)
+	if data.CommandTag.RowsAffected() == 1 {
+		counter.claimRows.Add(1)
+	}
+	counter.mu.Lock()
+	counter.claims = append(counter.claims, time.Since(start.startedAt))
+	counter.mu.Unlock()
+}
+
+func (counter *statementCounter) reset() {
+	counter.total.Store(0)
+	counter.errors.Store(0)
+	counter.transient.Store(0)
+	counter.claimsTotal.Store(0)
+	counter.claimRows.Store(0)
+	counter.mu.Lock()
+	counter.claims = nil
+	counter.errorSamples = nil
+	counter.mu.Unlock()
+}
+
+func (counter *statementCounter) snapshot() QueryTraceSnapshot {
+	snapshot := QueryTraceSnapshot{
+		Statements: counter.total.Load(), Errors: counter.errors.Load(), TransientErrors: counter.transient.Load(),
+		ClaimStatements: counter.claimsTotal.Load(), ClaimRows: counter.claimRows.Load(),
+	}
+	counter.mu.Lock()
+	snapshot.ClaimDurations = append(snapshot.ClaimDurations, counter.claims...)
+	snapshot.ErrorSamples = append(snapshot.ErrorSamples, counter.errorSamples...)
+	counter.mu.Unlock()
+	return snapshot
+}
 
 func cleanupSchema(testingContext testing.TB, database *sql.DB, quotedSchema string) {
 	testingContext.Helper()

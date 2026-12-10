@@ -1,0 +1,39 @@
+# Domainry Agent 混合负载容量 Runner v1
+
+这个 Runner 用同一个真实 PostgreSQL schema 同时执行 Task、Conversation 和 Interactive Run，并把容量与完整性证据写成 JSON。它使用 `capacity` build tag，普通单元测试不会误跑 1,000/10,000 Run 的容量矩阵。
+
+## 运行前提
+
+- 使用当前代码要求的 PostgreSQL 测试 DSN：`DOMAINRY_TEST_POSTGRES_DSN`。
+- 正式 profile 必须设置绝对路径 `AGENT_CAPACITY_EVIDENCE`。
+- 正式 profile 必须设置完整源码提交 `AGENT_CAPACITY_SOURCE_COMMIT`，且 `AGENT_CAPACITY_SOURCE_MODIFIED` 不能为 `true`。否则 Runner fail closed，避免脏工作区结果被当成冻结基线。
+- Worker 仅支持 `2..128`；Production Readiness 第一档矩阵固定为 `16/64/128` Worker 与 `1,000/10,000` Run。
+
+## 参数
+
+| 环境变量 | 默认值 | 约束 |
+| --- | ---: | --- |
+| `AGENT_CAPACITY_WORKERS` | `16` | `2..128` |
+| `AGENT_CAPACITY_RUNS` | `1000` | `workers+2..10000` |
+| `AGENT_CAPACITY_TASK_PERCENT` | `70` | 三类比例均为正数且合计 `100` |
+| `AGENT_CAPACITY_CONVERSATION_PERCENT` | `29` | 同上 |
+| `AGENT_CAPACITY_INTERACTIVE_PERCENT` | `1` | 同上 |
+| `AGENT_CAPACITY_PROVIDER_DELAY` | `100ms` | 只接受 `100ms`、`1s`、`10s` |
+| `AGENT_CAPACITY_TIMEOUT` | 自动计算 | 可显式覆盖为正 duration |
+| `AGENT_CAPACITY_VERBOSE` | `false` | `true` 时保留运行日志 |
+
+入口：
+
+```bash
+go test -tags=capacity ./internal/integration -run '^TestPostgreSQLMixedRunCapacity$' -count=1 -v
+```
+
+## 证据边界
+
+JSON 记录源码、Go/PostgreSQL/CPU、负载比例、Worker Lane 拓扑、Claim 与 Interactive 延迟分位数、吞吐、SQL/Run、WAL/Run、连接池等待、数据库锁等待、Goroutine、Heap、Effect 和一致性结果。
+
+Runner 在 General Worker 被受控长 Task 占满时注入 Interactive 请求，并验证 Interactive Provider 在释放 General Provider gate 前已经开始。这个检查证明真实模块路径没有被 General 长任务阻塞。`RunExecutionRuntime` 的“保留 1 个 Interactive Worker”拓扑与隔离语义由 `TestRunExecutionRuntimeReservesInteractiveLaneFromLongTasks` 单独做确定性机制证明；容量 JSON 同时记录 `general_workers=workers-1` 和 `reserved_interactive_workers=1`，不把 HTTP 路径伪装成 Runtime Worker 调度来源。
+
+Ready Queue 固定单次 Claim 语句预算由 PostgreSQL acceptance test 的 `statementsPerClaim` 断言负责；容量 JSON 记录所有候选 Claim 尝试、成功候选行和空轮询造成的尝试/成功比。两者含义不同，不能用轮询比值冒充单次事务 SQL 预算。
+
+每次测试创建独立临时 schema，并由测试清理函数删除。失败证据也会先写 JSON；不得删除失败样本后只保留重跑成功结果。

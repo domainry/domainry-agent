@@ -181,7 +181,7 @@ func (conversationHarnessConfigCompiler) Compile(raw conversationHarnessRawConfi
 		diagnostics = append(diagnostics, fmt.Errorf("execution_limits: invalid bounds"))
 	}
 	minimumSummaryContext := int64(options.MaxInputBytes) + int64(options.SummaryBytes) + int64(len(conversationSummarySystem)) + 1024
-	if options.ContextBytes < 4096 || options.MaxInputBytes < 1 || options.MaxOutputBytes < 1 || options.SummaryBytes < 256 || minimumSummaryContext >= int64(options.ContextBytes) || options.Workers < 1 || options.Workers > 32 || options.Lease < 300*time.Millisecond || options.Poll <= 0 || options.CancellationPoll < 25*time.Millisecond || options.CancellationPoll > options.Lease/2 || options.RunTimeout <= 0 || options.ExternalCallTimeout <= 0 || options.ExternalCallTimeout > 5*time.Minute {
+	if options.ContextBytes < 4096 || options.MaxInputBytes < 1 || options.MaxOutputBytes < 1 || options.SummaryBytes < 256 || minimumSummaryContext >= int64(options.ContextBytes) || options.Workers < 1 || options.Workers > maxRunExecutionWorkers || options.Lease < 300*time.Millisecond || options.Poll <= 0 || options.CancellationPoll < 25*time.Millisecond || options.CancellationPoll > options.Lease/2 || options.RunTimeout <= 0 || options.ExternalCallTimeout <= 0 || options.ExternalCallTimeout > 5*time.Minute {
 		diagnostics = append(diagnostics, fmt.Errorf("runtime_limits: invalid bounds"))
 	}
 	if !capacityEnabled && (options.MaxQueuedPerUser != 0 || options.MaxQueuedPerTenant != 0 || options.MaxRunningPerUser != 0 || options.MaxRunningPerTenant != 0) {

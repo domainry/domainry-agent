@@ -189,6 +189,12 @@ type RunExecutionRuntime struct {
 
 type runExecutionRuntimePhase uint8
 
+// maxRunExecutionWorkers is the supported process-local capacity boundary.
+// The production readiness matrix exercises 16, 64, and 128 workers; keep
+// this limit shared with ConversationOptions validation so Assembly cannot
+// accept a topology that the runtime later rejects.
+const maxRunExecutionWorkers = 128
+
 const (
 	runExecutionRuntimeStopped runExecutionRuntimePhase = iota
 	runExecutionRuntimeRunning
@@ -228,7 +234,7 @@ func (failure *RunExecutionDrainError) Unwrap() error {
 }
 
 func NewRunExecutionRuntime(workers int, recoveryInterval time.Duration, sources ...RunExecutionSource) (*RunExecutionRuntime, error) {
-	if workers < 1 || workers > 32 || recoveryInterval <= 0 || len(sources) == 0 {
+	if workers < 1 || workers > maxRunExecutionWorkers || recoveryInterval <= 0 || len(sources) == 0 {
 		return nil, fmt.Errorf("Run execution runtime configuration is invalid")
 	}
 	byName := make(map[string]RunExecutionSource, len(sources))

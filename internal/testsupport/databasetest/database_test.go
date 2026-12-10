@@ -1,13 +1,43 @@
 package databasetest
 
 import (
+	"context"
 	"database/sql/driver"
 	"errors"
 	"io"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+func TestStatementCounterCapturesBoundedClaimEvidence(t *testing.T) {
+	counter := &statementCounter{}
+	claimContext := counter.TraceQueryStart(context.Background(), nil, pgx.TraceQueryStartData{SQL: `
+		SELECT id FROM domainry_agent_runs
+		WHERE status = 'pending'
+		FOR UPDATE SKIP LOCKED
+	`})
+	counter.TraceQueryEnd(claimContext, nil, pgx.TraceQueryEndData{CommandTag: pgconn.NewCommandTag("SELECT 1")})
+
+	transientContext := counter.TraceQueryStart(context.Background(), nil, pgx.TraceQueryStartData{SQL: "SELECT 1"})
+	counter.TraceQueryEnd(transientContext, nil, pgx.TraceQueryEndData{Err: &pgconn.PgError{Code: "40001"}})
+	fatalContext := counter.TraceQueryStart(context.Background(), nil, pgx.TraceQueryStartData{SQL: "SELECT broken"})
+	counter.TraceQueryEnd(fatalContext, nil, pgx.TraceQueryEndData{Err: &pgconn.PgError{Code: "42601", Message: "syntax error"}})
+
+	snapshot := counter.snapshot()
+	if snapshot.Statements != 3 || snapshot.ClaimStatements != 1 || snapshot.ClaimRows != 1 || len(snapshot.ClaimDurations) != 1 {
+		t.Fatalf("unexpected query trace snapshot: %+v", snapshot)
+	}
+	if snapshot.TransientErrors != 1 || snapshot.Errors != 1 || len(snapshot.ErrorSamples) != 1 {
+		t.Fatalf("unexpected query error evidence: %+v", snapshot)
+	}
+
+	counter.reset()
+	if snapshot = counter.snapshot(); snapshot.Statements != 0 || snapshot.Errors != 0 || snapshot.TransientErrors != 0 || snapshot.ClaimStatements != 0 || snapshot.ClaimRows != 0 || len(snapshot.ClaimDurations) != 0 || len(snapshot.ErrorSamples) != 0 {
+		t.Fatalf("query trace reset left evidence: %+v", snapshot)
+	}
+}
 
 func TestIsTransientPostgreSQLCleanupError(t *testing.T) {
 	t.Parallel()

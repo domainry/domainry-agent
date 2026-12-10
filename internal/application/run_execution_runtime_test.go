@@ -333,6 +333,16 @@ func TestRunExecutionRuntimeReservesInteractiveLaneFromLongTasks(t *testing.T) {
 	tasks.release <- struct{}{}
 }
 
+func TestRunExecutionRuntimeAcceptsProductionReadinessWorkerBoundary(t *testing.T) {
+	source := &runExecutionSourceStub{name: "task"}
+	if _, err := NewRunExecutionRuntime(128, time.Second, source); err != nil {
+		t.Fatalf("128 workers rejected: %v", err)
+	}
+	if _, err := NewRunExecutionRuntime(129, time.Second, source); err == nil {
+		t.Fatal("129 workers accepted above the supported boundary")
+	}
+}
+
 func (*blockingRunExecutionSource) Name() string { return "blocking" }
 func (source *blockingRunExecutionSource) Recover(ctx context.Context) (workerplatform.TickResult, error) {
 	select {
