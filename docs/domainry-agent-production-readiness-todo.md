@@ -26,7 +26,7 @@
 
 ## 下一里程碑：Production Readiness Gate v1
 
-进度：`1/6`
+进度：`5/6`
 
 ### PRD-001 · P0 · 混合负载容量 Runner
 
@@ -261,6 +261,14 @@
 ### PRD-006 · P1 · 24 小时生产候选 Soak
 
 前置条件：`PRD-001` 至 `PRD-004` 全部通过。
+
+#### 2026-12-11 正式 Soak 前置演练
+
+- 已将容量 Runner 扩展为同一 Module、Runtime、PostgreSQL Schema 的长生命周期波次执行；首波保留 General Lane 饱和和 Interactive 保留通道证明，后续波次不重建 Schema，避免把 PostgreSQL Catalog/WAL 压力误当成业务长稳结果。
+- 正式本机口径固定为 16 Worker、8 个数据库连接、每波 1,000 Run、70% Task / 29% Conversation / 1% Interactive、Provider 延迟 100ms；每 5 分钟执行一波，每分钟采样一次。首波饱和后保留正常节奏和空闲窗口，避免 24 小时无间隔压满制造数十 GB 以上非目标数据。
+- Runner 在第一波执行期间真实重启现有 `domainry-agent-pg`，并区分生产查询错误和测试 Observer 的旧连接重连；Observer 只重试明确的连接中断错误，SQL 语义错误仍立即失败。
+- 12 秒节奏化演练完成 5 波、500 个 Run，数据库重启产生 8 个预期查询错误，最终重复 Claim、丢 Run、旧 Lease、未结 Effect、Outbox 和 Reconciliation 均为 `0`，连接占用归零且临时 Schema 已确认删除。相同入口的 Race 演练通过。短测证据：`/tmp/domainry-agent-prd006-soak-paced-smoke-2.json` 与 `/tmp/domainry-agent-prd006-soak-race-smoke.json`；它们只证明 Runner 可用，不替代 24 小时验收。
+- Claim 延迟证据改为固定容量环形窗口，长跑期间总计数仍完整但样本内存不再随 Run 数增长；长跑锁观察频率由短容量测试的 10ms 调整为 1s，避免 Observer 自身在 24 小时内制造数百万次额外数据库查询。
 
 实现范围：
 

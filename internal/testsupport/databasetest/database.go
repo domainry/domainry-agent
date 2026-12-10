@@ -180,19 +180,26 @@ func openPostgreSQL(testingContext testing.TB, dsn string) (*sql.DB, *statementC
 }
 
 type statementCounter struct {
-	total            atomic.Int64
-	errors           atomic.Int64
-	transient        atomic.Int64
-	claimsTotal      atomic.Int64
-	claimRows        atomic.Int64
-	mu               sync.Mutex
-	claims           []time.Duration
-	claimsByKind     map[string][]time.Duration
-	errorSamples     []string
-	transientSamples []string
-	statementCounts  sync.Map
-	statementQueries sync.Map
+	total             atomic.Int64
+	errors            atomic.Int64
+	transient         atomic.Int64
+	claimsTotal       atomic.Int64
+	claimRows         atomic.Int64
+	mu                sync.Mutex
+	claims            []time.Duration
+	claimsByKind      map[string][]time.Duration
+	claimCursor       int
+	claimCursorByKind map[string]int
+	errorSamples      []string
+	transientSamples  []string
+	statementCounts   sync.Map
+	statementQueries  sync.Map
 }
+
+const (
+	queryTraceClaimSampleLimit     = 32_768
+	queryTraceClaimKindSampleLimit = 8_192
+)
 
 type queryTraceStart struct {
 	startedAt time.Time
@@ -291,12 +298,33 @@ func (counter *statementCounter) TraceQueryEnd(ctx context.Context, _ *pgx.Conn,
 	}
 	counter.mu.Lock()
 	duration := time.Since(start.startedAt)
-	counter.claims = append(counter.claims, duration)
+	counter.claims = appendBoundedQueryTraceDuration(counter.claims, duration, queryTraceClaimSampleLimit, &counter.claimCursor)
 	if counter.claimsByKind == nil {
 		counter.claimsByKind = make(map[string][]time.Duration, 3)
+		counter.claimCursorByKind = make(map[string]int, 3)
 	}
-	counter.claimsByKind[start.claimKind] = append(counter.claimsByKind[start.claimKind], duration)
+	cursor := counter.claimCursorByKind[start.claimKind]
+	counter.claimsByKind[start.claimKind] = appendBoundedQueryTraceDuration(
+		counter.claimsByKind[start.claimKind], duration, queryTraceClaimKindSampleLimit, &cursor,
+	)
+	counter.claimCursorByKind[start.claimKind] = cursor
 	counter.mu.Unlock()
+}
+
+func appendBoundedQueryTraceDuration(values []time.Duration, value time.Duration, limit int, cursor *int) []time.Duration {
+	if limit <= 0 {
+		return values
+	}
+	if len(values) < limit {
+		return append(values, value)
+	}
+	index := 0
+	if cursor != nil {
+		index = *cursor % limit
+		*cursor = (*cursor + 1) % limit
+	}
+	values[index] = value
+	return values
 }
 
 func readyQueueClaimKind(normalized string, args []any) string {
@@ -349,6 +377,8 @@ func (counter *statementCounter) reset() {
 	counter.mu.Lock()
 	counter.claims = nil
 	counter.claimsByKind = nil
+	counter.claimCursor = 0
+	counter.claimCursorByKind = nil
 	counter.errorSamples = nil
 	counter.transientSamples = nil
 	counter.mu.Unlock()

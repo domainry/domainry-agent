@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -87,6 +88,16 @@ func TestStatementCounterCapturesBoundedClaimEvidence(t *testing.T) {
 	counter.reset()
 	if snapshot = counter.snapshot(); snapshot.Statements != 0 || snapshot.Errors != 0 || snapshot.TransientErrors != 0 || snapshot.ClaimStatements != 0 || snapshot.ClaimRows != 0 || len(snapshot.ClaimDurations) != 0 || len(snapshot.ClaimDurationsByKind) != 0 || len(snapshot.TransientErrorSamples) != 0 || len(snapshot.ErrorSamples) != 0 || len(snapshot.StatementCounts) != 0 || len(snapshot.StatementFingerprints) != 0 {
 		t.Fatalf("query trace reset left evidence: %+v", snapshot)
+	}
+}
+
+func TestAppendBoundedQueryTraceDurationKeepsRecentSamples(t *testing.T) {
+	values := []time.Duration{time.Millisecond, 2 * time.Millisecond, 3 * time.Millisecond}
+	cursor := 0
+	values = appendBoundedQueryTraceDuration(values, 4*time.Millisecond, 3, &cursor)
+	values = appendBoundedQueryTraceDuration(values, 5*time.Millisecond, 3, &cursor)
+	if len(values) != 3 || values[0] != 4*time.Millisecond || values[1] != 5*time.Millisecond || values[2] != 3*time.Millisecond {
+		t.Fatalf("bounded durations=%v", values)
 	}
 }
 

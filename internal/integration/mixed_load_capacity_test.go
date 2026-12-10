@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,24 +39,31 @@ import (
 	"github.com/domainry/domainry-foundation/modulehttp"
 	identitysdk "github.com/domainry/domainry-identity-sdk"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/stdlib"
 )
 
-const capacityReportContract = "domainry-agent-mixed-load-capacity-v1"
+const capacityReportContract = "domainry-agent-mixed-load-capacity-v2"
 
 type mixedLoadConfig struct {
-	Workers             int           `json:"workers"`
-	DatabaseConnections int           `json:"database_connections"`
-	Runs                int           `json:"runs"`
-	TaskPercent         int           `json:"task_percent"`
-	ConversationPercent int           `json:"conversation_percent"`
-	InteractivePercent  int           `json:"interactive_percent"`
-	ConversationUsers   int           `json:"conversation_users"`
-	ProviderDelay       time.Duration `json:"provider_delay"`
-	AdmissionTimeout    time.Duration `json:"admission_timeout"`
-	Timeout             time.Duration `json:"timeout"`
-	EvidencePath        string        `json:"evidence_path"`
-	Qualified           bool          `json:"qualified_profile"`
+	Workers              int                         `json:"workers"`
+	DatabaseConnections  int                         `json:"database_connections"`
+	Runs                 int                         `json:"runs"`
+	TaskPercent          int                         `json:"task_percent"`
+	ConversationPercent  int                         `json:"conversation_percent"`
+	InteractivePercent   int                         `json:"interactive_percent"`
+	ConversationUsers    int                         `json:"conversation_users"`
+	ProviderDelay        time.Duration               `json:"provider_delay"`
+	AdmissionTimeout     time.Duration               `json:"admission_timeout"`
+	Timeout              time.Duration               `json:"timeout"`
+	EvidencePath         string                      `json:"evidence_path"`
+	Qualified            bool                        `json:"qualified_profile"`
+	ExpectedInterruption bool                        `json:"expected_database_interruption"`
+	SoakDuration         time.Duration               `json:"soak_duration"`
+	SoakSampleInterval   time.Duration               `json:"soak_sample_interval"`
+	SoakWaveInterval     time.Duration               `json:"soak_wave_interval"`
+	ExecutionHook        func(context.Context) error `json:"-"`
+	SchemaObserver       func(string)                `json:"-"`
 }
 
 type mixedLoadCounts struct {
@@ -133,6 +141,26 @@ type capacityLaneEvidence struct {
 	InteractiveModelEffectCapacity int `json:"interactive_model_effect_capacity"`
 }
 
+type capacitySoakSnapshot struct {
+	ObservedAt              time.Time `json:"observed_at"`
+	ElapsedSeconds          float64   `json:"elapsed_seconds"`
+	TerminalRuns            int64     `json:"terminal_runs"`
+	ThroughputRPS           float64   `json:"throughput_runs_per_second"`
+	Goroutines              int       `json:"goroutines"`
+	HeapBytes               uint64    `json:"heap_bytes"`
+	TableBytes              int64     `json:"table_bytes"`
+	IndexBytes              int64     `json:"index_bytes"`
+	WALBytes                int64     `json:"wal_bytes"`
+	OutboxBacklog           int64     `json:"outbox_backlog"`
+	ReconciliationBacklog   int64     `json:"reconciliation_backlog"`
+	DatabaseOpenConnections int       `json:"database_open_connections"`
+	DatabaseInUse           int       `json:"database_in_use"`
+	DatabaseWaitCount       int64     `json:"database_wait_count"`
+	DatabaseWaitDurationMS  int64     `json:"database_wait_duration_ms"`
+	LockWaiters             int64     `json:"lock_waiters"`
+	LongestLockWaitMS       float64   `json:"longest_lock_wait_ms"`
+}
+
 type mixedLoadCapacityReport struct {
 	ContractVersion                       string                          `json:"contract_version"`
 	StartedAt                             time.Time                       `json:"started_at"`
@@ -144,6 +172,9 @@ type mixedLoadCapacityReport struct {
 	Config                                mixedLoadConfig                 `json:"config"`
 	Lanes                                 capacityLaneEvidence            `json:"lanes"`
 	Counts                                mixedLoadCounts                 `json:"counts"`
+	Waves                                 int                             `json:"waves"`
+	SoakSamplerErrors                     int64                           `json:"soak_sampler_errors"`
+	SoakSnapshots                         []capacitySoakSnapshot          `json:"soak_snapshots,omitempty"`
 	RunStatuses                           map[string]map[string]int64     `json:"run_statuses"`
 	ProviderStarts                        map[string]int64                `json:"provider_starts"`
 	ClaimLatency                          durationSLI                     `json:"claim_latency"`
@@ -168,6 +199,11 @@ type mixedLoadCapacityReport struct {
 	QueryErrorSamples                     []string                        `json:"query_error_samples,omitempty"`
 	WALBytes                              int64                           `json:"wal_bytes"`
 	WALBytesPerRun                        float64                         `json:"wal_bytes_per_run"`
+	TableBytes                            int64                           `json:"table_bytes"`
+	IndexBytes                            int64                           `json:"index_bytes"`
+	OutboxBacklog                         int64                           `json:"outbox_backlog"`
+	ReconciliationBacklog                 int64                           `json:"reconciliation_backlog"`
+	SchemaRemoved                         bool                            `json:"schema_removed"`
 	Pool                                  capacityPoolEvidence            `json:"pool"`
 	Locks                                 capacityLockEvidence            `json:"locks"`
 	Resources                             capacityResourceEvidence        `json:"resources"`
@@ -640,13 +676,18 @@ func (host capacityApplicationHost) AuditAgent() modulehost.AuditHost       { re
 func (host capacityApplicationHost) AnalysisAgent() modulehost.AnalysisHost { return host.ports }
 
 type capacityObserver struct {
-	database  *sql.DB
-	schema    string
-	runs      string
-	effects   string
-	mu        sync.Mutex
-	locks     capacityLockEvidence
-	resources capacityResourceEvidence
+	database          *sql.DB
+	workloadDatabase  *sql.DB
+	schema            string
+	runs              string
+	effects           string
+	mu                sync.Mutex
+	locks             capacityLockEvidence
+	currentWaiters    int64
+	currentLongestMS  float64
+	resources         capacityResourceEvidence
+	soakSamplerErrors int64
+	soakSnapshots     []capacitySoakSnapshot
 }
 
 func newCapacityObserver(t *testing.T, postgres *databasetest.PostgreSQL, dialect modulehost.Dialect) *capacityObserver {
@@ -664,12 +705,12 @@ func newCapacityObserver(t *testing.T, postgres *databasetest.PostgreSQL, dialec
 	}
 	t.Cleanup(func() { _ = database.Close() })
 	return &capacityObserver{
-		database: database, schema: postgres.Schema(),
+		database: database, workloadDatabase: postgres.Database(), schema: postgres.Schema(),
 		runs: dialect.Table("_agent_runs"), effects: dialect.Table("_agent_run_effects"),
 	}
 }
 
-func (observer *capacityObserver) start(ctx context.Context) context.CancelFunc {
+func (observer *capacityObserver) start(ctx context.Context, soakInterval time.Duration, startLSN string, startedAt time.Time, poolStart sql.DBStats) func() {
 	monitorContext, cancel := context.WithCancel(ctx)
 	var memory runtime.MemStats
 	runtime.ReadMemStats(&memory)
@@ -677,8 +718,15 @@ func (observer *capacityObserver) start(ctx context.Context) context.CancelFunc 
 		GoroutinesStart: runtime.NumGoroutine(), GoroutinesPeak: runtime.NumGoroutine(),
 		HeapStartBytes: memory.HeapAlloc, HeapPeakBytes: memory.HeapAlloc,
 	}
+	var group sync.WaitGroup
+	monitorInterval := 10 * time.Millisecond
+	if soakInterval > 0 {
+		monitorInterval = time.Second
+	}
+	group.Add(1)
 	go func() {
-		ticker := time.NewTicker(10 * time.Millisecond)
+		defer group.Done()
+		ticker := time.NewTicker(monitorInterval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -689,7 +737,30 @@ func (observer *capacityObserver) start(ctx context.Context) context.CancelFunc 
 			}
 		}
 	}()
-	return cancel
+	if soakInterval > 0 {
+		observer.sampleSoak(monitorContext, startLSN, startedAt, poolStart)
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			ticker := time.NewTicker(soakInterval)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-monitorContext.Done():
+					return
+				case <-ticker.C:
+					observer.sampleSoak(monitorContext, startLSN, startedAt, poolStart)
+				}
+			}
+		}()
+	}
+	var stopOnce sync.Once
+	return func() {
+		stopOnce.Do(func() {
+			cancel()
+			group.Wait()
+		})
+	}
 }
 
 func (observer *capacityObserver) sample(ctx context.Context) {
@@ -713,6 +784,8 @@ func (observer *capacityObserver) sample(ctx context.Context) {
 	if longest > observer.locks.LongestWaitMS {
 		observer.locks.LongestWaitMS = longest
 	}
+	observer.currentWaiters = waiters
+	observer.currentLongestMS = longest
 	if sample != "" && len(observer.locks.WaitSamples) < 16 && !containsCapacityString(observer.locks.WaitSamples, sample) {
 		observer.locks.WaitSamples = append(observer.locks.WaitSamples, sample)
 	}
@@ -723,6 +796,64 @@ func (observer *capacityObserver) sample(ctx context.Context) {
 		observer.resources.HeapPeakBytes = memory.HeapAlloc
 	}
 	observer.mu.Unlock()
+}
+
+func (observer *capacityObserver) sampleSoak(ctx context.Context, startLSN string, startedAt time.Time, poolStart sql.DBStats) {
+	tableBytes, indexBytes, err := observer.relationBytes(ctx)
+	if err != nil {
+		observer.recordSoakSamplerError(ctx, err)
+		return
+	}
+	walBytes, err := observer.walBytes(ctx, startLSN)
+	if err != nil {
+		observer.recordSoakSamplerError(ctx, err)
+		return
+	}
+	_, terminalRuns, err := capacityRunStatuses(ctx, observer)
+	if err != nil {
+		observer.recordSoakSamplerError(ctx, err)
+		return
+	}
+	outboxBacklog, reconciliationBacklog, err := observer.backlogs(ctx)
+	if err != nil {
+		observer.recordSoakSamplerError(ctx, err)
+		return
+	}
+	var memory runtime.MemStats
+	runtime.ReadMemStats(&memory)
+	pool := observer.workloadDatabase.Stats()
+	elapsed := time.Since(startedAt).Seconds()
+	observer.mu.Lock()
+	snapshot := capacitySoakSnapshot{
+		ObservedAt: time.Now().UTC(), ElapsedSeconds: elapsed, TerminalRuns: terminalRuns,
+		Goroutines: runtime.NumGoroutine(), HeapBytes: memory.HeapAlloc,
+		TableBytes: tableBytes, IndexBytes: indexBytes, WALBytes: walBytes,
+		OutboxBacklog: outboxBacklog, ReconciliationBacklog: reconciliationBacklog,
+		DatabaseOpenConnections: pool.OpenConnections, DatabaseInUse: pool.InUse,
+		DatabaseWaitCount:      pool.WaitCount - poolStart.WaitCount,
+		DatabaseWaitDurationMS: (pool.WaitDuration - poolStart.WaitDuration).Milliseconds(),
+		LockWaiters:            observer.currentWaiters, LongestLockWaitMS: observer.currentLongestMS,
+	}
+	if elapsed > 0 {
+		snapshot.ThroughputRPS = float64(terminalRuns) / elapsed
+	}
+	observer.soakSnapshots = append(observer.soakSnapshots, snapshot)
+	observer.mu.Unlock()
+}
+
+func (observer *capacityObserver) recordSoakSamplerError(ctx context.Context, err error) {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
+		return
+	}
+	observer.mu.Lock()
+	observer.soakSamplerErrors++
+	observer.mu.Unlock()
+}
+
+func (observer *capacityObserver) soakEvidence() (int64, []capacitySoakSnapshot) {
+	observer.mu.Lock()
+	defer observer.mu.Unlock()
+	return observer.soakSamplerErrors, append([]capacitySoakSnapshot(nil), observer.soakSnapshots...)
 }
 
 func containsCapacityString(values []string, target string) bool {
@@ -802,7 +933,8 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	report.StartedAt = time.Now().UTC()
 	report.Phase = "setup"
 	report.Config = config
-	report.Counts = config.counts()
+	waveCounts := config.counts()
+	report.Counts = waveCounts
 	report.Lanes = capacityLaneEvidence{
 		RuntimeWorkers: config.Workers, GeneralWorkers: config.Workers - 1,
 		ReservedInteractiveWorkers: 1, TaskModelEffectCapacity: config.Workers, InteractiveModelEffectCapacity: config.Workers,
@@ -858,6 +990,10 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	if err != nil {
 		return report, err
 	}
+	if config.SchemaObserver != nil {
+		config.SchemaObserver(report.Environment.Schema)
+		defer config.SchemaObserver("")
+	}
 	closed := false
 	defer func() {
 		if !closed {
@@ -910,8 +1046,8 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	if err != nil {
 		return report, err
 	}
-	stopMonitor := observer.start(t.Context())
 	loadStarted := time.Now()
+	stopMonitor := observer.start(t.Context(), config.SoakSampleInterval, startLSN, loadStarted, poolStart)
 	executionStarted := time.Time{}
 	finalized := false
 	finalizeEvidence := func() error {
@@ -923,6 +1059,9 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		model.release()
 		finalizeContext, finalizeCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer finalizeCancel()
+		if config.SoakSampleInterval > 0 {
+			observer.sampleSoak(finalizeContext, startLSN, loadStarted, poolStart)
+		}
 
 		closeErr := binding.Close(finalizeContext)
 		closed = true
@@ -934,6 +1073,7 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 			report.ExecutionElapsedSeconds = time.Since(executionStarted).Seconds()
 		}
 		report.Locks, report.Resources = observer.finish()
+		report.SoakSamplerErrors, report.SoakSnapshots = observer.soakEvidence()
 		trace := postgres.QueryTraceSnapshot()
 		report.Statements, report.QueryErrors = trace.Statements, trace.Errors
 		report.ExecutionStatements = max(int64(0), report.Statements-report.AdmissionStatements)
@@ -946,7 +1086,8 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		if report.SuccessfulClaimCandidateRows > 0 {
 			report.ClaimCandidateAttemptsPerSuccessful = float64(report.ClaimCandidateStatements) / float64(report.SuccessfulClaimCandidateRows)
 		}
-		report.StatementsPerRun = float64(trace.Statements) / float64(config.Runs)
+		totalRuns := report.Counts.Task + report.Counts.Conversation + report.Counts.Interactive
+		report.StatementsPerRun = float64(trace.Statements) / float64(totalRuns)
 		report.ClaimLatency = durationPercentiles(trace.ClaimDurations)
 		report.ClaimLatencyByKind = make(map[string]durationSLI, len(trace.ClaimDurationsByKind))
 		for kind, durations := range trace.ClaimDurationsByKind {
@@ -955,7 +1096,7 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		walBytes, walErr := observer.walBytes(finalizeContext, startLSN)
 		if walErr == nil {
 			report.WALBytes = walBytes
-			report.WALBytesPerRun = float64(walBytes) / float64(config.Runs)
+			report.WALBytesPerRun = float64(walBytes) / float64(totalRuns)
 		}
 		writeEnd, writeErr := observer.postgresWriteSnapshot(finalizeContext)
 		if writeErr == nil {
@@ -987,7 +1128,7 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		returnErr = errors.Join(returnErr, finalizeEvidence())
 	}()
 
-	startTask := func(index int) error {
+	startTask := func(callContext context.Context, index int) error {
 		runID := fmt.Sprintf("capacity-task-%06d", index)
 		identity := agentsdk.ExecutionIdentity{
 			Mode:      "workflow",
@@ -999,7 +1140,7 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 			Task: taskDefinition, Identity: identity, Input: map[string]any{"index": index}, AllowedOutcomes: []string{"success"},
 			IdempotencyKey: "intent-" + runID, MaxAttempts: 1, Deadline: time.Now().Add(config.AdmissionTimeout + config.Timeout),
 		}
-		serviceContext := agentsdk.WithAuthorizedServiceAction(ctx, agentsdk.ActionAgentTaskExecutionStart, agentsdk.AgentRuntimeServiceAudience)
+		serviceContext := agentsdk.WithAuthorizedServiceAction(callContext, agentsdk.ActionAgentTaskExecutionStart, agentsdk.AgentRuntimeServiceAudience)
 		result, startErr := binding.TaskRunner().Start(serviceContext, request)
 		if startErr != nil {
 			return startErr
@@ -1009,22 +1150,22 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		}
 		return nil
 	}
-	startConversation := func(index int) error {
+	startConversation := func(callContext context.Context, index int) error {
 		clientID := fmt.Sprintf("capacity-conversation-%06d", index)
 		conversationAuthority := authority
 		conversationAuthority.UserID = fmt.Sprintf("capacity-conversation-user-%03d", index%config.ConversationUsers)
-		conversation, createErr := conversationService.Create(ctx, agentsdk.ConversationCreate{ClientID: clientID}, conversationAuthority)
+		conversation, createErr := conversationService.Create(callContext, agentsdk.ConversationCreate{ClientID: clientID}, conversationAuthority)
 		if createErr != nil {
 			return createErr
 		}
-		_, sendErr := conversationService.Send(ctx, conversation.ID, agentsdk.ConversationSend{ClientMessageID: clientID, Message: "capacity"}, conversationAuthority)
+		_, sendErr := conversationService.Send(callContext, conversation.ID, agentsdk.ConversationSend{ClientMessageID: clientID, Message: "capacity"}, conversationAuthority)
 		return sendErr
 	}
 
 	generalWorkers := config.Workers - 1
 	gatedTasks := min(generalWorkers, report.Counts.Task)
 	for index := 0; index < gatedTasks; index++ {
-		if err = startTask(index); err != nil {
+		if err = startTask(ctx, index); err != nil {
 			stopMonitor()
 			return report, err
 		}
@@ -1056,11 +1197,11 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		case capacityAdmissionTask:
 			index := taskIndex
 			taskIndex++
-			jobs = append(jobs, func() error { return startTask(index) })
+			jobs = append(jobs, func() error { return startTask(ctx, index) })
 		case capacityAdmissionConversation:
 			index := conversationIndex
 			conversationIndex++
-			jobs = append(jobs, func() error { return startConversation(index) })
+			jobs = append(jobs, func() error { return startConversation(ctx, index) })
 		}
 	}
 	if err = runCapacityAdmissionJobs(ctx, min(32, config.Workers), jobs); err != nil {
@@ -1107,6 +1248,17 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	defer cancelExecution()
 	executionStarted = time.Now()
 	model.release()
+	if config.ExecutionHook != nil {
+		report.Phase = "execution_hook"
+		if err = config.ExecutionHook(t.Context()); err != nil {
+			stopMonitor()
+			return report, fmt.Errorf("run capacity execution hook: %w", err)
+		}
+		if err = waitCapacityObserverReady(t.Context(), observer, 30*time.Second); err != nil {
+			stopMonitor()
+			return report, fmt.Errorf("restore capacity observer after execution hook: %w", err)
+		}
+	}
 	report.Phase = "wait_all_admitted"
 	if err = waitCapacityRunCount(executionCtx, observer, int64(config.Runs)); err != nil {
 		stopMonitor()
@@ -1123,6 +1275,75 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 			stopMonitor()
 			return report, interactiveErr
 		}
+	}
+	report.Waves = 1
+	soakDeadline := loadStarted.Add(config.SoakDuration)
+	nextWaveAt := loadStarted.Add(config.SoakWaveInterval)
+	interactiveIndex := report.Counts.Interactive
+	for config.SoakDuration > 0 && time.Now().Before(soakDeadline) {
+		if config.SoakWaveInterval > 0 {
+			waitUntil := nextWaveAt
+			if waitUntil.After(soakDeadline) {
+				waitUntil = soakDeadline
+			}
+			if wait := time.Until(waitUntil); wait > 0 {
+				timer := time.NewTimer(wait)
+				select {
+				case <-t.Context().Done():
+					timer.Stop()
+					return report, t.Context().Err()
+				case <-timer.C:
+				}
+			}
+			if !time.Now().Before(soakDeadline) {
+				break
+			}
+		}
+		report.Phase = "soak_admission"
+		waveContext, cancelWave := context.WithTimeout(t.Context(), config.AdmissionTimeout+config.Timeout)
+		jobs = jobs[:0]
+		for _, kind := range mixedCapacityAdmissionOrder(waveCounts.Task, waveCounts.Conversation) {
+			switch kind {
+			case capacityAdmissionTask:
+				index := taskIndex
+				taskIndex++
+				jobs = append(jobs, func() error { return startTask(waveContext, index) })
+			case capacityAdmissionConversation:
+				index := conversationIndex
+				conversationIndex++
+				jobs = append(jobs, func() error { return startConversation(waveContext, index) })
+			}
+		}
+		if err = runCapacityAdmissionJobs(waveContext, min(32, config.Workers), jobs); err != nil {
+			cancelWave()
+			return report, fmt.Errorf("soak wave %d general admission: %w", report.Waves+1, err)
+		}
+		interactiveJobs := make([]func() error, 0, waveCounts.Interactive)
+		for count := 0; count < waveCounts.Interactive; count++ {
+			index := interactiveIndex
+			interactiveIndex++
+			interactiveJobs = append(interactiveJobs, func() error {
+				return executeCapacityInteractive(waveContext, interactiveAdapter, principal, index)
+			})
+		}
+		if err = runCapacityAdmissionJobs(waveContext, min(config.Workers, max(1, waveCounts.Interactive)), interactiveJobs); err != nil {
+			cancelWave()
+			return report, fmt.Errorf("soak wave %d Interactive admission: %w", report.Waves+1, err)
+		}
+		report.Counts.Task += waveCounts.Task
+		report.Counts.Conversation += waveCounts.Conversation
+		report.Counts.Interactive += waveCounts.Interactive
+		expectedRuns := int64(report.Counts.Task + report.Counts.Conversation + report.Counts.Interactive)
+		report.Phase = "soak_completion"
+		if err = waitCapacityRunCount(waveContext, observer, expectedRuns); err == nil {
+			report.RunStatuses, err = waitCapacityTerminalRuns(waveContext, observer, expectedRuns)
+		}
+		cancelWave()
+		if err != nil {
+			return report, fmt.Errorf("soak wave %d completion: %w", report.Waves+1, err)
+		}
+		report.Waves++
+		nextWaveAt = time.Now().Add(config.SoakWaveInterval)
 	}
 	if err = finalizeEvidence(); err != nil {
 		return report, err
@@ -1249,7 +1470,15 @@ func waitCapacityRunCount(ctx context.Context, observer *capacityObserver, expec
 	for {
 		var count int64
 		if err := observer.database.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+observer.runs).Scan(&count); err != nil {
-			return err
+			if !isCapacityTransientPostgreSQLError(err) {
+				return err
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+				continue
+			}
 		}
 		if count == expected {
 			return nil
@@ -1273,7 +1502,15 @@ func waitCapacityTerminalRuns(ctx context.Context, observer *capacityObserver, e
 	for {
 		statuses, terminal, err := capacityRunStatuses(ctx, observer)
 		if err != nil {
-			return nil, err
+			if !isCapacityTransientPostgreSQLError(err) {
+				return nil, err
+			}
+			select {
+			case <-ctx.Done():
+				return statuses, ctx.Err()
+			case <-ticker.C:
+				continue
+			}
 		}
 		if terminal == expected {
 			return statuses, nil
@@ -1284,6 +1521,45 @@ func waitCapacityTerminalRuns(ctx context.Context, observer *capacityObserver, e
 		case <-ticker.C:
 		}
 	}
+}
+
+func waitCapacityObserverReady(ctx context.Context, observer *capacityObserver, timeout time.Duration) error {
+	readyContext, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	var lastErr error
+	for {
+		pingContext, cancelPing := context.WithTimeout(readyContext, time.Second)
+		lastErr = observer.database.PingContext(pingContext)
+		cancelPing()
+		if lastErr == nil {
+			return nil
+		}
+		if !isCapacityTransientPostgreSQLError(lastErr) {
+			return lastErr
+		}
+		select {
+		case <-readyContext.Done():
+			return fmt.Errorf("capacity observer did not reconnect: %w", errors.Join(lastErr, readyContext.Err()))
+		case <-ticker.C:
+		}
+	}
+}
+
+func isCapacityTransientPostgreSQLError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, driver.ErrBadConn) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return true
+	}
+	var postgresError *pgconn.PgError
+	if errors.As(err, &postgresError) {
+		return strings.HasPrefix(postgresError.Code, "08") || postgresError.Code == "57P01" || postgresError.Code == "57P02" || postgresError.Code == "57P03"
+	}
+	message := strings.ToLower(err.Error())
+	return strings.Contains(message, "connection reset") || strings.Contains(message, "broken pipe") || strings.Contains(message, "connection refused") || strings.Contains(message, "server closed the connection")
 }
 
 func capacityRunStatuses(ctx context.Context, observer *capacityObserver) (map[string]map[string]int64, int64, error) {
@@ -1368,7 +1644,37 @@ func loadCapacityIntegrity(ctx context.Context, observer *capacityObserver, repo
 		return err
 	}
 	report.UnexpectedBusinessEffects = taskHost.unexpectedEffects.Load() + interactiveHost.unexpectedEffects.Load()
+	var err error
+	if report.TableBytes, report.IndexBytes, err = observer.relationBytes(ctx); err != nil {
+		return err
+	}
+	if report.OutboxBacklog, report.ReconciliationBacklog, err = observer.backlogs(ctx); err != nil {
+		return err
+	}
 	return nil
+}
+
+func (observer *capacityObserver) backlogs(ctx context.Context) (outbox, reconciliation int64, err error) {
+	if observer == nil || observer.database == nil || observer.schema == "" {
+		return 0, 0, fmt.Errorf("capacity backlog observer is unavailable")
+	}
+	if err = observer.database.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+observer.schema+`."_agent_run_outbox" WHERE delivered_at IS NULL`).Scan(&outbox); err != nil {
+		return 0, 0, err
+	}
+	err = observer.database.QueryRowContext(ctx, "SELECT (SELECT COUNT(*) FROM "+observer.runs+" WHERE (kernel_status='waiting' AND kernel_wait_state='reconciliation') OR task_reconciliation_required=true) + (SELECT COUNT(*) FROM "+observer.effects+" WHERE status='uncertain')").Scan(&reconciliation)
+	return outbox, reconciliation, err
+}
+
+func (observer *capacityObserver) relationBytes(ctx context.Context) (tableBytes, indexBytes int64, err error) {
+	if observer == nil || observer.database == nil || observer.schema == "" {
+		return 0, 0, fmt.Errorf("capacity relation observer is unavailable")
+	}
+	err = observer.database.QueryRowContext(ctx, `SELECT
+		COALESCE(SUM(pg_relation_size(c.oid)),0)::bigint,
+		COALESCE(SUM(pg_indexes_size(c.oid)),0)::bigint
+	FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+	WHERE n.nspname=$1 AND c.relkind='r'`, observer.schema).Scan(&tableBytes, &indexBytes)
+	return tableBytes, indexBytes, err
 }
 
 func validateCapacityReport(report mixedLoadCapacityReport) error {
@@ -1394,12 +1700,14 @@ func validateCapacityReport(report mixedLoadCapacityReport) error {
 	if report.Counts.Interactive > 0 && !report.InteractiveStartedWhileGeneralBlocked {
 		return fmt.Errorf("Interactive execution did not start while General lane was saturated")
 	}
-	if report.SuccessfulClaimCandidateRows < int64(report.Config.Runs) || report.ClaimCandidateStatements < report.SuccessfulClaimCandidateRows {
-		return fmt.Errorf("claim evidence is incomplete: candidate_statements=%d successful_rows=%d runs=%d", report.ClaimCandidateStatements, report.SuccessfulClaimCandidateRows, report.Config.Runs)
+	totalRuns := report.Counts.Task + report.Counts.Conversation + report.Counts.Interactive
+	if report.SuccessfulClaimCandidateRows < int64(totalRuns) || report.ClaimCandidateStatements < report.SuccessfulClaimCandidateRows {
+		return fmt.Errorf("claim evidence is incomplete: candidate_statements=%d successful_rows=%d runs=%d", report.ClaimCandidateStatements, report.SuccessfulClaimCandidateRows, totalRuns)
 	}
-	if report.QueryErrors != 0 || report.DuplicateClaims != 0 || report.LostRuns != 0 || report.StaleLeases != 0 || report.UnsettledEffects != 0 || report.UnexpectedBusinessEffects != 0 {
-		return fmt.Errorf("capacity integrity failed: query_errors=%d duplicate_claims=%d lost_runs=%d stale_leases=%d unsettled_effects=%d unexpected_business_effects=%d",
-			report.QueryErrors, report.DuplicateClaims, report.LostRuns, report.StaleLeases, report.UnsettledEffects, report.UnexpectedBusinessEffects)
+	queryErrorsInvalid := (!report.Config.ExpectedInterruption && report.QueryErrors != 0) || (report.Config.ExpectedInterruption && report.QueryErrors == 0)
+	if queryErrorsInvalid || report.DuplicateClaims != 0 || report.LostRuns != 0 || report.StaleLeases != 0 || report.UnsettledEffects != 0 || report.UnexpectedBusinessEffects != 0 || report.OutboxBacklog != 0 || report.ReconciliationBacklog != 0 {
+		return fmt.Errorf("capacity integrity failed: query_errors=%d duplicate_claims=%d lost_runs=%d stale_leases=%d unsettled_effects=%d unexpected_business_effects=%d outbox_backlog=%d reconciliation_backlog=%d",
+			report.QueryErrors, report.DuplicateClaims, report.LostRuns, report.StaleLeases, report.UnsettledEffects, report.UnexpectedBusinessEffects, report.OutboxBacklog, report.ReconciliationBacklog)
 	}
 	if report.WorkflowCompletions != int64(report.Counts.Task) {
 		return fmt.Errorf("workflow completion callbacks=%d want=%d", report.WorkflowCompletions, report.Counts.Task)
@@ -1407,7 +1715,7 @@ func validateCapacityReport(report mixedLoadCapacityReport) error {
 	if report.InteractiveQueueToExecution.Samples != report.Counts.Interactive || report.ClaimLatency.Samples == 0 {
 		return fmt.Errorf("capacity latency evidence is incomplete")
 	}
-	if report.Locks.SamplerErrors != 0 || report.Pool.InUseAtEnd != 0 || !report.Resources.Bounded {
+	if (!report.Config.ExpectedInterruption && (report.Locks.SamplerErrors != 0 || report.SoakSamplerErrors != 0)) || report.Pool.InUseAtEnd != 0 || !report.Resources.Bounded {
 		return fmt.Errorf("capacity resources did not settle: locks=%+v pool=%+v resources=%+v", report.Locks, report.Pool, report.Resources)
 	}
 	return nil
