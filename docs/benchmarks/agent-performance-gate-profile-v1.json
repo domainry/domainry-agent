@@ -10,6 +10,20 @@
       "max_allocs_per_op_ratio": 1.1
     },
     {
+      "pattern": "^BenchmarkEffectDAG/(independent_reads|conflicting_writes|dependency_chain|wide_dag|batch_handler)$",
+      "minimum_samples": 7,
+      "max_ns_per_op_ratio": 1.2,
+      "max_bytes_per_op_ratio": 1.1,
+      "max_allocs_per_op_ratio": 1.1
+    },
+    {
+      "pattern": "^BenchmarkRunExecutionRuntime/(task_only|interactive_only|mixed|general_lane_saturated)$",
+      "minimum_samples": 7,
+      "max_ns_per_op_ratio": 1.2,
+      "max_bytes_per_op_ratio": 1.1,
+      "max_allocs_per_op_ratio": 1.1
+    },
+    {
       "pattern": "^BenchmarkConversationModelContext",
       "minimum_samples": 7,
       "max_ns_per_op_ratio": 1.2,

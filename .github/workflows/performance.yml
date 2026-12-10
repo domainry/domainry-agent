@@ -1,12 +1,45 @@
 name: performance
 
 on:
+  workflow_call:
+    inputs:
+      baseline_ref:
+        description: Git ref used as the same-runner performance baseline
+        required: false
+        type: string
+        default: main
   workflow_dispatch:
     inputs:
       baseline_ref:
         description: Git ref used as the same-runner performance baseline
-        required: true
+        required: false
         default: main
+  push:
+    branches:
+      - main
+    paths:
+      - .github/workflows/performance.yml
+      - cmd/domainry-agent-perf-gate/**
+      - docs/benchmarks/agent-performance-gate-profile-v1.json
+      - go.mod
+      - go.sum
+      - internal/adapters/model/**
+      - internal/application/**
+      - internal/execution/**
+      - internal/harness/**
+      - internal/infrastructure/persistence/**
+  pull_request:
+    paths:
+      - .github/workflows/performance.yml
+      - cmd/domainry-agent-perf-gate/**
+      - docs/benchmarks/agent-performance-gate-profile-v1.json
+      - go.mod
+      - go.sum
+      - internal/adapters/model/**
+      - internal/application/**
+      - internal/execution/**
+      - internal/harness/**
+      - internal/infrastructure/persistence/**
 
 permissions:
   contents: read
@@ -45,7 +78,7 @@ jobs:
           cache: false
       - name: Compare baseline and candidate on the same runner
         env:
-          BASELINE_REF: ${{ inputs.baseline_ref }}
+          BASELINE_REF: ${{ inputs.baseline_ref || github.event.pull_request.base.sha || github.event.before || 'main' }}
           DOMAINRY_MODULE_TOKEN: ${{ secrets.DOMAINRY_GITHUB_TOKEN || github.token }}
         run: |
           set -euo pipefail
@@ -108,7 +141,9 @@ jobs:
               export GOMODCACHE="$module_cache"
               export GOCACHE="$build_cache"
               go test ./internal/harness -run '^$' -bench '^BenchmarkStateMachineKernel' -benchmem -benchtime=500x -count=7
+              go test ./internal/execution -run '^$' -bench '^BenchmarkEffectDAG$' -benchmem -benchtime=500x -count=7
               go test ./internal/application -run '^$' -bench '^BenchmarkConversationModelContext' -benchmem -benchtime=500ms -count=7
+              go test ./internal/application -run '^$' -bench '^BenchmarkRunExecutionRuntime$' -benchmem -benchtime=100000x -count=7 -cpu=1
               go test ./internal/adapters/model -run '^$' -bench '^BenchmarkConversationProviderProjection$' -benchmem -benchtime=500ms -count=7
               go test ./internal/infrastructure/persistence/database/agent -run '^$' -bench 'BenchmarkHarnessCommitStorePostgreSQL(CommitDecision|EffectsStarted|EffectsSettled|LoadCommittedState)$|BenchmarkConversationReadyQueuePostgreSQL(Claim|LeaseTakeover)$' -benchmem -benchtime=5x -count=7
             ) >>"$output"

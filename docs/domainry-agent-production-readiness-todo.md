@@ -26,7 +26,7 @@
 
 ## 下一里程碑：Production Readiness Gate v1
 
-进度：`0/6`
+进度：`1/6`
 
 ### PRD-001 · P0 · 混合负载容量 Runner
 
@@ -123,23 +123,31 @@
 
 ### PRD-002 · P0 · Effect/Worker Benchmark 与自动性能门禁
 
-根本问题：`.github/workflows/performance.yml` 目前只有手动 `workflow_dispatch`。现有门禁覆盖 Kernel、Model Context、Provider Projection、Harness Commit 和 Ready Queue，但没有 Effect DAG 和混合 Worker Runtime，因此不能自动阻止本轮新增路径发生性能回退。
+根本问题：`.github/workflows/performance.yml` 原先只有手动 `workflow_dispatch`。原有门禁覆盖 Kernel、Model Context、Provider Projection、Harness Commit 和 Ready Queue，但没有 Effect DAG 和混合 Worker Runtime，因此不能自动阻止本轮新增路径发生性能回退。
+
+#### 2026-12-11 完成结论
+
+- Effect DAG 已增加 64 Effect 的独立读、冲突写、依赖链、宽 DAG 和批处理 Handler 五组基准；前四组冻结纯内存计划编译/校验成本，批处理组覆盖真实 Prepare/Execute Batch 路径。
+- Worker Runtime 已增加 Task-only、Interactive-only、Task/Conversation/Interactive 混合和 General Lane 饱和四组真实 worker-loop 基准。General Lane 饱和组先占满 15 个通用 Worker，再只测保留 Interactive Lane 的推进成本，不以直接函数调用冒充 Runtime 调度。
+- Worker 微基准固定 `-cpu=1` 和 `100000x` 工作量。PRD-001 负责多核容量边界；这里固定调度环境是为了让同机 baseline/candidate 比较代码回归，而不是比较操作系统的 goroutine 放置抖动。
+- Workflow 现支持 `workflow_call`、手动运行、相关路径 Pull Request 以及 `main` push。PR 使用 base SHA、main push 使用 push 前提交，普通文档改动不触发；执行、调度、持久化、门禁工具和画像变更会触发固定 Runner。
+- 本机将完整输出与自身比较，40 个 Benchmark 全部进入机器可读报告并通过；新增 9 个 Benchmark 均有 baseline/candidate 各 7 个样本。门禁继续由既有实现拒绝缺样本、Benchmark 缺失、Runner 不一致、阈值回退和 SQL 放大。
 
 实现范围：
 
-- [ ] 增加 Effect DAG Benchmark：独立读、冲突写、依赖链、宽 DAG、批处理 Handler。
-- [ ] 增加 Worker Runtime Benchmark：Task-only、Interactive-only、混合负载、General Lane 饱和。
-- [ ] 为 Benchmark 输出 `ns/op`、`B/op`、`allocs/op`；数据库路径额外输出 `statements/op`。
-- [ ] 将 Performance Workflow 改成可由发布门禁调用的 `workflow_call`，保留手动运行入口。
-- [ ] 仅在固定性能 Runner 上比较同机 baseline/candidate，禁止跨机器比较。
-- [ ] 上传机器可读报告，并在缺样本、Runner 不一致或 Benchmark 缺失时 fail closed。
-- [ ] 对执行、调度、持久化相关路径的变更强制运行门禁；普通文档改动不触发。
+- [x] 增加 Effect DAG Benchmark：独立读、冲突写、依赖链、宽 DAG、批处理 Handler。
+- [x] 增加 Worker Runtime Benchmark：Task-only、Interactive-only、混合负载、General Lane 饱和。
+- [x] 为 Benchmark 输出 `ns/op`、`B/op`、`allocs/op`；数据库路径额外输出 `statements/op`。
+- [x] 将 Performance Workflow 改成可由发布门禁调用的 `workflow_call`，保留手动运行入口。
+- [x] 仅在固定性能 Runner 上比较同机 baseline/candidate，禁止跨机器比较。
+- [x] 上传机器可读报告，并在缺样本、Runner 不一致或 Benchmark 缺失时 fail closed。
+- [x] 对执行、调度、持久化相关路径的变更强制运行门禁；普通文档改动不触发。
 
 验收标准：
 
-- [ ] Effect DAG 与 Worker Runtime 都进入 `docs/benchmarks/agent-performance-gate-profile-v1.json`。
-- [ ] 任何超过冻结阈值的延迟、分配或 SQL 放大都会使门禁失败。
-- [ ] 门禁结果绑定 baseline/candidate commit，报告可重复解析。
+- [x] Effect DAG 与 Worker Runtime 都进入 `docs/benchmarks/agent-performance-gate-profile-v1.json`。
+- [x] 任何超过冻结阈值的延迟、分配或 SQL 放大都会使门禁失败。
+- [x] 门禁结果绑定 baseline/candidate commit，报告可重复解析。
 
 ### PRD-003 · P0 · PostgreSQL 中断与不确定提交恢复
 
