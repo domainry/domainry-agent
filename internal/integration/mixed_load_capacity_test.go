@@ -780,13 +780,15 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		return report, err
 	}
 	report.Phase = "interactive_admission"
-	interactiveErrors := make(chan error, report.Counts.Interactive)
+	interactiveJobs := make([]func() error, 0, report.Counts.Interactive)
 	for index := 0; index < report.Counts.Interactive; index++ {
 		index := index
-		go func() {
-			interactiveErrors <- executeCapacityInteractive(ctx, interactiveAdapter, principal, index)
-		}()
+		interactiveJobs = append(interactiveJobs, func() error { return executeCapacityInteractive(ctx, interactiveAdapter, principal, index) })
 	}
+	interactiveDone := make(chan error, 1)
+	go func() {
+		interactiveDone <- runCapacityAdmissionJobs(ctx, min(config.Workers, report.Counts.Interactive), interactiveJobs)
+	}()
 	select {
 	case <-interactiveHost.authorizedSignal:
 	case <-ctx.Done():
@@ -794,18 +796,13 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		return report, fmt.Errorf("Interactive request never reached host authorization: resolved=%d authorized=%d: %w", interactiveHost.resolved.Load(), interactiveHost.authorized.Load(), ctx.Err())
 	}
 	select {
-	case interactiveErr := <-interactiveErrors:
+	case interactiveErr := <-interactiveDone:
 		stopMonitor()
 		if interactiveErr == nil {
 			return report, fmt.Errorf("Interactive request completed before the provider gate was released")
 		}
 		return report, interactiveErr
 	default:
-	}
-	report.Phase = "wait_all_admitted"
-	if err = waitCapacityRunCount(ctx, observer, int64(config.Runs)); err != nil {
-		stopMonitor()
-		return report, err
 	}
 	report.Phase = "wait_interactive_execution"
 	if err = model.waitFor(ctx, "interactive", 1); err != nil {
@@ -814,16 +811,19 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	}
 	report.InteractiveStartedWhileGeneralBlocked = true
 	model.release()
+	report.Phase = "wait_all_admitted"
+	if err = waitCapacityRunCount(ctx, observer, int64(config.Runs)); err != nil {
+		stopMonitor()
+		return report, err
+	}
 	report.Phase = "completion"
 	if report.RunStatuses, err = waitCapacityTerminalRuns(ctx, observer, int64(config.Runs)); err != nil {
 		stopMonitor()
 		return report, err
 	}
-	for index := 0; index < report.Counts.Interactive; index++ {
-		if interactiveErr := <-interactiveErrors; interactiveErr != nil {
-			stopMonitor()
-			return report, interactiveErr
-		}
+	if interactiveErr := <-interactiveDone; interactiveErr != nil {
+		stopMonitor()
+		return report, interactiveErr
 	}
 	report.ElapsedSeconds = time.Since(loadStarted).Seconds()
 	report.ThroughputRPS = float64(config.Runs) / report.ElapsedSeconds
