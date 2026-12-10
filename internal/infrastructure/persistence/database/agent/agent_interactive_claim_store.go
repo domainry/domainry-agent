@@ -18,6 +18,8 @@ func (s *AgentTaskRunStore) ClaimInteractiveRun(ctx context.Context, tenantID, r
 	if tenantID == "" || runID == "" || owner == "" || leaseTTL <= 0 || now.IsZero() {
 		return enterpriseinteractive.RunClaim{}, false, fmt.Errorf("Interactive Run direct claim is invalid")
 	}
+	startedAt := time.Now()
+	defer s.store.observeReadyQueueClaim(readyQueueClaimInteractive, startedAt)
 	return s.retryInteractiveClaim(ctx, func() (enterpriseinteractive.RunClaim, bool, error) {
 		return s.claimInteractiveRunOnce(ctx, tenantID, runID, owner, now.UTC(), leaseTTL)
 	})
@@ -28,6 +30,8 @@ func (s *AgentTaskRunStore) ClaimNextInteractiveRun(ctx context.Context, owner s
 	if owner == "" || leaseTTL <= 0 || now.IsZero() {
 		return enterpriseinteractive.RunClaim{}, false, fmt.Errorf("Interactive Run recovery claim is invalid")
 	}
+	startedAt := time.Now()
+	defer s.store.observeReadyQueueClaim(readyQueueClaimInteractive, startedAt)
 	return s.retryInteractiveClaim(ctx, func() (enterpriseinteractive.RunClaim, bool, error) {
 		return s.claimInteractiveRunOnce(ctx, "", "", owner, now.UTC(), leaseTTL)
 	})

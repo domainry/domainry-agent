@@ -193,7 +193,7 @@
 
 实现范围：
 
-- [ ] 输出 Ready Queue Claim P50/P95/P99。
+- [x] 输出 Ready Queue Claim P50/P95/P99。
 - [x] 输出 General/Interactive Lane 的配置容量、活跃数、排队数和饱和率。
 - [x] 输出 PostgreSQL 锁等待数量、最长等待和连接池等待时间。
 - [ ] 输出 Lease Lost Rate、Takeover Count 和 Recovery Latency。
@@ -207,6 +207,8 @@
 - 阻塞执行测试已证明 General/Interactive 各自独立统计活跃与排队，OpenMetrics 文本测试固定了两条 Lane 的容量、活跃、排队和饱和率输出。PRD-004 的其他指标仍未完成。
 - `domainry_agent_database` 现在输出进程本地连接池的 max/open/in-use/idle、累计 wait count/wait duration，以及 PostgreSQL 数据库级 lock waiter 数量和最长等待。连接池数据直接来自 `sql.DB.Stats()`；锁等待由 PostgreSQL Engine 的可选 `DatabaseRuntimeObserver` 从 `pg_stat_activity` 聚合，Repository 不按数据库名称分支，SQLite/MySQL 也不提供伪锁指标。
 - PostgreSQL 物理来源测试同时制造真实行锁阻塞和真实连接池排队，证明指标不是静态配置值；OpenMetrics 文本测试固定了锁与池等待输出，所有标签均为固定 Metric 名称。
+- `domainry_agent_ready_queue_claim` 统计参数校验通过后，一次完整生产 Claim 调用从进入到返回的耗时，包含连接池等待、事务、容量守卫和瞬态重试；合法的空 Claim 也计入，因为它同样消耗数据库资源。`all|task|conversation|interactive` 是四个固定 Kind，每个实际 Run Kind 只保留进程内最近 `2,048` 个样本，不写数据库、不扫描 Payload，也不会随运行时间无限增长。
+- 该生产指标刻意命名为 `call_latency_ms`，与容量 Runner 只观察 `SKIP LOCKED` 候选 SELECT 的 `claim_latency` 不混用，二者不能直接比较。物理来源测试实际执行 Task 三条、Conversation 一条、Interactive 两条生产 Claim 入口并验证共享窗口，OpenMetrics 文本测试固定了 samples 和 P50/P95/P99 输出。
 
 验收标准：
 

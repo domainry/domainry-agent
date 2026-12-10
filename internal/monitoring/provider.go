@@ -472,6 +472,34 @@ func (provider *Provider) WritePrometheus(ctx context.Context, writer io.Writer)
 			return err
 		}
 	}
+	if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_ready_queue_claim Process-local bounded observations of complete Ready Queue Claim calls.\n# TYPE domainry_agent_ready_queue_claim gauge"); err != nil {
+		return err
+	}
+	for _, claim := range []struct {
+		kind string
+		sli  monitoringmodel.LatencySLI
+	}{
+		{kind: "all", sli: persistence.ReadyQueueClaim.Aggregate},
+		{kind: "task", sli: persistence.ReadyQueueClaim.Task},
+		{kind: "conversation", sli: persistence.ReadyQueueClaim.Conversation},
+		{kind: "interactive", sli: persistence.ReadyQueueClaim.Interactive},
+	} {
+		if _, err = fmt.Fprintf(writer, "domainry_agent_ready_queue_claim{kind=%q,metric=%q,quantile=%q} %g\n", claim.kind, "samples", "", float64(claim.sli.Samples)); err != nil {
+			return err
+		}
+		for _, quantile := range []struct {
+			label string
+			value float64
+		}{
+			{label: "0.5", value: claim.sli.P50Milliseconds},
+			{label: "0.95", value: claim.sli.P95Milliseconds},
+			{label: "0.99", value: claim.sli.P99Milliseconds},
+		} {
+			if _, err = fmt.Fprintf(writer, "domainry_agent_ready_queue_claim{kind=%q,metric=%q,quantile=%q} %g\n", claim.kind, "call_latency_ms", quantile.label, quantile.value); err != nil {
+				return err
+			}
+		}
+	}
 	if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_harness_sli Agent Harness SLI values from physical lifecycle and usage columns.\n# TYPE domainry_agent_harness_sli gauge"); err != nil {
 		return err
 	}

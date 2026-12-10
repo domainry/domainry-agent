@@ -38,6 +38,7 @@ type PersistenceSnapshot struct {
 	CompletionGood  int
 	CompletionBad   int
 	RunLatency      LatencySLI
+	ReadyQueueClaim ReadyQueueClaimSLI
 
 	Effect     EffectSLI
 	Model      EffectKindSLI
@@ -55,6 +56,15 @@ type PersistenceSnapshot struct {
 	RetryScheduledRuns int
 	UnsettledEffects   int
 	Database           DatabaseSLI
+}
+
+// ReadyQueueClaimSLI is a bounded, process-local window of complete production
+// Claim calls. Aggregate and the three Run modes are fixed-cardinality views.
+type ReadyQueueClaimSLI struct {
+	Aggregate    LatencySLI
+	Task         LatencySLI
+	Conversation LatencySLI
+	Interactive  LatencySLI
 }
 
 // DatabaseSLI exposes only database-wide aggregate resource pressure. Pool

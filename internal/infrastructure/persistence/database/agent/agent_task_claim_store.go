@@ -80,6 +80,8 @@ func newClaimKernelActivation(candidate runClaimCandidate, owner string, token i
 }
 
 func (s *AgentTaskRunStore) ClaimNext(ctx context.Context, tenantID string, owner string, now time.Time, duration time.Duration) (agentpersistence.AgentTaskClaim, bool, error) {
+	startedAt := time.Now()
+	defer s.store.observeReadyQueueClaim(readyQueueClaimTask, startedAt)
 	var lastErr error
 	for attempt := 0; attempt < 16; attempt++ {
 		claim, found, err := s.claimNextOnce(ctx, tenantID, owner, now, duration)
@@ -108,6 +110,8 @@ func (s *AgentTaskRunStore) ClaimAgentTaskRun(ctx context.Context, tenantID, run
 	if runID == "" || owner == "" || duration <= 0 {
 		return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("agent task direct claim is invalid")
 	}
+	startedAt := time.Now()
+	defer s.store.observeReadyQueueClaim(readyQueueClaimTask, startedAt)
 	var lastErr error
 	for attempt := 0; attempt < 16; attempt++ {
 		claim, found, err := s.claimAgentTaskRunOnce(ctx, tenantID, runID, owner, now, duration)
@@ -136,6 +140,8 @@ func (s *AgentTaskRunStore) ClaimAgentTaskRunWithCommittedState(ctx context.Cont
 	if tenantID == "" || runID == "" || owner == "" || duration <= 0 {
 		return agentpersistence.AgentTaskClaim{}, harness.CommittedState{}, false, fmt.Errorf("agent task direct claim is invalid")
 	}
+	startedAt := time.Now()
+	defer s.store.observeReadyQueueClaim(readyQueueClaimTask, startedAt)
 	var lastErr error
 	for attempt := 0; attempt < 16; attempt++ {
 		claim, committed, found, err := s.claimAgentTaskRunWithCommittedStateOnce(ctx, tenantID, runID, owner, now, duration)

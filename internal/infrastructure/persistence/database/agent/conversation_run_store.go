@@ -635,6 +635,8 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 	if runtimeID == "" || owner == "" || ttl <= 0 {
 		return claim, false, conversationError("bad_request", "claim_invalid")
 	}
+	startedAt := time.Now()
+	defer s.store.observeReadyQueueClaim(readyQueueClaimConversation, startedAt)
 	err := s.claimTransaction(ctx, func(tx *sql.Tx) error {
 		now := time.Now().UTC()
 		turn, turnErr := s.readyQueue.lockTurn(ctx, tx, agentRunKindConversation, runtimeID, now)

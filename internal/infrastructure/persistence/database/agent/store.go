@@ -29,6 +29,7 @@ type Store struct {
 	operations      *sharedoperation.SQLStore
 	workerScopes    *sharedworkerscope.Store
 	databaseEngine  agentdriver.Engine
+	claimLatency    readyQueueClaimLatencyWindow
 }
 
 func NewStore(database modulehost.Database, renderer modulehost.Dialect, profile agentdriver.Engine, installationID string) (*Store, error) {

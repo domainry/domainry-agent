@@ -49,6 +49,7 @@ func (s *ConversationStore) AgentMonitoringSnapshot(ctx context.Context, observe
 		ToolBudgetKnown:  true,
 		ToolBudgetLimit:  1,
 	}
+	snapshot.ReadyQueueClaim = s.store.claimLatency.snapshot()
 	if limits, configured := s.conversationExecutionLimits(); configured {
 		snapshot.CapacityConfigured = true
 		snapshot.TenantQueueLimit = limits.MaxQueuedPerTenant
