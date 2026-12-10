@@ -161,7 +161,7 @@
 - [ ] 模拟 Outbox settlement 响应丢失，验证重复投递不重复业务结果。
 - [x] 在外部 Tool 已完成但回执未落库时重启 Worker，验证进入 Reconciliation。
 - [x] 在等待审批、等待确认状态下重启服务，验证等待事实和授权边界不丢失。
-- [ ] 重启本地 PostgreSQL 后启动同版本 Worker，验证 Ready、Running、Retry Scheduled 和 Stale Lease Run 均安全收敛。
+- [x] 重启本地 PostgreSQL 后启动同版本 Worker，验证 Ready、Running、Retry Scheduled 和 Stale Lease Run 均安全收敛。
 
 #### 2026-12-11 PostgreSQL 连接中断第一阶段结论
 
@@ -170,7 +170,8 @@
 - 真实 PostgreSQL 协议代理已覆盖“服务端完成 `COMMIT`、客户端收不到响应”的未知提交边界。原根因是 ORM PostgreSQL Profile 只识别 SQLSTATE，`pgx` 返回的 `ErrConnClosed` 被归为普通未知错误，Harness 因此不会重读持久化事实。现在 PostgreSQL Engine 只在数据库实现层补充传输错误分类；Harness 重试后命中同 revision、同 digest 的持久化提交并返回 exact replay，Journal 和 Outbox 均保持单行。
 - 外部 Tool 已完成、Effect 回执尚未落库时的真实子进程 `SIGKILL` 测试已按当前服务装配重新通过。新 Worker 接管后保留原始幂等键，只执行一次 Reconciliation，不重复外部写；最终只有一个 succeeded write Effect 和一条业务结果，并生成可选的结构化 JSON 证据。
 - Task approval 在丢弃旧 Repository/Service 对象并从同一数据库重建后，仍保留同一 pending proposal；Conversation confirmation 在用户尚未响应时关闭并重建 Service，interaction ID、revision、arguments hash 和冻结操作集合保持不变，伪造批准继续被拒绝，批准后的再次重启也不能扩大授权范围。
-- 以上完成 Claim、Heartbeat、Harness Commit、外部 Tool Reconciliation 和等待态重启五个检查点；Outbox 生产投递、数据库整体重启和整组结构化证据仍未验收，因此 PRD-003 继续保持未完成。
+- 本地唯一 `domainry-agent-pg` 容器已通过显式 opt-in 的真实重启演练。独立测试 Schema 中的 Ready、有效 Running Lease、Retry Scheduled 和 Stale Lease 四类 Conversation Run 均由相同 HarnessSpec digest 的 Worker 安全收敛；Stale Lease 立即接管，有效 Running Lease 未被提前抢占且只在到期后接管，两者 Fence 都只增加一次，Retry Run 保留原失败尝试。不同 Worker topology 会改变能力 digest 并被启动校验拒绝，演练没有绕过同版本约束。
+- 以上完成 Claim、Heartbeat、Harness Commit、外部 Tool Reconciliation、等待态重启和数据库整体重启六个检查点；Outbox 生产投递与整组结构化证据仍未验收，因此 PRD-003 继续保持未完成。
 
 验收标准：
 
