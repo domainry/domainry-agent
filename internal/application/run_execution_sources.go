@@ -133,13 +133,17 @@ func (source *conversationRunExecutionSourceAdapter) executeNext(ctx context.Con
 	result := workerplatform.TickResult{}
 	// Execution remains as concurrent as the Runtime Worker pool, but one
 	// process does not need dozens of simultaneous claim transactions racing on
-	// the same database capacity guard. The gate is released immediately after
-	// Claim; durable Lease/Fence and the database guard remain the cross-process
-	// correctness boundary.
+	// the same database capacity guard. This is deliberately a nonblocking gate:
+	// a redundant local wakeup must not occupy a General Worker while another
+	// Worker claims. The durable queue recovers the dropped hint. The gate is
+	// released immediately after Claim; durable Lease/Fence and the database
+	// guard remain the cross-process correctness boundary.
 	select {
 	case source.claimGate <- struct{}{}:
 	case <-ctx.Done():
 		return result, context.Cause(ctx)
+	default:
+		return result, nil
 	}
 	claim, found, err := service.repo.Claim(ctx, service.runtimeID, service.owner, service.options.Lease)
 	<-source.claimGate
