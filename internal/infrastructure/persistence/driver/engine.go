@@ -44,12 +44,14 @@ type HarnessAtomicUpdate struct {
 }
 
 type HarnessAtomicCommitPlan struct {
-	RunTable       string
-	RunAssignments []HarnessAtomicAssignment
-	RunPredicate   query.Predicate
-	Journal        HarnessAtomicInsert
-	EffectInsert   *HarnessAtomicInsert
-	EffectUpdate   *HarnessAtomicUpdate
+	RunTable          string
+	RunAssignments    []HarnessAtomicAssignment
+	RunPredicate      query.Predicate
+	Journal           HarnessAtomicInsert
+	EffectInsert      *HarnessAtomicInsert
+	EffectUpdate      *HarnessAtomicUpdate
+	ProjectionUpdates []HarnessAtomicUpdate
+	ProjectionInserts []HarnessAtomicInsert
 }
 
 func (plan HarnessAtomicCommitPlan) Validate() error {
@@ -68,6 +70,16 @@ func (plan HarnessAtomicCommitPlan) Validate() error {
 	}
 	if plan.EffectUpdate != nil && (plan.EffectUpdate.Table == "" || len(plan.EffectUpdate.Assignments) == 0 || plan.EffectUpdate.Predicate == nil) {
 		return fmt.Errorf("Harness atomic Effect update is invalid")
+	}
+	for _, update := range plan.ProjectionUpdates {
+		if update.Table == "" || len(update.Assignments) == 0 || update.Predicate == nil {
+			return fmt.Errorf("Harness atomic projection update is invalid")
+		}
+	}
+	for _, insert := range plan.ProjectionInserts {
+		if insert.Table == "" || len(insert.Columns) == 0 || len(insert.Columns) != len(insert.Values) {
+			return fmt.Errorf("Harness atomic projection insert is invalid")
+		}
 	}
 	return nil
 }
@@ -274,6 +286,7 @@ func (plan AgentTaskAtomicClaimPlan) Validate() error {
 type Engine interface {
 	ormdriver.Profile
 	BuildAgentSchemaDialectStatements(ormschema.Renderer, AgentSchemaPlan) ([]string, error)
+	SupportsHarnessAtomicCommit() bool
 	CommitHarnessAtomically(context.Context, sqlhost.Database, query.Renderer, HarnessAtomicCommitPlan) (HarnessAtomicCommitResult, error)
 	CommitAgentTaskAdmission(context.Context, sqlhost.Database, query.Renderer, AgentTaskAtomicAdmissionPlan) (AgentTaskAtomicAdmissionResult, error)
 	CommitConversationInputAdmission(context.Context, sqlhost.Database, query.Renderer, ConversationInputAdmissionPlan) (ConversationInputAdmissionResult, error)

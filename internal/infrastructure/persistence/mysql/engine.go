@@ -16,6 +16,8 @@ type Engine struct{ ormmysql.Profile }
 
 func NewEngine() agentdriver.Engine { return Engine{Profile: ormmysql.NewProfile()} }
 
+func (Engine) SupportsHarnessAtomicCommit() bool { return false }
+
 func (Engine) BuildAgentSchemaDialectStatements(renderer ormschema.Renderer, plan agentdriver.AgentSchemaPlan) ([]string, error) {
 	if renderer == nil {
 		return nil, fmt.Errorf("build MySQL Agent schema: renderer is required")

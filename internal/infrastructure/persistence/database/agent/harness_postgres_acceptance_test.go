@@ -17,8 +17,10 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	agentexecution "github.com/domainry/domainry-agent/internal/execution"
 	"github.com/domainry/domainry-agent/internal/harness"
+	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 	agentpostgres "github.com/domainry/domainry-agent/internal/infrastructure/persistence/postgres"
 	"github.com/domainry/domainry-agent/internal/testsupport/databasetest"
 	sharedworkerscope "github.com/domainry/domainry-foundation/workerscope"
@@ -172,6 +174,120 @@ func TestHarnessCommitStorePostgreSQLOrdinaryStartDispatchAndSettleUseOneStateme
 	}
 	if runStatus != string(harness.RunStateRunning) || effectStatus != string(harness.EffectStateSucceeded) {
 		t.Fatalf("atomic settlement Run status=%q Effect status=%q", runStatus, effectStatus)
+	}
+}
+
+func TestConversationPostgreSQLOrdinaryTerminalUsesThreeReadsAndOneAtomicCommit(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	repository := newTestConversationStore(t, fixture.store)
+	authority := conversationTestAuthority()
+	conversation, err := repository.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "atomic-conversation-terminal"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repository.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "atomic-conversation-terminal-message", Message: "finish"}, authority); err != nil {
+		t.Fatal(err)
+	}
+	claim, found, err := repository.Claim(t.Context(), authority.RuntimeID, "atomic-conversation-terminal-worker", time.Minute)
+	if err != nil || !found {
+		t.Fatalf("claim ordinary Conversation found=%v err=%v", found, err)
+	}
+	stores, err := harnessports.NewRunStores(repository, repository)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime, err := agentexecution.NewRunRuntime(harness.NewStateMachineKernel(), stores, agentexecution.WallClock{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := runtime.Open(t.Context(), agentexecution.RunLease{
+		Namespace: enterpriseconversation.RunNamespace,
+		ScopeKey:  enterpriseconversation.RunScopeKey(claim.Authority, claim.Run.ConversationID),
+		RunID:     harness.RunID(claim.Run.ID),
+		Fence:     harness.LeaseFence{Owner: claim.Owner, Token: claim.Fence},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = session.Start(t.Context(), agentexecution.DecisionParticipants{}); err != nil {
+		t.Fatal(err)
+	}
+	input := executionStoreInput()
+	input.Tools = nil
+	if _, _, err = repository.ExecutionStep(t.Context(), claim, 0, &input); err != nil {
+		t.Fatal(err)
+	}
+	result := agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "done"}, FinishReason: "stop", Model: "atomic-model"}
+	if err = repository.CompleteExecutionStep(t.Context(), claim, 0, result); err != nil {
+		t.Fatal(err)
+	}
+	projection := enterpriseconversation.TerminalProjection{
+		Authority: claim.Authority, ConversationID: claim.Run.ConversationID, RunID: claim.Run.ID,
+		LeaseOwner: claim.Owner, Fence: claim.Fence, Result: agentsdk.ConversationModelResult{Content: "done", Model: "atomic-model"},
+	}
+	payload, err := harness.FreezeInputSnapshot(enterpriseconversation.TerminalProjectionContract, 1, projection)
+	if err != nil {
+		t.Fatal(err)
+	}
+	participants := agentexecution.DecisionParticipants{Projections: []harness.ProjectionMutation{{
+		HandlerKey: enterpriseconversation.TerminalProjectionHandlerKey, IdempotencyKey: enterpriseconversation.TerminalProjectionIdempotencyKey(claim.Run.ID), Payload: payload,
+	}}}
+	fixture.postgresql.ResetStatementCount()
+	if _, err = session.Complete(t.Context(), participants); err != nil {
+		t.Fatalf("commit ordinary Conversation terminal Decision: %v", err)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 4 {
+		t.Fatalf("ordinary Conversation terminal statements=%d want=4", statements)
+	}
+
+	var productStatus, kernelStatus, assistantMessageID string
+	if err = fixture.store.Database().QueryRowContext(t.Context(), "SELECT status,kernel_status,conversation_assistant_message_id FROM "+fixture.store.Renderer().Table(agentRunTable)+" WHERE run_kind=$1 AND scope_key=$2 AND run_id=$3", enterpriseconversation.RunNamespace, enterpriseconversation.RunScopeKey(claim.Authority, claim.Run.ConversationID), claim.Run.ID).Scan(&productStatus, &kernelStatus, &assistantMessageID); err != nil {
+		t.Fatal(err)
+	}
+	var activeRunID string
+	if err = fixture.store.Database().QueryRowContext(t.Context(), "SELECT active_run_id FROM "+fixture.store.Renderer().Table("_agent_conversations")+" WHERE owner_key=$1 AND conversation_id=$2", conversationOwner(authority), conversation.ID).Scan(&activeRunID); err != nil {
+		t.Fatal(err)
+	}
+	var terminalEvents int
+	if err = fixture.store.Database().QueryRowContext(t.Context(), "SELECT count(*) FROM "+fixture.store.Renderer().Table(conversationItemTable)+" WHERE owner_key=$1 AND conversation_id=$2 AND run_id=$3 AND item_kind=$4 AND CAST(payload_json AS TEXT) LIKE '%\"type\":\"run.completed\"%'", conversationOwner(authority), conversation.ID, claim.Run.ID, conversationItemRunEvent).Scan(&terminalEvents); err != nil {
+		t.Fatal(err)
+	}
+	if productStatus != "completed" || kernelStatus != string(harness.RunStateCompleted) || assistantMessageID == "" || activeRunID != "" || terminalEvents != 1 {
+		t.Fatalf("ordinary Conversation terminal projection product=%q kernel=%q message=%q active=%q events=%d", productStatus, kernelStatus, assistantMessageID, activeRunID, terminalEvents)
+	}
+}
+
+func TestConversationPostgreSQLOrdinaryReplyFinishCreatesMessageAtomically(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	repository := newTestConversationStore(t, fixture.store)
+	authority := conversationTestAuthority()
+	conversation, err := repository.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "atomic-conversation-reply"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = repository.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "atomic-conversation-reply-message", Message: "finish"}, authority); err != nil {
+		t.Fatal(err)
+	}
+	claim, found, err := repository.Claim(t.Context(), authority.RuntimeID, "atomic-conversation-reply-worker", time.Minute)
+	if err != nil || !found {
+		t.Fatalf("claim ordinary Conversation reply found=%v err=%v", found, err)
+	}
+	fixture.postgresql.ResetStatementCount()
+	if err = repository.Finish(t.Context(), claim, agentsdk.ConversationModelResult{Content: "done", Model: "atomic-model"}, ""); err != nil {
+		t.Fatalf("finish ordinary Conversation reply: %v", err)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 6 {
+		t.Fatalf("ordinary Conversation reply Finish statements=%d want=6", statements)
+	}
+	var messages, terminalEvents int
+	if err = fixture.store.Database().QueryRowContext(t.Context(), "SELECT count(*) FROM "+fixture.store.Renderer().Table(conversationItemTable)+" WHERE owner_key=$1 AND conversation_id=$2 AND run_id=$3 AND item_kind=$4 AND message_role='assistant'", conversationOwner(authority), conversation.ID, claim.Run.ID, conversationItemMessage).Scan(&messages); err != nil {
+		t.Fatal(err)
+	}
+	if err = fixture.store.Database().QueryRowContext(t.Context(), "SELECT count(*) FROM "+fixture.store.Renderer().Table(conversationItemTable)+" WHERE owner_key=$1 AND conversation_id=$2 AND run_id=$3 AND item_kind=$4 AND CAST(payload_json AS TEXT) LIKE '%\"type\":\"run.completed\"%'", conversationOwner(authority), conversation.ID, claim.Run.ID, conversationItemRunEvent).Scan(&terminalEvents); err != nil {
+		t.Fatal(err)
+	}
+	if messages != 1 || terminalEvents != 1 {
+		t.Fatalf("ordinary Conversation reply messages=%d terminal_events=%d", messages, terminalEvents)
 	}
 }
 

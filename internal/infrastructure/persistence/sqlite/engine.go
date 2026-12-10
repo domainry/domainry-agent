@@ -17,6 +17,8 @@ type Engine struct{ ormsqlite.Profile }
 
 func NewEngine() agentdriver.Engine { return Engine{Profile: ormsqlite.NewProfile()} }
 
+func (Engine) SupportsHarnessAtomicCommit() bool { return false }
+
 func (Engine) BuildAgentSchemaDialectStatements(renderer ormschema.Renderer, plan agentdriver.AgentSchemaPlan) ([]string, error) {
 	if renderer == nil {
 		return nil, fmt.Errorf("build SQLite Agent schema: renderer is required")

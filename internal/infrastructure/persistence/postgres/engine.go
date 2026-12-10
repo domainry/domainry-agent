@@ -16,6 +16,8 @@ type Engine struct{ ormpostgres.Profile }
 
 func NewEngine() agentdriver.Engine { return Engine{Profile: ormpostgres.NewProfile()} }
 
+func (Engine) SupportsHarnessAtomicCommit() bool { return true }
+
 func (Engine) BuildAgentSchemaDialectStatements(renderer ormschema.Renderer, plan agentdriver.AgentSchemaPlan) ([]string, error) {
 	if renderer == nil {
 		return nil, fmt.Errorf("build PostgreSQL Agent schema: renderer is required")

@@ -2,10 +2,17 @@ package agent
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
+	"strings"
+	"time"
 
+	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	enterprisetask "github.com/domainry/domainry-agent/internal/enterprise/task"
 	"github.com/domainry/domainry-agent/internal/harness"
 	agentdriver "github.com/domainry/domainry-agent/internal/infrastructure/persistence/driver"
@@ -180,12 +187,214 @@ func ordinaryTaskTerminalAtomicProjection(request harness.CommitRequest) ([]agen
 	return assignments, predicate, true, nil
 }
 
+type conversationTerminalAtomicProjectionPlan struct {
+	runAssignments    []agentdriver.HarnessAtomicAssignment
+	runPredicate      query.Predicate
+	projectionUpdates []agentdriver.HarnessAtomicUpdate
+	projectionInserts []agentdriver.HarnessAtomicInsert
+}
+
+func conversationTerminalRunAtomicAssignments(row conversationRunRow, payload []byte) []agentdriver.HarnessAtomicAssignment {
+	return []agentdriver.HarnessAtomicAssignment{
+		{Column: "authority_tenant_id", Value: row.Authority.TenantID},
+		{Column: "user_id", Value: row.Authority.UserID},
+		{Column: "role_key", Value: row.Authority.RoleKey},
+		{Column: "conversation_agent_id", Value: conversationRunAgentID(row.Run)},
+		{Column: "status", Value: row.Run.Status},
+		{Column: "memory_candidate_state", Value: memoryCandidateState(row.Run.Memory)},
+		{Column: "lease_owner", Value: row.Owner},
+		{Column: "fencing_token", Value: row.Fence},
+		{Column: "lease_expires_at", Value: row.Expires},
+		{Column: "event_seq", Value: row.EventSeq},
+		{Column: "conversation_attempt", Value: row.Run.Attempt},
+		{Column: "conversation_user_seq", Value: row.Run.UserSeq},
+		{Column: "conversation_assistant_message_id", Value: row.Run.AssistantMessageID},
+		{Column: "conversation_last_input_seq", Value: row.Run.LastInputSeq},
+		{Column: "conversation_error_code", Value: row.Run.ErrorCode},
+		{Column: "updated_at", Value: row.Run.UpdatedAt.UnixMilli()},
+		{Column: "conversation_draft_text", Value: row.Run.DraftText},
+		{Column: "conversation_draft_bytes", Value: row.Run.DraftBytes},
+		{Column: "conversation_draft_message_id", Value: row.Run.DraftMessageID},
+		{Column: "conversation_draft_message_seq", Value: row.Run.DraftMessageSeq},
+		{Column: "conversation_model", Value: row.Run.Model},
+		{Column: "conversation_eligible_at", Value: row.EligibleAt.UnixMilli()},
+		{Column: "conversation_model_present", Value: row.ModelPresent},
+		{Column: "conversation_model_run_attempt", Value: row.ModelRunAttempt},
+		{Column: "conversation_model_step", Value: row.ModelStep},
+		{Column: "conversation_model_attempt", Value: row.ModelAttempt},
+		{Column: "payload_json", Value: payload},
+	}
+}
+
+func conversationTerminalAggregateAtomicUpdate(conversation agentsdk.Conversation, expectedRevision int64, expectedActiveRunID string, authority agentsdk.ConversationAuthority) agentdriver.HarnessAtomicUpdate {
+	bindingKind, bindingKey := conversationBindingProjection(conversation)
+	forkConversationID, forkRunID, forkBoundaryEventSeq, forkCreatedAt := conversationForkProjection(conversation)
+	return agentdriver.HarnessAtomicUpdate{
+		Table: "_agent_conversations",
+		Assignments: []agentdriver.HarnessAtomicAssignment{
+			{Column: "binding_kind", Value: bindingKind}, {Column: "binding_key", Value: bindingKey},
+			{Column: "runtime_id", Value: conversation.RuntimeID}, {Column: "authority_tenant_id", Value: conversation.TenantID}, {Column: "user_id", Value: conversation.UserID},
+			{Column: "delegation_id", Value: conversation.DelegationID}, {Column: "agent_id", Value: conversation.AgentID},
+			{Column: "fork_conversation_id", Value: forkConversationID}, {Column: "fork_run_id", Value: forkRunID}, {Column: "fork_boundary_event_seq", Value: forkBoundaryEventSeq}, {Column: "fork_created_at", Value: forkCreatedAt},
+			{Column: "title", Value: conversation.Title}, {Column: "search_title", Value: strings.ToLower(conversation.Title)}, {Column: "title_origin", Value: conversation.TitleOrigin}, {Column: "title_status", Value: conversation.TitleStatus},
+			{Column: "memory_enabled", Value: conversation.MemoryEnabled}, {Column: "memory_preference_mode", Value: conversation.MemoryPreference.Mode}, {Column: "memory_retrieval_mode", Value: conversation.MemoryPreference.RetrievalMode},
+			{Column: "memory_project_only", Value: conversation.MemoryPreference.ProjectOnly}, {Column: "memory_project_id", Value: conversation.MemoryPreference.ProjectID},
+			{Column: "updated_at", Value: conversation.UpdatedAt.UnixMilli()}, {Column: "revision", Value: conversation.Revision}, {Column: "archived", Value: boolNumber(conversation.Archived)},
+			{Column: "last_seq", Value: conversation.LastSeq}, {Column: "active_run_id", Value: conversation.ActiveRunID}, {Column: "summary_id", Value: conversation.SummaryID},
+		},
+		Predicate: query.And(conversationScope(authority, conversation.ID), query.Equal("revision", expectedRevision), query.Equal("active_run_id", expectedActiveRunID)),
+	}
+}
+
+func (store *ConversationStore) compileOrdinaryConversationTerminalAtomicProjection(ctx context.Context, projection enterpriseconversation.TerminalProjection) (conversationTerminalAtomicProjectionPlan, bool, error) {
+	if store == nil || store.store == nil || projection.ErrorCode != "" || strings.TrimSpace(projection.Result.Content) == "" || projection.Result.Memory != nil {
+		return conversationTerminalAtomicProjectionPlan{}, false, nil
+	}
+	now := time.Now().UTC()
+	row, err := store.runRow(ctx, store.store.Database(), projection.ConversationID, projection.RunID, projection.Authority)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return conversationTerminalAtomicProjectionPlan{}, false, nil
+		}
+		return conversationTerminalAtomicProjectionPlan{}, true, err
+	}
+	if row.Run.Status != "running" || row.Owner != projection.LeaseOwner || row.Fence != projection.Fence || row.Expires <= now.UnixMilli() ||
+		row.Run.BackgroundTask != nil || row.Run.Plan != nil || conversationRunAgentID(row.Run) != "default" || row.Run.DraftBytes != 0 || row.Run.DraftText != "" {
+		return conversationTerminalAtomicProjectionPlan{}, false, nil
+	}
+	conversation, err := store.get(ctx, store.store.Database(), projection.ConversationID, projection.Authority)
+	if err != nil {
+		return conversationTerminalAtomicProjectionPlan{}, true, err
+	}
+	if conversation.ActiveRunID != row.Run.ID {
+		return conversationTerminalAtomicProjectionPlan{}, false, nil
+	}
+	step := conversationResultMessageStep(row.Run, projection.Result.Content)
+	generation := conversationMessageGeneration(row, step)
+	generation.Status = "completed"
+	messageID := "msg_" + conversationStringsHash(row.Run.ID, strconv.Itoa(generation.RunAttempt), strconv.Itoa(generation.Step), strconv.Itoa(generation.ModelAttempt))[:32]
+	messagePredicate := query.And(conversationItemScope(row.Authority, row.Run.ConversationID, conversationItemMessage), query.Equal("reference_id", messageID))
+	messageLookup := query.NewSelectBuilder(store.store.Renderer(), conversationItemTable).Columns("id").Where(messagePredicate).Limit(1)
+	projectionInserts := make([]agentdriver.HarnessAtomicInsert, 0, 2)
+	var message agentsdk.ConversationMessage
+	var messageEligibility query.Predicate
+	if step >= 0 {
+		statement, arguments, buildErr := query.NewSelectBuilder(store.store.Renderer(), conversationItemTable).Columns(conversationMessageRecordColumns...).Where(messagePredicate).Build()
+		if buildErr != nil {
+			return conversationTerminalAtomicProjectionPlan{}, true, buildErr
+		}
+		record, messageErr := scanConversationMessageRecord(store.store.Database().QueryRowContext(ctx, statement, arguments...))
+		if messageErr != nil {
+			if errors.Is(messageErr, sql.ErrNoRows) {
+				return conversationTerminalAtomicProjectionPlan{}, false, nil
+			}
+			return conversationTerminalAtomicProjectionPlan{}, true, messageErr
+		}
+		message = record.message
+		if message.ID != messageID || message.ConversationID != row.Run.ConversationID || message.RunID != row.Run.ID || message.Role != "assistant" || message.Content != projection.Result.Content ||
+			message.Generation == nil || *message.Generation != generation || message.Seq != conversation.LastSeq {
+			return conversationTerminalAtomicProjectionPlan{}, false, nil
+		}
+		messageEligibility = query.ExistsSubquery(query.NewSelectBuilder(store.store.Renderer(), conversationItemTable).Columns("id").Where(query.And(
+			messagePredicate, query.Equal("run_id", message.RunID), query.Equal("seq", message.Seq), query.Equal("message_role", message.Role), query.Equal("message_has_content", strings.TrimSpace(message.Content) != ""),
+		)).Limit(1))
+	} else {
+		message = agentsdk.ConversationMessage{
+			ID: messageID, ConversationID: conversation.ID, RunID: row.Run.ID, Seq: conversation.LastSeq + 1,
+			Role: "assistant", Content: projection.Result.Content, Generation: &generation, CreatedAt: now,
+		}
+		messageEligibility = query.NotExistsSubquery(messageLookup)
+		projectionInserts = append(projectionInserts, agentdriver.HarnessAtomicInsert{
+			Table: conversationItemTable,
+			Columns: []string{
+				"owner_key", "conversation_id", "item_kind", "item_key", "reference_id", "run_id", "seq", "message_role", "message_has_content", "created_at", "search_text", "payload_json",
+			},
+			Values: []any{
+				conversationOwner(row.Authority), message.ConversationID, conversationItemMessage, strconv.FormatInt(message.Seq, 10), message.ID, message.RunID, message.Seq,
+				message.Role, true, timeMillisValue(message.CreatedAt), conversationMessageSearchText(message), conversationMessagePayloadParam(message),
+			},
+		})
+	}
+
+	old := row
+	row.Run.Status, row.Run.ErrorCode, row.Run.Model, row.Run.Usage, row.Run.Memory = "completed", "", projection.Result.Model, projection.Result.Usage, nil
+	row.Owner, row.Expires, row.Run.AssistantMessageID = "", 0, message.ID
+	row.Run.DraftText, row.Run.DraftBytes = "", 0
+	conversationExpectedRevision := conversation.Revision
+	conversationExpectedActiveRunID := conversation.ActiveRunID
+	conversation.ActiveRunID, conversation.LastSeq = "", message.Seq
+	conversation.Revision = conversationExpectedRevision + 1
+	conversation.UpdatedAt = now.Truncate(time.Millisecond)
+	eventData := map[string]any{"attempt": row.Run.Attempt, "assistant_message_id": row.Run.AssistantMessageID, "error_code": ""}
+	compaction, err := newConversationCompactionProjection("run.completed", eventData, row.Run.Attempt)
+	if err != nil {
+		return conversationTerminalAtomicProjectionPlan{}, true, err
+	}
+	if err = projectConversationExecutionEvent(&row.Run, "run.completed", eventData); err != nil {
+		return conversationTerminalAtomicProjectionPlan{}, true, err
+	}
+	row.EventSeq++
+	row.Run.LastEventSeq, row.Run.UpdatedAt = row.EventSeq, now
+	event := agentsdk.ConversationEvent{RunID: row.Run.ID, Seq: row.EventSeq, Type: "run.completed", Data: eventData, CreatedAt: now}
+	payload, err := conversationRunPayload(row)
+	if err != nil {
+		return conversationTerminalAtomicProjectionPlan{}, true, err
+	}
+	eventColumns := []string{"owner_key", "conversation_id", "item_kind", "item_key", "reference_id", "run_id", "seq", "created_at", "payload_json"}
+	eventColumns = append(eventColumns, conversationCompactionProjectionColumns...)
+	eventValues := []any{conversationOwner(row.Authority), row.Run.ConversationID, conversationItemRunEvent, conversationRunEventItemKey(row.Run.ID, event.Seq), conversationRunEventItemKey(row.Run.ID, event.Seq), row.Run.ID, event.Seq, now.UnixMilli(), conversationJSONParam(event)}
+	eventValues = append(eventValues, compaction.values()...)
+	projectionInserts = append(projectionInserts, agentdriver.HarnessAtomicInsert{Table: conversationItemTable, Columns: eventColumns, Values: eventValues})
+	return conversationTerminalAtomicProjectionPlan{
+		runAssignments: conversationTerminalRunAtomicAssignments(row, payload),
+		runPredicate: query.And(
+			query.Equal("status", old.Run.Status), query.Equal("lease_owner", old.Owner), query.Equal("fencing_token", old.Fence), query.Equal("lease_expires_at", old.Expires), query.Equal("event_seq", old.EventSeq),
+			messageEligibility,
+		),
+		projectionUpdates: []agentdriver.HarnessAtomicUpdate{conversationTerminalAggregateAtomicUpdate(conversation, conversationExpectedRevision, conversationExpectedActiveRunID, projection.Authority)},
+		projectionInserts: projectionInserts,
+	}, true, nil
+}
+
+func (store *HarnessCommitStore) ordinaryConversationTerminalAtomicProjection(ctx context.Context, request harness.CommitRequest) (conversationTerminalAtomicProjectionPlan, bool, error) {
+	if request.RunNamespace != enterpriseconversation.RunNamespace || len(request.Projections) != 1 || len(request.PreparedEffects) != 0 {
+		return conversationTerminalAtomicProjectionPlan{}, false, nil
+	}
+	mutation := request.Projections[0]
+	if mutation.HandlerKey != enterpriseconversation.TerminalProjectionHandlerKey || mutation.Payload.Contract() != enterpriseconversation.TerminalProjectionContract || mutation.Payload.Version() != 1 {
+		return conversationTerminalAtomicProjectionPlan{}, false, nil
+	}
+	handler, ok := store.handlers[enterpriseconversation.TerminalProjectionHandlerKey].(conversationTerminalProjectionHandler)
+	if !ok || handler.store == nil {
+		return conversationTerminalAtomicProjectionPlan{}, false, nil
+	}
+	var projection enterpriseconversation.TerminalProjection
+	if err := json.Unmarshal(mutation.Payload.Payload(), &projection); err != nil {
+		return conversationTerminalAtomicProjectionPlan{}, true, fmt.Errorf("decode ordinary Conversation terminal projection: %w", err)
+	}
+	if !projection.Valid() || projection.RunID != string(request.Decision.Transition.After.RunID()) || projection.LeaseOwner != request.Fence.Owner || projection.Fence != request.Fence.Token {
+		return conversationTerminalAtomicProjectionPlan{}, false, nil
+	}
+	effects, err := newHarnessEffectMutationBatch(request)
+	if err != nil {
+		return conversationTerminalAtomicProjectionPlan{}, true, err
+	}
+	if len(effects.inserts) != 0 || len(effects.updates) != 0 || request.Decision.Transition.After.Status() != harness.RunStateCompleted {
+		return conversationTerminalAtomicProjectionPlan{}, false, nil
+	}
+	return handler.store.compileOrdinaryConversationTerminalAtomicProjection(ctx, projection)
+}
+
 func (s *HarnessCommitStore) tryCommitDecisionAtomically(ctx context.Context, request harness.CommitRequest, item harnessBatchCommitItem) (harness.CommitReceipt, bool, error) {
 	if s == nil || s.store == nil || len(request.Events) != 0 || len(request.Outbox) != 0 {
 		return harness.CommitReceipt{}, false, nil
 	}
+	engine := s.store.DatabaseEngine()
+	if engine == nil || !engine.SupportsHarnessAtomicCommit() {
+		return harness.CommitReceipt{}, false, nil
+	}
 	signal := request.Decision.Transition.Signal
-	if signal != harness.SignalKindStart && signal != harness.SignalKindDispatchStarted && signal != harness.SignalKindEffectsSettled && signal != harness.SignalKindEffectsSettledComplete {
+	if signal != harness.SignalKindStart && signal != harness.SignalKindDispatchStarted && signal != harness.SignalKindEffectsSettled && signal != harness.SignalKindEffectsSettledComplete && signal != harness.SignalKindComplete {
 		return harness.CommitReceipt{}, false, nil
 	}
 	after := request.Decision.Transition.After
@@ -239,7 +448,7 @@ func (s *HarnessCommitStore) tryCommitDecisionAtomically(ctx context.Context, re
 				query.Equal("effect_id", string(row.effectID)), query.Equal("status", string(row.previousState)),
 			),
 		}
-	} else {
+	} else if signal == harness.SignalKindEffectsSettledComplete {
 		if len(request.PreparedEffects) != 0 || len(request.Decision.Transition.Before.Effects()) != 1 || len(request.Decision.Transition.After.Effects()) != 1 ||
 			request.Decision.Transition.After.Status() != harness.RunStateCompleted {
 			return harness.CommitReceipt{}, false, nil
@@ -271,8 +480,22 @@ func (s *HarnessCommitStore) tryCommitDecisionAtomically(ctx context.Context, re
 				query.Equal("effect_id", string(row.effectID)), query.Equal("status", string(row.previousState)),
 			),
 		}
+	} else {
+		projectionPlan, eligible, projectionErr := s.ordinaryConversationTerminalAtomicProjection(ctx, request)
+		if projectionErr != nil {
+			return harness.CommitReceipt{}, true, projectionErr
+		}
+		if !eligible {
+			return harness.CommitReceipt{}, false, nil
+		}
+		for _, assignment := range projectionPlan.runAssignments {
+			plan.RunAssignments = setHarnessAtomicAssignment(plan.RunAssignments, assignment.Column, assignment.Value)
+		}
+		plan.RunPredicate = query.And(plan.RunPredicate, projectionPlan.runPredicate)
+		plan.ProjectionUpdates = projectionPlan.projectionUpdates
+		plan.ProjectionInserts = projectionPlan.projectionInserts
 	}
-	result, err := s.store.DatabaseEngine().CommitHarnessAtomically(ctx, s.store.Database(), s.store.Renderer(), plan)
+	result, err := engine.CommitHarnessAtomically(ctx, s.store.Database(), s.store.Renderer(), plan)
 	if err != nil {
 		return harness.CommitReceipt{}, true, fmt.Errorf("commit ordinary Harness transition atomically: %w", err)
 	}

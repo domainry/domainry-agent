@@ -71,7 +71,7 @@ func (Engine) CommitHarnessAtomically(
 	}
 
 	build := &harnessAtomicSQL{renderer: renderer}
-	ctes := make([]string, 0, 4)
+	ctes := make([]string, 0, 4+len(plan.ProjectionUpdates)+len(plan.ProjectionInserts))
 	effectCTE := ""
 	effectRequired := false
 	var effectPredicate string
@@ -108,12 +108,29 @@ func (Engine) CommitHarnessAtomically(
 			" WHERE "+effectPredicate+" AND EXISTS (SELECT 1 FROM updated_run) RETURNING 1 AS applied)")
 	}
 
-	journalFrom := "updated_run"
+	projectionFrom := "updated_run"
 	if effectCTE != "" {
-		journalFrom += " CROSS JOIN " + effectCTE
+		projectionFrom = effectCTE
+	}
+	for index, update := range plan.ProjectionUpdates {
+		predicate, predicateErr := build.predicate(update.Predicate)
+		if predicateErr != nil {
+			return agentdriver.HarnessAtomicCommitResult{Supported: true}, fmt.Errorf("build PostgreSQL Harness projection update %d: %w", index, predicateErr)
+		}
+		name := fmt.Sprintf("projection_update_%d", index)
+		ctes = append(ctes, name+" AS (UPDATE "+renderer.Table(update.Table)+" SET "+build.assignments(update.Assignments)+
+			" WHERE "+predicate+" AND EXISTS (SELECT 1 FROM "+projectionFrom+") RETURNING 1 AS applied)")
+		projectionFrom = name
+	}
+	for index, insert := range plan.ProjectionInserts {
+		name := fmt.Sprintf("projection_insert_%d", index)
+		ctes = append(ctes, name+" AS (INSERT INTO "+renderer.Table(insert.Table)+" ("+
+			harnessAtomicColumns(renderer, insert.Columns)+") SELECT "+build.values(insert.Values)+
+			" FROM "+projectionFrom+" RETURNING 1 AS applied)")
+		projectionFrom = name
 	}
 	ctes = append(ctes, "journal_write AS (INSERT INTO "+renderer.Table(plan.Journal.Table)+" ("+
-		harnessAtomicColumns(renderer, plan.Journal.Columns)+") SELECT "+build.values(plan.Journal.Values)+" FROM "+journalFrom+" RETURNING 1 AS applied)")
+		harnessAtomicColumns(renderer, plan.Journal.Columns)+") SELECT "+build.values(plan.Journal.Values)+" FROM "+projectionFrom+" RETURNING 1 AS applied)")
 
 	effectCount := "0"
 	expectedEffectCount := "0"
