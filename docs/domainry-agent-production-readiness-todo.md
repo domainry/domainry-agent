@@ -84,6 +84,7 @@
 - 将空 Memory Candidate 恢复探测从每次 Conversation Claim 前移到“未领取到 Run”之后，虽然减少 SQL，却移除了现有的隐式 Claim 节流，导致 Task/Conversation 更激烈争用 8 个连接：仅 `8,061` 个终态，Conversation Claim P95 升至 `249ms`、池等待约 `4,137s`。该实验已撤销；在建立独立且有界的恢复调度前，不能只按空查询数量删除当前 pacing。证据：`docs/benchmarks/agent-mixed-load-capacity-w64-r10000-d100ms-2026-12-11-ef57479.json`。
 - PostgreSQL Conversation 普通新 Claim 曾实验把 Run CAS、`run.started` Event、Ready Queue 删除和 tenant/user 公平游标更新合成一个原子 CTE。契约层稳态由 `12` 降到 `8 SQL/Claim`，但 64 Worker 容量样本只完成 `7,919` 个终态，Conversation Claim P95 由混合 Runner 基线的 `148ms` 升到 `253ms`，池等待约 `4,151s`；大 CTE 在持有租户容量守卫时同时触碰更多表和索引，缩短往返却扩大单语句锁临界区。生产 fast path 已撤销，失败证据保留为 `docs/benchmarks/agent-mixed-load-capacity-w64-r10000-d100ms-2026-12-11-0c3fb1c.json`。后续 Claim 优化必须先缩小容量守卫内的职责或改造容量计数事实，不能继续把写入机械合并进守卫事务。
 - PostgreSQL 单表本身不会把不同 Run 串行化；当前长负载拐点来自本机 8 连接池、恢复探测和少数共享调度行的竞争。生产连接池与 PostgreSQL 参数仍需在部署环境复测，但不能替代代码侧往返收敛。
+- Claim 的“单次操作 SQL 固定”与“拿到一个 Run 前需要尝试几次”现已分开验收。`TestConversationReadyQueuePostgreSQLStatementBudget` 将普通新 Claim 固定为 `12 SQL/次`、Lease 接管固定为 `10 SQL/次`；1,000/10,000 Run 冻结证据中的 `claim_candidate_statements` 都与实际 candidate attempt 数相等，证明每次候选尝试始终只有 1 条 candidate SQL。两档每个成功 Claim 的尝试数分别为 `1.071/1.093`，差异来自并发竞争和空尝试，不是 SQL 数随队列宽度增长。证据：`docs/benchmarks/agent-mixed-load-capacity-w16-r{1000,10000}-d100ms-2026-12-11-1fcee69.json`。
 - 数据库特有 DDL 已从通用 `schema.go` 移回具体 Engine：PostgreSQL Engine 负责 sequence 与 partial takeover index，SQLite Engine 负责 partial index，MySQL Engine 负责完整复合索引。SaaS Workflow Callback 的领取/释放/确认也已补齐远端 CAS Port，Module/SaaS 不再因部署方式丢失终态投影能力。当前工作区已通过带本地 PostgreSQL 的 `go test ./...`、`go vet ./...`、`go build ./...` 和 `git diff --check`。
 
 新增 P0 收敛项：
@@ -110,7 +111,7 @@
 
 - [ ] 重复 Claim、任务丢失、旧 Fence 提交、错误业务副作用均为 `0`。
 - [x] General Lane 饱和时 Interactive 仍由保留 Lane 启动，不能排在长 Task 后面。
-- [ ] 1,000 与 10,000 排队 Run 下单次 Claim 的 SQL 数保持固定。
+- [x] 1,000 与 10,000 排队 Run 下单次 Claim 的 SQL 数保持固定；总候选尝试次数允许随竞争变化并单独记录。
 - [x] 无数据库死锁、无无界 Goroutine/Heap 增长、无连接池永久等待；当前失败是有界完成期限内未清空积压，不得混淆为资源泄漏。
 - [x] 首次固定 Runner 结果冻结为容量基线；后续不得通过放宽阈值掩盖回归。
 
