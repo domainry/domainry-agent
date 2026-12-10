@@ -675,6 +675,13 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 		if old.Fence != candidate.fence || old.Run.Status != candidate.status || string(old.KernelStatus) != candidate.kernelStatus || conversationRunAgentID(old.Run) != candidate.agentID {
 			return fmt.Errorf("Conversation Ready Queue physical projection drift for run %q", candidate.runID)
 		}
+		capacityGuard, capacityErr := s.acquireConversationClaimCapacityGuard(ctx, tx, old)
+		if capacityErr != nil {
+			return capacityErr
+		}
+		if !capacityGuard {
+			return nil
+		}
 		available, nextReadyAt, capacityErr := s.peerAgentCapacity(ctx, tx, old)
 		if capacityErr != nil {
 			return capacityErr
@@ -708,18 +715,6 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 			v.Run.Attempt++
 			v.Run.DraftText, v.Run.DraftBytes = "", 0
 			v.ModelPresent, v.ModelRunAttempt, v.ModelStep, v.ModelAttempt = false, 0, 0, 0
-		}
-		// Candidate selection already holds the Run row. Load and validate the
-		// independent Conversation projection before acquiring the tenant-wide
-		// capacity guard so unrelated reads do not lengthen the only serialized
-		// section. The running-count check and the queued->running CAS remain in
-		// the same guarded transaction.
-		capacityGuard, capacityErr := s.acquireConversationClaimCapacityGuard(ctx, tx, old)
-		if capacityErr != nil {
-			return capacityErr
-		}
-		if !capacityGuard {
-			return nil
 		}
 		if capacityErr = s.checkConversationRunningCapacity(ctx, tx, old.Authority); capacityErr != nil {
 			var coded *agentsdk.Error
