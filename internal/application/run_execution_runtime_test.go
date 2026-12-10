@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -170,8 +171,10 @@ func TestRunExecutionRuntimeDrainsDurableBacklogWithoutWaitingForAnotherRecovery
 
 func TestRunExecutionRuntimeYieldsRecoveryToQueuedCommittedWakeups(t *testing.T) {
 	source := &recoveryBacklogSource{remaining: 1, drained: make(chan struct{})}
-	wakeups := make(chan RunExecutionLocator, 1)
-	wakeups <- RunExecutionLocator{Source: taskRunExecutionSource, TenantID: "tenant", RunID: "run"}
+	wakeups := newRunExecutionWakeQueue(1, []RunExecutionSource{source})
+	if !wakeups.offer(RunExecutionLocator{Source: taskRunExecutionSource, TenantID: "tenant", RunID: "run"}) {
+		t.Fatal("committed wakeup was not queued")
+	}
 	runtime := &RunExecutionRuntime{phase: runExecutionRuntimeRunning, idle: closedSignal()}
 	var next atomic.Uint64
 
@@ -189,7 +192,10 @@ func TestRunExecutionRuntimeYieldsRecoveryToQueuedCommittedWakeups(t *testing.T)
 		t.Fatalf("recoveries=%d while a committed wakeup was queued", recoveries)
 	}
 
-	<-wakeups
+	if _, found := wakeups.pop(); !found {
+		t.Fatal("committed wakeup disappeared")
+	}
+	wakeups.delivered()
 	result, err = runtime.drainRecovery(t.Context(), wakeups, []RunExecutionSource{source}, &next, &runExecutionRecoveryLane{})
 	if err != nil {
 		t.Fatal(err)
@@ -202,7 +208,7 @@ func TestRunExecutionRuntimeYieldsRecoveryToQueuedCommittedWakeups(t *testing.T)
 func TestRunExecutionRuntimeRateLimitsIdleRecoveryPerLane(t *testing.T) {
 	source := &recoveryBacklogSource{drained: make(chan struct{})}
 	runtime := &RunExecutionRuntime{phase: runExecutionRuntimeRunning, idle: closedSignal(), recoveryInterval: time.Hour}
-	wakeups := make(chan RunExecutionLocator)
+	wakeups := newRunExecutionWakeQueue(1, []RunExecutionSource{source})
 	var next atomic.Uint64
 	recovery := &runExecutionRecoveryLane{}
 
@@ -226,12 +232,45 @@ func TestRunExecutionRuntimeWakeBufferCapacityIsIndependentOfWorkerCount(t *test
 		if err != nil {
 			t.Fatalf("workers=%d: %v", workers, err)
 		}
-		if got := cap(runtime.generalWakeups); got != runExecutionWakeBufferCapacity {
+		if got := runtime.generalWakeups.capacity; got != runExecutionWakeBufferCapacity {
 			t.Fatalf("workers=%d general wake capacity=%d want=%d", workers, got, runExecutionWakeBufferCapacity)
 		}
-		if got := cap(runtime.interactiveWakeups); got != runExecutionWakeBufferCapacity {
+		if got := runtime.interactiveWakeups.capacity; got != runExecutionWakeBufferCapacity {
 			t.Fatalf("workers=%d interactive wake capacity=%d want=%d", workers, got, runExecutionWakeBufferCapacity)
 		}
+	}
+}
+
+func TestRunExecutionWakeQueueRotatesAcrossSourcesInsteadOfArrivalOrder(t *testing.T) {
+	tasks := newRunExecutionSourceStub(taskRunExecutionSource)
+	conversations := newRunExecutionSourceStub(conversationRunExecutionSource)
+	wakeups := newRunExecutionWakeQueue(16, []RunExecutionSource{tasks, conversations})
+	for index := 0; index < 8; index++ {
+		if !wakeups.offer(RunExecutionLocator{Source: taskRunExecutionSource, RunID: fmt.Sprintf("task-%d", index)}) {
+			t.Fatal("Task wakeup was not queued")
+		}
+	}
+	if !wakeups.offer(RunExecutionLocator{Source: conversationRunExecutionSource, RunID: "conversation-1"}) {
+		t.Fatal("Conversation wakeup was not queued")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	go wakeups.dispatch(ctx)
+	select {
+	case first := <-wakeups.output:
+		if first.Source != conversationRunExecutionSource {
+			t.Fatalf("first fair wakeup source=%q want=%q", first.Source, conversationRunExecutionSource)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("fair wakeup queue did not dispatch")
+	}
+	select {
+	case second := <-wakeups.output:
+		if second.Source != taskRunExecutionSource {
+			t.Fatalf("second fair wakeup source=%q want=%q", second.Source, taskRunExecutionSource)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("fair wakeup queue did not rotate")
 	}
 }
 

@@ -166,8 +166,8 @@ type RunExecutionRuntime struct {
 	generalWorkers     int
 	interactiveWorkers int
 	recoveryInterval   time.Duration
-	generalWakeups     chan RunExecutionLocator
-	interactiveWakeups chan RunExecutionLocator
+	generalWakeups     *runExecutionWakeQueue
+	interactiveWakeups *runExecutionWakeQueue
 	sources            map[string]RunExecutionSource
 	ordered            []RunExecutionSource
 	generalSources     []RunExecutionSource
@@ -187,6 +187,128 @@ type RunExecutionRuntime struct {
 	interactiveNext     atomic.Uint64
 	generalRecovery     runExecutionRecoveryLane
 	interactiveRecovery runExecutionRecoveryLane
+}
+
+// runExecutionWakeQueue keeps committed locators bounded and fair by source.
+// It is only a process-local acceleration path; dropped locators are recovered
+// from the durable queues, whose Lease and Fence remain authoritative.
+type runExecutionWakeQueue struct {
+	mu          sync.Mutex
+	capacity    int
+	size        int
+	dispatching int
+	next        int
+	order       []string
+	queues      map[string][]RunExecutionLocator
+	notify      chan struct{}
+	output      chan RunExecutionLocator
+}
+
+func newRunExecutionWakeQueue(capacity int, sources []RunExecutionSource) *runExecutionWakeQueue {
+	names := make([]string, 0, len(sources))
+	queues := make(map[string][]RunExecutionLocator, len(sources))
+	for _, source := range sources {
+		if source == nil {
+			continue
+		}
+		name := source.Name()
+		if _, found := queues[name]; found {
+			continue
+		}
+		names = append(names, name)
+		queues[name] = nil
+	}
+	sort.Strings(names)
+	return &runExecutionWakeQueue{
+		capacity: capacity, order: names, queues: queues,
+		notify: make(chan struct{}, 1), output: make(chan RunExecutionLocator),
+	}
+}
+
+func (queue *runExecutionWakeQueue) offer(locator RunExecutionLocator) bool {
+	if queue == nil {
+		return false
+	}
+	queue.mu.Lock()
+	if _, found := queue.queues[locator.Source]; !found || queue.size+queue.dispatching >= queue.capacity {
+		queue.mu.Unlock()
+		return false
+	}
+	queue.queues[locator.Source] = append(queue.queues[locator.Source], locator)
+	queue.size++
+	queue.mu.Unlock()
+	select {
+	case queue.notify <- struct{}{}:
+	default:
+	}
+	return true
+}
+
+func (queue *runExecutionWakeQueue) pop() (RunExecutionLocator, bool) {
+	if queue == nil {
+		return RunExecutionLocator{}, false
+	}
+	queue.mu.Lock()
+	defer queue.mu.Unlock()
+	for offset := 0; offset < len(queue.order); offset++ {
+		index := (queue.next + offset) % len(queue.order)
+		name := queue.order[index]
+		items := queue.queues[name]
+		if len(items) == 0 {
+			continue
+		}
+		locator := items[0]
+		items[0] = RunExecutionLocator{}
+		queue.queues[name] = items[1:]
+		queue.size--
+		queue.dispatching++
+		queue.next = (index + 1) % len(queue.order)
+		return locator, true
+	}
+	return RunExecutionLocator{}, false
+}
+
+func (queue *runExecutionWakeQueue) delivered() {
+	if queue == nil {
+		return
+	}
+	queue.mu.Lock()
+	queue.dispatching--
+	queue.mu.Unlock()
+}
+
+func (queue *runExecutionWakeQueue) pending() bool {
+	if queue == nil {
+		return false
+	}
+	queue.mu.Lock()
+	defer queue.mu.Unlock()
+	return queue.size+queue.dispatching > 0
+}
+
+func (queue *runExecutionWakeQueue) dispatch(ctx context.Context) {
+	if queue == nil {
+		return
+	}
+	defer close(queue.output)
+	for {
+		locator, found := queue.pop()
+		if !found {
+			select {
+			case <-ctx.Done():
+				return
+			case <-queue.notify:
+				continue
+			}
+		}
+		select {
+		case <-ctx.Done():
+			queue.delivered()
+			return
+		case queue.output <- locator:
+			queue.delivered()
+		}
+	}
 }
 
 // runExecutionRecoveryLane prevents N idle Worker timers from turning one
@@ -330,11 +452,11 @@ func NewRunExecutionRuntime(workers int, recoveryInterval time.Duration, sources
 	}
 	runtime := &RunExecutionRuntime{
 		workers: workers, generalWorkers: generalWorkers, interactiveWorkers: interactiveWorkers,
-		recoveryInterval:   recoveryInterval,
-		generalWakeups:     make(chan RunExecutionLocator, runExecutionWakeBufferCapacity),
-		interactiveWakeups: make(chan RunExecutionLocator, runExecutionWakeBufferCapacity),
-		sources:            byName, ordered: ordered, generalSources: generalSources, interactiveSources: interactiveSources,
+		recoveryInterval: recoveryInterval,
+		sources:          byName, ordered: ordered, generalSources: generalSources, interactiveSources: interactiveSources,
 	}
+	runtime.generalWakeups = newRunExecutionWakeQueue(runExecutionWakeBufferCapacity, generalSources)
+	runtime.interactiveWakeups = newRunExecutionWakeQueue(runExecutionWakeBufferCapacity, interactiveSources)
 	runtime.idle = closedSignal()
 	for _, source := range ordered {
 		if binder, ok := source.(runExecutionWakeBinder); ok {
@@ -369,8 +491,24 @@ func (runtime *RunExecutionRuntime) Start(parent context.Context) error {
 	// cancellation; detaching here would let leases, Provider calls and
 	// recovery continue after the process owner has stopped the Runtime.
 	ctx, cancel := context.WithCancel(parent)
+	runtime.generalWakeups = newRunExecutionWakeQueue(runExecutionWakeBufferCapacity, runtime.generalSources)
+	runtime.interactiveWakeups = newRunExecutionWakeQueue(runExecutionWakeBufferCapacity, runtime.interactiveSources)
 	runtime.cancel, runtime.phase = cancel, runExecutionRuntimeRunning
 	runtime.workersDone = make(chan struct{})
+	if runtime.generalWorkers > 0 {
+		runtime.wg.Add(1)
+		go func() {
+			defer runtime.wg.Done()
+			runtime.generalWakeups.dispatch(ctx)
+		}()
+	}
+	if runtime.interactiveWorkers > 0 {
+		runtime.wg.Add(1)
+		go func() {
+			defer runtime.wg.Done()
+			runtime.interactiveWakeups.dispatch(ctx)
+		}()
+	}
 	for index := 0; index < runtime.generalWorkers; index++ {
 		runtime.wg.Add(1)
 		go runtime.worker(ctx, "general", index, runtime.generalWakeups, runtime.generalSources, &runtime.generalNext, &runtime.generalRecovery)
@@ -403,9 +541,7 @@ func (runtime *RunExecutionRuntime) Wake(locator RunExecutionLocator) {
 		wakeups = runtime.interactiveWakeups
 		recovery = &runtime.interactiveRecovery
 	}
-	select {
-	case wakeups <- locator:
-	default:
+	if !wakeups.offer(locator) {
 		// Wakeups are explicitly lossy. Periodic recovery claims the durable row.
 		recovery.markDraining()
 	}
@@ -487,7 +623,7 @@ func (runtime *RunExecutionRuntime) Drain(ctx context.Context) (RunExecutionDrai
 	}
 }
 
-func (runtime *RunExecutionRuntime) worker(ctx context.Context, lane string, index int, wakeups <-chan RunExecutionLocator, sources []RunExecutionSource, next *atomic.Uint64, recovery *runExecutionRecoveryLane) {
+func (runtime *RunExecutionRuntime) worker(ctx context.Context, lane string, index int, wakeups *runExecutionWakeQueue, sources []RunExecutionSource, next *atomic.Uint64, recovery *runExecutionRecoveryLane) {
 	defer runtime.wg.Done()
 	recoverTick := func(tickContext context.Context) (workerplatform.TickResult, error) {
 		return runtime.drainRecovery(tickContext, wakeups, sources, next, recovery)
@@ -498,7 +634,7 @@ func (runtime *RunExecutionRuntime) worker(ctx context.Context, lane string, ind
 	}
 	done := workerplatform.StartWakeableRecoveryLoop(ctx, workerplatform.Identity{
 		Owner: "agent", Name: fmt.Sprintf("run_execution_%s_%02d", lane, index),
-	}, runtime.recoveryInterval, wakeups, recoverTick, executeTick)
+	}, runtime.recoveryInterval, wakeups.output, recoverTick, executeTick)
 	<-done
 }
 
@@ -507,11 +643,11 @@ func (runtime *RunExecutionRuntime) worker(ctx context.Context, lane string, ind
 // stops after one Run would make the recovery interval a throughput limit once
 // the in-memory wake buffer fills. A full idle rotation preserves source
 // fairness and proves that the durable backlog has actually been drained.
-func (runtime *RunExecutionRuntime) drainRecovery(ctx context.Context, wakeups <-chan RunExecutionLocator, sources []RunExecutionSource, next *atomic.Uint64, recovery *runExecutionRecoveryLane) (workerplatform.TickResult, error) {
+func (runtime *RunExecutionRuntime) drainRecovery(ctx context.Context, wakeups *runExecutionWakeQueue, sources []RunExecutionSource, next *atomic.Uint64, recovery *runExecutionRecoveryLane) (workerplatform.TickResult, error) {
 	if len(sources) == 0 || next == nil {
 		return workerplatform.TickResult{}, nil
 	}
-	if len(wakeups) > 0 || !recovery.begin(time.Now(), runtime.recoveryInterval) {
+	if wakeups.pending() || !recovery.begin(time.Now(), runtime.recoveryInterval) {
 		return workerplatform.TickResult{}, nil
 	}
 	active := append([]RunExecutionSource(nil), sources...)
@@ -525,7 +661,7 @@ func (runtime *RunExecutionRuntime) drainRecovery(ctx context.Context, wakeups <
 		// worker loop consumes queued locators first. Recovery remains responsible
 		// for dropped wakeups, retries and process-restart backlog once the channel
 		// is empty.
-		if len(wakeups) > 0 {
+		if wakeups.pending() {
 			return total, nil
 		}
 		index := int((next.Add(1) - 1) % uint64(len(active)))
