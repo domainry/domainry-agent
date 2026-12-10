@@ -73,11 +73,10 @@ type conversationRunExecutionSourceAdapter struct {
 	service       *ConversationService
 	validator     activeHarnessRuntimeValidator
 	validationErr error
-	claimGate     chan struct{}
 }
 
 func NewConversationRunExecutionSource(service *ConversationService) RunExecutionSource {
-	source := &conversationRunExecutionSourceAdapter{service: service, claimGate: make(chan struct{}, 1)}
+	source := &conversationRunExecutionSourceAdapter{service: service}
 	if service == nil || service.repo == nil {
 		source.validationErr = fmt.Errorf("Conversation repository is unavailable")
 		return source
@@ -131,22 +130,7 @@ func (source *conversationRunExecutionSourceAdapter) executeNext(ctx context.Con
 	}
 	service := source.service
 	result := workerplatform.TickResult{}
-	// Execution remains as concurrent as the Runtime Worker pool, but one
-	// process does not need dozens of simultaneous claim transactions racing on
-	// the same database capacity guard. This is deliberately a nonblocking gate:
-	// a redundant local wakeup must not occupy a General Worker while another
-	// Worker claims. The durable queue recovers the dropped hint. The gate is
-	// released immediately after Claim; durable Lease/Fence and the database
-	// guard remain the cross-process correctness boundary.
-	select {
-	case source.claimGate <- struct{}{}:
-	case <-ctx.Done():
-		return result, context.Cause(ctx)
-	default:
-		return result, nil
-	}
 	claim, found, err := service.repo.Claim(ctx, service.runtimeID, service.owner, service.options.Lease)
-	<-source.claimGate
 	if err != nil {
 		// Shutdown cancellation still propagates to the Worker, but it is not a
 		// claim failure and must not create a false production error signal.
