@@ -32,7 +32,11 @@ go test -tags=capacity ./internal/integration -run '^TestPostgreSQLMixedRunCapac
 
 JSON 记录源码、Go/PostgreSQL/CPU、负载比例、Worker Lane 拓扑、Claim 与 Interactive 延迟分位数、吞吐、SQL/Run、WAL/Run、连接池等待、数据库锁等待、Goroutine、Heap、Effect 和一致性结果。
 
+Task 与 Conversation 原先使用了不同的 Model Effect 并发装配：Conversation 按 Worker 数配置，Task 却固定使用通用默认值 `4`。当 Worker 大于 4 时，额外 Task 会被内部资源池判为可重试失败，无法形成目标 Worker 容量。当前 Module Assembly 已把 Task 的既有 Model Effect 资源池容量绑定为 `runtime_workers`；JSON 通过 `task_model_effect_capacity` 固化这个事实。这里没有取消资源池，也没有引入另一套锁。
+
 Conversation 的生产上限是单用户最多排队 1,000 个 Run。10,000 Run profile 会按 `conversation_users=ceil(conversation_runs/1000)` 确定性分布到同一 Tenant 的多个用户，而不是放宽现有单用户保护；Tenant 队列上限按本次总 Run 数配置。
+
+负载驱动不替服务重试数据库错误：任何泄漏到 Task Start、Conversation Create/Send 或 Interactive HTTP 的 `40001` 都直接使 profile 失败。所有 SQLSTATE 和对应 SQL 形状仍由 tracer 写入 `transient_query_retries` 与 bounded samples。
 
 Runner 在 General Worker 被受控长 Task 占满时注入 Interactive 请求，并验证 Interactive Provider 在释放 General Provider gate 前已经开始。这个检查证明真实模块路径没有被 General 长任务阻塞。`RunExecutionRuntime` 的“保留 1 个 Interactive Worker”拓扑与隔离语义由 `TestRunExecutionRuntimeReservesInteractiveLaneFromLongTasks` 单独做确定性机制证明；容量 JSON 同时记录 `general_workers=workers-1` 和 `reserved_interactive_workers=1`，不把 HTTP 路径伪装成 Runtime Worker 调度来源。
 

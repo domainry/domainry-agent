@@ -386,6 +386,23 @@ func (s *ConversationStore) claimTransaction(ctx context.Context, fn func(*sql.T
 	return s.transactionWithIsolation(ctx, sql.LevelReadCommitted, fn)
 }
 
+// capacityTransaction uses Read Committed because the tenant capacity row is
+// the explicit serialization point for capacity-sensitive mutations. After a
+// waiter acquires that row it must observe the preceding owner's committed
+// queue/running changes. Serializable retains the waiter's older snapshot and
+// turns the expected hand-off into an avoidable 40001 retry storm.
+func (s *ConversationStore) capacityTransaction(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.transactionWithIsolation(ctx, sql.LevelReadCommitted, fn)
+}
+
+// claimedRunTransaction uses Read Committed only for mutations protected by a
+// claimed Run row lock plus the durable owner/fence CAS. Serializable adds
+// index predicate locks across unrelated Runs and makes independent writes
+// abort one another without strengthening the per-Run ownership contract.
+func (s *ConversationStore) claimedRunTransaction(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.transactionWithIsolation(ctx, sql.LevelReadCommitted, fn)
+}
+
 func (s *ConversationStore) transactionWithIsolation(ctx context.Context, isolation sql.IsolationLevel, fn func(*sql.Tx) error) error {
 	for attempt := 0; ; attempt++ {
 		err := s.transactionOnce(ctx, isolation, fn)

@@ -34,7 +34,7 @@ func DefaultEffectResourceLimits() EffectResourceLimits {
 	return EffectResourceLimits{Model: 4, ReadTool: 16, WriteTool: 4, Code: 2, Interaction: 8}
 }
 
-func (limits EffectResourceLimits) valid() bool {
+func (limits EffectResourceLimits) Valid() bool {
 	for _, value := range []int{limits.Model, limits.ReadTool, limits.WriteTool, limits.Code, limits.Interaction} {
 		if value < 1 || value > 1024 {
 			return false
@@ -67,7 +67,7 @@ type effectResourceController struct {
 }
 
 func newEffectResourceController(limits EffectResourceLimits) (*effectResourceController, error) {
-	if !limits.valid() {
+	if !limits.Valid() {
 		return nil, fmt.Errorf("%w: resource limits", ErrEffectDispatcherInvalid)
 	}
 	return &effectResourceController{limits: limits, inFlight: make(map[EffectResourcePool]int, 5)}, nil

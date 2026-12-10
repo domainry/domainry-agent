@@ -16,8 +16,8 @@ import (
 func (s *ConversationStore) ModelInput(ctx context.Context, claim agentpersistence.ConversationClaim, input *agentsdk.ConversationModelRequest) (agentsdk.ConversationModelRequest, bool, error) {
 	var out agentsdk.ConversationModelRequest
 	found := false
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		row, err := s.claimed(ctx, tx, claim)
+	err := s.claimedRunTransaction(ctx, func(tx *sql.Tx) error {
+		row, err := s.lockedClaimed(ctx, tx, claim)
 		if err != nil {
 			return err
 		}

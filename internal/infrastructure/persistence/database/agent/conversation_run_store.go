@@ -290,6 +290,24 @@ func (s *ConversationStore) runRow(ctx context.Context, db conversationDB, id, r
 	}
 	return scanConversationRun(db.QueryRowContext(ctx, q, args...))
 }
+
+func (s *ConversationStore) claimedRunRow(ctx context.Context, tx *sql.Tx, id, runID string, a agentsdk.ConversationAuthority) (conversationRunRow, error) {
+	if tx == nil || s == nil || s.store == nil || s.store.DatabaseEngine() == nil {
+		return conversationRunRow{}, fmt.Errorf("Conversation claimed Run database engine is unavailable")
+	}
+	builder := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).
+		Columns(conversationRunColumns...).
+		Where(query.And(conversationRunScope(a, id), query.Equal("run_id", runID)))
+	locked, err := s.store.DatabaseEngine().ApplyClaimLock(builder, false)
+	if err != nil {
+		return conversationRunRow{}, fmt.Errorf("apply Conversation claimed Run lock: %w", err)
+	}
+	statement, args, err := locked.Build()
+	if err != nil {
+		return conversationRunRow{}, err
+	}
+	return scanConversationRun(tx.QueryRowContext(ctx, statement, args...))
+}
 func (s *ConversationStore) Run(ctx context.Context, id, runID string, a agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error) {
 	if _, err := s.Get(ctx, id, a); err != nil {
 		return agentsdk.ConversationRun{}, err
@@ -486,7 +504,7 @@ func (s *ConversationStore) enqueueConversationRun(ctx context.Context, id strin
 	if err != nil {
 		return out, fmt.Errorf("hash Conversation Run request: %w", err)
 	}
-	err = s.transaction(ctx, func(tx *sql.Tx) error {
+	err = s.capacityTransaction(ctx, func(tx *sql.Tx) error {
 		c, err := s.get(ctx, tx, id, a)
 		if err != nil {
 			return err
@@ -671,6 +689,18 @@ func (s *ConversationStore) claimed(ctx context.Context, tx *sql.Tx, claim agent
 	if err != nil {
 		return v, err
 	}
+	return s.validateClaimed(ctx, tx, claim, v)
+}
+
+func (s *ConversationStore) lockedClaimed(ctx context.Context, tx *sql.Tx, claim agentpersistence.ConversationClaim) (conversationRunRow, error) {
+	v, err := s.claimedRunRow(ctx, tx, claim.Run.ConversationID, claim.Run.ID, claim.Authority)
+	if err != nil {
+		return v, err
+	}
+	return s.validateClaimed(ctx, tx, claim, v)
+}
+
+func (s *ConversationStore) validateClaimed(ctx context.Context, tx *sql.Tx, claim agentpersistence.ConversationClaim, v conversationRunRow) (conversationRunRow, error) {
 	if v.Run.Status != "running" || v.Owner != claim.Owner || v.Fence != claim.Fence || v.Expires <= time.Now().UnixMilli() {
 		return v, conversationError("conflict", "lease_lost")
 	}

@@ -318,7 +318,16 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 		}
 	}()
 	conversationOptions := f.options.ConversationOptions
+	runWorkers := conversationOptions.Workers
+	if runWorkers < 2 {
+		runWorkers = 2
+	}
 	if err = binding.taskExecution.ConfigureReleaseDigest(releaseDigest); err != nil {
+		return nil, err
+	}
+	taskEffectLimits := agentexecution.DefaultEffectResourceLimits()
+	taskEffectLimits.Model = runWorkers
+	if err = binding.taskExecution.ConfigureEffectResourceLimits(taskEffectLimits); err != nil {
 		return nil, err
 	}
 	conversationOptions.ReleaseDigest = releaseDigest
@@ -337,10 +346,6 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 			return nil, err
 		}
 		runSources = append(runSources, binding.conversationRunSlot)
-	}
-	runWorkers := conversationOptions.Workers
-	if runWorkers < 2 {
-		runWorkers = 2
 	}
 	recoveryInterval := conversationOptions.Poll
 	if recoveryInterval <= 0 {

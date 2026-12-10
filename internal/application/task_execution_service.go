@@ -33,16 +33,17 @@ import (
 // polling, retries and the later Runtime completion notification happen on the
 // Agent worker, outside the Runtime workflow call stack.
 type TaskExecutionService struct {
-	state         agentpersistence.AgentTaskStateService
-	ports         taskExecutionPorts
-	attachments   *taskAttachmentCoordinator
-	modelSnapshot enterprisetask.ModelSnapshotProvider
-	runSource     *taskRunExecutionSourceAdapter
-	runCompiler   *enterprisetask.RunCompiler
-	handlerDigest agentharness.Digest
-	releaseDigest agentharness.Digest
-	releaseSet    bool
-	handlerErr    error
+	state                agentpersistence.AgentTaskStateService
+	ports                taskExecutionPorts
+	attachments          *taskAttachmentCoordinator
+	modelSnapshot        enterprisetask.ModelSnapshotProvider
+	runSource            *taskRunExecutionSourceAdapter
+	runCompiler          *enterprisetask.RunCompiler
+	handlerDigest        agentharness.Digest
+	releaseDigest        agentharness.Digest
+	releaseSet           bool
+	handlerErr           error
+	effectResourceLimits execution.EffectResourceLimits
 
 	mu            sync.RWMutex
 	executionWake func(RunExecutionLocator)
@@ -174,11 +175,31 @@ func NewTaskExecutionService(state agentpersistence.AgentTaskStateService, provi
 	runSource.attachments = attachments
 	runSource.memory = newTaskMemoryCoordinatorWithPorts(state, ports)
 	runSource.outcomes = newTaskClaimOutcomeCoordinatorWithPorts(state, ports, runSource.memory)
-	service := &TaskExecutionService{state: state, ports: ports, attachments: attachments, runSource: runSource, runCompiler: enterprisetask.NewRunCompiler(), releaseDigest: agentharness.DevelopmentReleaseDigest()}
+	service := &TaskExecutionService{
+		state: state, ports: ports, attachments: attachments, runSource: runSource, runCompiler: enterprisetask.NewRunCompiler(),
+		releaseDigest: agentharness.DevelopmentReleaseDigest(), effectResourceLimits: execution.DefaultEffectResourceLimits(),
+	}
 	service.handlerDigest, service.handlerErr = enterprisetask.EffectRuntimeSpecDigest()
 	runSource.wakeBinder = service
 	service.modelSnapshot = ports.modelSnapshot
 	return service
+}
+
+// ConfigureEffectResourceLimits binds the existing Effect resource pools to
+// the deployment worker topology before execution starts. In particular, Task
+// model concurrency must not stay at the library default of four when the
+// deployment explicitly provisions a larger Run worker pool.
+func (s *TaskExecutionService) ConfigureEffectResourceLimits(limits execution.EffectResourceLimits) error {
+	if s == nil || !limits.Valid() {
+		return fmt.Errorf("Task Effect resource limits are invalid")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.executionWake != nil {
+		return fmt.Errorf("Task Effect resource limits cannot change after Run execution starts")
+	}
+	s.effectResourceLimits = limits
+	return nil
 }
 
 func (s *TaskExecutionService) ExecutionCapabilityDigest() agentharness.Digest {
@@ -291,7 +312,10 @@ func (s *TaskExecutionService) BindHost(host modulehost.TaskHost) error {
 		if err != nil {
 			return fmt.Errorf("compile Task provider Effect Registry: %w", err)
 		}
-		dispatcher, err := execution.NewEffectDispatcher(registry)
+		s.mu.RLock()
+		resourceLimits := s.effectResourceLimits
+		s.mu.RUnlock()
+		dispatcher, err := execution.NewEffectDispatcherWithResourceLimits(registry, resourceLimits)
 		if err != nil {
 			return fmt.Errorf("compile Task provider Effect Dispatcher: %w", err)
 		}

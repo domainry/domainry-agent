@@ -29,12 +29,12 @@ func TestStatementCounterCapturesBoundedClaimEvidence(t *testing.T) {
 	if snapshot.Statements != 3 || snapshot.ClaimStatements != 1 || snapshot.ClaimRows != 1 || len(snapshot.ClaimDurations) != 1 {
 		t.Fatalf("unexpected query trace snapshot: %+v", snapshot)
 	}
-	if snapshot.TransientErrors != 1 || snapshot.Errors != 1 || len(snapshot.ErrorSamples) != 1 {
+	if snapshot.TransientErrors != 1 || snapshot.Errors != 1 || len(snapshot.TransientErrorSamples) != 1 || len(snapshot.ErrorSamples) != 1 {
 		t.Fatalf("unexpected query error evidence: %+v", snapshot)
 	}
 
 	counter.reset()
-	if snapshot = counter.snapshot(); snapshot.Statements != 0 || snapshot.Errors != 0 || snapshot.TransientErrors != 0 || snapshot.ClaimStatements != 0 || snapshot.ClaimRows != 0 || len(snapshot.ClaimDurations) != 0 || len(snapshot.ErrorSamples) != 0 {
+	if snapshot = counter.snapshot(); snapshot.Statements != 0 || snapshot.Errors != 0 || snapshot.TransientErrors != 0 || snapshot.ClaimStatements != 0 || snapshot.ClaimRows != 0 || len(snapshot.ClaimDurations) != 0 || len(snapshot.TransientErrorSamples) != 0 || len(snapshot.ErrorSamples) != 0 {
 		t.Fatalf("query trace reset left evidence: %+v", snapshot)
 	}
 }

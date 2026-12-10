@@ -24,8 +24,8 @@ func (s *ConversationStore) AdmitConversationInput(ctx context.Context, claim ag
 		return false, conversationError("bad_request", "input_admission_invalid")
 	}
 	changed := false
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
-		row, err := s.claimed(ctx, tx, claim)
+	err := s.claimedRunTransaction(ctx, func(tx *sql.Tx) error {
+		row, err := s.lockedClaimed(ctx, tx, claim)
 		if err != nil {
 			return err
 		}

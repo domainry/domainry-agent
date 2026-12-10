@@ -111,6 +111,7 @@ type capacityLaneEvidence struct {
 	RuntimeWorkers             int `json:"runtime_workers"`
 	GeneralWorkers             int `json:"general_workers"`
 	ReservedInteractiveWorkers int `json:"reserved_interactive_workers"`
+	TaskModelEffectCapacity    int `json:"task_model_effect_capacity"`
 }
 
 type mixedLoadCapacityReport struct {
@@ -137,6 +138,7 @@ type mixedLoadCapacityReport struct {
 	ClaimCandidateAttemptsPerSuccessful   float64                     `json:"claim_candidate_attempts_per_successful_claim"`
 	QueryErrors                           int64                       `json:"query_errors"`
 	TransientQueryRetries                 int64                       `json:"transient_query_retries"`
+	TransientQueryErrorSamples            []string                    `json:"transient_query_error_samples,omitempty"`
 	QueryErrorSamples                     []string                    `json:"query_error_samples,omitempty"`
 	WALBytes                              int64                       `json:"wal_bytes"`
 	WALBytesPerRun                        float64                     `json:"wal_bytes_per_run"`
@@ -379,7 +381,7 @@ func (model *controlledCapacityModel) waitFor(ctx context.Context, kind string, 
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("wait for %s provider starts >= %d: %w", kind, expected, ctx.Err())
+			return fmt.Errorf("wait for %s provider starts >= %d (observed %d): %w", kind, expected, count, ctx.Err())
 		case <-model.notify:
 		}
 	}
@@ -607,7 +609,10 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	report.Phase = "setup"
 	report.Config = config
 	report.Counts = config.counts()
-	report.Lanes = capacityLaneEvidence{RuntimeWorkers: config.Workers, GeneralWorkers: config.Workers - 1, ReservedInteractiveWorkers: 1}
+	report.Lanes = capacityLaneEvidence{
+		RuntimeWorkers: config.Workers, GeneralWorkers: config.Workers - 1,
+		ReservedInteractiveWorkers: 1, TaskModelEffectCapacity: config.Workers,
+	}
 	report.RunStatuses = make(map[string]map[string]int64)
 	report.Environment = capacityEnvironment{GoVersion: runtime.Version(), OS: runtime.GOOS, Architecture: runtime.GOARCH, LogicalCPU: runtime.NumCPU()}
 	report.Environment.SourceCommit, report.Environment.SourceModified = capacityBuildIdentity()
@@ -646,7 +651,7 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	conversationOptions := agentmodule.ConversationOptions{
 		Workers: config.Workers, Poll: 5 * time.Millisecond, Lease: 30 * time.Second,
 		RunTimeout: max(2*time.Minute, config.ProviderDelay+time.Minute), ExternalCallTimeout: max(time.Minute, config.ProviderDelay+30*time.Second),
-		MaxQueuedPerUser: 1000, MaxQueuedPerTenant: config.Runs + config.Workers,
+		MaxQueuedPerUser: 1000, MaxQueuedPerTenant: max(1000, config.Runs+config.Workers),
 		MaxRunningPerUser: min(64, config.Workers), MaxRunningPerTenant: config.Workers,
 		ExecutionAuthorizer: personalReadAuthorizer{}, PersonalAuthorizer: personalReadAuthorizer{},
 	}
@@ -834,6 +839,7 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	trace := postgres.QueryTraceSnapshot()
 	report.Statements, report.QueryErrors = trace.Statements, trace.Errors
 	report.TransientQueryRetries = trace.TransientErrors
+	report.TransientQueryErrorSamples = append([]string(nil), trace.TransientErrorSamples...)
 	report.QueryErrorSamples = append([]string(nil), trace.ErrorSamples...)
 	report.ClaimCandidateStatements, report.SuccessfulClaimCandidateRows = trace.ClaimStatements, trace.ClaimRows
 	if report.SuccessfulClaimCandidateRows > 0 {
@@ -1086,7 +1092,7 @@ func validateCapacityReport(report mixedLoadCapacityReport) error {
 			return fmt.Errorf("%s provider starts=%d want=%d", kind, report.ProviderStarts[kind], expectation.count)
 		}
 	}
-	if report.Lanes.GeneralWorkers != report.Config.Workers-1 || report.Lanes.ReservedInteractiveWorkers != 1 {
+	if report.Lanes.GeneralWorkers != report.Config.Workers-1 || report.Lanes.ReservedInteractiveWorkers != 1 || report.Lanes.TaskModelEffectCapacity != report.Config.Workers {
 		return fmt.Errorf("runtime lane topology is invalid: %+v", report.Lanes)
 	}
 	if !report.InteractiveStartedWhileGeneralBlocked {

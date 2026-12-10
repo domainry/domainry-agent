@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/domainry/domainry-agent-sdk v0.1.90
-	github.com/domainry/domainry-foundation v0.2.39
+	github.com/domainry/domainry-foundation v0.2.41-0.20261210084423-2534bc653a2a
 	github.com/domainry/domainry-identity-sdk v0.1.50
 	github.com/domainry/domainry-lifecycle-sdk v0.1.35
 	github.com/domainry/domainry-monitoring-sdk v0.2.9

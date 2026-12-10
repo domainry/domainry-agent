@@ -113,13 +113,14 @@ func (database *PostgreSQL) ResetStatementCount() {
 // tracer. ClaimDurations contains only Ready Queue candidate SELECTs, which
 // are recognizable by their durable table and SKIP LOCKED clause.
 type QueryTraceSnapshot struct {
-	Statements      int64
-	Errors          int64
-	TransientErrors int64
-	ErrorSamples    []string
-	ClaimStatements int64
-	ClaimRows       int64
-	ClaimDurations  []time.Duration
+	Statements            int64
+	Errors                int64
+	TransientErrors       int64
+	TransientErrorSamples []string
+	ErrorSamples          []string
+	ClaimStatements       int64
+	ClaimRows             int64
+	ClaimDurations        []time.Duration
 }
 
 func (database *PostgreSQL) QueryTraceSnapshot() QueryTraceSnapshot {
@@ -175,19 +176,21 @@ func openPostgreSQL(testingContext testing.TB, dsn string) (*sql.DB, *statementC
 }
 
 type statementCounter struct {
-	total        atomic.Int64
-	errors       atomic.Int64
-	transient    atomic.Int64
-	claimsTotal  atomic.Int64
-	claimRows    atomic.Int64
-	mu           sync.Mutex
-	claims       []time.Duration
-	errorSamples []string
+	total            atomic.Int64
+	errors           atomic.Int64
+	transient        atomic.Int64
+	claimsTotal      atomic.Int64
+	claimRows        atomic.Int64
+	mu               sync.Mutex
+	claims           []time.Duration
+	errorSamples     []string
+	transientSamples []string
 }
 
 type queryTraceStart struct {
 	startedAt time.Time
 	claim     bool
+	statement string
 }
 
 type queryTraceContextKey struct{}
@@ -199,26 +202,32 @@ func (counter *statementCounter) TraceQueryStart(ctx context.Context, _ *pgx.Con
 		startedAt: time.Now(),
 		claim: strings.Contains(normalized, "_AGENT_RUNS") && strings.Contains(normalized, "FOR UPDATE") &&
 			strings.Contains(normalized, "SKIP LOCKED"),
+		statement: boundedQueryTraceStatement(data.SQL),
 	}
 	return context.WithValue(ctx, queryTraceContextKey{}, start)
 }
 
 func (counter *statementCounter) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	start, traced := ctx.Value(queryTraceContextKey{}).(queryTraceStart)
 	if data.Err != nil && !errors.Is(data.Err, context.Canceled) && !errors.Is(data.Err, context.DeadlineExceeded) && !errors.Is(data.Err, sql.ErrNoRows) {
 		var postgresError *pgconn.PgError
 		if errors.As(data.Err, &postgresError) && postgresError.Code == "40001" {
 			counter.transient.Add(1)
+			counter.mu.Lock()
+			if len(counter.transientSamples) < 16 {
+				counter.transientSamples = append(counter.transientSamples, queryTraceErrorSample(data.Err, start, traced))
+			}
+			counter.mu.Unlock()
 		} else {
 			counter.errors.Add(1)
 			counter.mu.Lock()
 			if len(counter.errorSamples) < 16 {
-				counter.errorSamples = append(counter.errorSamples, data.Err.Error())
+				counter.errorSamples = append(counter.errorSamples, queryTraceErrorSample(data.Err, start, traced))
 			}
 			counter.mu.Unlock()
 		}
 	}
-	start, ok := ctx.Value(queryTraceContextKey{}).(queryTraceStart)
-	if !ok || !start.claim {
+	if !traced || !start.claim {
 		return
 	}
 	counter.claimsTotal.Add(1)
@@ -230,6 +239,22 @@ func (counter *statementCounter) TraceQueryEnd(ctx context.Context, _ *pgx.Conn,
 	counter.mu.Unlock()
 }
 
+func queryTraceErrorSample(err error, start queryTraceStart, traced bool) string {
+	sample := err.Error()
+	if traced && start.statement != "" {
+		sample += ` sql="` + start.statement + `"`
+	}
+	return sample
+}
+
+func boundedQueryTraceStatement(statement string) string {
+	statement = strings.Join(strings.Fields(statement), " ")
+	if len(statement) > 320 {
+		statement = statement[:320]
+	}
+	return statement
+}
+
 func (counter *statementCounter) reset() {
 	counter.total.Store(0)
 	counter.errors.Store(0)
@@ -239,6 +264,7 @@ func (counter *statementCounter) reset() {
 	counter.mu.Lock()
 	counter.claims = nil
 	counter.errorSamples = nil
+	counter.transientSamples = nil
 	counter.mu.Unlock()
 }
 
@@ -250,6 +276,7 @@ func (counter *statementCounter) snapshot() QueryTraceSnapshot {
 	counter.mu.Lock()
 	snapshot.ClaimDurations = append(snapshot.ClaimDurations, counter.claims...)
 	snapshot.ErrorSamples = append(snapshot.ErrorSamples, counter.errorSamples...)
+	snapshot.TransientErrorSamples = append(snapshot.TransientErrorSamples, counter.transientSamples...)
 	counter.mu.Unlock()
 	return snapshot
 }
