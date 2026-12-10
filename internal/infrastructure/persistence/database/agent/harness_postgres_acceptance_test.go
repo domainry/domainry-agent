@@ -97,7 +97,7 @@ func newPostgresHarnessFixture(testingContext testing.TB) *postgresHarnessFixtur
 	return &postgresHarnessFixture{postgresql: postgresql, store: store, commits: commits, kernel: harness.NewStateMachineKernel()}
 }
 
-func TestHarnessCommitStorePostgreSQLOrdinaryStartAndDispatchUseOneStatementEach(t *testing.T) {
+func TestHarnessCommitStorePostgreSQLOrdinaryStartDispatchAndSettleUseOneStatementEach(t *testing.T) {
 	fixture := newPostgresHarnessFixture(t)
 	runID := harness.RunID("atomic-ordinary-run")
 	scope := "atomic-ordinary-scope"
@@ -142,6 +142,36 @@ func TestHarnessCommitStorePostgreSQLOrdinaryStartAndDispatchUseOneStatementEach
 	}
 	if effectStatus != string(harness.EffectStateExecuting) {
 		t.Fatalf("atomic Provider Effect status=%q", effectStatus)
+	}
+
+	result := harnessCommitTestInput(t, "test.atomic.provider-result", map[string]any{"run_id": runID})
+	receipt, err := harness.NewEffectReceipt(harness.EffectReceiptSpec{Result: result})
+	if err != nil {
+		t.Fatal(err)
+	}
+	settled, err := fixture.kernel.Advance(dispatched.Transition.After, harness.EffectsSettledSignal{
+		Sequence: 3, OccurredAt: 30,
+		Settlements: []harness.EffectSettlement{{EffectID: effect.ID, Outcome: harness.EffectOutcomeSucceeded, Receipt: &receipt}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.postgresql.ResetStatementCount()
+	if _, err = fixture.commits.CommitDecision(t.Context(), harnessCommitTestRequest(scope, fence, settled)); err != nil {
+		t.Fatalf("commit atomic EffectsSettled: %v", err)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 1 {
+		t.Fatalf("atomic EffectsSettled statements=%d want=1", statements)
+	}
+	var runStatus string
+	if err = fixture.postgresql.Database().QueryRowContext(t.Context(), "SELECT kernel_status FROM "+fixture.store.Renderer().Table(agentRunTable)+" WHERE run_kind=$1 AND scope_key=$2 AND run_id=$3", agentRunKindConversation, scope, runID).Scan(&runStatus); err != nil {
+		t.Fatal(err)
+	}
+	if err = fixture.postgresql.Database().QueryRowContext(t.Context(), "SELECT status FROM "+fixture.store.Renderer().Table(harnessRunEffectTable)+" WHERE run_namespace=$1 AND scope_key=$2 AND run_id=$3 AND effect_id=$4", agentRunKindConversation, scope, runID, effect.ID).Scan(&effectStatus); err != nil {
+		t.Fatal(err)
+	}
+	if runStatus != string(harness.RunStateRunning) || effectStatus != string(harness.EffectStateSucceeded) {
+		t.Fatalf("atomic settlement Run status=%q Effect status=%q", runStatus, effectStatus)
 	}
 }
 
@@ -553,8 +583,15 @@ func TestHarnessCommitStorePostgreSQLBatchesEffectLifecycle(t *testing.T) {
 		t.Run(fmt.Sprintf("effects_%03d", size), func(t *testing.T) {
 			counts := newPostgresHarnessFixture(t).verifyEffectLifecycleBatch(t, size)
 			t.Logf("PostgreSQL CommitDecision statements dispatch=%d started=%d settled=%d effects=%d", counts.Dispatch, counts.Started, counts.Settled, size)
-			if counts.Dispatch != expectedStatementsPerPhase || counts.Started != expectedStatementsPerPhase || counts.Settled != expectedStatementsPerPhase {
-				t.Fatalf("PostgreSQL lifecycle statements=%+v effects=%d want=%d per phase", counts, size, expectedStatementsPerPhase)
+			expectedSettledStatements := expectedStatementsPerPhase
+			if size == 1 {
+				expectedSettledStatements = 1
+			}
+			if counts.Dispatch != expectedStatementsPerPhase || counts.Started != expectedStatementsPerPhase || counts.Settled != expectedSettledStatements {
+				t.Fatalf(
+					"PostgreSQL lifecycle statements=%+v effects=%d want dispatch=%d started=%d settled=%d",
+					counts, size, expectedStatementsPerPhase, expectedStatementsPerPhase, expectedSettledStatements,
+				)
 			}
 		})
 	}

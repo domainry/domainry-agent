@@ -185,7 +185,7 @@ func (s *HarnessCommitStore) tryCommitDecisionAtomically(ctx context.Context, re
 		return harness.CommitReceipt{}, false, nil
 	}
 	signal := request.Decision.Transition.Signal
-	if signal != harness.SignalKindStart && signal != harness.SignalKindDispatchStarted && signal != harness.SignalKindEffectsSettledComplete {
+	if signal != harness.SignalKindStart && signal != harness.SignalKindDispatchStarted && signal != harness.SignalKindEffectsSettled && signal != harness.SignalKindEffectsSettledComplete {
 		return harness.CommitReceipt{}, false, nil
 	}
 	after := request.Decision.Transition.After
@@ -217,6 +217,27 @@ func (s *HarnessCommitStore) tryCommitDecisionAtomically(ctx context.Context, re
 		}
 		plan.EffectInsert = &agentdriver.HarnessAtomicInsert{
 			Table: harnessRunEffectTable, Columns: harnessEffectInsertColumns(), Values: harnessEffectInsertValues(request, effects.inserts[0]),
+		}
+	} else if signal == harness.SignalKindEffectsSettled {
+		if len(request.Projections) != 0 || len(request.PreparedEffects) != 0 || len(request.Decision.Transition.Before.Effects()) != 1 || len(request.Decision.Transition.After.Effects()) != 1 ||
+			request.Decision.Transition.After.Status() != harness.RunStateRunning {
+			return harness.CommitReceipt{}, false, nil
+		}
+		effects, effectErr := newHarnessEffectMutationBatch(request)
+		if effectErr != nil {
+			return harness.CommitReceipt{}, true, effectErr
+		}
+		if len(effects.inserts) != 0 || len(effects.updates) != 1 || effects.updates[0].nextState != harness.EffectStateSucceeded {
+			return harness.CommitReceipt{}, false, nil
+		}
+		row := effects.updates[0]
+		plan.EffectUpdate = &agentdriver.HarnessAtomicUpdate{
+			Table:       harnessRunEffectTable,
+			Assignments: harnessEffectAtomicUpdateAssignments(request, row),
+			Predicate: query.And(
+				query.Equal("run_namespace", request.RunNamespace), query.Equal("scope_key", request.ScopeKey), query.Equal("run_id", string(after.RunID())),
+				query.Equal("effect_id", string(row.effectID)), query.Equal("status", string(row.previousState)),
+			),
 		}
 	} else {
 		if len(request.PreparedEffects) != 0 || len(request.Decision.Transition.Before.Effects()) != 1 || len(request.Decision.Transition.After.Effects()) != 1 ||
