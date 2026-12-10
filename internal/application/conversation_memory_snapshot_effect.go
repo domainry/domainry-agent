@@ -15,7 +15,14 @@ import (
 )
 
 type conversationMemorySnapshotEffectHost struct {
-	service conversationToolUseCasesDependencies
+	service conversationMemorySnapshotEffectDependencies
+}
+
+type conversationMemorySnapshotEffectDependencies interface {
+	authorizeConversationClaim(context.Context, persistence.ConversationClaim, string) error
+	conversationMemorySnapshotRequest(context.Context, persistence.ConversationClaim, sdk.Conversation) (sdk.MemoryContextRequest, error)
+	conversationRepository() persistence.ConversationRepository
+	resolveConversationMemorySnapshot(context.Context, sdk.MemoryContextRequest, string, time.Time) (sdk.MemoryContextSnapshot, error)
 }
 
 func (host conversationMemorySnapshotEffectHost) AuthorizeConversationMemorySnapshotEffect(ctx context.Context, request enterpriseconversation.MemorySnapshotEffectRequest) (enterpriseconversation.MemorySnapshotEffectAuthorization, error) {

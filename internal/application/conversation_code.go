@@ -15,7 +15,16 @@ import (
 )
 
 type conversationCodeEffectHost struct {
-	service conversationToolUseCasesDependencies
+	service conversationCodeEffectDependencies
+}
+
+type conversationCodeEffectDependencies interface {
+	authorizeConversationTool(context.Context, agentsdk.ConversationToolAuthorizer, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error)
+	conversationOptions() ConversationOptions
+	conversationRepository() persistence.ConversationRepository
+	executeConversationCode(context.Context, persistence.ConversationClaim, persistence.ConversationExecutionStep, agentsdk.ConversationToolCall) (agentsdk.ConversationToolResult, error)
+	externalCallContext(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	repositoryCapabilities() *conversationRepositoryPorts
 }
 
 type conversationEffectClaimContextKey struct{}

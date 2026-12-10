@@ -24,7 +24,12 @@ import (
 const conversationMemoryCandidateModelStep = -256
 
 type conversationMemoryEffectHost struct {
-	service conversationToolUseCasesDependencies
+	service conversationMemoryEffectDependencies
+}
+
+type conversationMemoryEffectDependencies interface {
+	conversationMemoryEffectRequest(context.Context, persistence.ConversationClaim, []sdk.AgentMemoryCandidate) (enterpriseconversation.MemoryEffectRequest, string, error)
+	submitConversationMemoryCandidates(context.Context, sdk.MemoryContextRequest, []sdk.AgentMemoryCandidate) ([]sdk.AgentMemoryCandidateReceipt, error)
 }
 
 func (host conversationMemoryEffectHost) AuthorizeConversationMemoryEffect(ctx context.Context, request enterpriseconversation.MemoryEffectRequest) (enterpriseconversation.MemoryEffectAuthorization, error) {

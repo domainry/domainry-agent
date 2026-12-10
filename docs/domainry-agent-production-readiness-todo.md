@@ -236,9 +236,9 @@
 
 - [x] 增加可重复的包级 Fan-in、Fan-out、接口成员数、构造依赖数和文件/代码量基线报告。
 - [x] 先按执行状态、模型调用、工具执行、来源授权、生命周期五类能力拆分 Execution 依赖。
-- [ ] 再按同样原则收敛 Tool 和 Task 依赖，禁止重新注入完整 Composition Graph。
-- [ ] 只移动依赖方向已经稳定的叶子能力；如果会制造 Import Cycle，则先在原包内形成明确组件边界。
-- [ ] 为每个拆分增加架构约束测试，防止 Use Case 重新持有 Facade、Peer Use Case 或完整 Graph。
+- [x] 再按同样原则收敛 Tool 和 Task 依赖，禁止重新注入完整 Composition Graph。
+- [x] 只移动依赖方向已经稳定的叶子能力；如果会制造 Import Cycle，则先在原包内形成明确组件边界。
+- [x] 为每个拆分增加架构约束测试，防止 Use Case 重新持有 Facade、Peer Use Case 或完整 Graph。
 
 #### 2026-12-11 Application 架构基线
 
@@ -249,12 +249,14 @@
 - Execution 不再持有 56 项聚合接口，改为显式持有 `state=12`、`model=12`、`tool=7`、`source_authorization=19`、`lifecycle=4` 五个互不重叠的 Port。原聚合接口嵌入的 Terminal/Authorized Result 共 7 项里有 4 项是 Execution 自身方法，现由 Execution 直接满足窄策略接口，不再通过 Composition Graph 把自己反向注入自己。
 - 架构测试固定五个 Port 的显式持有、每类最多 20 项、54 项外部能力不得跨类重复，并禁止 Port 暴露 Facade、Peer Use Case 或完整 Graph；Composition 逐项绑定五个 Port，缺少任意一项都会失败。
 - Task 的 32 项聚合接口展开后实际是 33 个外部方法，现拆为 `state=6`、`content=3`、`execution=10`、`authorization=12`、`lifecycle=2` 五个互不重叠的 Port。原先四个批处理入口不再转交聚合 Graph 接口，而由 Task 自身按各批处理的窄接口满足依赖；同一套架构约束固定显式 Port、成员上限、方法唯一归属和 Composition 完整绑定。
+- Tool 原 39 项接口中有 4 项是 Tool 自身方法，另有 Options、Repository、Protocols、RepositoryCapabilities、ModelAdmissions 5 项已经由共享编译 State 直接提供，却仍绕 Graph 重复注入；去除这 9 项后，30 个真实外部能力拆为 `state=4`、`model=9`、`execution=10`、`authorization=4`、`lifecycle=3`。Effect Host、Model/Memory/Code/Coding Handler 和五类 Execution Adapter 不再持有 Tool 聚合口，分别使用 1–11 项的局部窄接口；生产代码中旧 Execution/Task/Tool 聚合接口已全部删除。
+- 没有为拆分新建 Application 子包或反转依赖方向；当前能力之间仍有大量包内互调，强行搬包会制造 Cycle，因此先在原包形成可由架构测试识别的组件边界。`conversationUseCaseState` 继续保持 44 字段且增加“不允许增长”的门禁，新增业务能力必须进入明确 Port 或内聚组件。
 
 验收标准：
 
-- [ ] Execution、Tool、Task 的具体工作流只接收实际调用的 Port。
-- [ ] `conversationUseCaseState` 不再作为新增业务能力的默认存放位置。
-- [ ] 不以文件行数下降作为唯一成功标准；行为、恢复、授权和批处理测试必须保持不变。
+- [x] Execution、Tool、Task 的具体工作流只接收实际调用的 Port。
+- [x] `conversationUseCaseState` 不再作为新增业务能力的默认存放位置。
+- [x] 不以文件行数下降作为唯一成功标准；行为、恢复、授权和批处理测试必须保持不变。
 
 ### PRD-006 · P1 · 24 小时生产候选 Soak
 

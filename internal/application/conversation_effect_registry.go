@@ -9,6 +9,7 @@ import (
 	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
 	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	"github.com/domainry/domainry-agent/internal/execution"
 	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
@@ -25,7 +26,14 @@ type conversationToolRegistrationCatalog struct {
 }
 
 type conversationToolEffectAuthorizer struct {
-	service conversationToolUseCasesDependencies
+	service conversationToolEffectAuthorizationDependencies
+}
+
+type conversationToolEffectAuthorizationDependencies interface {
+	bindConversationToolEffectClaim(context.Context, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolRequest, error)
+	bindConversationToolEffectClaims(context.Context, []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolRequest, error)
+	conversationOptions() ConversationOptions
+	conversationToolAvailable(context.Context, agentsdk.ConversationAuthority, string) (bool, error)
 }
 
 func (authorizer conversationToolEffectAuthorizer) AuthorizeConversationTool(ctx context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
@@ -81,7 +89,7 @@ func (authorizer conversationToolEffectBatchAuthorizer) AuthorizeConversationToo
 }
 
 func (s *conversationToolUseCases) conversationToolEffectAuthorizer() agentsdk.ConversationToolAuthorizer {
-	base := conversationToolEffectAuthorizer{service: s.conversationToolUseCasesDependencies}
+	base := conversationToolEffectAuthorizer{service: s}
 	if batch, ok := s.options.ToolHost.(enterpriseconversation.ToolBatchAuthorizer); ok {
 		return conversationToolEffectBatchAuthorizer{conversationToolEffectAuthorizer: base, batch: batch}
 	}
@@ -119,7 +127,16 @@ func (s *conversationToolUseCases) bindConversationToolEffectClaims(ctx context.
 }
 
 type conversationClaimBoundToolHost struct {
-	service conversationToolUseCasesDependencies
+	service conversationClaimBoundToolDependencies
+}
+
+type conversationClaimBoundToolDependencies interface {
+	appendConversationRunProgress(context.Context, persistence.ConversationClaim, string, string, string, string, string, string) error
+	bindConversationToolEffectClaim(context.Context, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolRequest, error)
+	bindConversationToolEffectClaims(context.Context, []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolRequest, error)
+	conversationOptions() ConversationOptions
+	conversationRepository() persistence.ConversationRepository
+	externalCallContext(context.Context, time.Duration) (context.Context, context.CancelFunc)
 }
 
 func (host conversationClaimBoundToolHost) ConversationTools(ctx context.Context, authority agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
@@ -274,7 +291,7 @@ func (host conversationClaimBoundFullBatchToolHost) ReconcileConversationTools(c
 }
 
 func (s *conversationToolUseCases) conversationToolEffectHost() agentsdk.ConversationToolHost {
-	base := conversationClaimBoundToolHost{service: s.conversationToolUseCasesDependencies}
+	base := conversationClaimBoundToolHost{service: s}
 	invoker, batch := s.options.ToolHost.(enterpriseconversation.ToolBatchInvoker)
 	if !batch {
 		return base
@@ -496,12 +513,12 @@ func (s *conversationToolUseCases) assembleConversationEffectRuntime() error {
 	}
 	toolAuthorizer := s.conversationToolEffectAuthorizer()
 	toolHost := s.conversationToolEffectHost()
-	memoryHandler, err := enterpriseconversation.NewMemoryEffectHandler(conversationMemoryEffectHost{service: s.conversationToolUseCasesDependencies})
+	memoryHandler, err := enterpriseconversation.NewMemoryEffectHandler(conversationMemoryEffectHost{service: s})
 	appendHandler("handlers.memory", memoryHandler, err)
-	memorySnapshotHandler, err := enterpriseconversation.NewMemorySnapshotEffectHandler(conversationMemorySnapshotEffectHost{service: s.conversationToolUseCasesDependencies})
+	memorySnapshotHandler, err := enterpriseconversation.NewMemorySnapshotEffectHandler(conversationMemorySnapshotEffectHost{service: s})
 	appendHandler("handlers.memory_snapshot", memorySnapshotHandler, err)
 	modelHost := conversationModelEffectHost{
-		service: s.conversationToolUseCasesDependencies, preflight: s.modelEffectPreflight,
+		service: s, preflight: s.modelEffectPreflight,
 	}
 	modelControls := make([]enterpriseconversation.ModelControlDescriptor, 0, len(modelKeys))
 	for _, control := range s.models.controls() {
@@ -524,8 +541,8 @@ func (s *conversationToolUseCases) assembleConversationEffectRuntime() error {
 		handlers = append(handlers, toolHandlers...)
 	}
 	if s.options.CodingRuntime != nil {
-		baseAuthorizer := conversationCodingAuthorizer{s: s.conversationToolUseCasesDependencies}
-		authorizer := conversationCodingEffectAuthorizer{service: s.conversationToolUseCasesDependencies, base: baseAuthorizer}
+		baseAuthorizer := conversationCodingAuthorizer{s: s}
+		authorizer := conversationCodingEffectAuthorizer{service: s, base: baseAuthorizer}
 		codingHandlers, codingErr := enterpriseconversation.NewCodingEffectHandlers(agentsdk.ConversationCodingTools(), authorizer, s.options.CodingRuntime)
 		if codingErr != nil {
 			handlerDiagnostics = append(handlerDiagnostics, fmt.Errorf("coding_tools.handlers: %w", codingErr))
@@ -534,7 +551,7 @@ func (s *conversationToolUseCases) assembleConversationEffectRuntime() error {
 		}
 	}
 	if s.options.CodeRuntime != nil {
-		host := conversationCodeEffectHost{service: s.conversationToolUseCasesDependencies}
+		host := conversationCodeEffectHost{service: s}
 		handler, err := enterpriseconversation.NewCodeEffectHandler(host, host)
 		appendHandler("tools.domainry_code.handler", handler, err)
 	}

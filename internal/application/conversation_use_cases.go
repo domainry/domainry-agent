@@ -8,7 +8,6 @@ import (
 	"github.com/domainry/domainry-agent-sdk/persistence"
 	appdefinition "github.com/domainry/domainry-agent/internal/definition"
 	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
-	agentexecution "github.com/domainry/domainry-agent/internal/execution"
 	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
 
@@ -57,7 +56,11 @@ type conversationTaskUseCases struct {
 }
 type conversationToolUseCases struct {
 	*conversationUseCaseState
-	conversationToolUseCasesDependencies
+	conversationToolStateDependencies
+	conversationToolModelDependencies
+	conversationToolExecutionDependencies
+	conversationToolAuthorizationDependencies
+	conversationToolLifecycleDependencies
 	modelEffectPreflight conversationModelEffectPreflight
 }
 
@@ -193,48 +196,6 @@ type conversationModelUseCasesDependencies interface {
 	observeConversationLifecycle(context.Context, agentsdk.ConversationLifecycleEvent)
 }
 
-type conversationToolUseCasesDependencies interface {
-	admitConversationModelInvocation(context.Context, persistence.ConversationClaim, enterpriseconversation.ModelEffectRequest) (conversationModelInvocation, error)
-	appendConversationRunProgress(context.Context, persistence.ConversationClaim, string, string, string, string, string, string) error
-	authorizeConversationTool(context.Context, agentsdk.ConversationToolAuthorizer, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error)
-	authorizeConversationClaim(context.Context, persistence.ConversationClaim, string) error
-	bindConversationToolEffectClaim(context.Context, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolRequest, error)
-	bindConversationToolEffectClaims(context.Context, []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolRequest, error)
-	conversationOptions() ConversationOptions
-	conversationRepository() persistence.ConversationRepository
-	conversationToolProtocols() *conversationToolProtocolRegistry
-	conversationMemoryEffectRequest(context.Context, persistence.ConversationClaim, []agentsdk.AgentMemoryCandidate) (enterpriseconversation.MemoryEffectRequest, string, error)
-	conversationMemorySnapshotRequest(context.Context, persistence.ConversationClaim, agentsdk.Conversation) (agentsdk.MemoryContextRequest, error)
-	conversationModelAdmissions() *conversationModelAdmissionController
-	conversationModelPolicyVersion(enterpriseconversation.ModelControlDescriptor) string
-	conversationToolSourceAttachments(context.Context, persistence.ConversationClaim, []agentsdk.ConversationStepMessage) ([]agentsdk.ConversationSourceAttachment, error)
-	conversationToolAvailable(context.Context, agentsdk.ConversationAuthority, string) (bool, error)
-	delegationRunSourceContext(context.Context, agentsdk.ConversationRun, agentsdk.ConversationAuthority) (context.Context, error)
-	dispatchConversationToolBeforeLifecycle(context.Context, persistence.ConversationClaim, persistence.ConversationExecutionStep, agentsdk.ConversationToolCall, agentsdk.ConversationToolDefinition) error
-	dispatchConversationToolResultLifecycle(context.Context, persistence.ConversationClaim, persistence.ConversationExecutionStep, agentsdk.ConversationToolCall, agentsdk.ConversationToolDefinition, agentsdk.ConversationToolResult)
-	executionCatalogForRun(context.Context, persistence.ConversationClaim) ([]agentsdk.ConversationToolDefinition, map[string]conversationCompiledTool, error)
-	externalCallContext(context.Context, time.Duration) (context.Context, context.CancelFunc)
-	executeConversationCode(context.Context, persistence.ConversationClaim, persistence.ConversationExecutionStep, agentsdk.ConversationToolCall) (agentsdk.ConversationToolResult, error)
-	executeConversationCoding(context.Context, agentsdk.ConversationToolRequest, bool) (agentsdk.ConversationToolResult, error)
-	generateConversationReplyAttemptWithModel(context.Context, persistence.ConversationClaim, agentsdk.ConversationModelRequest, agentsdk.ConversationModel) (agentsdk.ConversationModelResult, error)
-	invokeAdmittedConversationExecutionStep(context.Context, admittedConversationExecutionStep) (agentsdk.ConversationStepResult, error)
-	modelForEffectControl(enterpriseconversation.ModelControlDescriptor) (agentsdk.ConversationModel, error)
-	rejectConversationToolArguments(context.Context, persistence.ConversationClaim, persistence.ConversationExecutionStep, agentsdk.ConversationToolCall, agentsdk.ConversationToolDefinition, error) (agentsdk.ConversationToolResult, error)
-	rejectConversationToolArgumentsBatch(context.Context, persistence.ConversationClaim, persistence.ConversationExecutionStep, []agentsdk.ConversationToolCall, []agentsdk.ConversationToolDefinition, []error) ([]agentsdk.ConversationToolResult, error)
-	readConversationExecution(context.Context, agentsdk.ConversationToolRequest) agentsdk.ConversationToolResult
-	readConversationToolResult(context.Context, agentsdk.ConversationToolRequest) agentsdk.ConversationToolResult
-	reauthorizeExecutionInputs(context.Context, persistence.ConversationClaim, persistence.ConversationExecutionStep) error
-	repositoryCapabilities() *conversationRepositoryPorts
-	resolveConversationClaimAuthorization(context.Context, persistence.ConversationClaim, string) (agentsdk.ConversationExecutionAuthorization, error)
-	resolveConversationMemorySnapshot(context.Context, agentsdk.MemoryContextRequest, string, time.Time) (agentsdk.MemoryContextSnapshot, error)
-	signalConversationFollowUps()
-	submitConversationMemoryCandidates(context.Context, agentsdk.MemoryContextRequest, []agentsdk.AgentMemoryCandidate) ([]agentsdk.AgentMemoryCandidateReceipt, error)
-	toolInteraction(context.Context, persistence.ConversationClaim, int, agentsdk.ConversationToolCall, agentsdk.ConversationToolDefinition, string) (persistence.ConversationInteractionRecord, bool, error)
-	waitConversation(context.Context, *agentexecution.RunSession, persistence.ConversationClaim, persistence.ConversationWait) error
-	modelEffectClaim(context.Context, enterpriseconversation.ModelEffectScope) (persistence.ConversationClaim, error)
-	authorizeConversationModelInput(context.Context, persistence.ConversationClaim, agentsdk.ConversationModelRequest) error
-}
-
 type conversationCoreRole interface {
 	authorize(agentsdk.ConversationAuthority) error
 	externalCallContext(context.Context, time.Duration) (context.Context, context.CancelFunc)
@@ -305,7 +266,11 @@ func (service *ConversationService) bindConversationUseCases() *ConversationServ
 		tasks.conversationTaskExecutionDependencies = graph
 		tasks.conversationTaskAuthorizationDependencies = graph
 		tasks.conversationTaskLifecycleDependencies = graph
-		tools.conversationToolUseCasesDependencies = graph
+		tools.conversationToolStateDependencies = graph
+		tools.conversationToolModelDependencies = graph
+		tools.conversationToolExecutionDependencies = graph
+		tools.conversationToolAuthorizationDependencies = graph
+		tools.conversationToolLifecycleDependencies = graph
 		service.conversationAgentUseCases, service.conversationArtifactUseCases = agents, artifacts
 		service.conversationCollaborationUseCases, service.conversationContentUseCases = collaboration, content
 		service.conversationContextUseCases, service.conversationExecutionUseCases = contexts, execution

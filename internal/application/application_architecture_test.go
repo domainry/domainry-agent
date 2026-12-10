@@ -318,6 +318,67 @@ func TestConversationTaskUseCasesOwnsFiveDisjointCapabilityPorts(t *testing.T) {
 	}
 }
 
+func TestConversationToolUseCasesOwnsFiveDisjointCapabilityPorts(t *testing.T) {
+	wantPorts := map[string]bool{
+		"conversationToolStateDependencies":         true,
+		"conversationToolModelDependencies":         true,
+		"conversationToolExecutionDependencies":     true,
+		"conversationToolAuthorizationDependencies": true,
+		"conversationToolLifecycleDependencies":     true,
+	}
+	assertConversationUseCaseCapabilityPorts(t, "conversationToolUseCases", "conversationToolUseCasesDependencies", "conversation_tool_dependencies.go", wantPorts, 30)
+
+	state := &conversationUseCaseState{}
+	tools := (&ConversationService{conversationUseCaseState: state}).bindConversationUseCases().conversationToolUseCases
+	if tools.conversationToolStateDependencies == nil || tools.conversationToolModelDependencies == nil ||
+		tools.conversationToolExecutionDependencies == nil || tools.conversationToolAuthorizationDependencies == nil ||
+		tools.conversationToolLifecycleDependencies == nil {
+		t.Fatal("Conversation composition did not bind every Tool capability port")
+	}
+}
+
+func TestConversationUseCaseStateDoesNotGrowAsDefaultDependencyBag(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "conversation_use_case_state.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fields := 0
+	found := false
+	for _, declaration := range file.Decls {
+		general, ok := declaration.(*ast.GenDecl)
+		if !ok || general.Tok != token.TYPE {
+			continue
+		}
+		for _, specification := range general.Specs {
+			typeSpec, ok := specification.(*ast.TypeSpec)
+			if !ok || typeSpec.Name.Name != "conversationUseCaseState" {
+				continue
+			}
+			found = true
+			structure, ok := typeSpec.Type.(*ast.StructType)
+			if !ok {
+				t.Fatal("conversationUseCaseState must be a struct")
+			}
+			for _, field := range structure.Fields.List {
+				fields += max(1, len(field.Names))
+				ast.Inspect(field.Type, func(node ast.Node) bool {
+					identifier, ok := node.(*ast.Ident)
+					if ok && (identifier.Name == "ConversationService" || identifier.Name == "conversationUseCaseGraph" || strings.HasSuffix(identifier.Name, "UseCases")) {
+						t.Errorf("conversationUseCaseState retains composition object %s", identifier.Name)
+					}
+					return true
+				})
+			}
+		}
+	}
+	if !found {
+		t.Fatal("conversationUseCaseState was not found")
+	}
+	if fields > 44 {
+		t.Errorf("conversationUseCaseState fields=%d exceed baseline=44; add a capability Port or cohesive component instead of growing shared state", fields)
+	}
+}
+
 func assertConversationUseCaseCapabilityPorts(t *testing.T, useCaseName, forbiddenAggregate, dependencyFile string, wantPorts map[string]bool, wantMethods int) {
 	t.Helper()
 	useCases, err := parser.ParseFile(token.NewFileSet(), "conversation_use_cases.go", nil, 0)
@@ -332,7 +393,13 @@ func assertConversationUseCaseCapabilityPorts(t *testing.T, useCaseName, forbidd
 		}
 		for _, specification := range general.Specs {
 			typeSpec, ok := specification.(*ast.TypeSpec)
-			if !ok || typeSpec.Name.Name != useCaseName {
+			if !ok {
+				continue
+			}
+			if typeSpec.Name.Name == forbiddenAggregate {
+				t.Errorf("obsolete aggregate dependency %s was restored", forbiddenAggregate)
+			}
+			if typeSpec.Name.Name != useCaseName {
 				continue
 			}
 			structure, ok := typeSpec.Type.(*ast.StructType)

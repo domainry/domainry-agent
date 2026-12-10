@@ -86,20 +86,20 @@ func (s *conversationToolUseCases) assembleConversationToolExecutionAdapters() e
 	if s.options.CodeRuntime != nil {
 		registrations = append(registrations, conversationToolExecutionAdapterRegistration{
 			toolKey: agentsdk.ConversationCodeToolKey,
-			adapter: conversationCodeExecutionAdapter{service: s.conversationToolUseCasesDependencies},
+			adapter: conversationCodeExecutionAdapter{service: s},
 		})
 	}
 	if s.options.CodingRuntime != nil {
-		adapter := conversationCodingExecutionAdapter{service: s.conversationToolUseCasesDependencies}
+		adapter := conversationCodingExecutionAdapter{service: s}
 		for _, definition := range agentsdk.ConversationCodingTools() {
 			registrations = append(registrations, conversationToolExecutionAdapterRegistration{toolKey: definition.Key, adapter: adapter})
 		}
 	}
 	registrations = append(registrations,
-		conversationToolExecutionAdapterRegistration{toolKey: "execution_read", adapter: conversationExecutionReadAdapter{service: s.conversationToolUseCasesDependencies}},
-		conversationToolExecutionAdapterRegistration{toolKey: "tool_result_read", adapter: conversationToolResultReadAdapter{service: s.conversationToolUseCasesDependencies}},
+		conversationToolExecutionAdapterRegistration{toolKey: "execution_read", adapter: conversationExecutionReadAdapter{service: s}},
+		conversationToolExecutionAdapterRegistration{toolKey: "tool_result_read", adapter: conversationToolResultReadAdapter{service: s}},
 	)
-	registry, err := newConversationToolExecutionAdapterRegistry(conversationProductToolExecutionAdapter{service: s.conversationToolUseCasesDependencies}, registrations...)
+	registry, err := newConversationToolExecutionAdapterRegistry(conversationProductToolExecutionAdapter{service: s}, registrations...)
 	if err != nil {
 		return fmt.Errorf("assemble Conversation Tool execution adapters: %w", err)
 	}
@@ -108,7 +108,14 @@ func (s *conversationToolUseCases) assembleConversationToolExecutionAdapters() e
 }
 
 type conversationProductToolExecutionAdapter struct {
-	service conversationToolUseCasesDependencies
+	service conversationProductToolExecutionDependencies
+}
+
+type conversationProductToolExecutionDependencies interface {
+	conversationOptions() ConversationOptions
+	conversationRepository() persistence.ConversationRepository
+	conversationToolProtocols() *conversationToolProtocolRegistry
+	externalCallContext(context.Context, time.Duration) (context.Context, context.CancelFunc)
 }
 
 func (adapter conversationProductToolExecutionAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {
@@ -183,7 +190,14 @@ func (adapter conversationProductToolExecutionAdapter) Execute(ctx context.Conte
 }
 
 type conversationCodeExecutionAdapter struct {
-	service conversationToolUseCasesDependencies
+	service conversationCodeExecutionDependencies
+}
+
+type conversationCodeExecutionDependencies interface {
+	conversationOptions() ConversationOptions
+	executeConversationCode(context.Context, persistence.ConversationClaim, persistence.ConversationExecutionStep, agentsdk.ConversationToolCall) (agentsdk.ConversationToolResult, error)
+	externalCallContext(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	repositoryCapabilities() *conversationRepositoryPorts
 }
 
 func (adapter conversationCodeExecutionAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {
@@ -224,7 +238,13 @@ func (adapter conversationCodeExecutionAdapter) Execute(ctx context.Context, inp
 }
 
 type conversationCodingExecutionAdapter struct {
-	service conversationToolUseCasesDependencies
+	service conversationCodingExecutionDependencies
+}
+
+type conversationCodingExecutionDependencies interface {
+	conversationCodingAuthorizationDependencies
+	executeConversationCoding(context.Context, agentsdk.ConversationToolRequest, bool) (agentsdk.ConversationToolResult, error)
+	externalCallContext(context.Context, time.Duration) (context.Context, context.CancelFunc)
 }
 
 func (adapter conversationCodingExecutionAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {
@@ -267,7 +287,13 @@ func (adapter conversationCodingExecutionAdapter) Execute(ctx context.Context, i
 }
 
 type conversationExecutionReadAdapter struct {
-	service conversationToolUseCasesDependencies
+	service conversationExecutionReadDependencies
+}
+
+type conversationExecutionReadDependencies interface {
+	conversationOptions() ConversationOptions
+	externalCallContext(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	readConversationExecution(context.Context, agentsdk.ConversationToolRequest) agentsdk.ConversationToolResult
 }
 
 func (adapter conversationExecutionReadAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {
@@ -284,7 +310,13 @@ func (adapter conversationExecutionReadAdapter) Execute(ctx context.Context, inp
 }
 
 type conversationToolResultReadAdapter struct {
-	service conversationToolUseCasesDependencies
+	service conversationToolResultReadDependencies
+}
+
+type conversationToolResultReadDependencies interface {
+	conversationOptions() ConversationOptions
+	externalCallContext(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	readConversationToolResult(context.Context, agentsdk.ConversationToolRequest) agentsdk.ConversationToolResult
 }
 
 func (adapter conversationToolResultReadAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {

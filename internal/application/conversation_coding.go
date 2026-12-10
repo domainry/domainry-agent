@@ -6,16 +6,27 @@ import (
 	"fmt"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
 	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 )
 
 type conversationCodingAuthorizer struct {
-	s conversationToolUseCasesDependencies
+	s conversationCodingAuthorizationDependencies
 }
 
 type conversationCodingEffectAuthorizer struct {
-	service conversationToolUseCasesDependencies
+	service conversationToolEffectClaimBinder
 	base    conversationCodingAuthorizer
+}
+
+type conversationToolEffectClaimBinder interface {
+	bindConversationToolEffectClaim(context.Context, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolRequest, error)
+}
+
+type conversationCodingAuthorizationDependencies interface {
+	conversationOptions() ConversationOptions
+	conversationRepository() persistence.ConversationRepository
+	repositoryCapabilities() *conversationRepositoryPorts
 }
 
 func (authorizer conversationCodingEffectAuthorizer) AuthorizeConversationTool(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {

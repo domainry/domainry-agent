@@ -19,8 +19,26 @@ type conversationRunSessionContextKey struct{}
 type conversationRunClaimContextKey struct{}
 
 type conversationModelEffectHost struct {
-	service   conversationToolUseCasesDependencies
+	service   conversationModelEffectHostDependencies
 	preflight conversationModelEffectPreflight
+}
+
+type conversationModelEffectHostDependencies interface {
+	conversationModelInvocationDependencies
+	admitConversationModelInvocation(context.Context, agentpersistence.ConversationClaim, enterpriseconversation.ModelEffectRequest) (conversationModelInvocation, error)
+	authorizeConversationModelInput(context.Context, agentpersistence.ConversationClaim, agentsdk.ConversationModelRequest) error
+	conversationModelPolicyVersion(enterpriseconversation.ModelControlDescriptor) string
+	delegationRunSourceContext(context.Context, agentsdk.ConversationRun, agentsdk.ConversationAuthority) (context.Context, error)
+	modelEffectClaim(context.Context, enterpriseconversation.ModelEffectScope) (agentpersistence.ConversationClaim, error)
+	modelForEffectControl(enterpriseconversation.ModelControlDescriptor) (agentsdk.ConversationModel, error)
+	reauthorizeExecutionInputs(context.Context, agentpersistence.ConversationClaim, agentpersistence.ConversationExecutionStep) error
+	resolveConversationClaimAuthorization(context.Context, agentpersistence.ConversationClaim, string) (agentsdk.ConversationExecutionAuthorization, error)
+}
+
+type conversationModelInvocationDependencies interface {
+	conversationModelAdmissions() *conversationModelAdmissionController
+	generateConversationReplyAttemptWithModel(context.Context, agentpersistence.ConversationClaim, agentsdk.ConversationModelRequest, agentsdk.ConversationModel) (agentsdk.ConversationModelResult, error)
+	invokeAdmittedConversationExecutionStep(context.Context, admittedConversationExecutionStep) (agentsdk.ConversationStepResult, error)
 }
 
 // conversationModelEffectPreflight is the minimum prepare-time authorization
@@ -298,7 +316,7 @@ func (s *conversationModelUseCases) admitConversationModelInvocation(ctx context
 	}
 }
 
-func (invocation conversationModelInvocation) invoke(ctx context.Context, service conversationToolUseCasesDependencies) (enterpriseconversation.ModelEffectResult, error) {
+func (invocation conversationModelInvocation) invoke(ctx context.Context, service conversationModelInvocationDependencies) (enterpriseconversation.ModelEffectResult, error) {
 	if service == nil || invocation.model == nil || !invocation.control.Valid() || !invocation.invocation.Valid() {
 		return enterpriseconversation.ModelEffectResult{}, enterpriseconversation.ErrModelEffectInvalid
 	}
