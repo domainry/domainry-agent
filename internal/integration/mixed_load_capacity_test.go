@@ -180,6 +180,8 @@ type mixedLoadCapacityReport struct {
 	ClaimLatency                          durationSLI                     `json:"claim_latency"`
 	ClaimLatencyByKind                    map[string]durationSLI          `json:"claim_latency_by_kind,omitempty"`
 	InteractiveQueueToExecution           durationSLI                     `json:"interactive_queue_to_execution"`
+	InteractiveRequestErrors              int64                           `json:"interactive_request_errors"`
+	InteractiveRequestErrorSamples        []string                        `json:"interactive_request_error_samples,omitempty"`
 	ElapsedSeconds                        float64                         `json:"elapsed_seconds"`
 	AdmissionElapsedSeconds               float64                         `json:"admission_elapsed_seconds"`
 	ExecutionElapsedSeconds               float64                         `json:"execution_elapsed_seconds"`
@@ -1012,6 +1014,9 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	}
 	taskHost := &capacityTaskHost{definition: taskDefinition}
 	interactiveHost := &capacityInteractiveHost{principal: principal, context: global, authorizedSignal: make(chan struct{}, 1)}
+	var interactiveRequestErrors atomic.Int64
+	var interactiveRequestErrorsMu sync.Mutex
+	var interactiveRequestErrorSamples []string
 	applicationHost := capacityApplicationHost{tasks: taskHost, interactive: interactiveHost, ports: &unusedApplicationPorts{}}
 	binder, ok := binding.(modulehost.ApplicationHostBinder)
 	if !ok {
@@ -1023,6 +1028,18 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	interactiveAdapter, err := capacityInteractiveAdapter(binding)
 	if err != nil {
 		return report, err
+	}
+	executeInteractive := func(callContext context.Context, index int) error {
+		executeErr := executeCapacityInteractive(callContext, interactiveAdapter, principal, index)
+		if executeErr != nil {
+			interactiveRequestErrors.Add(1)
+			interactiveRequestErrorsMu.Lock()
+			if len(interactiveRequestErrorSamples) < 16 {
+				interactiveRequestErrorSamples = append(interactiveRequestErrorSamples, executeErr.Error())
+			}
+			interactiveRequestErrorsMu.Unlock()
+		}
+		return executeErr
 	}
 	conversationService := binding.(agentsdk.ConversationBinding).Conversations()
 	if conversationService == nil {
@@ -1110,6 +1127,10 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 			MaxLifetimeClosed: poolEnd.MaxLifetimeClosed - poolStart.MaxLifetimeClosed, InUseAtEnd: poolEnd.InUse,
 		}
 		report.ProviderStarts, _ = model.snapshot()
+		report.InteractiveRequestErrors = interactiveRequestErrors.Load()
+		interactiveRequestErrorsMu.Lock()
+		report.InteractiveRequestErrorSamples = append([]string(nil), interactiveRequestErrorSamples...)
+		interactiveRequestErrorsMu.Unlock()
 		interactiveLatency, interactiveLatencyErr := interactiveQueueLatency(finalizeContext, observer, model)
 		if interactiveLatencyErr == nil {
 			report.InteractiveQueueToExecution = interactiveLatency
@@ -1214,7 +1235,7 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		interactiveJobs := make([]func() error, 0, report.Counts.Interactive)
 		for index := 0; index < report.Counts.Interactive; index++ {
 			index := index
-			interactiveJobs = append(interactiveJobs, func() error { return executeCapacityInteractive(ctx, interactiveAdapter, principal, index) })
+			interactiveJobs = append(interactiveJobs, func() error { return executeInteractive(ctx, index) })
 		}
 		done := make(chan error, 1)
 		interactiveDone = done
@@ -1272,8 +1293,17 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	}
 	if interactiveDone != nil {
 		if interactiveErr := <-interactiveDone; interactiveErr != nil {
+			if !config.ExpectedInterruption {
+				stopMonitor()
+				return report, interactiveErr
+			}
+		}
+	}
+	if config.ExpectedInterruption {
+		report.Phase = "recovery_settle"
+		if err = waitCapacityBacklogs(executionCtx, observer); err != nil {
 			stopMonitor()
-			return report, interactiveErr
+			return report, err
 		}
 	}
 	report.Waves = 1
@@ -1323,7 +1353,7 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 			index := interactiveIndex
 			interactiveIndex++
 			interactiveJobs = append(interactiveJobs, func() error {
-				return executeCapacityInteractive(waveContext, interactiveAdapter, principal, index)
+				return executeInteractive(waveContext, index)
 			})
 		}
 		if err = runCapacityAdmissionJobs(waveContext, min(config.Workers, max(1, waveCounts.Interactive)), interactiveJobs); err != nil {
@@ -1547,6 +1577,28 @@ func waitCapacityObserverReady(ctx context.Context, observer *capacityObserver, 
 	}
 }
 
+func waitCapacityBacklogs(ctx context.Context, observer *capacityObserver) error {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	var lastOutbox, lastReconciliation int64
+	for {
+		outbox, reconciliation, err := observer.backlogs(ctx)
+		if err == nil {
+			lastOutbox, lastReconciliation = outbox, reconciliation
+			if outbox == 0 && reconciliation == 0 {
+				return nil
+			}
+		} else if !isCapacityTransientPostgreSQLError(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("wait for recovery backlogs to settle: outbox=%d reconciliation=%d: %w", lastOutbox, lastReconciliation, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
 func isCapacityTransientPostgreSQLError(err error) bool {
 	if err == nil {
 		return false
@@ -1705,9 +1757,10 @@ func validateCapacityReport(report mixedLoadCapacityReport) error {
 		return fmt.Errorf("claim evidence is incomplete: candidate_statements=%d successful_rows=%d runs=%d", report.ClaimCandidateStatements, report.SuccessfulClaimCandidateRows, totalRuns)
 	}
 	queryErrorsInvalid := (!report.Config.ExpectedInterruption && report.QueryErrors != 0) || (report.Config.ExpectedInterruption && report.QueryErrors == 0)
-	if queryErrorsInvalid || report.DuplicateClaims != 0 || report.LostRuns != 0 || report.StaleLeases != 0 || report.UnsettledEffects != 0 || report.UnexpectedBusinessEffects != 0 || report.OutboxBacklog != 0 || report.ReconciliationBacklog != 0 {
-		return fmt.Errorf("capacity integrity failed: query_errors=%d duplicate_claims=%d lost_runs=%d stale_leases=%d unsettled_effects=%d unexpected_business_effects=%d outbox_backlog=%d reconciliation_backlog=%d",
-			report.QueryErrors, report.DuplicateClaims, report.LostRuns, report.StaleLeases, report.UnsettledEffects, report.UnexpectedBusinessEffects, report.OutboxBacklog, report.ReconciliationBacklog)
+	interactiveErrorsInvalid := !report.Config.ExpectedInterruption && report.InteractiveRequestErrors != 0
+	if queryErrorsInvalid || interactiveErrorsInvalid || report.DuplicateClaims != 0 || report.LostRuns != 0 || report.StaleLeases != 0 || report.UnsettledEffects != 0 || report.UnexpectedBusinessEffects != 0 || report.OutboxBacklog != 0 || report.ReconciliationBacklog != 0 {
+		return fmt.Errorf("capacity integrity failed: query_errors=%d interactive_request_errors=%d duplicate_claims=%d lost_runs=%d stale_leases=%d unsettled_effects=%d unexpected_business_effects=%d outbox_backlog=%d reconciliation_backlog=%d",
+			report.QueryErrors, report.InteractiveRequestErrors, report.DuplicateClaims, report.LostRuns, report.StaleLeases, report.UnsettledEffects, report.UnexpectedBusinessEffects, report.OutboxBacklog, report.ReconciliationBacklog)
 	}
 	if report.WorkflowCompletions != int64(report.Counts.Task) {
 		return fmt.Errorf("workflow completion callbacks=%d want=%d", report.WorkflowCompletions, report.Counts.Task)

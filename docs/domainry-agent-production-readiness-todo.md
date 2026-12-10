@@ -269,6 +269,8 @@
 - Runner 在第一波执行期间真实重启现有 `domainry-agent-pg`，并区分生产查询错误和测试 Observer 的旧连接重连；Observer 只重试明确的连接中断错误，SQL 语义错误仍立即失败。
 - 12 秒节奏化演练完成 5 波、500 个 Run，数据库重启产生 8 个预期查询错误，最终重复 Claim、丢 Run、旧 Lease、未结 Effect、Outbox 和 Reconciliation 均为 `0`，连接占用归零且临时 Schema 已确认删除。相同入口的 Race 演练通过。短测证据：`/tmp/domainry-agent-prd006-soak-paced-smoke-2.json` 与 `/tmp/domainry-agent-prd006-soak-race-smoke.json`；它们只证明 Runner 可用，不替代 24 小时验收。
 - Claim 延迟证据改为固定容量环形窗口，长跑期间总计数仍完整但样本内存不再随 Run 数增长；长跑锁观察频率由短容量测试的 10ms 调整为 1s，避免 Observer 自身在 24 小时内制造数百万次额外数据库查询。
+- 第一次正式 24 小时启动在首波 31 秒即失败并保留原始证据：数据库重启时一个 Interactive HTTP 请求返回 `500`，但数据库中 1,000 个 Durable Run 已全部终态，Provider Start 数也完整；Runner 当时把传输层失败直接当成 Run 最终失败并提前关闭，关闭时仍有 9 个 Reconciliation 积压。失败证据：`docs/benchmarks/agent-production-candidate-soak-24h-w16-c8-r1000-d100ms-2026-12-11-9217316-failed-transport-boundary.json`。
+- Runner 现单独记录 Interactive 请求错误，不再用单次 HTTP 响应替代 Durable Run 终态；仅在预期数据库中断的首波允许传输错误继续进入恢复判定，后续正常波次仍将任何请求错误视为失败。首波必须同时等到全部 Run 终态、Outbox 和 Reconciliation 归零才能继续。修正后 45 秒同口径演练完成 3 波、3,000 个 Run，8 个数据库中断错误全部收敛，最终正确性和积压指标均为 `0`，证据：`/tmp/domainry-agent-prd006-soak-r1000-recovery-smoke.json`。
 
 实现范围：
 

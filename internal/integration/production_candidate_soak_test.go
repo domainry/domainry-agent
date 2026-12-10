@@ -67,6 +67,9 @@ func TestPostgreSQLProductionCandidateSoak(t *testing.T) {
 	config.SoakSampleInterval = sampleInterval
 	config.SoakWaveInterval = waveInterval
 	config.ExpectedInterruption = true
+	if config.Timeout < 2*time.Minute {
+		config.Timeout = 2 * time.Minute
+	}
 	config.Qualified = duration >= 24*time.Hour
 	if config.Qualified && (config.Workers != 16 || config.DatabaseConnections != 8 || config.Runs != 1_000 || config.TaskPercent != 70 || config.ConversationPercent != 29 || config.InteractivePercent != 1 || config.ProviderDelay != 100*time.Millisecond || config.SoakSampleInterval != time.Minute || config.SoakWaveInterval != 5*time.Minute) {
 		t.Fatal("qualified 24-hour Soak requires workers=16, database_connections=8, runs_per_wave=1000, mix=70/29/1, provider_delay=100ms, sample_interval=1m, wave_interval=5m")
