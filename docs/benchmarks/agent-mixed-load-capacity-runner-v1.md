@@ -32,6 +32,8 @@ go test -tags=capacity ./internal/integration -run '^TestPostgreSQLMixedRunCapac
 
 JSON 记录源码、Go/PostgreSQL/CPU、负载比例、Worker Lane 拓扑、Claim 与 Interactive 延迟分位数、吞吐、SQL/Run、WAL/Run、连接池等待、数据库锁等待、Goroutine、Heap、Effect 和一致性结果。
 
+Conversation 的生产上限是单用户最多排队 1,000 个 Run。10,000 Run profile 会按 `conversation_users=ceil(conversation_runs/1000)` 确定性分布到同一 Tenant 的多个用户，而不是放宽现有单用户保护；Tenant 队列上限按本次总 Run 数配置。
+
 Runner 在 General Worker 被受控长 Task 占满时注入 Interactive 请求，并验证 Interactive Provider 在释放 General Provider gate 前已经开始。这个检查证明真实模块路径没有被 General 长任务阻塞。`RunExecutionRuntime` 的“保留 1 个 Interactive Worker”拓扑与隔离语义由 `TestRunExecutionRuntimeReservesInteractiveLaneFromLongTasks` 单独做确定性机制证明；容量 JSON 同时记录 `general_workers=workers-1` 和 `reserved_interactive_workers=1`，不把 HTTP 路径伪装成 Runtime Worker 调度来源。
 
 Ready Queue 固定单次 Claim 语句预算由 PostgreSQL acceptance test 的 `statementsPerClaim` 断言负责；容量 JSON 记录所有候选 Claim 尝试、成功候选行和空轮询造成的尝试/成功比。两者含义不同，不能用轮询比值冒充单次事务 SQL 预算。

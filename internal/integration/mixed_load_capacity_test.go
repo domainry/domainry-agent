@@ -49,6 +49,7 @@ type mixedLoadConfig struct {
 	TaskPercent         int           `json:"task_percent"`
 	ConversationPercent int           `json:"conversation_percent"`
 	InteractivePercent  int           `json:"interactive_percent"`
+	ConversationUsers   int           `json:"conversation_users"`
 	ProviderDelay       time.Duration `json:"provider_delay"`
 	Timeout             time.Duration `json:"timeout"`
 	EvidencePath        string        `json:"evidence_path"`
@@ -213,6 +214,7 @@ func mixedLoadConfigFromEnvironment() (mixedLoadConfig, error) {
 		return config, fmt.Errorf("capacity workload percentages must be positive and sum to 100")
 	}
 	counts := config.counts()
+	config.ConversationUsers = max(1, (counts.Conversation+999)/1000)
 	if counts.Task < config.Workers-1 || counts.Conversation == 0 || counts.Interactive == 0 {
 		return config, fmt.Errorf("capacity workload must include at least workers-1 Tasks and one Run of every kind")
 	}
@@ -644,8 +646,8 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	conversationOptions := agentmodule.ConversationOptions{
 		Workers: config.Workers, Poll: 5 * time.Millisecond, Lease: 30 * time.Second,
 		RunTimeout: max(2*time.Minute, config.ProviderDelay+time.Minute), ExternalCallTimeout: max(time.Minute, config.ProviderDelay+30*time.Second),
-		MaxQueuedPerUser: config.Runs + config.Workers, MaxQueuedPerTenant: config.Runs + config.Workers,
-		MaxRunningPerUser: config.Workers, MaxRunningPerTenant: config.Workers,
+		MaxQueuedPerUser: 1000, MaxQueuedPerTenant: config.Runs + config.Workers,
+		MaxRunningPerUser: min(64, config.Workers), MaxRunningPerTenant: config.Workers,
 		ExecutionAuthorizer: personalReadAuthorizer{}, PersonalAuthorizer: personalReadAuthorizer{},
 	}
 	binding, err := agentmodule.NewFactory(agentmodule.Options{
@@ -757,11 +759,13 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		index := index
 		jobs = append(jobs, func() error {
 			clientID := fmt.Sprintf("capacity-conversation-%06d", index)
-			conversation, createErr := conversationService.Create(ctx, agentsdk.ConversationCreate{ClientID: clientID}, authority)
+			conversationAuthority := authority
+			conversationAuthority.UserID = fmt.Sprintf("capacity-conversation-user-%03d", index%config.ConversationUsers)
+			conversation, createErr := conversationService.Create(ctx, agentsdk.ConversationCreate{ClientID: clientID}, conversationAuthority)
 			if createErr != nil {
 				return createErr
 			}
-			_, sendErr := conversationService.Send(ctx, conversation.ID, agentsdk.ConversationSend{ClientMessageID: clientID, Message: "capacity"}, authority)
+			_, sendErr := conversationService.Send(ctx, conversation.ID, agentsdk.ConversationSend{ClientMessageID: clientID, Message: "capacity"}, conversationAuthority)
 			return sendErr
 		})
 	}
