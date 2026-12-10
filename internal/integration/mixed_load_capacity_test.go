@@ -45,6 +45,7 @@ const capacityReportContract = "domainry-agent-mixed-load-capacity-v1"
 
 type mixedLoadConfig struct {
 	Workers             int           `json:"workers"`
+	DatabaseConnections int           `json:"database_connections"`
 	Runs                int           `json:"runs"`
 	TaskPercent         int           `json:"task_percent"`
 	ConversationPercent int           `json:"conversation_percent"`
@@ -216,7 +217,7 @@ func TestPostgreSQLOrdinaryTaskStatementBudget(t *testing.T) {
 		t.Fatal("AGENT_TASK_BUDGET_EVIDENCE must be an absolute path")
 	}
 	config := mixedLoadConfig{
-		Workers: 16, Runs: 1_000, TaskPercent: 100, ConversationUsers: 1,
+		Workers: 16, DatabaseConnections: 8, Runs: 1_000, TaskPercent: 100, ConversationUsers: 1,
 		ProviderDelay: 100 * time.Millisecond, AdmissionTimeout: time.Minute, Timeout: time.Minute,
 		EvidencePath: evidencePath,
 	}
@@ -255,7 +256,7 @@ func TestPostgreSQLOrdinaryConversationStatementProfile(t *testing.T) {
 		t.Fatalf("AGENT_CONVERSATION_PROFILE_RUNS must be between workers and 10000: %v", err)
 	}
 	config := mixedLoadConfig{
-		Workers: workers, Runs: runs, ConversationPercent: 100, ConversationUsers: runs,
+		Workers: workers, DatabaseConnections: 8, Runs: runs, ConversationPercent: 100, ConversationUsers: runs,
 		ProviderDelay: 100 * time.Millisecond, AdmissionTimeout: 2 * time.Minute, Timeout: 2 * time.Minute,
 		EvidencePath: evidencePath,
 	}
@@ -271,12 +272,15 @@ func TestPostgreSQLOrdinaryConversationStatementProfile(t *testing.T) {
 
 func mixedLoadConfigFromEnvironment() (mixedLoadConfig, error) {
 	config := mixedLoadConfig{
-		Workers: 16, Runs: 1_000,
+		Workers: 16, DatabaseConnections: 8, Runs: 1_000,
 		TaskPercent: 70, ConversationPercent: 29, InteractivePercent: 1,
 		ProviderDelay: 100 * time.Millisecond,
 	}
 	var err error
 	if config.Workers, err = capacityEnvironmentInt("AGENT_CAPACITY_WORKERS", config.Workers); err != nil {
+		return config, err
+	}
+	if config.DatabaseConnections, err = capacityEnvironmentInt("AGENT_CAPACITY_DATABASE_CONNECTIONS", config.DatabaseConnections); err != nil {
 		return config, err
 	}
 	if config.Runs, err = capacityEnvironmentInt("AGENT_CAPACITY_RUNS", config.Runs); err != nil {
@@ -302,6 +306,9 @@ func mixedLoadConfigFromEnvironment() (mixedLoadConfig, error) {
 	}
 	if config.Workers < 2 || config.Workers > 128 {
 		return config, fmt.Errorf("AGENT_CAPACITY_WORKERS must be between 2 and 128")
+	}
+	if config.DatabaseConnections < 1 || config.DatabaseConnections > 128 {
+		return config, fmt.Errorf("AGENT_CAPACITY_DATABASE_CONNECTIONS must be between 1 and 128")
 	}
 	if config.Runs < config.Workers+2 || config.Runs > 10_000 {
 		return config, fmt.Errorf("AGENT_CAPACITY_RUNS must be between workers+2 and 10000")
@@ -342,6 +349,19 @@ func mixedLoadConfigFromEnvironment() (mixedLoadConfig, error) {
 		}
 	}
 	return config, nil
+}
+
+func TestMixedLoadConfigReadsDatabaseConnections(t *testing.T) {
+	t.Setenv("AGENT_CAPACITY_WORKERS", "2")
+	t.Setenv("AGENT_CAPACITY_RUNS", "4")
+	t.Setenv("AGENT_CAPACITY_DATABASE_CONNECTIONS", "16")
+	config, err := mixedLoadConfigFromEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.DatabaseConnections != 16 {
+		t.Fatalf("database connections=%d want=16", config.DatabaseConnections)
+	}
 }
 
 func capacityEnvironmentInt(name string, fallback int) (int, error) {
@@ -778,8 +798,8 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 
 	setupContext := t.Context()
 	postgres := databasetest.OpenPostgreSQL(t)
-	postgres.Database().SetMaxOpenConns(8)
-	postgres.Database().SetMaxIdleConns(8)
+	postgres.Database().SetMaxOpenConns(config.DatabaseConnections)
+	postgres.Database().SetMaxIdleConns(config.DatabaseConnections)
 	host := newCapacityModuleHost(t, "capacity-runtime", postgres)
 	observer := newCapacityObserver(t, postgres, host.dialect)
 	report.Environment.Schema = postgres.Schema()

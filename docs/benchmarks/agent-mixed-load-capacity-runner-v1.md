@@ -14,6 +14,7 @@
 | 环境变量 | 默认值 | 约束 |
 | --- | ---: | --- |
 | `AGENT_CAPACITY_WORKERS` | `16` | `2..128` |
+| `AGENT_CAPACITY_DATABASE_CONNECTIONS` | `8` | `1..128`；写入 JSON，连接池实验不得再修改源码 |
 | `AGENT_CAPACITY_RUNS` | `1000` | `workers+2..10000` |
 | `AGENT_CAPACITY_TASK_PERCENT` | `70` | 三类比例均为正数且合计 `100` |
 | `AGENT_CAPACITY_CONVERSATION_PERCENT` | `29` | 同上 |
