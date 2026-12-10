@@ -356,11 +356,29 @@ func conversationRunPayloadUpdate(v, old conversationRunRow, mode conversationRu
 }
 
 func (s *ConversationStore) saveRunState(ctx context.Context, tx *sql.Tx, v, old conversationRunRow, bindKernelFence bool, payloadMode conversationRunPayloadMode) error {
-	builder, err := s.conversationRunStateUpdateBuilder(&v, old, bindKernelFence, payloadMode)
+	if conversationOwner(v.Authority) != conversationOwner(old.Authority) {
+		return conversationError("forbidden", "authority_invalid")
+	}
+	v.Run.UpdatedAt = time.Now().UTC()
+	payload, payloadChanged, err := conversationRunPayloadUpdate(v, old, payloadMode)
 	if err != nil {
 		return err
 	}
-	q, args, err := builder.Build()
+	builder := query.NewUpdateBuilder(s.store.Renderer(), agentRunTable).Set("authority_tenant_id", v.Authority.TenantID).Set("user_id", v.Authority.UserID).Set("role_key", v.Authority.RoleKey).Set("conversation_agent_id", conversationRunAgentID(v.Run)).Set("status", v.Run.Status).Set("memory_candidate_state", memoryCandidateState(v.Run.Memory)).Set("lease_owner", v.Owner).Set("fencing_token", v.Fence).Set("lease_expires_at", v.Expires).Set("event_seq", v.EventSeq).
+		Set("conversation_attempt", v.Run.Attempt).Set("conversation_user_seq", v.Run.UserSeq).Set("conversation_assistant_message_id", v.Run.AssistantMessageID).Set("conversation_last_input_seq", v.Run.LastInputSeq).Set("conversation_error_code", v.Run.ErrorCode).Set("updated_at", v.Run.UpdatedAt.UnixMilli()).
+		Set("conversation_draft_text", v.Run.DraftText).Set("conversation_draft_bytes", v.Run.DraftBytes).Set("conversation_draft_message_id", v.Run.DraftMessageID).Set("conversation_draft_message_seq", v.Run.DraftMessageSeq).Set("conversation_model", v.Run.Model).Set("conversation_eligible_at", v.EligibleAt.UnixMilli()).
+		Set("conversation_model_present", v.ModelPresent).Set("conversation_model_run_attempt", v.ModelRunAttempt).Set("conversation_model_step", v.ModelStep).Set("conversation_model_attempt", v.ModelAttempt)
+	// Compare against the immutable bytes read from the database. Run rows are
+	// copied by value throughout the transition code, so slices and maps in an
+	// in-memory "old" value may share backing storage with the candidate and
+	// cannot safely serve as a dirty-check baseline.
+	if payloadChanged {
+		builder.Set("payload_json", payload)
+	}
+	if bindKernelFence {
+		builder.Set("kernel_lease_owner", v.Owner).Set("kernel_fencing_token", v.Fence)
+	}
+	q, args, err := builder.Where(query.And(conversationRunScope(old.Authority, v.Run.ConversationID), query.Equal("run_id", v.Run.ID), query.Equal("fencing_token", old.Fence), query.Equal("status", old.Run.Status), query.Equal("event_seq", old.EventSeq))).Build()
 	if err = conversationCAS(ctx, tx, q, args, err); err != nil {
 		return err
 	}
@@ -377,35 +395,6 @@ func (s *ConversationStore) saveRunState(ctx context.Context, tx *sql.Tx, v, old
 		return s.wakeConversationAgentReadyQueue(ctx, tx, old)
 	}
 	return nil
-}
-
-func (s *ConversationStore) conversationRunStateUpdateBuilder(v *conversationRunRow, old conversationRunRow, bindKernelFence bool, payloadMode conversationRunPayloadMode) (*query.UpdateBuilder, error) {
-	if v == nil {
-		return nil, fmt.Errorf("Conversation Run state update is unavailable")
-	}
-	if conversationOwner(v.Authority) != conversationOwner(old.Authority) {
-		return nil, conversationError("forbidden", "authority_invalid")
-	}
-	v.Run.UpdatedAt = time.Now().UTC()
-	payload, payloadChanged, err := conversationRunPayloadUpdate(*v, old, payloadMode)
-	if err != nil {
-		return nil, err
-	}
-	builder := query.NewUpdateBuilder(s.store.Renderer(), agentRunTable).Set("authority_tenant_id", v.Authority.TenantID).Set("user_id", v.Authority.UserID).Set("role_key", v.Authority.RoleKey).Set("conversation_agent_id", conversationRunAgentID(v.Run)).Set("status", v.Run.Status).Set("memory_candidate_state", memoryCandidateState(v.Run.Memory)).Set("lease_owner", v.Owner).Set("fencing_token", v.Fence).Set("lease_expires_at", v.Expires).Set("event_seq", v.EventSeq).
-		Set("conversation_attempt", v.Run.Attempt).Set("conversation_user_seq", v.Run.UserSeq).Set("conversation_assistant_message_id", v.Run.AssistantMessageID).Set("conversation_last_input_seq", v.Run.LastInputSeq).Set("conversation_error_code", v.Run.ErrorCode).Set("updated_at", v.Run.UpdatedAt.UnixMilli()).
-		Set("conversation_draft_text", v.Run.DraftText).Set("conversation_draft_bytes", v.Run.DraftBytes).Set("conversation_draft_message_id", v.Run.DraftMessageID).Set("conversation_draft_message_seq", v.Run.DraftMessageSeq).Set("conversation_model", v.Run.Model).Set("conversation_eligible_at", v.EligibleAt.UnixMilli()).
-		Set("conversation_model_present", v.ModelPresent).Set("conversation_model_run_attempt", v.ModelRunAttempt).Set("conversation_model_step", v.ModelStep).Set("conversation_model_attempt", v.ModelAttempt)
-	// Compare against the immutable bytes read from the database. Run rows are
-	// copied by value throughout the transition code, so slices and maps in an
-	// in-memory "old" value may share backing storage with the candidate and
-	// cannot safely serve as a dirty-check baseline.
-	if payloadChanged {
-		builder.Set("payload_json", payload)
-	}
-	if bindKernelFence {
-		builder.Set("kernel_lease_owner", v.Owner).Set("kernel_fencing_token", v.Fence)
-	}
-	return builder.Where(query.And(conversationRunScope(old.Authority, v.Run.ConversationID), query.Equal("run_id", v.Run.ID), query.Equal("fencing_token", old.Fence), query.Equal("status", old.Run.Status), query.Equal("event_seq", old.EventSeq))), nil
 }
 
 func (s *ConversationStore) wakeConversationAgentReadyQueue(ctx context.Context, tx *sql.Tx, released conversationRunRow) error {
@@ -736,29 +725,17 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 			}
 			return capacityErr
 		}
-		startEvent := map[string]any{
+		if eventErr := s.event(ctx, tx, &v, "run.started", map[string]any{
 			"attempt": v.Run.Attempt, "recovered": old.Run.Status == "running", "retry_resume": resumingRetry,
 			"model_resume": recoveringSettledModelAttempt, "draft_reset": !preserveAttempt,
+		}); eventErr != nil {
+			return eventErr
 		}
-		atomicRun, atomicApplied, atomicSupported, atomicErr := s.claimQueuedConversationAtomically(ctx, tx, turn, v, old, startEvent, now)
-		if atomicErr != nil {
-			return atomicErr
+		if saveErr := s.saveClaimedRun(ctx, tx, v, old); saveErr != nil {
+			return saveErr
 		}
-		if atomicSupported {
-			if !atomicApplied {
-				return nil
-			}
-			v = atomicRun
-		} else {
-			if eventErr := s.event(ctx, tx, &v, "run.started", startEvent); eventErr != nil {
-				return eventErr
-			}
-			if saveErr := s.saveClaimedRun(ctx, tx, v, old); saveErr != nil {
-				return saveErr
-			}
-			if schedulerErr := s.readyQueue.advanceTurns(ctx, tx, turn, agentRunKindConversation, runtimeID, conversationRunTenantKey(v.Authority), conversationOwner(v.Authority), now); schedulerErr != nil {
-				return schedulerErr
-			}
+		if schedulerErr := s.readyQueue.advanceTurns(ctx, tx, turn, agentRunKindConversation, runtimeID, conversationRunTenantKey(v.Authority), conversationOwner(v.Authority), now); schedulerErr != nil {
+			return schedulerErr
 		}
 		claim = agentpersistence.ConversationClaim{Authority: v.Authority, Run: v.Run, Owner: owner, Fence: v.Fence, ExpiresAt: time.UnixMilli(v.Expires), TraceContext: append(json.RawMessage(nil), v.TraceContext...), EligibleAt: v.EligibleAt}
 		found = true

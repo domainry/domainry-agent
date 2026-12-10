@@ -123,49 +123,6 @@ func TestConversationExecutionCapacityUsesOnePostgreSQLStatement(t *testing.T) {
 	}
 }
 
-func TestConversationQueuedClaimCommitsAtomicallyOnPostgreSQL(t *testing.T) {
-	fixture := newPostgresAgentTaskFixture(t)
-	repo := newTestConversationStore(t, fixture.store)
-	limits := agentsdk.ConversationExecutionLimits{MaxQueuedPerUser: 8, MaxQueuedPerTenant: 16, MaxRunningPerUser: 4, MaxRunningPerTenant: 4}
-	if err := repo.ConfigureConversationExecutionLimits(limits); err != nil {
-		t.Fatal(err)
-	}
-	authority := conversationTestAuthority()
-	conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "atomic-claim-conversation"}, authority)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run, err := repo.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "atomic-claim-message", Message: "claim atomically"}, authority)
-	if err != nil {
-		t.Fatal(err)
-	}
-	fixture.postgresql.ResetStatementCount()
-	claim, found, err := repo.Claim(t.Context(), authority.RuntimeID, "atomic-claim-worker", time.Minute)
-	if err != nil || !found || claim.Run.ID != run.ID || claim.Run.Status != "running" || claim.Fence <= 0 {
-		t.Fatalf("atomic Conversation claim=%+v found=%v err=%v", claim, found, err)
-	}
-	trace := fixture.postgresql.QueryTraceSnapshot()
-	if statements := fixture.postgresql.StatementCount(); statements != 12 {
-		t.Logf("atomic Conversation claim statement classes: %+v", trace.StatementCounts)
-		t.Logf("atomic Conversation claim fingerprints: %+v", trace.StatementFingerprints)
-		t.Fatalf("atomic Conversation claim statements=%d want=12", statements)
-	}
-	var queued, startedEvents, scopes int
-	renderer := fixture.store.Renderer()
-	if err = fixture.store.Database().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+renderer.Table(agentConversationReadyQueueTable)+` WHERE scope_key=$1 AND run_id=$2`, conversationRunScopeKey(authority, conversation.ID), run.ID).Scan(&queued); err != nil {
-		t.Fatal(err)
-	}
-	if err = fixture.store.Database().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+renderer.Table(conversationItemTable)+` WHERE owner_key=$1 AND conversation_id=$2 AND run_id=$3 AND item_kind=$4`, conversationOwner(authority), conversation.ID, run.ID, conversationItemRunEvent).Scan(&startedEvents); err != nil {
-		t.Fatal(err)
-	}
-	if err = fixture.store.Database().QueryRowContext(t.Context(), `SELECT COUNT(*) FROM `+renderer.Table(agentRunSchedulerScopeTable)+` WHERE queue_key=$1 AND tenant_key=$2 AND last_sequence=1`, runReadyQueueKey(agentRunKindConversation, authority.RuntimeID), conversationRunTenantKey(authority)).Scan(&scopes); err != nil {
-		t.Fatal(err)
-	}
-	if queued != 0 || startedEvents != 2 || scopes != 2 {
-		t.Fatalf("atomic Conversation projections queued=%d events=%d scopes=%d", queued, startedEvents, scopes)
-	}
-}
-
 func TestConversationClaimReusesCapacityGuardForCustomAgent(t *testing.T) {
 	store, _ := openAgentStore(t)
 	repo := newTestConversationStore(t, store)

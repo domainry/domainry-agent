@@ -1234,7 +1234,7 @@ func TestConversationReadyQueuePostgreSQLStatementBudget(t *testing.T) {
 					t.Fatalf("claim PostgreSQL Ready Queue run %d: found=%t err=%v", index, found, err)
 				}
 			}
-			expected := int64(24)
+			expected := int64(36)
 			if takeover {
 				expected = 30
 			}
