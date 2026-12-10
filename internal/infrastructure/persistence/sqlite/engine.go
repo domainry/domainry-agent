@@ -60,6 +60,10 @@ func (Engine) BuildAgentTaskAtomicClaim(query.Renderer, agentdriver.AgentTaskAto
 	return "", nil, false, nil
 }
 
+func (Engine) BuildConversationAtomicClaim(query.Renderer, agentdriver.ConversationAtomicClaimPlan) (string, []any, bool, error) {
+	return "", nil, false, nil
+}
+
 func (Engine) BuildAgentTaskSystemCandidate(query.Renderer, agentdriver.AgentTaskSystemCandidatePlan) (string, []any, bool, error) {
 	return "", nil, false, nil
 }

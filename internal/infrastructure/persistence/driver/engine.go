@@ -247,6 +247,35 @@ type AgentTaskAtomicClaimPlan struct {
 	SchedulerUpdatedAt  int64
 }
 
+// ConversationAtomicClaimPlan describes the post-candidate mutation for a
+// brand-new queued Conversation Run. Candidate, Conversation and capacity
+// validation have already completed inside the caller transaction. A concrete
+// Engine may combine the Run CAS, immutable start event, Ready Queue removal
+// and fairness advancement into one dialect-native statement.
+type ConversationAtomicClaimPlan struct {
+	RunUpdate           *query.UpdateBuilder
+	Event               HarnessAtomicInsert
+	ReadyQueueTable     string
+	ReadyQueueScopeKey  string
+	ReadyQueueRunID     string
+	SchedulerScopeTable string
+	SchedulerQueueKey   string
+	SchedulerTenantID   string
+	SchedulerSubjectID  string
+	SchedulerSequence   int64
+	SchedulerUpdatedAt  int64
+}
+
+func (plan ConversationAtomicClaimPlan) Validate() error {
+	if plan.RunUpdate == nil || plan.Event.Table == "" || len(plan.Event.Columns) == 0 || len(plan.Event.Columns) != len(plan.Event.Values) ||
+		plan.ReadyQueueTable == "" || plan.ReadyQueueScopeKey == "" || plan.ReadyQueueRunID == "" ||
+		plan.SchedulerScopeTable == "" || plan.SchedulerQueueKey == "" || plan.SchedulerTenantID == "" || plan.SchedulerSubjectID == "" ||
+		plan.SchedulerSequence <= 0 || plan.SchedulerUpdatedAt <= 0 {
+		return fmt.Errorf("Conversation atomic claim plan is invalid")
+	}
+	return nil
+}
+
 type AgentTaskSystemCandidatePlan struct {
 	RunTable            string
 	WorkerScopeTable    string
@@ -294,6 +323,7 @@ type Engine interface {
 	SupportsAgentTaskAtomicClaim() bool
 	BuildAgentTaskSystemCandidate(query.Renderer, AgentTaskSystemCandidatePlan) (string, []any, bool, error)
 	BuildAgentTaskAtomicClaim(query.Renderer, AgentTaskAtomicClaimPlan) (string, []any, bool, error)
+	BuildConversationAtomicClaim(query.Renderer, ConversationAtomicClaimPlan) (string, []any, bool, error)
 	BuildAgentTaskClaimUpdate(*query.UpdateBuilder, []string) (string, []any, bool, error)
 	ApplyReadyQueueClaimLock(*query.SelectBuilder, string, bool) (*query.SelectBuilder, error)
 	ReserveReadyQueueTurn(context.Context, *sql.Tx, query.Renderer, string, string, int64) (int64, int64, error)
