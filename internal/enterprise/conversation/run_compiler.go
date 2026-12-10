@@ -20,7 +20,7 @@ var ErrRunCompileInvalid = errors.New("conversation Run compilation invalid")
 // transaction so a Worker can never claim a projection without its frozen Run.
 type RunRepository interface {
 	agentpersistence.ConversationRepository
-	EnqueueConversationRun(context.Context, string, agentsdk.ConversationSend, agentsdk.ConversationAuthority, harness.RunEnvelope) (agentsdk.ConversationRun, error)
+	EnqueueConversationRun(context.Context, agentsdk.Conversation, agentsdk.ConversationSend, agentsdk.ConversationAuthority, harness.RunEnvelope) (agentsdk.ConversationRun, error)
 	DeferConversationRunRetry(context.Context, agentpersistence.ConversationClaim, time.Time) error
 }
 

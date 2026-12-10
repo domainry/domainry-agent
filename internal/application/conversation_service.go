@@ -600,7 +600,7 @@ func (s *ConversationService) Send(ctx context.Context, id string, in agentsdk.C
 	if s.runRepository == nil {
 		return agentsdk.ConversationRun{}, conversationFailure("unavailable", "run_persistence_unavailable")
 	}
-	out, err := s.runRepository.EnqueueConversationRun(ctx, id, in, a, envelope)
+	out, err := s.runRepository.EnqueueConversationRun(ctx, conversation, in, a, envelope)
 	if err == nil {
 		s.dispatchConversationInputReceivedLifecycle(ctx, out, a, agentsdk.ConversationLifecycleInput{ClientMessageID: in.ClientMessageID, Message: in.Message, Content: cloneConversationContentBlocks(in.Content), References: cloneConversationReferences(in.References)})
 		s.signal()

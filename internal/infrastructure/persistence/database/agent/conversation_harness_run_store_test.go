@@ -108,7 +108,7 @@ func TestConversationHarnessEnvelopeCommitsAtomicallyAndBindsIdempotency(t *test
 	}
 	send := agentsdk.ConversationSend{ClientMessageID: "message-1", Message: "review"}
 	envelope := compileHarnessStoreConversationRun(t, "crun_harness_envelope", conversation.ID, send, authority, 4)
-	run, err := repository.EnqueueConversationRun(t.Context(), conversation.ID, send, authority, envelope)
+	run, err := repository.EnqueueConversationRun(t.Context(), conversation, send, authority, envelope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,13 +123,43 @@ func TestConversationHarnessEnvelopeCommitsAtomicallyAndBindsIdempotency(t *test
 		t.Fatal("atomic Conversation enqueue did not persist the frozen Harness envelope")
 	}
 	assertHarnessAdmissionState(t, store, agentRunKindConversation, conversationRunScopeKey(authority, conversation.ID), envelope.ID(), envelope.Policy().RetryPolicy())
-	replayed, err := repository.EnqueueConversationRun(t.Context(), conversation.ID, send, authority, envelope)
+	replayed, err := repository.EnqueueConversationRun(t.Context(), conversation, send, authority, envelope)
 	if err != nil || replayed.ID != run.ID {
 		t.Fatalf("exact envelope replay was not idempotent: run=%s err=%v", replayed.ID, err)
 	}
 	changed := compileHarnessStoreConversationRun(t, "crun_harness_envelope", conversation.ID, send, authority, 5)
-	if _, err = repository.EnqueueConversationRun(t.Context(), conversation.ID, send, authority, changed); err == nil {
+	if _, err = repository.EnqueueConversationRun(t.Context(), conversation, send, authority, changed); err == nil {
 		t.Fatal("same idempotency key accepted a different frozen Run policy")
+	}
+}
+
+func TestConversationHarnessAdmissionRejectsStalePreparedConversation(t *testing.T) {
+	store, _ := openAgentStore(t)
+	repository := newTestConversationStore(t, store)
+	authority := conversationTestAuthority()
+	conversation, err := repository.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "stale-prepared-admission"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	title := "changed concurrently"
+	current, err := repository.Update(t.Context(), conversation.ID, agentsdk.ConversationUpdate{ExpectedRevision: conversation.Revision, Title: &title}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	send := agentsdk.ConversationSend{ClientMessageID: "stale-prepared-message", Message: "review"}
+	envelope := compileHarnessStoreConversationRun(t, "crun_stale_prepared", conversation.ID, send, authority, 4)
+	if _, err = repository.EnqueueConversationRun(t.Context(), conversation, send, authority, envelope); err == nil || !strings.Contains(err.Error(), "revision_conflict") {
+		t.Fatalf("stale prepared Conversation admission error=%v", err)
+	}
+	after, err := repository.Get(t.Context(), conversation.ID, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Revision != current.Revision || after.Title != title || after.ActiveRunID != "" {
+		t.Fatalf("stale prepared admission changed Conversation: current=%+v after=%+v", current, after)
+	}
+	if _, err = repository.Run(t.Context(), conversation.ID, string(envelope.ID()), authority); err == nil {
+		t.Fatal("stale prepared admission persisted its Run")
 	}
 }
 
@@ -143,7 +173,7 @@ func TestConversationRepositoryFinishUsesAtomicKernelTerminalProjection(t *testi
 	}
 	send := agentsdk.ConversationSend{ClientMessageID: "atomic-terminal-message", Message: "review"}
 	envelope := compileHarnessStoreConversationRun(t, "crun_atomic_terminal", conversation.ID, send, authority, 4)
-	run, err := repository.EnqueueConversationRun(t.Context(), conversation.ID, send, authority, envelope)
+	run, err := repository.EnqueueConversationRun(t.Context(), conversation, send, authority, envelope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +207,7 @@ func TestConversationReadRejectsPhysicalProjectionDrift(t *testing.T) {
 	}
 	send := agentsdk.ConversationSend{ClientMessageID: "projection-drift-message", Message: "review"}
 	envelope := compileHarnessStoreConversationRun(t, "crun_projection_drift", conversation.ID, send, authority, 4)
-	run, err := repository.EnqueueConversationRun(t.Context(), conversation.ID, send, authority, envelope)
+	run, err := repository.EnqueueConversationRun(t.Context(), conversation, send, authority, envelope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +241,7 @@ func TestConversationRunKeepsHotExecutionFactsOutOfPayload(t *testing.T) {
 	}
 	send := agentsdk.ConversationSend{ClientMessageID: "physical-run-facts-message", Message: "review"}
 	envelope := compileHarnessStoreConversationRun(t, "crun_physical_run_facts", conversation.ID, send, authority, 4)
-	run, err := repository.EnqueueConversationRun(t.Context(), conversation.ID, send, authority, envelope)
+	run, err := repository.EnqueueConversationRun(t.Context(), conversation, send, authority, envelope)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -246,7 +276,7 @@ func TestConversationRetryDeferralSkipsEarlyClaimAndPreservesRunAttempt(t *testi
 	}
 	send := agentsdk.ConversationSend{ClientMessageID: "retry-deferral-message", Message: "review"}
 	envelope := compileHarnessStoreConversationRun(t, "crun_retry_deferral", conversation.ID, send, authority, 4)
-	run, err := repository.EnqueueConversationRun(t.Context(), conversation.ID, send, authority, envelope)
+	run, err := repository.EnqueueConversationRun(t.Context(), conversation, send, authority, envelope)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -291,6 +291,41 @@ func TestConversationPostgreSQLOrdinaryReplyFinishCreatesMessageAtomically(t *te
 	}
 }
 
+func TestConversationPreparedAdmissionPostgreSQLSkipsDuplicateRootRead(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	repository := newTestConversationStore(t, fixture.store)
+	authority := conversationTestAuthority()
+	preparedConversation, err := repository.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "prepared-admission"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unpreparedConversation, err := repository.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "unprepared-admission"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preparedSend := agentsdk.ConversationSend{ClientMessageID: "prepared-admission-message", Message: "review"}
+	preparedEnvelope := compileHarnessStoreConversationRun(t, "crun_prepared_admission", preparedConversation.ID, preparedSend, authority, 4)
+	fixture.postgresql.ResetStatementCount()
+	if _, err = repository.enqueueConversationRun(t.Context(), preparedConversation.ID, preparedConversation, preparedSend, authority, &preparedEnvelope); err != nil {
+		t.Fatal(err)
+	}
+	preparedStatements := fixture.postgresql.StatementCount()
+
+	unpreparedSend := agentsdk.ConversationSend{ClientMessageID: "unprepared-admission-message", Message: "review"}
+	unpreparedEnvelope := compileHarnessStoreConversationRun(t, "crun_unprepared_admission", unpreparedConversation.ID, unpreparedSend, authority, 4)
+	fixture.postgresql.ResetStatementCount()
+	if _, err = repository.enqueueConversationRun(t.Context(), unpreparedConversation.ID, agentsdk.Conversation{}, unpreparedSend, authority, &unpreparedEnvelope); err != nil {
+		t.Fatal(err)
+	}
+	unpreparedStatements := fixture.postgresql.StatementCount()
+	if preparedStatements != 9 {
+		t.Fatalf("prepared admission statements=%d want=9", preparedStatements)
+	}
+	if unpreparedStatements != preparedStatements+1 {
+		t.Fatalf("prepared admission statements=%d unprepared=%d want exactly one root read removed", preparedStatements, unpreparedStatements)
+	}
+}
+
 func TestPostgreSQLConversationInputAdmissionUsesOneStatement(t *testing.T) {
 	fixture := newPostgresHarnessFixture(t)
 	repository, authority := fixture.prepareConversationClaims(t, 1, false)
@@ -1159,7 +1194,7 @@ func (fixture *postgresHarnessFixture) prepareConversationClaims(testingContext 
 		}
 		send := agentsdk.ConversationSend{ClientMessageID: identity + "-message", Message: "benchmark ready queue claim"}
 		envelope := compileHarnessStoreConversationRun(testingContext, "crun_"+identity, conversation.ID, send, authority, 4)
-		if _, err = repository.EnqueueConversationRun(testingContext.Context(), conversation.ID, send, authority, envelope); err != nil {
+		if _, err = repository.EnqueueConversationRun(testingContext.Context(), conversation, send, authority, envelope); err != nil {
 			testingContext.Fatalf("enqueue PostgreSQL Ready Queue run %d: %v", index, err)
 		}
 	}

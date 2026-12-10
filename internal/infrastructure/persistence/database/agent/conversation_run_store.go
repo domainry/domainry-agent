@@ -509,17 +509,23 @@ func (s *ConversationStore) toolRejectionEventsBatch(ctx context.Context, tx *sq
 	return conversationExec(ctx, tx, statement, args, err)
 }
 func (s *ConversationStore) Enqueue(ctx context.Context, id string, in agentsdk.ConversationSend, a agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error) {
-	return s.enqueueConversationRun(ctx, id, in, a, nil)
+	return s.enqueueConversationRun(ctx, id, agentsdk.Conversation{}, in, a, nil)
 }
 
-func (s *ConversationStore) EnqueueConversationRun(ctx context.Context, id string, in agentsdk.ConversationSend, a agentsdk.ConversationAuthority, envelope harness.RunEnvelope) (agentsdk.ConversationRun, error) {
+// EnqueueConversationRun accepts the Conversation snapshot already authorized
+// by the application. The admission transaction still owns the revision CAS;
+// a concurrent Conversation change therefore cannot commit stale state.
+func (s *ConversationStore) EnqueueConversationRun(ctx context.Context, conversation agentsdk.Conversation, in agentsdk.ConversationSend, a agentsdk.ConversationAuthority, envelope harness.RunEnvelope) (agentsdk.ConversationRun, error) {
 	if err := envelope.Validate(); err != nil || envelope.Mode() != harness.RunModeInteractive || envelope.Input().Contract() != "enterprise.conversation.run-input" {
 		return agentsdk.ConversationRun{}, conversationError("bad_request", "harness_envelope_invalid")
 	}
-	return s.enqueueConversationRun(ctx, id, in, a, &envelope)
+	if conversation.ID == "" || conversation.Revision < 1 || conversation.RuntimeID != a.RuntimeID || conversation.TenantID != a.TenantID || conversation.UserID != a.UserID {
+		return agentsdk.ConversationRun{}, conversationError("bad_request", "conversation_snapshot_invalid")
+	}
+	return s.enqueueConversationRun(ctx, conversation.ID, conversation, in, a, &envelope)
 }
 
-func (s *ConversationStore) enqueueConversationRun(ctx context.Context, id string, in agentsdk.ConversationSend, a agentsdk.ConversationAuthority, envelope *harness.RunEnvelope) (agentsdk.ConversationRun, error) {
+func (s *ConversationStore) enqueueConversationRun(ctx context.Context, id string, prepared agentsdk.Conversation, in agentsdk.ConversationSend, a agentsdk.ConversationAuthority, envelope *harness.RunEnvelope) (agentsdk.ConversationRun, error) {
 	var out agentsdk.ConversationRun
 	if !validStoredConversationReferences(in.References) || len(in.Content) > 0 && !validStoredConversationContent("user", in.Message, in.Content, id, false) {
 		return out, conversationError("bad_request", "message_content_invalid")
@@ -529,9 +535,12 @@ func (s *ConversationStore) enqueueConversationRun(ctx context.Context, id strin
 		return out, fmt.Errorf("hash Conversation Run request: %w", err)
 	}
 	err = s.capacityTransaction(ctx, func(tx *sql.Tx) error {
-		c, err := s.get(ctx, tx, id, a)
-		if err != nil {
-			return err
+		c := prepared
+		if c.ID == "" || c.DelegationID != "" || c.Archived || c.ActiveRunID != "" {
+			c, err = s.get(ctx, tx, id, a)
+			if err != nil {
+				return err
+			}
 		}
 		q, args, err := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Columns(conversationRunColumns...).Where(query.And(conversationRunScope(a, id), query.Equal("idempotency_key", in.ClientMessageID))).Build()
 		if err != nil {
