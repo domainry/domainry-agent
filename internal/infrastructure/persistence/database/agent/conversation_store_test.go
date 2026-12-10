@@ -449,6 +449,17 @@ func TestConversationRestartLeaseFenceAndFrozenInput(t *testing.T) {
 	if err != nil || !ok || recovered.Fence <= old.Fence || recovered.Run.Attempt != 2 || recovered.Run.DraftText != "" {
 		t.Fatalf("recovery %+v %v", recovered, err)
 	}
+	retained, err := repo.Heartbeat(ctx, old, time.Minute)
+	if err != nil || retained {
+		t.Fatalf("superseded heartbeat retained=%v err=%v", retained, err)
+	}
+	monitoring, err := repo.AgentMonitoringSnapshot(ctx, time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if monitoring.LeaseRecovery.Conversation.Takeovers != 1 || monitoring.LeaseRecovery.Conversation.LeaseLost != 1 || monitoring.LeaseRecovery.Conversation.Heartbeats != 1 || monitoring.LeaseRecovery.Conversation.Recovery.Samples != 1 || monitoring.LeaseRecovery.Conversation.Recovery.P50Milliseconds <= 0 {
+		t.Fatalf("physical Conversation lease recovery=%+v", monitoring.LeaseRecovery.Conversation)
+	}
 	loaded, found, err := repo.ModelInput(ctx, recovered, nil)
 	if err != nil || !found || loaded.IdempotencyKey != input.IdempotencyKey {
 		t.Fatal("lost frozen input", err)

@@ -132,6 +132,9 @@ func (s *AgentTaskRunStore) claimInteractiveRunOnce(ctx context.Context, tenantI
 	if err = tx.Commit(); err != nil {
 		return enterpriseinteractive.RunClaim{}, false, err
 	}
+	if expiredAt, takeover := candidate.takeoverLeaseExpiry(now); takeover {
+		s.store.observeLeaseTakeover(readyQueueClaimInteractive, expiredAt, now)
+	}
 	envelope, envelopeFound, err := s.getHarnessRunEnvelope(ctx, run.TenantID, agentRunKindInteractive, run.ID)
 	if err != nil {
 		return enterpriseinteractive.RunClaim{}, false, fmt.Errorf("load claimed Interactive Harness envelope: %w", err)
@@ -146,10 +149,13 @@ func (s *AgentTaskRunStore) claimInteractiveRunOnce(ctx context.Context, tenantI
 	return claim, true, nil
 }
 
-func (s *AgentTaskRunStore) HeartbeatInteractiveRun(ctx context.Context, lease enterpriseinteractive.RunLease, now time.Time, leaseTTL time.Duration) (bool, error) {
+func (s *AgentTaskRunStore) HeartbeatInteractiveRun(ctx context.Context, lease enterpriseinteractive.RunLease, now time.Time, leaseTTL time.Duration) (retained bool, returnErr error) {
 	if !lease.Valid() || now.IsZero() || leaseTTL <= 0 {
 		return false, fmt.Errorf("Interactive Run heartbeat is invalid")
 	}
+	defer func() {
+		s.store.observeLeaseHeartbeat(readyQueueClaimInteractive, !retained, returnErr)
+	}()
 	expiresAt := now.UTC().Add(leaseTTL)
 	statement, args, err := query.NewTenantUpdateBuilder(s.store.Renderer(), agentRunTable, lease.TenantID).
 		Set("lease_expires_at", expiresAt.UnixMilli()).Where(query.And(

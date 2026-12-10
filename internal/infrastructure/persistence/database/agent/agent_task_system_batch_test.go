@@ -208,6 +208,14 @@ func TestTaskSystemWorkerTakesOverExpiredLeaseWhenRecoveryProbeIsDue(t *testing.
 	if statements := fixture.postgresql.StatementCount(); statements != 15 {
 		t.Fatalf("lease takeover statements=%d want=15", statements)
 	}
+	heartbeat, err := repository.Heartbeat(t.Context(), run.TenantID, run.ID, initial.Lease.Owner, initial.Lease.FencingToken, now.Add(2*time.Second), time.Minute)
+	if err != nil || !heartbeat.Lost {
+		t.Fatalf("superseded Task heartbeat=%+v err=%v", heartbeat, err)
+	}
+	lease := fixture.store.leaseRuntime.snapshot().Task
+	if lease.Takeovers != 1 || lease.Recovery.Samples != 1 || lease.Recovery.P50Milliseconds != 1000 || lease.Heartbeats != 1 || lease.LeaseLost != 1 {
+		t.Fatalf("physical Task lease recovery=%+v", lease)
+	}
 }
 
 func TestTaskReadyQueueProjectionFollowsAdmissionClaimAndRetry(t *testing.T) {

@@ -255,7 +255,13 @@ func (s *AgentTaskRunStore) selectAgentTaskClaimCandidateOptimistically(ctx cont
 }
 
 func (s *AgentTaskRunStore) claimAgentTaskCandidateAtomically(ctx context.Context, candidate runClaimCandidate, owner string, now time.Time, duration time.Duration) (agentpersistence.AgentTaskClaim, bool, bool, error) {
-	return s.claimAgentTaskCandidateAtomicallyWithDatabase(ctx, s.db, candidate, owner, now, duration)
+	claim, found, supported, err := s.claimAgentTaskCandidateAtomicallyWithDatabase(ctx, s.db, candidate, owner, now, duration)
+	if err == nil && supported && found {
+		if expiredAt, takeover := candidate.takeoverLeaseExpiry(now); takeover {
+			s.store.observeLeaseTakeover(readyQueueClaimTask, expiredAt, now)
+		}
+	}
+	return claim, found, supported, err
 }
 
 func (s *AgentTaskRunStore) claimAgentTaskCandidateAtomicallyWithDatabase(ctx context.Context, database interface {
@@ -423,6 +429,9 @@ func (s *AgentTaskRunStore) claimAgentTaskCandidate(ctx context.Context, tx *sql
 	}
 	if err = tx.Commit(); err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
+	}
+	if expiredAt, takeover := candidate.takeoverLeaseExpiry(now); takeover {
+		s.store.observeLeaseTakeover(readyQueueClaimTask, expiredAt, now)
 	}
 	return agentpersistence.AgentTaskClaim{Run: run, Lease: run.Lease}, true, nil
 }

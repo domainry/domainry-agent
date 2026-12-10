@@ -20,6 +20,12 @@ import (
 const agentTaskTransitionIsolation = sql.LevelReadCommitted
 
 func (s *AgentTaskRunStore) Heartbeat(ctx context.Context, tenantID, runID string, owner string, token int64, now time.Time, duration time.Duration) (heartbeatResult agentpersistence.AgentTaskHeartbeatResult, returnErr error) {
+	observe := s != nil && s.store != nil && tenantID != "" && runID != "" && owner != "" && token > 0 && !now.IsZero() && duration > 0
+	defer func() {
+		if observe {
+			s.store.observeLeaseHeartbeat(readyQueueClaimTask, heartbeatResult.Lost, returnErr)
+		}
+	}()
 	expires := now.Add(duration)
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: agentTaskTransitionIsolation})
 	if err != nil {

@@ -457,6 +457,10 @@ func TestInteractiveClaimHeartbeatAndTakeoverFenceStaleWorker(t *testing.T) {
 	if renewed, heartbeatErr := repository.HeartbeatInteractiveRun(t.Context(), first.Lease(), now, time.Second); heartbeatErr != nil || renewed {
 		t.Fatalf("stale heartbeat renewed=%v err=%v", renewed, heartbeatErr)
 	}
+	lease := store.leaseRuntime.snapshot().Interactive
+	if lease.Takeovers != 1 || lease.Recovery.Samples != 1 || lease.Recovery.P50Milliseconds != 500 || lease.Heartbeats != 2 || lease.LeaseLost != 1 {
+		t.Fatalf("physical Interactive lease recovery=%+v", lease)
+	}
 	if _, err = service.Complete(agentapplication.ContextWithInteractiveRunClaim(t.Context(), first), created, agentmodel.AgentInteractiveRunCompleted, map[string]any{"owner": "stale"}, ""); err == nil {
 		t.Fatal("stale Interactive worker committed after takeover")
 	}

@@ -30,6 +30,7 @@ type Store struct {
 	workerScopes    *sharedworkerscope.Store
 	databaseEngine  agentdriver.Engine
 	claimLatency    readyQueueClaimLatencyWindow
+	leaseRuntime    leaseRuntimeMetrics
 }
 
 func NewStore(database modulehost.Database, renderer modulehost.Dialect, profile agentdriver.Engine, installationID string) (*Store, error) {

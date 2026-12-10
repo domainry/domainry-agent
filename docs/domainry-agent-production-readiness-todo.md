@@ -196,7 +196,7 @@
 - [x] 输出 Ready Queue Claim P50/P95/P99。
 - [x] 输出 General/Interactive Lane 的配置容量、活跃数、排队数和饱和率。
 - [x] 输出 PostgreSQL 锁等待数量、最长等待和连接池等待时间。
-- [ ] 输出 Lease Lost Rate、Takeover Count 和 Recovery Latency。
+- [x] 输出 Lease Lost Rate、Takeover Count 和 Recovery Latency。
 - [ ] 输出 Projection Drift 与 Reconciliation Backlog，维度必须有固定基数。
 - [ ] 为新增指标增加 OpenMetrics 文本测试和物理数据来源测试。
 
@@ -208,7 +208,9 @@
 - `domainry_agent_database` 现在输出进程本地连接池的 max/open/in-use/idle、累计 wait count/wait duration，以及 PostgreSQL 数据库级 lock waiter 数量和最长等待。连接池数据直接来自 `sql.DB.Stats()`；锁等待由 PostgreSQL Engine 的可选 `DatabaseRuntimeObserver` 从 `pg_stat_activity` 聚合，Repository 不按数据库名称分支，SQLite/MySQL 也不提供伪锁指标。
 - PostgreSQL 物理来源测试同时制造真实行锁阻塞和真实连接池排队，证明指标不是静态配置值；OpenMetrics 文本测试固定了锁与池等待输出，所有标签均为固定 Metric 名称。
 - `domainry_agent_ready_queue_claim` 统计参数校验通过后，一次完整生产 Claim 调用从进入到返回的耗时，包含连接池等待、事务、容量守卫和瞬态重试；合法的空 Claim 也计入，因为它同样消耗数据库资源。`all|task|conversation|interactive` 是四个固定 Kind，每个实际 Run Kind 只保留进程内最近 `2,048` 个样本，不写数据库、不扫描 Payload，也不会随运行时间无限增长。
-- 该生产指标刻意命名为 `call_latency_ms`，与容量 Runner 只观察 `SKIP LOCKED` 候选 SELECT 的 `claim_latency` 不混用，二者不能直接比较。物理来源测试实际执行 Task 三条、Conversation 一条、Interactive 两条生产 Claim 入口并验证共享窗口，OpenMetrics 文本测试固定了 samples 和 P50/P95/P99 输出。
+- 该生产指标刻意命名为 `call_latency_ms`，与容量 Runner 只观察 `SKIP LOCKED` 候选 SELECT 的 `claim_latency` 不混用，二者不能直接比较。物理来源测试实际执行 Task 四条（含跨租户恢复 Worker）、Conversation 一条、Interactive 两条生产 Claim 入口并验证共享窗口，OpenMetrics 文本测试固定了 samples 和 P50/P95/P99 输出。
+- `domainry_agent_lease` 以固定的 `all|task|conversation|interactive` Kind 输出进程生命周期 Heartbeat 总数/错误数、数据库 fence/CAS 明确确认的 Lease Lost 总数与比率、成功 Takeover 总数，以及最近 `2,048` 个 Takeover 的 Recovery P50/P95/P99。Heartbeat 数据库错误单独计数，不猜成 Lease Lost；正常 Retry resume 没有旧 owner/过期 lease，也不会被 `run.started.recovered` 误报成 Takeover。
+- Takeover 和 Recovery Latency 直接在成功 Claim 的提交边界读取旧 `lease_owner`/`lease_expires_at`：只有旧 owner 非空且 lease 已过期才计数，Latency 是成功接管时间减旧 lease 到期时间。物理来源测试分别覆盖 PostgreSQL Task、数据库重开后的 Conversation、SQLite Interactive 的真实接管与旧 fence Heartbeat 拒绝；OpenMetrics 文本测试固定了所有新指标的低基数输出。
 
 验收标准：
 

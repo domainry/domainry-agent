@@ -632,6 +632,8 @@ func (s *ConversationStore) enqueueConversationRun(ctx context.Context, id strin
 func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, ttl time.Duration) (agentpersistence.ConversationClaim, bool, error) {
 	var claim agentpersistence.ConversationClaim
 	found := false
+	var takeoverLeaseExpiry int64
+	var takeoverAt time.Time
 	if runtimeID == "" || owner == "" || ttl <= 0 {
 		return claim, false, conversationError("bad_request", "claim_invalid")
 	}
@@ -639,6 +641,8 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 	defer s.store.observeReadyQueueClaim(readyQueueClaimConversation, startedAt)
 	err := s.claimTransaction(ctx, func(tx *sql.Tx) error {
 		now := time.Now().UTC()
+		takeoverLeaseExpiry = 0
+		takeoverAt = time.Time{}
 		turn, turnErr := s.readyQueue.lockTurn(ctx, tx, agentRunKindConversation, runtimeID, now)
 		if turnErr != nil {
 			return turnErr
@@ -674,6 +678,9 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 			return conversationError("forbidden", "runtime_denied")
 		}
 		old := candidate.row
+		if old.Run.Status == "running" && old.Owner != "" && old.Expires > 0 && old.Expires <= now.UnixMilli() {
+			takeoverLeaseExpiry, takeoverAt = old.Expires, now
+		}
 		if old.Fence != candidate.fence || old.Run.Status != candidate.status || string(old.KernelStatus) != candidate.kernelStatus || conversationRunAgentID(old.Run) != candidate.agentID {
 			return fmt.Errorf("Conversation Ready Queue physical projection drift for run %q", candidate.runID)
 		}
@@ -743,6 +750,9 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 		found = true
 		return nil
 	})
+	if err == nil && found && takeoverLeaseExpiry > 0 {
+		s.store.observeLeaseTakeover(readyQueueClaimConversation, takeoverLeaseExpiry, takeoverAt)
+	}
 	return claim, found, err
 }
 func (s *ConversationStore) claimed(ctx context.Context, tx *sql.Tx, claim agentpersistence.ConversationClaim) (conversationRunRow, error) {
@@ -780,9 +790,13 @@ func (s *ConversationStore) Heartbeat(ctx context.Context, claim agentpersistenc
 	if ttl <= 0 {
 		return false, conversationError("bad_request", "claim_invalid")
 	}
-	return retryConversationHeartbeat(ctx, s.store.IsTransientError, func() (bool, error) {
+	retained, err := retryConversationHeartbeat(ctx, s.store.IsTransientError, func() (bool, error) {
 		return s.heartbeatOnce(ctx, claim, ttl)
 	})
+	if claim.Run.ID != "" && claim.Run.ConversationID != "" && claim.Owner != "" && claim.Fence > 0 {
+		s.store.observeLeaseHeartbeat(readyQueueClaimConversation, !retained, err)
+	}
+	return retained, err
 }
 
 func (s *ConversationStore) heartbeatOnce(ctx context.Context, claim agentpersistence.ConversationClaim, ttl time.Duration) (bool, error) {

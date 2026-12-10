@@ -500,6 +500,37 @@ func (provider *Provider) WritePrometheus(ctx context.Context, writer io.Writer)
 			}
 		}
 	}
+	if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_lease Process-lifetime heartbeat outcomes and takeovers with bounded recovery latency samples.\n# TYPE domainry_agent_lease gauge"); err != nil {
+		return err
+	}
+	for _, lease := range []struct {
+		kind string
+		sli  monitoringmodel.LeaseModeSLI
+	}{
+		{kind: "all", sli: persistence.LeaseRecovery.Aggregate},
+		{kind: "task", sli: persistence.LeaseRecovery.Task},
+		{kind: "conversation", sli: persistence.LeaseRecovery.Conversation},
+		{kind: "interactive", sli: persistence.LeaseRecovery.Interactive},
+	} {
+		for _, value := range []struct {
+			metric, quantile string
+			value            float64
+		}{
+			{metric: "heartbeat_total", value: float64(lease.sli.Heartbeats)},
+			{metric: "heartbeat_error_total", value: float64(lease.sli.HeartbeatErrors)},
+			{metric: "lost_total", value: float64(lease.sli.LeaseLost)},
+			{metric: "lost_rate", value: uintRatioMetric(lease.sli.LeaseLost, lease.sli.Heartbeats)},
+			{metric: "takeover_total", value: float64(lease.sli.Takeovers)},
+			{metric: "recovery_samples", value: float64(lease.sli.Recovery.Samples)},
+			{metric: "recovery_latency_ms", quantile: "0.5", value: lease.sli.Recovery.P50Milliseconds},
+			{metric: "recovery_latency_ms", quantile: "0.95", value: lease.sli.Recovery.P95Milliseconds},
+			{metric: "recovery_latency_ms", quantile: "0.99", value: lease.sli.Recovery.P99Milliseconds},
+		} {
+			if _, err = fmt.Fprintf(writer, "domainry_agent_lease{kind=%q,metric=%q,quantile=%q} %g\n", lease.kind, value.metric, value.quantile, value.value); err != nil {
+				return err
+			}
+		}
+	}
 	if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_harness_sli Agent Harness SLI values from physical lifecycle and usage columns.\n# TYPE domainry_agent_harness_sli gauge"); err != nil {
 		return err
 	}
@@ -725,6 +756,13 @@ func errorRate(bad, terminal int) float64 {
 
 func ratioMetric(numerator, denominator int64) float64 {
 	if denominator <= 0 || numerator < 0 || numerator > denominator {
+		return 0
+	}
+	return float64(numerator) / float64(denominator)
+}
+
+func uintRatioMetric(numerator, denominator uint64) float64 {
+	if denominator == 0 || numerator > denominator {
 		return 0
 	}
 	return float64(numerator) / float64(denominator)

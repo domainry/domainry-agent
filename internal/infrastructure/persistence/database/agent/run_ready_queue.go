@@ -18,6 +18,8 @@ type runClaimCandidate struct {
 	scopeKey           string
 	runID              string
 	fence              int64
+	leaseOwner         string
+	leaseExpiresAt     int64
 	userID             sql.NullString
 	status             string
 	kernelRevision     int64
@@ -28,7 +30,7 @@ type runClaimCandidate struct {
 }
 
 var runClaimCandidateColumns = []string{
-	"scope_key", "run_id", "fencing_token", "user_id", "status",
+	"scope_key", "run_id", "fencing_token", "lease_owner", "lease_expires_at", "user_id", "status",
 	"kernel_revision", "kernel_status", "kernel_commit_digest", "kernel_state_json", "harness_memory_read",
 }
 
@@ -43,16 +45,21 @@ func runReadyQueueProjections(columns []string) []query.Projection {
 func scanRunClaimCandidate(row rowScanner) (runClaimCandidate, error) {
 	var candidate runClaimCandidate
 	if err := row.Scan(
-		&candidate.scopeKey, &candidate.runID, &candidate.fence, &candidate.userID, &candidate.status,
+		&candidate.scopeKey, &candidate.runID, &candidate.fence, &candidate.leaseOwner, &candidate.leaseExpiresAt, &candidate.userID, &candidate.status,
 		&candidate.kernelRevision, &candidate.kernelStatus, &candidate.kernelCommitDigest, &candidate.kernelStateJSON, &candidate.memoryRead,
 	); err != nil {
 		return runClaimCandidate{}, err
 	}
-	if candidate.scopeKey == "" || candidate.runID == "" || candidate.fence < 0 || candidate.status == "" ||
+	if candidate.scopeKey == "" || candidate.runID == "" || candidate.fence < 0 || candidate.leaseExpiresAt < 0 || candidate.status == "" ||
 		candidate.kernelRevision < 0 || candidate.kernelStatus == "" || candidate.kernelCommitDigest == "" || len(candidate.kernelStateJSON) == 0 {
 		return runClaimCandidate{}, fmt.Errorf("Ready Queue claim candidate is invalid")
 	}
 	return candidate, nil
+}
+
+func (candidate runClaimCandidate) takeoverLeaseExpiry(now time.Time) (int64, bool) {
+	expired := candidate.status == "running" && strings.TrimSpace(candidate.leaseOwner) != "" && candidate.leaseExpiresAt > 0 && candidate.leaseExpiresAt <= now.UTC().UnixMilli()
+	return candidate.leaseExpiresAt, expired
 }
 
 const (

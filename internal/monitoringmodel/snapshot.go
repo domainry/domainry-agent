@@ -39,6 +39,7 @@ type PersistenceSnapshot struct {
 	CompletionBad   int
 	RunLatency      LatencySLI
 	ReadyQueueClaim ReadyQueueClaimSLI
+	LeaseRecovery   LeaseRecoverySLI
 
 	Effect     EffectSLI
 	Model      EffectKindSLI
@@ -56,6 +57,23 @@ type PersistenceSnapshot struct {
 	RetryScheduledRuns int
 	UnsettledEffects   int
 	Database           DatabaseSLI
+}
+
+// LeaseRecoverySLI exposes fixed Run-mode process-lifetime counters and a
+// bounded recent window of time from an expired lease to a successful takeover.
+type LeaseRecoverySLI struct {
+	Aggregate    LeaseModeSLI
+	Task         LeaseModeSLI
+	Conversation LeaseModeSLI
+	Interactive  LeaseModeSLI
+}
+
+type LeaseModeSLI struct {
+	Heartbeats      uint64
+	HeartbeatErrors uint64
+	LeaseLost       uint64
+	Takeovers       uint64
+	Recovery        LatencySLI
 }
 
 // ReadyQueueClaimSLI is a bounded, process-local window of complete production

@@ -3,6 +3,8 @@ package agent
 import (
 	"testing"
 	"time"
+
+	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 )
 
 func TestReadyQueueClaimLatencyWindowIsBoundedAndModeSpecific(t *testing.T) {
@@ -40,6 +42,9 @@ func TestProductionReadyQueueClaimEntriesFeedSharedLatencyWindow(t *testing.T) {
 	if _, _, found, err := tasks.ClaimAgentTaskRunWithCommittedState(t.Context(), "claim-tenant", "missing-task", "task-worker", now, time.Minute); err != nil || found {
 		t.Fatalf("empty Task activated Claim found=%v err=%v", found, err)
 	}
+	if _, found, err := tasks.ClaimNextAgentTaskRunForWorker(t.Context(), agentpersistence.SystemScope{Kind: agentpersistence.AgentSystemScopeKindGlobal, Purpose: "monitor Claim latency"}, "task-worker", now, time.Minute); err != nil || found {
+		t.Fatalf("empty Task system Claim found=%v err=%v", found, err)
+	}
 	if _, found, err := conversations.Claim(t.Context(), "claim-runtime", "conversation-worker", time.Minute); err != nil || found {
 		t.Fatalf("empty Conversation Claim found=%v err=%v", found, err)
 	}
@@ -51,14 +56,14 @@ func TestProductionReadyQueueClaimEntriesFeedSharedLatencyWindow(t *testing.T) {
 	}
 
 	snapshot := store.claimLatency.snapshot()
-	if snapshot.Task.Samples != 3 || snapshot.Conversation.Samples != 1 || snapshot.Interactive.Samples != 2 || snapshot.Aggregate.Samples != 6 {
+	if snapshot.Task.Samples != 4 || snapshot.Conversation.Samples != 1 || snapshot.Interactive.Samples != 2 || snapshot.Aggregate.Samples != 7 {
 		t.Fatalf("production Claim samples=%+v", snapshot)
 	}
 	monitoring, err := conversations.AgentMonitoringSnapshot(t.Context(), time.Now().UTC())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if monitoring.ReadyQueueClaim.Aggregate.Samples != 6 || monitoring.ReadyQueueClaim.Task.Samples != 3 || monitoring.ReadyQueueClaim.Conversation.Samples != 1 || monitoring.ReadyQueueClaim.Interactive.Samples != 2 {
+	if monitoring.ReadyQueueClaim.Aggregate.Samples != 7 || monitoring.ReadyQueueClaim.Task.Samples != 4 || monitoring.ReadyQueueClaim.Conversation.Samples != 1 || monitoring.ReadyQueueClaim.Interactive.Samples != 2 {
 		t.Fatalf("monitoring Claim snapshot=%+v", monitoring.ReadyQueueClaim)
 	}
 	if _, _, err := conversations.Claim(t.Context(), "", "", 0); err == nil {

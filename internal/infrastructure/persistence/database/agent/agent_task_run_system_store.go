@@ -140,6 +140,8 @@ func (s *AgentTaskRunStore) ClaimNextAgentTaskRunForWorker(ctx context.Context, 
 	if owner == "" || duration <= 0 {
 		return agentpersistence.AgentTaskClaim{}, false, fmt.Errorf("Agent Task system claim is invalid")
 	}
+	startedAt := time.Now()
+	defer s.store.observeReadyQueueClaim(readyQueueClaimTask, startedAt)
 	var lastErr error
 	for attempt := 0; attempt < 16; attempt++ {
 		claim, found, err := s.claimNextForWorkerOnce(ctx, owner, now, duration)
@@ -193,6 +195,9 @@ func (s *AgentTaskRunStore) claimNextForWorkerOnce(ctx context.Context, owner st
 			}
 			if commitErr := tx.Commit(); commitErr != nil {
 				return agentpersistence.AgentTaskClaim{}, false, commitErr
+			}
+			if expiredAt, takeover := candidate.takeoverLeaseExpiry(now); takeover {
+				s.store.observeLeaseTakeover(readyQueueClaimTask, expiredAt, now)
 			}
 			return claim, true, nil
 		}
