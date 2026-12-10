@@ -239,12 +239,14 @@ type ModelEffectResult struct {
 	MemoryEvidence *ModelMemoryEvidence              `json:"memory_evidence,omitempty"`
 }
 
-// ModelEffectHost is implemented by the application adapter. Authorization is
-// deliberately called in both Prepare and immediately before Invoke. Invoke
-// owns provider streaming/progress projection but cannot bypass the Handler's
-// immutable model identity or run scope.
+// ModelEffectHost is implemented by the application adapter. Prepare validates
+// and freezes an authorization revision without recording Provider release;
+// Reauthorize runs immediately before Invoke and records that final release.
+// Invoke owns provider streaming/progress projection but cannot bypass the
+// Handler's immutable model identity or run scope.
 type ModelEffectHost interface {
 	AuthorizeConversationModelEffect(context.Context, ModelEffectRequest) (ModelEffectAuthorization, error)
+	ReauthorizeConversationModelEffect(context.Context, ModelEffectRequest) (ModelEffectAuthorization, error)
 	InvokeConversationModelEffect(context.Context, ModelEffectRequest) (ModelEffectResult, error)
 }
 
@@ -565,7 +567,7 @@ func (handler *modelEffectHandler) invoke(ctx context.Context, prepared harness.
 		}
 		return compileModelEffectFailure("settle denied Model Effect", request.Mode, 1, &modelInvocationNotStartedError{cause: cause})
 	}
-	authorization, err := handler.host.AuthorizeConversationModelEffect(ctx, request)
+	authorization, err := handler.host.ReauthorizeConversationModelEffect(ctx, request)
 	if err != nil {
 		return compileModelEffectFailure("reauthorize Model Effect", request.Mode, 1, &modelInvocationNotStartedError{cause: err})
 	}

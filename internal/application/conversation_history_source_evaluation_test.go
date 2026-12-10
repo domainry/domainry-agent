@@ -28,6 +28,7 @@ type modelHistorySourceGraph struct {
 	releaseItems     int
 	invalidatedSteps []int
 	invalidatedCodes []string
+	admittedSteps    []int
 	memorySourceErr  error
 	memoryBatchCalls int
 }
@@ -93,6 +94,14 @@ func (r *modelHistorySourceGraph) InvalidateConversationInput(_ context.Context,
 	}
 	r.invalidatedSteps = append(r.invalidatedSteps, step)
 	r.invalidatedCodes = append(r.invalidatedCodes, code)
+	return true, nil
+}
+
+func (r *modelHistorySourceGraph) AdmitConversationInput(_ context.Context, _ persistence.ConversationClaim, step int, revision int64, epoch string) (bool, error) {
+	if revision != 1 || epoch == "" {
+		return false, fmt.Errorf("unexpected input admission revision=%d epoch=%q", revision, epoch)
+	}
+	r.admittedSteps = append(r.admittedSteps, step)
 	return true, nil
 }
 
@@ -323,6 +332,24 @@ func TestFrozenModelInputRechecksSummarySourcesAtEveryBoundary(t *testing.T) {
 	repo := s.repo.(*modelHistorySourceGraph)
 	if len(repo.invalidatedSteps) != 1 || repo.invalidatedSteps[0] != -1 || len(repo.invalidatedCodes) != 1 || repo.invalidatedCodes[0] != "tool_access_denied" {
 		t.Fatalf("revoked input was not durably invalidated: steps=%v codes=%v", repo.invalidatedSteps, repo.invalidatedCodes)
+	}
+}
+
+func TestModelEffectPrepareValidatesWithoutPersistingInputAdmission(t *testing.T) {
+	s, repo, _, authority, _ := modelHistorySourceFixture(1)
+	claim := persistence.ConversationClaim{Authority: authority, Run: sdk.ConversationRun{ID: "current-run", ConversationID: "conversation", Attempt: 1}}
+	input := sdk.ConversationModelRequest{Purpose: "reply", Sources: &sdk.ConversationSources{Version: 1, Runs: []sdk.ConversationRunReference{{ConversationID: "conversation", RunID: "run-0"}}}}
+	if err := validateConversationModelInput(s.conversationContextUseCases, t.Context(), claim, input); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.admittedSteps) != 0 {
+		t.Fatalf("Effect Prepare persisted Provider release: steps=%v", repo.admittedSteps)
+	}
+	if err := s.authorizeConversationModelInput(t.Context(), claim, input); err != nil {
+		t.Fatal(err)
+	}
+	if len(repo.admittedSteps) != 1 || repo.admittedSteps[0] != -1 {
+		t.Fatalf("Effect Invoke did not persist exactly one Provider release: steps=%v", repo.admittedSteps)
 	}
 }
 

@@ -50,6 +50,7 @@ type conversationTaskUseCases struct {
 type conversationToolUseCases struct {
 	*conversationUseCaseState
 	conversationToolUseCasesDependencies
+	modelEffectPreflight conversationModelEffectPreflight
 }
 
 // conversationUseCaseGraph exists only at composition time. A use case never
@@ -358,7 +359,15 @@ func (service *ConversationService) bindConversationUseCases() *ConversationServ
 		execution := &conversationExecutionUseCases{conversationUseCaseState: state}
 		models := &conversationModelUseCases{conversationUseCaseState: state}
 		tasks := &conversationTaskUseCases{conversationUseCaseState: state}
-		tools := &conversationToolUseCases{conversationUseCaseState: state}
+		preflight := conversationModelEffectPreflight{
+			modelInput: func(ctx context.Context, claim persistence.ConversationClaim, input agentsdk.ConversationModelRequest) error {
+				return validateConversationModelInput(contexts, ctx, claim, input)
+			},
+			executionInput: func(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep) error {
+				return validateConversationExecutionInputs(execution, ctx, claim, step)
+			},
+		}
+		tools := &conversationToolUseCases{conversationUseCaseState: state, modelEffectPreflight: preflight}
 		graph := &conversationUseCaseGraph{
 			conversationUseCaseState: state, conversationCoreRole: service,
 			conversationAgentUseCases: agents, conversationArtifactUseCases: artifacts,

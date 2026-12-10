@@ -500,7 +500,9 @@ func (s *conversationToolUseCases) assembleConversationEffectRuntime() error {
 	appendHandler("handlers.memory", memoryHandler, err)
 	memorySnapshotHandler, err := enterpriseconversation.NewMemorySnapshotEffectHandler(conversationMemorySnapshotEffectHost{service: s.conversationToolUseCasesDependencies})
 	appendHandler("handlers.memory_snapshot", memorySnapshotHandler, err)
-	modelHost := conversationModelEffectHost{service: s.conversationToolUseCasesDependencies}
+	modelHost := conversationModelEffectHost{
+		service: s.conversationToolUseCasesDependencies, preflight: s.modelEffectPreflight,
+	}
 	modelControls := make([]enterpriseconversation.ModelControlDescriptor, 0, len(modelKeys))
 	for _, control := range s.models.controls() {
 		if s.modelRouter != nil && !s.modelRouter.policy.Allows(control.Model.Key) {

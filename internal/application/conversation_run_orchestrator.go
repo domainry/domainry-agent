@@ -15,21 +15,22 @@ import (
 )
 
 // conversationRunAdmission owns the invariant that a claimed Run reaches
-// model execution with one frozen, currently authorized and budget-valid input.
+// model execution with one frozen and budget-valid input. Current source
+// authorization is owned by the Model Effect immediately before Provider I/O;
+// admission must not persist a second authorization receipt for the same input.
 // It does not execute a model or commit a terminal result.
 type conversationRunAdmission struct {
-	lifecycle       conversationRunAdmissionLifecycle
-	agents          conversationRunAdmissionAgents
-	models          conversationRunAdmissionModels
-	sessions        conversationRunAdmissionSessions
-	authority       conversationRunAdmissionAuthority
-	plans           conversationRunAdmissionPlans
-	sourceContext   conversationRunAdmissionSourceContext
-	sourceAuthority conversationRunAdmissionSourceAuthority
-	contexts        conversationRunAdmissionContexts
-	repository      conversationRunAdmissionRepository
-	limits          conversationRunAdmissionLimits
-	control         *conversationRunControl
+	lifecycle     conversationRunAdmissionLifecycle
+	agents        conversationRunAdmissionAgents
+	models        conversationRunAdmissionModels
+	sessions      conversationRunAdmissionSessions
+	authority     conversationRunAdmissionAuthority
+	plans         conversationRunAdmissionPlans
+	sourceContext conversationRunAdmissionSourceContext
+	contexts      conversationRunAdmissionContexts
+	repository    conversationRunAdmissionRepository
+	limits        conversationRunAdmissionLimits
+	control       *conversationRunControl
 
 	toolExecutionEnabled bool
 	planningEnabled      bool
@@ -69,10 +70,6 @@ type conversationRunAdmissionSourceContext interface {
 	delegationRunSourceContext(context.Context, agentsdk.ConversationRun, agentsdk.ConversationAuthority) (context.Context, error)
 }
 
-type conversationRunAdmissionSourceAuthority interface {
-	authorizeConversationModelInput(context.Context, persistence.ConversationClaim, agentsdk.ConversationModelRequest) error
-}
-
 type conversationRunAdmissionContexts interface {
 	buildConversationContext(context.Context, persistence.ConversationClaim) (agentsdk.ConversationModelRequest, error)
 }
@@ -86,32 +83,31 @@ type conversationRunAdmissionLimits interface {
 }
 
 type conversationRunAdmissionDependencies struct {
-	lifecycle       conversationRunAdmissionLifecycle
-	agents          conversationRunAdmissionAgents
-	models          conversationRunAdmissionModels
-	sessions        conversationRunAdmissionSessions
-	authority       conversationRunAdmissionAuthority
-	plans           conversationRunAdmissionPlans
-	sourceContext   conversationRunAdmissionSourceContext
-	sourceAuthority conversationRunAdmissionSourceAuthority
-	contexts        conversationRunAdmissionContexts
-	repository      conversationRunAdmissionRepository
-	limits          conversationRunAdmissionLimits
-	control         *conversationRunControl
+	lifecycle     conversationRunAdmissionLifecycle
+	agents        conversationRunAdmissionAgents
+	models        conversationRunAdmissionModels
+	sessions      conversationRunAdmissionSessions
+	authority     conversationRunAdmissionAuthority
+	plans         conversationRunAdmissionPlans
+	sourceContext conversationRunAdmissionSourceContext
+	contexts      conversationRunAdmissionContexts
+	repository    conversationRunAdmissionRepository
+	limits        conversationRunAdmissionLimits
+	control       *conversationRunControl
 
 	toolExecutionEnabled bool
 	planningEnabled      bool
 }
 
 func newConversationRunAdmission(dependencies conversationRunAdmissionDependencies) (*conversationRunAdmission, error) {
-	if dependencies.lifecycle == nil || dependencies.agents == nil || dependencies.models == nil || dependencies.sessions == nil || dependencies.authority == nil || dependencies.plans == nil || dependencies.sourceContext == nil || dependencies.sourceAuthority == nil || dependencies.contexts == nil || dependencies.repository == nil || dependencies.limits == nil || dependencies.control == nil {
+	if dependencies.lifecycle == nil || dependencies.agents == nil || dependencies.models == nil || dependencies.sessions == nil || dependencies.authority == nil || dependencies.plans == nil || dependencies.sourceContext == nil || dependencies.contexts == nil || dependencies.repository == nil || dependencies.limits == nil || dependencies.control == nil {
 		return nil, fmt.Errorf("Conversation Run admission dependencies are incomplete")
 	}
 	return &conversationRunAdmission{
 		lifecycle: dependencies.lifecycle, agents: dependencies.agents, models: dependencies.models,
 		sessions: dependencies.sessions, authority: dependencies.authority, plans: dependencies.plans,
-		sourceContext: dependencies.sourceContext, sourceAuthority: dependencies.sourceAuthority,
-		contexts: dependencies.contexts, repository: dependencies.repository,
+		sourceContext: dependencies.sourceContext,
+		contexts:      dependencies.contexts, repository: dependencies.repository,
 		limits: dependencies.limits, control: dependencies.control,
 		toolExecutionEnabled: dependencies.toolExecutionEnabled, planningEnabled: dependencies.planningEnabled,
 	}, nil
@@ -192,9 +188,6 @@ func (admission *conversationRunAdmission) Admit(parent context.Context, claim p
 		} else if result.input.ModelIdentity != descriptor.Identity || mustConversationDigest(result.input.ModelCapabilities) != mustConversationDigest(descriptor.Capabilities) || result.input.ReasoningEffort != descriptor.DefaultReasoningEffort {
 			err = conversationFailure("conflict", "model_changed")
 		}
-	}
-	if err == nil && !recoveringModelEffect {
-		err = admission.sourceAuthority.authorizeConversationModelInput(result.ctx, claim, result.input)
 	}
 	if err == nil {
 		contextBytes, sizeErr := conversationContextSize(result.input.Messages)

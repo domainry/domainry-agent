@@ -139,6 +139,19 @@ func (s *conversationContextUseCases) modelHistorySources(ctx context.Context, h
 // authorizeConversationModelInput is the final revocation barrier immediately
 // before a Model Effect. It is intentionally rerun for every retry/attempt.
 func (s *conversationContextUseCases) authorizeConversationModelInput(ctx context.Context, claim persistence.ConversationClaim, input sdk.ConversationModelRequest) (err error) {
+	return evaluateConversationModelInputAuthorization(s, ctx, claim, input, true)
+}
+
+// validateConversationModelInput performs the Effect-prepare authorization
+// check without claiming that Provider I/O has been released. The Effect
+// handler freezes the returned Identity revision and reruns the admitting
+// check immediately before Invoke, closing the revocation window without
+// writing two input-admission facts for one Provider attempt.
+func validateConversationModelInput(s *conversationContextUseCases, ctx context.Context, claim persistence.ConversationClaim, input sdk.ConversationModelRequest) error {
+	return evaluateConversationModelInputAuthorization(s, ctx, claim, input, false)
+}
+
+func evaluateConversationModelInputAuthorization(s *conversationContextUseCases, ctx context.Context, claim persistence.ConversationClaim, input sdk.ConversationModelRequest, persistAdmission bool) (err error) {
 	ctx, finish := s.beginSourceAuthorizationEvaluation(ctx)
 	epoch, epochErr := s.conversationInputAuthorizationEpoch(ctx, claim, -1)
 	if epochErr != nil {
@@ -151,7 +164,7 @@ func (s *conversationContextUseCases) authorizeConversationModelInput(ctx contex
 		if err == nil {
 			err = s.admitConversationModelContext(input, epoch, time.Now().UTC().UnixMilli())
 		}
-		if err == nil && input.Purpose == "reply" {
+		if err == nil && persistAdmission && input.Purpose == "reply" {
 			err = s.admitConversationInput(ctx, claim, -1, epoch)
 		}
 		if err != nil && input.Purpose == "reply" {

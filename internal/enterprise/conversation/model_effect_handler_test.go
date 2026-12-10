@@ -61,6 +61,14 @@ func withModelProviderCacheFixture(t *testing.T, request ModelEffectRequest) Mod
 }
 
 func (host *modelEffectHostFixture) AuthorizeConversationModelEffect(context.Context, ModelEffectRequest) (ModelEffectAuthorization, error) {
+	return host.authorize()
+}
+
+func (host *modelEffectHostFixture) ReauthorizeConversationModelEffect(context.Context, ModelEffectRequest) (ModelEffectAuthorization, error) {
+	return host.authorize()
+}
+
+func (host *modelEffectHostFixture) authorize() (ModelEffectAuthorization, error) {
 	host.authorizations++
 	if host.authorizationFailure != nil {
 		return ModelEffectAuthorization{}, host.authorizationFailure

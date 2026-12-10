@@ -19,7 +19,16 @@ type conversationRunSessionContextKey struct{}
 type conversationRunClaimContextKey struct{}
 
 type conversationModelEffectHost struct {
-	service conversationToolUseCasesDependencies
+	service   conversationToolUseCasesDependencies
+	preflight conversationModelEffectPreflight
+}
+
+// conversationModelEffectPreflight is the minimum prepare-time authorization
+// port injected by composition. The Tool role receives neither the Context nor
+// Execution peer Use Case; it can only run the two read-only validation paths.
+type conversationModelEffectPreflight struct {
+	modelInput     func(context.Context, agentpersistence.ConversationClaim, agentsdk.ConversationModelRequest) error
+	executionInput func(context.Context, agentpersistence.ConversationClaim, agentpersistence.ConversationExecutionStep) error
 }
 
 type conversationModelInvocation struct {
@@ -140,8 +149,16 @@ func recoveringConversationModelEffectFromState(state harness.State, runAttempt 
 }
 
 func (host conversationModelEffectHost) AuthorizeConversationModelEffect(ctx context.Context, request enterpriseconversation.ModelEffectRequest) (enterpriseconversation.ModelEffectAuthorization, error) {
+	return host.authorizeConversationModelEffect(ctx, request, false)
+}
+
+func (host conversationModelEffectHost) ReauthorizeConversationModelEffect(ctx context.Context, request enterpriseconversation.ModelEffectRequest) (enterpriseconversation.ModelEffectAuthorization, error) {
+	return host.authorizeConversationModelEffect(ctx, request, true)
+}
+
+func (host conversationModelEffectHost) authorizeConversationModelEffect(ctx context.Context, request enterpriseconversation.ModelEffectRequest, persistAdmission bool) (enterpriseconversation.ModelEffectAuthorization, error) {
 	service := host.service
-	if service == nil {
+	if service == nil || host.preflight.modelInput == nil || host.preflight.executionInput == nil {
 		return enterpriseconversation.ModelEffectAuthorization{}, fmt.Errorf("authorize Conversation Model Effect: service is nil")
 	}
 	claim, err := service.modelEffectClaim(ctx, request.Scope)
@@ -172,11 +189,23 @@ func (host conversationModelEffectHost) AuthorizeConversationModelEffect(ctx con
 	}
 	if request.Mode == enterpriseconversation.ModelEffectModeExecution {
 		step := agentpersistence.ConversationExecutionStep{Number: request.Scope.Step, Input: *request.Step}
-		if err = service.reauthorizeExecutionInputs(ctx, claim, step); err != nil {
+		if persistAdmission {
+			err = service.reauthorizeExecutionInputs(ctx, claim, step)
+		} else {
+			err = host.preflight.executionInput(ctx, claim, step)
+		}
+		if err != nil {
 			return enterpriseconversation.ModelEffectAuthorization{}, err
 		}
-	} else if err = service.authorizeConversationModelInput(ctx, claim, *request.Request); err != nil {
-		return enterpriseconversation.ModelEffectAuthorization{}, err
+	} else {
+		if persistAdmission {
+			err = service.authorizeConversationModelInput(ctx, claim, *request.Request)
+		} else {
+			err = host.preflight.modelInput(ctx, claim, *request.Request)
+		}
+		if err != nil {
+			return enterpriseconversation.ModelEffectAuthorization{}, err
+		}
 	}
 	return enterpriseconversation.ModelEffectAuthorization{Revision: authorization.Revision}, nil
 }

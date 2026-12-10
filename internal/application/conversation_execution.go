@@ -723,6 +723,14 @@ func (s *conversationExecutionUseCases) executeConversationTools(ctx context.Con
 // before every model step. Stored output bytes remain immutable, but their
 // transitive sources must still be currently admissible for a new Model Effect.
 func (s *conversationExecutionUseCases) reauthorizeExecutionInputs(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep) (err error) {
+	return evaluateConversationExecutionInputs(s, ctx, claim, step, true)
+}
+
+func validateConversationExecutionInputs(s *conversationExecutionUseCases, ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep) error {
+	return evaluateConversationExecutionInputs(s, ctx, claim, step, false)
+}
+
+func evaluateConversationExecutionInputs(s *conversationExecutionUseCases, ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, persistAdmission bool) (err error) {
 	ctx, finish := s.beginSourceAuthorizationEvaluation(ctx)
 	epoch, epochErr := s.conversationInputAuthorizationEpoch(ctx, claim, step.Number)
 	if epochErr != nil {
@@ -735,7 +743,7 @@ func (s *conversationExecutionUseCases) reauthorizeExecutionInputs(ctx context.C
 		if err == nil {
 			err = s.admitConversationStepContext(step.Input, epoch, time.Now().UTC().UnixMilli())
 		}
-		if err == nil {
+		if err == nil && persistAdmission {
 			err = s.admitConversationInput(ctx, claim, step.Number, epoch)
 		}
 		if err != nil {
