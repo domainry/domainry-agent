@@ -3,18 +3,58 @@ package postgres
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
+	"errors"
 	"fmt"
+	"io"
+	"net"
 	"strings"
 
 	agentdriver "github.com/domainry/domainry-agent/internal/infrastructure/persistence/driver"
+	ormdriver "github.com/domainry/domainry-orm/driver"
 	ormpostgres "github.com/domainry/domainry-orm/postgres"
 	"github.com/domainry/domainry-orm/query"
 	ormschema "github.com/domainry/domainry-orm/schema"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type Engine struct{ ormpostgres.Profile }
 
 func NewEngine() agentdriver.Engine { return Engine{Profile: ormpostgres.NewProfile()} }
+
+// ClassifyError extends the ORM's SQLSTATE classification with transport
+// failures that have no PostgreSQL ErrorResponse. In particular, pgx returns
+// ErrConnClosed when COMMIT reached the server but its response was lost. The
+// caller must treat that result as unknown and re-read its idempotent durable
+// fact; classifying it as an ordinary application error would strand a commit
+// that may already be visible to every other connection.
+func (engine Engine) ClassifyError(err error) ormdriver.ErrorKind {
+	if kind := engine.Profile.ClassifyError(err); kind != ormdriver.ErrorUnknown {
+		return kind
+	}
+	if err == nil || errors.Is(err, context.Canceled) {
+		return ormdriver.ErrorUnknown
+	}
+	var postgresError *pgconn.PgError
+	if errors.As(err, &postgresError) && strings.HasPrefix(postgresError.Code, "08") {
+		return ormdriver.ErrorUnavailable
+	}
+	if pgconn.Timeout(err) {
+		return ormdriver.ErrorTimeout
+	}
+	if pgconn.SafeToRetry(err) || errors.Is(err, pgconn.ErrConnClosed) || errors.Is(err, driver.ErrBadConn) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, net.ErrClosed) {
+		return ormdriver.ErrorUnavailable
+	}
+	var networkError net.Error
+	if errors.As(err, &networkError) {
+		if networkError.Timeout() {
+			return ormdriver.ErrorTimeout
+		}
+		return ormdriver.ErrorUnavailable
+	}
+	return ormdriver.ErrorUnknown
+}
 
 func (Engine) SupportsHarnessAtomicCommit() bool { return true }
 

@@ -155,13 +155,20 @@
 
 实现范围：
 
-- [ ] Claim 事务执行期间中断 PostgreSQL 连接，验证没有重复所有者。
-- [ ] Heartbeat 续租期间短暂中断连接，验证有界重试、超时和 Fence 行为。
-- [ ] 模拟 Commit 已成功但客户端未收到响应，按持久化事实恢复而不是重复 Decision。
+- [x] Claim 事务执行期间中断 PostgreSQL 连接，验证没有重复所有者。
+- [x] Heartbeat 续租期间短暂中断连接，验证有界重试、超时和 Fence 行为。
+- [x] 模拟 Commit 已成功但客户端未收到响应，按持久化事实恢复而不是重复 Decision。
 - [ ] 模拟 Outbox settlement 响应丢失，验证重复投递不重复业务结果。
 - [ ] 在外部 Tool 已完成但回执未落库时重启 Worker，验证进入 Reconciliation。
 - [ ] 在等待审批、等待确认状态下重启服务，验证等待事实和授权边界不丢失。
 - [ ] 重启本地 PostgreSQL 后启动同版本 Worker，验证 Ready、Running、Retry Scheduled 和 Stale Lease Run 均安全收敛。
+
+#### 2026-12-11 PostgreSQL 连接中断第一阶段结论
+
+- 真实 PostgreSQL Claim 事务在更新 Run 时由另一连接执行 `pg_terminate_backend`，生产重试路径恢复后只产生一个 Lease owner、Fence 只增加一次、`run.started` 只落一条；第二个 Worker 无法重复领取。
+- Heartbeat 更新在相同传输中断下注入失败，有限重试后仍由原 owner 持有同一 Fence，Lease 到期时间单调延长，没有把续租失败误判为接管。
+- 真实 PostgreSQL 协议代理已覆盖“服务端完成 `COMMIT`、客户端收不到响应”的未知提交边界。原根因是 ORM PostgreSQL Profile 只识别 SQLSTATE，`pgx` 返回的 `ErrConnClosed` 被归为普通未知错误，Harness 因此不会重读持久化事实。现在 PostgreSQL Engine 只在数据库实现层补充传输错误分类；Harness 重试后命中同 revision、同 digest 的持久化提交并返回 exact replay，Journal 和 Outbox 均保持单行。
+- 以上只完成 Claim、Heartbeat 和 Harness Commit 三个检查点；Outbox 投递、等待态重启、数据库整体重启和结构化证据仍未验收，因此 PRD-003 继续保持未完成。
 
 验收标准：
 
