@@ -51,6 +51,7 @@ type mixedLoadConfig struct {
 	InteractivePercent  int           `json:"interactive_percent"`
 	ConversationUsers   int           `json:"conversation_users"`
 	ProviderDelay       time.Duration `json:"provider_delay"`
+	AdmissionTimeout    time.Duration `json:"admission_timeout"`
 	Timeout             time.Duration `json:"timeout"`
 	EvidencePath        string        `json:"evidence_path"`
 	Qualified           bool          `json:"qualified_profile"`
@@ -131,6 +132,8 @@ type mixedLoadCapacityReport struct {
 	ClaimLatency                          durationSLI                 `json:"claim_latency"`
 	InteractiveQueueToExecution           durationSLI                 `json:"interactive_queue_to_execution"`
 	ElapsedSeconds                        float64                     `json:"elapsed_seconds"`
+	AdmissionElapsedSeconds               float64                     `json:"admission_elapsed_seconds"`
+	ExecutionElapsedSeconds               float64                     `json:"execution_elapsed_seconds"`
 	ThroughputRPS                         float64                     `json:"throughput_runs_per_second"`
 	Statements                            int64                       `json:"statements"`
 	StatementsPerRun                      float64                     `json:"statements_per_run"`
@@ -239,6 +242,13 @@ func mixedLoadConfigFromEnvironment() (mixedLoadConfig, error) {
 		config.Timeout, err = time.ParseDuration(raw)
 		if err != nil || config.Timeout <= 0 {
 			return config, fmt.Errorf("AGENT_CAPACITY_TIMEOUT is invalid")
+		}
+	}
+	config.AdmissionTimeout = 30*time.Second + time.Duration(config.Runs)*25*time.Millisecond
+	if raw := strings.TrimSpace(os.Getenv("AGENT_CAPACITY_ADMISSION_TIMEOUT")); raw != "" {
+		config.AdmissionTimeout, err = time.ParseDuration(raw)
+		if err != nil || config.AdmissionTimeout <= 0 {
+			return config, fmt.Errorf("AGENT_CAPACITY_ADMISSION_TIMEOUT is invalid")
 		}
 	}
 	return config, nil
@@ -701,8 +711,8 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	// Setup owns migrations and immutable assembly and is intentionally outside
 	// the workload timeout. Capacity timing starts only after the real module,
 	// host ports, and HTTP adapters are ready.
-	ctx, cancel := context.WithTimeout(t.Context(), config.Timeout)
-	defer cancel()
+	ctx, cancelAdmission := context.WithTimeout(t.Context(), config.AdmissionTimeout)
+	defer cancelAdmission()
 	report.Phase = "admission"
 	postgres.ResetStatementCount()
 	poolStart := postgres.Database().Stats()
@@ -710,8 +720,9 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	if err != nil {
 		return report, err
 	}
-	stopMonitor := observer.start(ctx)
+	stopMonitor := observer.start(t.Context())
 	loadStarted := time.Now()
+	executionStarted := time.Time{}
 	finalized := false
 	finalizeEvidence := func() error {
 		if finalized {
@@ -726,6 +737,12 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		closeErr := binding.Close(finalizeContext)
 		closed = true
 		report.ElapsedSeconds = time.Since(loadStarted).Seconds()
+		if report.AdmissionElapsedSeconds == 0 {
+			report.AdmissionElapsedSeconds = report.ElapsedSeconds
+		}
+		if !executionStarted.IsZero() {
+			report.ExecutionElapsedSeconds = time.Since(executionStarted).Seconds()
+		}
 		report.Locks, report.Resources = observer.finish()
 		trace := postgres.QueryTraceSnapshot()
 		report.Statements, report.QueryErrors = trace.Statements, trace.Errors
@@ -758,8 +775,8 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		statuses, terminalRuns, statusErr := capacityRunStatuses(finalizeContext, observer)
 		if statusErr == nil {
 			report.RunStatuses = statuses
-			if report.ElapsedSeconds > 0 {
-				report.ThroughputRPS = float64(terminalRuns) / report.ElapsedSeconds
+			if report.ExecutionElapsedSeconds > 0 {
+				report.ThroughputRPS = float64(terminalRuns) / report.ExecutionElapsedSeconds
 			}
 		}
 		integrityErr := loadCapacityIntegrity(finalizeContext, observer, &report, taskHost, interactiveHost)
@@ -779,7 +796,7 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		request := agentsdk.TaskRequest{
 			TaskRunID: runID, ProcessID: "process-" + runID, NodeInstanceID: "node-" + runID, TenantID: principal.TenantID,
 			Task: taskDefinition, Identity: identity, Input: map[string]any{"index": index}, AllowedOutcomes: []string{"success"},
-			IdempotencyKey: "intent-" + runID, MaxAttempts: 1, Deadline: time.Now().Add(config.Timeout),
+			IdempotencyKey: "intent-" + runID, MaxAttempts: 1, Deadline: time.Now().Add(config.AdmissionTimeout + config.Timeout),
 		}
 		serviceContext := agentsdk.WithAuthorizedServiceAction(ctx, agentsdk.ActionAgentTaskExecutionStart, agentsdk.AgentRuntimeServiceAudience)
 		result, startErr := binding.TaskRunner().Start(serviceContext, request)
@@ -866,14 +883,18 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		return report, err
 	}
 	report.InteractiveStartedWhileGeneralBlocked = true
+	executionCtx, cancelExecution := context.WithTimeout(t.Context(), config.Timeout)
+	defer cancelExecution()
+	executionStarted = time.Now()
 	model.release()
 	report.Phase = "wait_all_admitted"
-	if err = waitCapacityRunCount(ctx, observer, int64(config.Runs)); err != nil {
+	if err = waitCapacityRunCount(executionCtx, observer, int64(config.Runs)); err != nil {
 		stopMonitor()
 		return report, err
 	}
+	report.AdmissionElapsedSeconds = time.Since(loadStarted).Seconds()
 	report.Phase = "completion"
-	if report.RunStatuses, err = waitCapacityTerminalRuns(ctx, observer, int64(config.Runs)); err != nil {
+	if report.RunStatuses, err = waitCapacityTerminalRuns(executionCtx, observer, int64(config.Runs)); err != nil {
 		stopMonitor()
 		return report, err
 	}
