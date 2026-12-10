@@ -51,6 +51,8 @@ Ready Queue 固定单次 Claim 语句预算由 PostgreSQL acceptance test 的 `s
 
 随后调用链核对确认 Runtime 实际使用的是全局 `ClaimNextAgentTaskRunForWorker`。旧全局查询仍让同一 Tenant 的每条 Run 重复参与 fairness 排序，因此 tenant-local 优化不是最终根因闭环。当前全局 Claim 在同一个 queue clock 事务内先从 `_worker_scopes` 选择下一个确有 eligible Run 的公平 Tenant，再在该 Tenant 内索引领取 FIFO 首项并推进 scope sequence；公平粒度回到业务实际的 Tenant，而不是 Run。系统 Claim 因此保持固定 14 statements。3000 Run 诊断中，执行吞吐从约 `60.9` 提升到 `81.3 Run/s`，Claim P95 从约 `17.5ms` 降到 `8.5ms`，连接池累计等待从约 `115s` 降到 `50s`，最长锁等待从约 `392ms` 降到 `108ms`。
 
+同源码、同机器的后续 3000 Run 重复测试证明上述 `81.3 Run/s` 不是稳定基线：已提交版本复跑为 `60.3 Run/s`，并出现 `178` 次 PostgreSQL `40001`。Tracer 把失败 SQL 定位到 Task 终态后的 `SaveTerminalOverride`；同文件的 Heartbeat、Running、Approval、Terminal Override 和 Operator Transition 已有 `run_id + status/revision` 或 `lease owner/token` 物理 CAS，却仍使用 `SERIALIZABLE`，导致独立 Run 仅因更新相同索引页产生 SSI 冲突。当前这些单行 Task 转换统一使用 `READ COMMITTED`，CAS、Fence 和同事务 Operator Action 不变。相同 3000 Run 复测中 `40001` 从 `178` 降为 `0`，吞吐为 `62.0 Run/s`，丢 Run、重复 Claim、陈旧 Lease、未结算 Effect 和意外业务 Effect 全部为 `0`。这只关闭事务冲突根因，不能替代干净提交上的正式 1,000/10,000 Run 验收。
+
 每次测试创建独立临时 schema，并由测试清理函数删除。失败证据也会先写 JSON；不得删除失败样本后只保留重跑成功结果。
 
 成功、超时和中途失败共用同一个 evidence finalizer：停止 Runtime 后统一采集 Run 状态、Provider 启动数、SQL/`40001`、连接池、锁等待、WAL、Goroutine、Heap 和完整性结果。失败报告不得以提前返回为由留下全零指标。

@@ -363,10 +363,16 @@ func TestAgentTaskStoreSerializesConcurrentClaimsAndTerminalTransitions(t *testi
 type busyOnFirstTaskCommit struct {
 	*sql.DB
 	transactions int
+	isolations   []sql.IsolationLevel
 }
 
 func (db *busyOnFirstTaskCommit) BeginTx(ctx context.Context, options *sql.TxOptions) (*sql.Tx, error) {
 	db.transactions++
+	if options == nil {
+		db.isolations = append(db.isolations, sql.LevelDefault)
+	} else {
+		db.isolations = append(db.isolations, options.Isolation)
+	}
 	if db.transactions == 1 {
 		return nil, errors.New("database is locked")
 	}
@@ -399,6 +405,9 @@ func TestAgentTaskStoreRetriesTransientResultCommitWithTheSameFence(t *testing.T
 	}
 	if busy.transactions != 2 {
 		t.Fatalf("expected two transactions, got %d", busy.transactions)
+	}
+	if len(busy.isolations) != 2 || busy.isolations[0] != sql.LevelReadCommitted || busy.isolations[1] != sql.LevelReadCommitted {
+		t.Fatalf("Task transition isolation=%v want two READ COMMITTED attempts", busy.isolations)
 	}
 	saved, found, err := repository.Get(t.Context(), run.TenantID, run.ID)
 	if err != nil || !found || saved.Status != agentmodel.AgentTaskRunSucceeded || saved.Attempt != 1 || saved.Output["summary"] != "already generated" {

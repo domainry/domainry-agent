@@ -13,9 +13,15 @@ import (
 	"github.com/domainry/domainry-orm/query"
 )
 
+// Every transition in this file is fenced by the immutable Run identity plus
+// the current status/revision or lease owner/token. READ COMMITTED lets that
+// physical CAS decide the winner without PostgreSQL SSI aborting independent
+// Runs merely because their updates touch the same indexes.
+const agentTaskTransitionIsolation = sql.LevelReadCommitted
+
 func (s *AgentTaskRunStore) Heartbeat(ctx context.Context, tenantID, runID string, owner string, token int64, now time.Time, duration time.Duration) (heartbeatResult agentpersistence.AgentTaskHeartbeatResult, returnErr error) {
 	expires := now.Add(duration)
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: agentTaskTransitionIsolation})
 	if err != nil {
 		return agentpersistence.AgentTaskHeartbeatResult{}, err
 	}
@@ -76,7 +82,7 @@ func (s *AgentTaskRunStore) SaveRunning(ctx context.Context, run agentmodel.Agen
 }
 
 func (s *AgentTaskRunStore) saveRunningOnce(ctx context.Context, run agentmodel.AgentTaskRun, owner string, token int64) (returnErr error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: agentTaskTransitionIsolation})
 	if err != nil {
 		return err
 	}
@@ -154,7 +160,7 @@ func (s *AgentTaskRunStore) SaveWaitingApproval(ctx context.Context, run agentmo
 	if run.Approval == nil || run.Approval.ProposalID == "" {
 		return agentError("conflict", "agent.task.approval_state_conflict")
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: agentTaskTransitionIsolation})
 	if err != nil {
 		return err
 	}
@@ -188,7 +194,7 @@ func (s *AgentTaskRunStore) SaveTerminalOverride(ctx context.Context, run agentm
 	if !run.Status.Terminal() {
 		return agentError("conflict", "agent.task.override_terminal_required")
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: agentTaskTransitionIsolation})
 	if err != nil {
 		return err
 	}
@@ -260,7 +266,7 @@ func (s *AgentTaskRunStore) RequestCancel(ctx context.Context, tenantID, runID, 
 }
 
 func (s *AgentTaskRunStore) SaveOperationalTransition(ctx context.Context, run agentmodel.AgentTaskRun, expectedStatus agentmodel.AgentTaskRunStatus, expectedRevision int64) (returnErr error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: agentTaskTransitionIsolation})
 	if err != nil {
 		return err
 	}
