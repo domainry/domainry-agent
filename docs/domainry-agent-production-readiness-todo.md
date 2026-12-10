@@ -59,6 +59,12 @@
   - 9,999 Runs：16/64/128 Worker 分别为 `127.671 / 200.690 / 194.757 Run/s`，`9.395 / 9.200 / 9.309 SQL/Run`。
   - 三档正确性错误均为 `0`。长负载下 128 Worker 已慢于 64 Worker，连接池累计等待由约 `1,862s` 增至 `5,224s`；本机 8 连接下的合理点是 64 Worker，继续增加 Worker 只会放大排队。
 - 70% Task / 29% Conversation / 1% Interactive 的独立诊断达到 `46`–`52 SQL/Run`。这不代表 Task 优化回退，而是说明 Conversation 仍有显著读写放大，必须在增量预算中单独治理，不能与普通 Task 的 `7.393` 混成一个数字。
+- 当前提交 `bb33c62340276840bb9a3ee2ce37cfe274f3469b` 已完成正式 70% Task / 29% Conversation / 1% Interactive、Provider 延迟 100ms 的 16/64/128 Worker × 1,000/10,000 Runs 矩阵；六份 JSON 均绑定源码、Go `1.27.1`、PostgreSQL `16.16`、Darwin arm64 10 logical CPU 和完整负载参数：
+  - 1,000 Runs：16/64/128 Worker 全部通过，吞吐分别为 `120.955 / 208.073 / 205.556 Run/s`，SQL/Run 为 `27.218 / 31.393 / 33.923`；重复 Claim、丢 Run、旧 Lease、Query Error、错误业务副作用和未结 Effect 均为 `0`。
+  - 10,000 Runs：16 Worker 在 `167.11s` 完整通过，吞吐 `65.494 Run/s`、`27.333 SQL/Run`，10,000 个 Run 与 7,000 个 Workflow Callback 全部终态且正确性错误为 `0`。
+  - 64 Worker 在 `81.6s` 完成期限内只观察到 `8,090/10,000` 个终态 Run；128 Worker 在 `65.6s` 期限内只观察到 `7,810/10,000` 个终态 Run。两份失败证据原样保留，不放宽期限、不挑选重跑。超时快照中的 `lost_runs / stale_leases` 是仍未终态的 Run 数，不是数据库行丢失；两档 `query_errors` 均为 `0`。
+  - 64/128 Worker 的数据库连接池都只有 8 个连接，累计等待分别约 `4,160s / 7,666s`，Claim P95 分别为 `313ms / 424ms`；数据库锁最长等待仅约 `174ms / 145ms`。根因是 Worker 数远高于当前连接池并叠加 Conversation 多事务放大，更多 Worker 主要变成连接排队，不是 PostgreSQL 单表把所有 Run 串行化。
+  - 所有六档均证明 General Lane 饱和时 Interactive 可以由保留 Lane 启动，测试结束后连接占用归零、Goroutine/Heap 有界；但 64/128 Worker 的 10,000 Run 容量门禁未通过，因此 PRD-001 仍未完成。
 - PostgreSQL 单表本身不会把不同 Run 串行化；当前长负载拐点来自本机 8 连接池、恢复探测和少数共享调度行的竞争。生产连接池与 PostgreSQL 参数仍需在部署环境复测，但不能替代代码侧往返收敛。
 - 数据库特有 DDL 已从通用 `schema.go` 移回具体 Engine：PostgreSQL Engine 负责 sequence 与 partial takeover index，SQLite Engine 负责 partial index，MySQL Engine 负责完整复合索引。SaaS Workflow Callback 的领取/释放/确认也已补齐远端 CAS Port，Module/SaaS 不再因部署方式丢失终态投影能力。当前工作区已通过带本地 PostgreSQL 的 `go test ./...`、`go vet ./...`、`go build ./...` 和 `git diff --check`。
 
@@ -76,19 +82,19 @@
 
 - [x] 使用可控制延迟的本地 Mock Provider，支持 `100ms`、`1s`、`10s` 三档响应时间。
 - [x] 同时产生 Task、Conversation 和 Interactive Run，允许配置各类负载比例。
-- [ ] 第一档矩阵：16/64/128 Worker，1,000/10,000 排队 Run。
+- [x] 第一档矩阵：16/64/128 Worker，1,000/10,000 排队 Run；64/128 Worker 的 10,000 Run 档失败证据保留，不能视为容量验收通过。
 - [x] 在 General Lane 被长 Task 占满时注入 Interactive Run，并验证其在 Provider Gate 释放前已由保留 Lane 启动。
 - [x] 输出结构化 JSON 证据，不以终端日志作为唯一结果。
 - [x] 记录 Ready Queue Claim P50/P95/P99、Interactive 入队到执行 P50/P95/P99、吞吐量、SQL/Run、WAL/Run、连接池等待、数据库锁等待、Goroutine 和 Heap。
-- [ ] 所有结果绑定源码提交、Go 版本、PostgreSQL 版本、CPU、Worker 数和负载参数。
+- [x] 所有结果绑定源码提交、Go 版本、PostgreSQL 版本、CPU、Worker 数和负载参数。
 
 验收标准：
 
 - [ ] 重复 Claim、任务丢失、旧 Fence 提交、错误业务副作用均为 `0`。
-- [ ] General Lane 饱和时 Interactive 仍由保留 Lane 启动，不能排在长 Task 后面。
+- [x] General Lane 饱和时 Interactive 仍由保留 Lane 启动，不能排在长 Task 后面。
 - [ ] 1,000 与 10,000 排队 Run 下单次 Claim 的 SQL 数保持固定。
-- [ ] 无数据库死锁、无无界 Goroutine/Heap 增长、无连接池永久等待。
-- [ ] 首次固定 Runner 结果冻结为容量基线；后续不得通过放宽阈值掩盖回归。
+- [x] 无数据库死锁、无无界 Goroutine/Heap 增长、无连接池永久等待；当前失败是有界完成期限内未清空积压，不得混淆为资源泄漏。
+- [x] 首次固定 Runner 结果冻结为容量基线；后续不得通过放宽阈值掩盖回归。
 
 主要位置：
 
