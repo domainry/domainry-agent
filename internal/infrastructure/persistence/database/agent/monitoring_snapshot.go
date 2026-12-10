@@ -168,6 +168,7 @@ func (s *ConversationStore) AgentMonitoringSnapshot(ctx context.Context, observe
 	if err := s.monitoringHarnessEffectSLI(ctx, cutoff, &snapshot); err != nil {
 		return monitoringmodel.PersistenceSnapshot{}, err
 	}
+	snapshot.ReconciliationBacklog.Effects = snapshot.Effect.UncertainBacklog
 	if err := s.monitoringMemorySLI(ctx, cutoff, &snapshot); err != nil {
 		return monitoringmodel.PersistenceSnapshot{}, err
 	}
@@ -327,6 +328,29 @@ func (s *ConversationStore) monitoringRuntimeStateSLI(ctx context.Context, obser
 	if snapshot == nil || observedAt.IsZero() {
 		return fmt.Errorf("Agent monitoring runtime-state target is required")
 	}
+	statement, args, err := s.monitoringRuntimeStateStatement(observedAt)
+	if err != nil {
+		return err
+	}
+	if err = s.store.Database().QueryRowContext(ctx, statement, args...).Scan(
+		&snapshot.ActiveHarnessRuns, &snapshot.ReadyRuns, &snapshot.StaleLeases, &snapshot.RetryScheduledRuns,
+		&snapshot.ProjectionDrift.Runs, &snapshot.ProjectionDrift.Identity, &snapshot.ProjectionDrift.Lease, &snapshot.ProjectionDrift.KernelState,
+		&snapshot.ReconciliationBacklog.KernelRuns, &snapshot.ReconciliationBacklog.TaskDeliveries,
+	); err != nil {
+		return fmt.Errorf("query runtime-state SLI aggregates: %w", err)
+	}
+	if snapshot.ActiveHarnessRuns < 0 || snapshot.ReadyRuns < 0 || snapshot.StaleLeases < 0 || snapshot.RetryScheduledRuns < 0 ||
+		snapshot.ProjectionDrift.Runs < 0 || snapshot.ProjectionDrift.Identity < 0 || snapshot.ProjectionDrift.Lease < 0 || snapshot.ProjectionDrift.KernelState < 0 ||
+		snapshot.ReconciliationBacklog.KernelRuns < 0 || snapshot.ReconciliationBacklog.TaskDeliveries < 0 {
+		return fmt.Errorf("runtime-state SLI aggregate is invalid")
+	}
+	return nil
+}
+
+func (s *ConversationStore) monitoringRuntimeStateStatement(observedAt time.Time) (string, []any, error) {
+	if s == nil || s.store == nil || observedAt.IsZero() {
+		return "", nil, fmt.Errorf("Agent monitoring runtime-state query is unavailable")
+	}
 	now := observedAt.UTC()
 	conversationReady := query.And(
 		agentRunKindPredicate(agentRunKindConversation), query.LessThanOrEqual("ready_at", now.UnixMilli()),
@@ -349,24 +373,80 @@ func (s *ConversationStore) monitoringRuntimeStateSLI(ctx context.Context, obser
 		query.NotEqual("harness_mode", ""),
 		query.In("kernel_status", string(harness.RunStateQueued), string(harness.RunStateRunning), string(harness.RunStateWaiting), string(harness.RunStateRetryScheduled)),
 	)
+	identityDrift, leaseDrift, kernelStateDrift := monitoringProjectionDriftPredicates()
+	projectionDrift := query.Or(identityDrift, leaseDrift, kernelStateDrift)
+	kernelReconciliation := query.And(
+		query.Equal("kernel_status", string(harness.RunStateWaiting)),
+		query.Equal("kernel_wait_state", string(harness.WaitStateReconciliation)),
+	)
+	taskReconciliation := query.And(agentRunKindPredicate(agentRunKindTask), query.Equal("task_reconciliation_required", true))
 	statement, args, err := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Projections(
 		query.Project(query.Count(query.CaseWhen(activeHarness, query.Column("id")))),
 		query.Project(query.Count(query.CaseWhen(ready, query.Column("id")))),
 		query.Project(query.Count(query.CaseWhen(staleLease, query.Column("id")))),
 		query.Project(query.Count(query.CaseWhen(retryScheduled, query.Column("id")))),
+		query.Project(query.Count(query.CaseWhen(projectionDrift, query.Column("id")))),
+		query.Project(query.Count(query.CaseWhen(identityDrift, query.Column("id")))),
+		query.Project(query.Count(query.CaseWhen(leaseDrift, query.Column("id")))),
+		query.Project(query.Count(query.CaseWhen(kernelStateDrift, query.Column("id")))),
+		query.Project(query.Count(query.CaseWhen(kernelReconciliation, query.Column("id")))),
+		query.Project(query.Count(query.CaseWhen(taskReconciliation, query.Column("id")))),
 	).Build()
 	if err != nil {
-		return fmt.Errorf("build runtime-state SLI aggregate query: %w", err)
+		return "", nil, fmt.Errorf("build runtime-state SLI aggregate query: %w", err)
 	}
-	if err = s.store.Database().QueryRowContext(ctx, statement, args...).Scan(
-		&snapshot.ActiveHarnessRuns, &snapshot.ReadyRuns, &snapshot.StaleLeases, &snapshot.RetryScheduledRuns,
-	); err != nil {
-		return fmt.Errorf("query runtime-state SLI aggregates: %w", err)
-	}
-	if snapshot.ActiveHarnessRuns < 0 || snapshot.ReadyRuns < 0 || snapshot.StaleLeases < 0 || snapshot.RetryScheduledRuns < 0 {
-		return fmt.Errorf("runtime-state SLI aggregate is invalid")
-	}
-	return nil
+	return statement, args, nil
+}
+
+func monitoringProjectionDriftPredicates() (identity, lease, kernelState query.Predicate) {
+	identity = query.And(query.NotEqual("harness_mode", ""), query.Not(query.Or(
+		query.And(agentRunKindPredicate(agentRunKindTask), query.Equal("harness_mode", string(harness.RunModeTask))),
+		query.And(agentRunKindPredicate(agentRunKindConversation), query.In("harness_mode", string(harness.RunModeInteractive), string(harness.RunModeBackground), string(harness.RunModeDelegated))),
+		query.And(agentRunKindPredicate(agentRunKindInteractive), query.Equal("harness_mode", string(harness.RunModeInteractive))),
+	)))
+	lease = query.Not(query.And(
+		query.EqualExpressions(query.Column("lease_owner"), query.Column("kernel_lease_owner")),
+		query.EqualExpressions(query.Column("fencing_token"), query.Column("kernel_fencing_token")),
+	))
+	validKernelState := query.Or(
+		query.And(
+			query.Equal("kernel_status", string(harness.RunStateQueued)), query.Equal("kernel_step_state", string(harness.StepStatePending)),
+			query.Equal("kernel_attempt_state", string(harness.AttemptStatePending)), query.Equal("kernel_wait_state", string(harness.WaitStateNone)),
+			query.Equal("kernel_attempt_number", int64(0)), query.Equal("kernel_retry_at", int64(0)),
+		),
+		query.And(
+			query.Equal("kernel_status", string(harness.RunStateRunning)), query.Equal("kernel_step_state", string(harness.StepStateRunning)),
+			query.Equal("kernel_attempt_state", string(harness.AttemptStateRunning)), query.Equal("kernel_wait_state", string(harness.WaitStateNone)),
+			query.GreaterThan("kernel_attempt_number", int64(0)), query.Equal("kernel_retry_at", int64(0)),
+		),
+		query.And(
+			query.Equal("kernel_status", string(harness.RunStateWaiting)), query.Equal("kernel_step_state", string(harness.StepStateWaiting)),
+			query.In("kernel_attempt_state", string(harness.AttemptStateRunning), string(harness.AttemptStateUncertain)), query.NotEqual("kernel_wait_state", string(harness.WaitStateNone)),
+			query.GreaterThan("kernel_attempt_number", int64(0)), query.Equal("kernel_retry_at", int64(0)),
+		),
+		query.And(
+			query.Equal("kernel_status", string(harness.RunStateRetryScheduled)), query.Equal("kernel_step_state", string(harness.StepStateRunning)),
+			query.Equal("kernel_attempt_state", string(harness.AttemptStateFailed)), query.Equal("kernel_wait_state", string(harness.WaitStateNone)),
+			query.GreaterThan("kernel_attempt_number", int64(0)), query.GreaterThanExpressions(query.Column("kernel_retry_at"), query.Column("kernel_updated_at")),
+		),
+		query.And(
+			query.Equal("kernel_status", string(harness.RunStateCompleted)), query.Equal("kernel_step_state", string(harness.StepStateSucceeded)),
+			query.Equal("kernel_attempt_state", string(harness.AttemptStateSucceeded)), query.Equal("kernel_wait_state", string(harness.WaitStateNone)),
+			query.GreaterThan("kernel_attempt_number", int64(0)), query.Equal("kernel_retry_at", int64(0)),
+		),
+		query.And(
+			query.Equal("kernel_status", string(harness.RunStateFailed)), query.Equal("kernel_step_state", string(harness.StepStateFailed)),
+			query.Equal("kernel_attempt_state", string(harness.AttemptStateFailed)), query.Equal("kernel_wait_state", string(harness.WaitStateNone)),
+			query.GreaterThan("kernel_attempt_number", int64(0)), query.Equal("kernel_retry_at", int64(0)),
+		),
+		query.And(
+			query.Equal("kernel_status", string(harness.RunStateCancelled)), query.Equal("kernel_step_state", string(harness.StepStateCancelled)),
+			query.In("kernel_attempt_state", string(harness.AttemptStateCancelled), string(harness.AttemptStateFailed)), query.Equal("kernel_wait_state", string(harness.WaitStateNone)),
+			query.Equal("kernel_retry_at", int64(0)),
+		),
+	)
+	kernelState = query.Not(validKernelState)
+	return identity, lease, kernelState
 }
 
 const monitoringMemorySnapshotLimit = 10000

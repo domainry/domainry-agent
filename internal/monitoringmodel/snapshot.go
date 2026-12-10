@@ -34,12 +34,14 @@ type PersistenceSnapshot struct {
 	ToolBudgetCurrent     float64
 	ToolBudgetLimit       float64
 
-	CompletionTotal int
-	CompletionGood  int
-	CompletionBad   int
-	RunLatency      LatencySLI
-	ReadyQueueClaim ReadyQueueClaimSLI
-	LeaseRecovery   LeaseRecoverySLI
+	CompletionTotal       int
+	CompletionGood        int
+	CompletionBad         int
+	RunLatency            LatencySLI
+	ReadyQueueClaim       ReadyQueueClaimSLI
+	LeaseRecovery         LeaseRecoverySLI
+	ProjectionDrift       ProjectionDriftSLI
+	ReconciliationBacklog ReconciliationBacklogSLI
 
 	Effect     EffectSLI
 	Model      EffectKindSLI
@@ -57,6 +59,24 @@ type PersistenceSnapshot struct {
 	RetryScheduledRuns int
 	UnsettledEffects   int
 	Database           DatabaseSLI
+}
+
+// ProjectionDriftSLI audits identity and hot Kernel/Run projections without
+// reading payload_json or kernel_state_json. Runs is the unique union, so one
+// row that violates several invariants is counted once there.
+type ProjectionDriftSLI struct {
+	Runs        int
+	Identity    int
+	Lease       int
+	KernelState int
+}
+
+// ReconciliationBacklogSLI keeps intentionally separate physical work queues;
+// a single incident can own both a waiting Run and an uncertain Effect.
+type ReconciliationBacklogSLI struct {
+	KernelRuns     int
+	TaskDeliveries int
+	Effects        int
 }
 
 // LeaseRecoverySLI exposes fixed Run-mode process-lifetime counters and a

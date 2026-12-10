@@ -197,10 +197,10 @@
 - [x] 输出 General/Interactive Lane 的配置容量、活跃数、排队数和饱和率。
 - [x] 输出 PostgreSQL 锁等待数量、最长等待和连接池等待时间。
 - [x] 输出 Lease Lost Rate、Takeover Count 和 Recovery Latency。
-- [ ] 输出 Projection Drift 与 Reconciliation Backlog，维度必须有固定基数。
-- [ ] 为新增指标增加 OpenMetrics 文本测试和物理数据来源测试。
+- [x] 输出 Projection Drift 与 Reconciliation Backlog，维度必须有固定基数。
+- [x] 为新增指标增加 OpenMetrics 文本测试和物理数据来源测试。
 
-#### 2026-12-11 Worker Lane 监控结论
+#### 2026-12-11 PRD-004 生产监控结论
 
 - `domainry_agent_worker_lane` 以固定的 `general|interactive` Lane 和 `capacity|active|queued|saturation` Metric 输出，不携带 Tenant、Run、用户或 Source 名称。
 - Capacity 来自不可变 Worker topology；Active 在真实执行/恢复临界区进入与退出时按 Lane 记账；Queued 读取上限固定为 16,384 的本地 wake channel。持久化 Ready Queue 继续由数据库监控负责，两者没有混成一个含糊的队列数字。
@@ -211,12 +211,15 @@
 - 该生产指标刻意命名为 `call_latency_ms`，与容量 Runner 只观察 `SKIP LOCKED` 候选 SELECT 的 `claim_latency` 不混用，二者不能直接比较。物理来源测试实际执行 Task 四条（含跨租户恢复 Worker）、Conversation 一条、Interactive 两条生产 Claim 入口并验证共享窗口，OpenMetrics 文本测试固定了 samples 和 P50/P95/P99 输出。
 - `domainry_agent_lease` 以固定的 `all|task|conversation|interactive` Kind 输出进程生命周期 Heartbeat 总数/错误数、数据库 fence/CAS 明确确认的 Lease Lost 总数与比率、成功 Takeover 总数，以及最近 `2,048` 个 Takeover 的 Recovery P50/P95/P99。Heartbeat 数据库错误单独计数，不猜成 Lease Lost；正常 Retry resume 没有旧 owner/过期 lease，也不会被 `run.started.recovered` 误报成 Takeover。
 - Takeover 和 Recovery Latency 直接在成功 Claim 的提交边界读取旧 `lease_owner`/`lease_expires_at`：只有旧 owner 非空且 lease 已过期才计数，Latency 是成功接管时间减旧 lease 到期时间。物理来源测试分别覆盖 PostgreSQL Task、数据库重开后的 Conversation、SQLite Interactive 的真实接管与旧 fence Heartbeat 拒绝；OpenMetrics 文本测试固定了所有新指标的低基数输出。
+- `domainry_agent_projection_drift` 只审计 `_agent_runs` 热列，固定输出 `run|identity|lease|kernel_state`：`run` 是异常 Run 去重并集，其他三类分别检查 Run/Harness 身份组合、产品与 Kernel lease/fence、一致的 Kernel status/step/attempt/wait/retry 坐标。测试同时破坏冷 `payload_json`/`kernel_state_json` 后仍能输出 Drift，证明监控没有通过反序列化冷 Payload 做全表审计。
+- `domainry_agent_reconciliation_backlog` 固定输出 `kernel_run|task_delivery|effect` 三个持久化队列；三者可能描述同一事故的不同责任，所以不制造会重复计数的总和。物理测试覆盖 Uncertain Effect 进入/离开 Kernel reconciliation，以及 Task callback pending/delivered 的积压变化。
+- Runtime State、Projection Drift 和 Run Reconciliation 合并在同一个热列聚合 SQL 中。PostgreSQL 物理计划测试证明空表和 100 行均只执行一个 SQL 阶段，`EXPLAIN (FORMAT JSON)` 是一次 Aggregate + 一次 `_agent_runs` 顺序扫描，且生成 SQL 不包含 `payload_json`、`kernel_state_json` 或 `harness_envelope_json`。这里需要全量统计当前 Drift，并不存在可缩小数据集的选择性条件；强迫走宽覆盖索引只会增加写放大且仍需读完全部索引项，所以保留顺序扫描是明确的计划结论，不伪装成索引优化。
 
 验收标准：
 
-- [ ] Dashboard 所需指标全部来自持久化事实或 Runtime 有界计数，不扫描冷 Payload。
-- [ ] 指标标签不包含 Tenant、Run、用户或其他无界身份。
-- [ ] 监控查询有固定 SQL 阶段和索引计划证明。
+- [x] Dashboard 所需指标全部来自持久化事实或 Runtime 有界计数，不扫描冷 Payload。
+- [x] 指标标签不包含 Tenant、Run、用户或其他无界身份。
+- [x] 监控查询有固定 SQL 阶段和索引计划证明。
 
 ### PRD-005 · P1 · Application 依赖和复杂度收敛
 

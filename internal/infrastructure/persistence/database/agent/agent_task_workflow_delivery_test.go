@@ -22,6 +22,11 @@ func TestTaskWorkflowCompletionDeliveryUsesDurableSingleOwnerCAS(t *testing.T) {
 	if err != nil || replayed {
 		t.Fatalf("create replayed=%v err=%v", replayed, err)
 	}
+	monitoring := newTestConversationStore(t, store)
+	snapshot, err := monitoring.AgentMonitoringSnapshot(t.Context(), now)
+	if err != nil || snapshot.ReconciliationBacklog.TaskDeliveries != 1 {
+		t.Fatalf("pending Task delivery backlog=%+v err=%v", snapshot.ReconciliationBacklog, err)
+	}
 
 	claimed := created
 	claimed.Reconciliation.State = "workflow_callback_delivering"
@@ -55,5 +60,9 @@ func TestTaskWorkflowCompletionDeliveryUsesDurableSingleOwnerCAS(t *testing.T) {
 	}
 	if required || state != "workflow_callback_delivered" || revision != delivered.Revision {
 		t.Fatalf("required=%v state=%q revision=%d want_revision=%d", required, state, revision, delivered.Revision)
+	}
+	snapshot, err = monitoring.AgentMonitoringSnapshot(t.Context(), now.Add(time.Second))
+	if err != nil || snapshot.ReconciliationBacklog.TaskDeliveries != 0 {
+		t.Fatalf("delivered Task backlog=%+v err=%v", snapshot.ReconciliationBacklog, err)
 	}
 }

@@ -8,6 +8,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/monitoringmodel"
 )
 
 func TestAgentMonitoringSnapshotUsesAdmissionStateAndActiveWorkBudget(t *testing.T) {
@@ -67,6 +68,9 @@ func TestAgentMonitoringSnapshotUsesAdmissionStateAndActiveWorkBudget(t *testing
 	if snapshot.ReadyRuns != 1 || snapshot.StaleLeases != 0 || snapshot.RetryScheduledRuns != 0 {
 		t.Fatalf("runtime-state snapshot=%+v", snapshot)
 	}
+	if snapshot.ProjectionDrift != (monitoringmodel.ProjectionDriftSLI{}) {
+		t.Fatalf("healthy projection drift=%+v", snapshot.ProjectionDrift)
+	}
 	if !snapshot.CapacityConfigured || snapshot.PeakTenantQueue != 1 || snapshot.TenantQueueLimit != 4 || snapshot.PeakTenantRunning != 1 || snapshot.TenantRunningLimit != 2 {
 		t.Fatalf("tenant capacity snapshot=%+v", snapshot)
 	}
@@ -84,5 +88,29 @@ func TestAgentMonitoringSnapshotUsesAdmissionStateAndActiveWorkBudget(t *testing
 	snapshot, err = repo.AgentMonitoringSnapshot(t.Context(), time.Now().UTC())
 	if err != nil || snapshot.CompletionTotal != 1 || snapshot.CompletionGood != 1 || snapshot.CompletionBad != 0 || snapshot.CompletionRate <= 0 {
 		t.Fatalf("completion snapshot=%+v err=%v", snapshot, err)
+	}
+}
+
+func TestAgentMonitoringSnapshotReportsHotProjectionDriftWithoutPayloadScan(t *testing.T) {
+	store, database := openAgentStore(t)
+	repository := newTestConversationStore(t, store)
+	authority := conversationTestAuthority()
+	conversation, err := repository.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "projection-drift"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := repository.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "projection-drift-message", Message: "audit hot projections"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.ExecContext(t.Context(), `UPDATE _agent_runs SET harness_mode='task', kernel_lease_owner='rogue-owner', kernel_status='running', payload_json='{broken', kernel_state_json='{broken' WHERE run_kind='conversation' AND run_id=?`, run.ID); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := repository.AgentMonitoringSnapshot(t.Context(), time.Now().UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.ProjectionDrift.Runs != 1 || snapshot.ProjectionDrift.Identity != 1 || snapshot.ProjectionDrift.Lease != 1 || snapshot.ProjectionDrift.KernelState != 1 {
+		t.Fatalf("hot projection drift=%+v", snapshot.ProjectionDrift)
 	}
 }

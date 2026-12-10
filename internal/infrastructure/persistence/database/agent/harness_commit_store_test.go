@@ -635,6 +635,14 @@ func TestHarnessCommitStoreSeparatesUncertainAndReconciliationTimes(t *testing.T
 	if status != string(harness.EffectStateUncertain) || startedAt != 30 || uncertainAt != 40 || settledAt != 0 {
 		t.Fatalf("uncertain Effect status=%q started=%d uncertain=%d settled=%d", status, startedAt, uncertainAt, settledAt)
 	}
+	repo := newTestConversationStore(t, store)
+	uncertainSnapshot, err := repo.AgentMonitoringSnapshot(t.Context(), time.UnixMilli(50).UTC())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if uncertainSnapshot.ReconciliationBacklog.KernelRuns != 1 || uncertainSnapshot.ReconciliationBacklog.Effects != 1 {
+		t.Fatalf("uncertain reconciliation backlog=%+v", uncertainSnapshot.ReconciliationBacklog)
+	}
 	result := harnessCommitTestInput(t, "test.uncertain-result", map[string]any{"receipt": "known"})
 	receipt, err := harness.NewEffectReceipt(harness.EffectReceiptSpec{Result: result, ProviderOperation: "operation-1", IdempotencyReceipt: "receipt-1"})
 	if err != nil {
@@ -645,7 +653,6 @@ func TestHarnessCommitStoreSeparatesUncertainAndReconciliationTimes(t *testing.T
 	if status != string(harness.EffectStateSucceeded) || startedAt != 30 || uncertainAt != 40 || settledAt != 90 {
 		t.Fatalf("reconciled Effect status=%q started=%d uncertain=%d settled=%d", status, startedAt, uncertainAt, settledAt)
 	}
-	repo := newTestConversationStore(t, store)
 	snapshot, err := repo.AgentMonitoringSnapshot(t.Context(), time.UnixMilli(100).UTC())
 	if err != nil {
 		t.Fatal(err)
@@ -655,6 +662,9 @@ func TestHarnessCommitStoreSeparatesUncertainAndReconciliationTimes(t *testing.T
 		snapshot.Effect.Reconciliation.P95Milliseconds != 50 || snapshot.Effect.Settlement.P95Milliseconds != 70 ||
 		len(snapshot.Provider) != 1 || snapshot.Provider[0].Key != "tool" {
 		t.Fatalf("physical Effect SLI snapshot=%+v providers=%+v", snapshot.Effect, snapshot.Provider)
+	}
+	if snapshot.ReconciliationBacklog.KernelRuns != 0 || snapshot.ReconciliationBacklog.Effects != 0 {
+		t.Fatalf("settled reconciliation backlog=%+v", snapshot.ReconciliationBacklog)
 	}
 }
 

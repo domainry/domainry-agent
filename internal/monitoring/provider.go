@@ -531,6 +531,37 @@ func (provider *Provider) WritePrometheus(ctx context.Context, writer io.Writer)
 			}
 		}
 	}
+	if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_projection_drift Current Run and Kernel hot-projection invariant violations.\n# TYPE domainry_agent_projection_drift gauge"); err != nil {
+		return err
+	}
+	for _, drift := range []struct {
+		kind  string
+		value int
+	}{
+		{kind: "run", value: persistence.ProjectionDrift.Runs},
+		{kind: "identity", value: persistence.ProjectionDrift.Identity},
+		{kind: "lease", value: persistence.ProjectionDrift.Lease},
+		{kind: "kernel_state", value: persistence.ProjectionDrift.KernelState},
+	} {
+		if _, err = fmt.Fprintf(writer, "domainry_agent_projection_drift{kind=%q} %d\n", drift.kind, drift.value); err != nil {
+			return err
+		}
+	}
+	if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_reconciliation_backlog Current durable reconciliation work by fixed physical queue.\n# TYPE domainry_agent_reconciliation_backlog gauge"); err != nil {
+		return err
+	}
+	for _, backlog := range []struct {
+		kind  string
+		value int
+	}{
+		{kind: "kernel_run", value: persistence.ReconciliationBacklog.KernelRuns},
+		{kind: "task_delivery", value: persistence.ReconciliationBacklog.TaskDeliveries},
+		{kind: "effect", value: persistence.ReconciliationBacklog.Effects},
+	} {
+		if _, err = fmt.Fprintf(writer, "domainry_agent_reconciliation_backlog{kind=%q} %d\n", backlog.kind, backlog.value); err != nil {
+			return err
+		}
+	}
 	if _, err = fmt.Fprintln(writer, "# HELP domainry_agent_harness_sli Agent Harness SLI values from physical lifecycle and usage columns.\n# TYPE domainry_agent_harness_sli gauge"); err != nil {
 		return err
 	}
