@@ -364,6 +364,31 @@ func TestMixedLoadConfigReadsDatabaseConnections(t *testing.T) {
 	}
 }
 
+func TestMixedCapacityAdmissionOrderSmoothlyInterleavesConfiguredCounts(t *testing.T) {
+	order := mixedCapacityAdmissionOrder(7, 3)
+	if len(order) != 10 {
+		t.Fatalf("order length=%d want=10", len(order))
+	}
+	var tasks, conversations int
+	for position, kind := range order {
+		switch kind {
+		case capacityAdmissionTask:
+			tasks++
+		case capacityAdmissionConversation:
+			conversations++
+		default:
+			t.Fatalf("position=%d has unknown admission kind=%d", position, kind)
+		}
+		expectedTasks := float64(position+1) * 7 / 10
+		if difference := float64(tasks) - expectedTasks; difference < -1 || difference > 1 {
+			t.Fatalf("position=%d tasks=%d expected≈%.2f order=%v", position, tasks, expectedTasks, order)
+		}
+	}
+	if tasks != 7 || conversations != 3 {
+		t.Fatalf("tasks=%d conversations=%d order=%v", tasks, conversations, order)
+	}
+}
+
 func capacityEnvironmentInt(name string, fallback int) (int, error) {
 	raw := strings.TrimSpace(os.Getenv(name))
 	if raw == "" {
@@ -984,6 +1009,17 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		}
 		return nil
 	}
+	startConversation := func(index int) error {
+		clientID := fmt.Sprintf("capacity-conversation-%06d", index)
+		conversationAuthority := authority
+		conversationAuthority.UserID = fmt.Sprintf("capacity-conversation-user-%03d", index%config.ConversationUsers)
+		conversation, createErr := conversationService.Create(ctx, agentsdk.ConversationCreate{ClientID: clientID}, conversationAuthority)
+		if createErr != nil {
+			return createErr
+		}
+		_, sendErr := conversationService.Send(ctx, conversation.ID, agentsdk.ConversationSend{ClientMessageID: clientID, Message: "capacity"}, conversationAuthority)
+		return sendErr
+	}
 
 	generalWorkers := config.Workers - 1
 	gatedTasks := min(generalWorkers, report.Counts.Task)
@@ -1007,31 +1043,25 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		report.Phase = "general_saturated"
 	}
 
-	report.Phase = "remaining_task_admission"
-	jobs := make([]func() error, 0, report.Counts.Task-gatedTasks)
-	for index := gatedTasks; index < report.Counts.Task; index++ {
-		index := index
-		jobs = append(jobs, func() error { return startTask(index) })
-	}
-	if err = runCapacityAdmissionJobs(ctx, min(32, config.Workers), jobs); err != nil {
-		stopMonitor()
-		return report, err
-	}
-	report.Phase = "conversation_admission"
-	jobs = make([]func() error, 0, report.Counts.Conversation)
-	for index := 0; index < report.Counts.Conversation; index++ {
-		index := index
-		jobs = append(jobs, func() error {
-			clientID := fmt.Sprintf("capacity-conversation-%06d", index)
-			conversationAuthority := authority
-			conversationAuthority.UserID = fmt.Sprintf("capacity-conversation-user-%03d", index%config.ConversationUsers)
-			conversation, createErr := conversationService.Create(ctx, agentsdk.ConversationCreate{ClientID: clientID}, conversationAuthority)
-			if createErr != nil {
-				return createErr
-			}
-			_, sendErr := conversationService.Send(ctx, conversation.ID, agentsdk.ConversationSend{ClientMessageID: clientID, Message: "capacity"}, conversationAuthority)
-			return sendErr
-		})
+	// Keep only the first generalWorkers Tasks as the explicit saturation gate.
+	// The remaining General-lane work must arrive as the configured mix; batching
+	// every Task before every Conversation would measure synthetic source order,
+	// not a 70/29 mixed workload.
+	report.Phase = "mixed_general_admission"
+	remainingTasks := report.Counts.Task - gatedTasks
+	jobs := make([]func() error, 0, remainingTasks+report.Counts.Conversation)
+	taskIndex, conversationIndex := gatedTasks, 0
+	for _, kind := range mixedCapacityAdmissionOrder(remainingTasks, report.Counts.Conversation) {
+		switch kind {
+		case capacityAdmissionTask:
+			index := taskIndex
+			taskIndex++
+			jobs = append(jobs, func() error { return startTask(index) })
+		case capacityAdmissionConversation:
+			index := conversationIndex
+			conversationIndex++
+			jobs = append(jobs, func() error { return startConversation(index) })
+		}
 	}
 	if err = runCapacityAdmissionJobs(ctx, min(32, config.Workers), jobs); err != nil {
 		stopMonitor()
@@ -1103,6 +1133,40 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	}
 	report.Phase = "complete"
 	return report, nil
+}
+
+type capacityAdmissionKind uint8
+
+const (
+	capacityAdmissionTask capacityAdmissionKind = iota + 1
+	capacityAdmissionConversation
+)
+
+// mixedCapacityAdmissionOrder uses smooth weighted round-robin so every prefix
+// stays close to the requested ratio while preserving the exact final counts.
+// It is a Runner input generator, not a production scheduling policy.
+func mixedCapacityAdmissionOrder(tasks, conversations int) []capacityAdmissionKind {
+	total := tasks + conversations
+	if total <= 0 || tasks < 0 || conversations < 0 {
+		return nil
+	}
+	order := make([]capacityAdmissionKind, 0, total)
+	remainingTasks, remainingConversations := tasks, conversations
+	taskWeight, conversationWeight := 0, 0
+	for len(order) < total {
+		taskWeight += tasks
+		conversationWeight += conversations
+		if remainingTasks > 0 && (remainingConversations == 0 || taskWeight >= conversationWeight) {
+			order = append(order, capacityAdmissionTask)
+			remainingTasks--
+			taskWeight -= total
+			continue
+		}
+		order = append(order, capacityAdmissionConversation)
+		remainingConversations--
+		conversationWeight -= total
+	}
+	return order
 }
 
 func runCapacityAdmissionJobs(ctx context.Context, workers int, jobs []func() error) error {
