@@ -73,10 +73,11 @@ type conversationRunExecutionSourceAdapter struct {
 	service       *ConversationService
 	validator     activeHarnessRuntimeValidator
 	validationErr error
+	claimGate     chan struct{}
 }
 
 func NewConversationRunExecutionSource(service *ConversationService) RunExecutionSource {
-	source := &conversationRunExecutionSourceAdapter{service: service}
+	source := &conversationRunExecutionSourceAdapter{service: service, claimGate: make(chan struct{}, 1)}
 	if service == nil || service.repo == nil {
 		source.validationErr = fmt.Errorf("Conversation repository is unavailable")
 		return source
@@ -130,15 +131,18 @@ func (source *conversationRunExecutionSourceAdapter) executeNext(ctx context.Con
 	}
 	service := source.service
 	result := workerplatform.TickResult{}
-	recoveredMemory, err := service.recoverConversationMemoryCandidates(ctx)
-	if err != nil {
-		return result, err
-	}
-	if recoveredMemory {
-		result.Worked = true
-		result.ProcessedCount++
+	// Execution remains as concurrent as the Runtime Worker pool, but one
+	// process does not need dozens of simultaneous claim transactions racing on
+	// the same database capacity guard. The gate is released immediately after
+	// Claim; durable Lease/Fence and the database guard remain the cross-process
+	// correctness boundary.
+	select {
+	case source.claimGate <- struct{}{}:
+	case <-ctx.Done():
+		return result, context.Cause(ctx)
 	}
 	claim, found, err := service.repo.Claim(ctx, service.runtimeID, service.owner, service.options.Lease)
+	<-source.claimGate
 	if err != nil {
 		// Shutdown cancellation still propagates to the Worker, but it is not a
 		// claim failure and must not create a false production error signal.
@@ -148,7 +152,19 @@ func (source *conversationRunExecutionSourceAdapter) executeNext(ctx context.Con
 		return result, err
 	}
 	if !found {
-		return result, err
+		// Ordinary execution delivers its own Memory candidates. Only probe the
+		// durable recovery projection after the ready Run queue is idle; probing
+		// before every successful Claim adds one empty database read per wakeup
+		// and races the normal delivery path.
+		recoveredMemory, recoveryErr := service.recoverConversationMemoryCandidates(ctx)
+		if recoveryErr != nil {
+			return result, recoveryErr
+		}
+		if recoveredMemory {
+			result.Worked = true
+			result.ProcessedCount++
+		}
+		return result, nil
 	}
 	slog.InfoContext(ctx, "conversation_run_claimed", "run_id", claim.Run.ID, "run_attempt", claim.Run.Attempt, "fence", claim.Fence)
 	_, _, _, runTimeout := service.conversationRunLimits(claim)
