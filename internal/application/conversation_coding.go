@@ -9,10 +9,12 @@ import (
 	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 )
 
-type conversationCodingAuthorizer struct{ s *conversationUseCaseRoles }
+type conversationCodingAuthorizer struct {
+	s conversationToolUseCasesDependencies
+}
 
 type conversationCodingEffectAuthorizer struct {
-	service *conversationUseCaseRoles
+	service conversationToolUseCasesDependencies
 	base    conversationCodingAuthorizer
 }
 
@@ -28,7 +30,7 @@ func (authorizer conversationCodingEffectAuthorizer) AuthorizeConversationTool(c
 }
 
 func (authorizer conversationCodingAuthorizer) AuthorizeConversationTool(ctx context.Context, in agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
-	if authorizer.s == nil || authorizer.s.options.PersonalAuthorizer == nil || !agentsdk.IsConversationCodingTool(in.Definition.Key) {
+	if authorizer.s == nil || authorizer.s.conversationOptions().PersonalAuthorizer == nil || !agentsdk.IsConversationCodingTool(in.Definition.Key) {
 		return agentsdk.ConversationToolAuthorization{}, nil
 	}
 	actualDigest, err := enterpriseconversation.ToolDefinitionDigest(in.Definition)
@@ -49,7 +51,7 @@ func (authorizer conversationCodingAuthorizer) AuthorizeConversationTool(ctx con
 	if !known || !in.Authority.Known {
 		return agentsdk.ConversationToolAuthorization{}, nil
 	}
-	auth, err := authorizer.s.options.PersonalAuthorizer.AuthorizeConversationTool(ctx, in)
+	auth, err := authorizer.s.conversationOptions().PersonalAuthorizer.AuthorizeConversationTool(ctx, in)
 	if err != nil || !auth.Granted || in.Definition.Effect != "write" || auth.ConfirmationRequired {
 		return auth, err
 	}
@@ -57,7 +59,7 @@ func (authorizer conversationCodingAuthorizer) AuthorizeConversationTool(ctx con
 	if in.RunID == "" || in.ConversationID == "" {
 		return auth, nil
 	}
-	run, err := authorizer.s.repo.Run(ctx, in.ConversationID, in.RunID, in.Authority)
+	run, err := authorizer.s.conversationRepository().Run(ctx, in.ConversationID, in.RunID, in.Authority)
 	if err != nil {
 		return auth, err
 	}

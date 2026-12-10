@@ -15,6 +15,7 @@ import (
 	"github.com/domainry/domainry-agent/internal/dataaccess"
 	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	"github.com/domainry/domainry-agent/internal/harness"
+	"github.com/domainry/domainry-orm/query"
 )
 
 func TestConversationWorkBudgetControlStateIsPhysical(t *testing.T) {
@@ -103,6 +104,54 @@ func TestConversationTaskWorkBatchReadsBudgetAndAllocationAsCollections(t *testi
 	work := results[0].Work
 	if work.Budget.MaxInputTokens != 100 || work.Budget.MaxOutputTokens != 50 || work.Budget.MaxDurationSeconds != 30 || work.TotalUsage.StartedAt.IsZero() || work.Allocation.Usage.StartedAt.IsZero() {
 		t.Fatalf("Task work batch projection=%+v", work)
+	}
+}
+
+func TestConversationTaskWorkBatchKeepsPostgreSQLStatementsConstant(t *testing.T) {
+	for _, size := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("work_%d", size), func(t *testing.T) {
+			fixture := newPostgresHarnessFixture(t)
+			repository := newTestConversationStore(t, fixture.store)
+			authority := conversationTestAuthority()
+			now := time.Now().UTC().Truncate(time.Millisecond).UnixMilli()
+			budgets := query.NewInsertBuilder(fixture.store.Renderer(), conversationWorkBudgetTable).Columns(
+				"runtime_id", "tenant_id", "root_conversation_id", "revision", "max_input_tokens", "max_output_tokens", "max_duration_milliseconds", "usage_started_at", "updated_at",
+			)
+			allocations := query.NewInsertBuilder(fixture.store.Renderer(), conversationWorkAllocationTable).Columns(
+				"runtime_id", "tenant_id", "root_conversation_id", "delegation_id", "usage_started_at", "updated_at",
+			)
+			requests := make([]dataaccess.ConversationTaskWorkQuery, size)
+			for index := range requests {
+				root := fmt.Sprintf("work-root-%03d", index)
+				delegation := fmt.Sprintf("work-delegation-%03d", index)
+				budgets.Values(authority.RuntimeID, authority.TenantID, root, 1, 100, 50, 30_000, now, now)
+				allocations.Values(authority.RuntimeID, authority.TenantID, root, delegation, now, now)
+				requests[index] = dataaccess.ConversationTaskWorkQuery{RootConversationID: root, DelegationID: delegation, Authority: authority}
+			}
+			for _, builder := range []*query.InsertBuilder{budgets, allocations} {
+				statement, args, err := builder.Build()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = fixture.postgresql.Database().ExecContext(t.Context(), statement, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			fixture.postgresql.ResetStatementCount()
+			results, err := repository.ConversationTaskWorkBatch(t.Context(), requests)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if statements := fixture.postgresql.StatementCount(); len(results) != size || statements != 2 {
+				t.Fatalf("Task work results=%d/%d PostgreSQL statements=%d want=2", len(results), size, statements)
+			}
+			for index, result := range results {
+				if result.Query != requests[index] || result.Err != nil || result.Work.Budget.MaxInputTokens != 100 {
+					t.Fatalf("Task work result %d changed identity/value: %+v", index, result)
+				}
+			}
+		})
 	}
 }
 

@@ -14,7 +14,9 @@ import (
 	"github.com/domainry/domainry-agent/internal/execution"
 )
 
-type conversationCodeEffectHost struct{ service *conversationUseCaseRoles }
+type conversationCodeEffectHost struct {
+	service conversationToolUseCasesDependencies
+}
 
 type conversationEffectClaimContextKey struct{}
 type conversationKernelSessionContextKey struct{}
@@ -42,7 +44,7 @@ func (host conversationCodeEffectHost) ConversationTools(context.Context, agents
 }
 
 func (host conversationCodeEffectHost) AuthorizeConversationTool(ctx context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
-	if host.service == nil || host.service.options.PersonalAuthorizer == nil {
+	if host.service == nil || host.service.conversationOptions().PersonalAuthorizer == nil {
 		return agentsdk.ConversationToolAuthorization{}, conversationFailure("unavailable", "code_runtime_unavailable")
 	}
 	claim, ok := conversationEffectClaim(ctx)
@@ -50,7 +52,7 @@ func (host conversationCodeEffectHost) AuthorizeConversationTool(ctx context.Con
 		return agentsdk.ConversationToolAuthorization{}, conversationFailure("conflict", "run_changed")
 	}
 	request.LeaseOwner, request.Fence = claim.Owner, claim.Fence
-	return host.service.authorizeConversationTool(ctx, host.service.options.PersonalAuthorizer, request)
+	return host.service.authorizeConversationTool(ctx, host.service.conversationOptions().PersonalAuthorizer, request)
 }
 
 func (host conversationCodeEffectHost) InvokeConversationTool(ctx context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
@@ -63,7 +65,7 @@ func (host conversationCodeEffectHost) ReconcileConversationTool(ctx context.Con
 
 func (host conversationCodeEffectHost) execute(ctx context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
 	service := host.service
-	if service == nil || service.repo == nil || service.options.CodeRuntime == nil || !sameConversationToolDefinition(request.Definition, agentsdk.ConversationCodeTool()) {
+	if service == nil || service.conversationRepository() == nil || service.conversationOptions().CodeRuntime == nil || !sameConversationToolDefinition(request.Definition, agentsdk.ConversationCodeTool()) {
 		return agentsdk.ConversationToolResult{}, conversationFailure("unavailable", "code_runtime_unavailable")
 	}
 	claim, ok := conversationEffectClaim(ctx)
@@ -132,7 +134,7 @@ func (s *conversationToolUseCases) executeConversationCode(ctx context.Context, 
 		byName[definition.Key] = definition
 	}
 	expectedIndex := 0
-	repository := s.repositoryCapabilities().execution.code
+	repository := s.conversationUseCaseState.repositoryCapabilities().execution.code
 	dispatch := func(dispatchCtx context.Context, dispatched agentsdk.ConversationCodeDispatch) (agentsdk.ConversationToolResult, error) {
 		if err := dispatchCtx.Err(); err != nil {
 			return agentsdk.ConversationToolResult{}, err

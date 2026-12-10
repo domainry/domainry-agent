@@ -149,7 +149,7 @@ func (s *conversationTaskUseCases) checkConversationTaskCompletionSourcesBatch(c
 		}
 	}
 	if len(artifactItems) > 0 {
-		records, err := newConversationTaskArtifactBatch(s.conversationUseCaseRoles, a).Load(ctx, artifactItems)
+		records, err := newConversationTaskArtifactBatch(s.conversationTaskUseCasesDependencies, s.repositoryCapabilities().content, s.options, a).Load(ctx, artifactItems)
 		if err != nil {
 			return err
 		}

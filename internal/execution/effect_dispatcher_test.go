@@ -828,6 +828,75 @@ func TestEffectDispatcherSerializesSameConflictAcrossHandlers(t *testing.T) {
 	}
 }
 
+func TestEffectDispatcherReleasesDependentBeforeUnrelatedSlowGroup(t *testing.T) {
+	entered := make(chan string, 3)
+	fastRelease, slowRelease, childRelease := make(chan struct{}, 1), make(chan struct{}, 1), make(chan struct{}, 1)
+	fast := &schedulingProbeHandler{descriptor: schedulingProbeDescriptor(t, "dag-fast-root", harness.EffectMutabilityRead, false), entered: entered, release: fastRelease}
+	slow := &schedulingProbeHandler{descriptor: schedulingProbeDescriptor(t, "dag-slow-root", harness.EffectMutabilityRead, false), entered: entered, release: slowRelease}
+	child := &schedulingProbeHandler{descriptor: schedulingProbeDescriptor(t, "dag-fast-child", harness.EffectMutabilityRead, false), entered: entered, release: childRelease}
+	registry, err := harnessports.NewEffectRegistry(fast, slow, child)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatcher, err := NewEffectDispatcher(registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests := []harness.EffectRequest{
+		dispatcherRequest(t, 1, "dag-fast-root"),
+		dispatcherRequest(t, 2, "dag-slow-root"),
+		dispatcherRequest(t, 3, "dag-fast-child"),
+	}
+	childSchedule, err := harness.NewEffectSchedule(harness.EffectScheduleSpec{
+		Mutability: harness.EffectMutabilityRead, Dependencies: []harness.EffectID{requests[0].ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	requests[2].Schedule = &childSchedule
+	preparation, err := dispatcher.PrepareBatch(t.Context(), requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared := []harness.PreparedEffect{preparation[0].Prepared, preparation[1].Prepared, preparation[2].Prepared}
+	done := make(chan error, 1)
+	go func() {
+		_, executeErr := dispatcher.ExecuteBatch(t.Context(), prepared)
+		done <- executeErr
+	}()
+	started := map[string]bool{}
+	for len(started) < 2 {
+		select {
+		case key := <-entered:
+			started[key] = true
+		case <-time.After(time.Second):
+			t.Fatal("independent DAG roots did not start")
+		}
+	}
+	if !started["dag-fast-root"] || !started["dag-slow-root"] {
+		t.Fatalf("started roots=%v", started)
+	}
+	fastRelease <- struct{}{}
+	select {
+	case key := <-entered:
+		if key != "dag-fast-child" {
+			t.Fatalf("next DAG handler=%q want dependent child", key)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("dependent Effect waited for the unrelated slow group")
+	}
+	childRelease <- struct{}{}
+	select {
+	case err = <-done:
+		t.Fatalf("DAG completed before unrelated slow group was released: %v", err)
+	case <-time.After(20 * time.Millisecond):
+	}
+	slowRelease <- struct{}{}
+	if err = <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestEffectDispatcherCacheRequiresCurrentPrepareAndAuthorizationEpoch(t *testing.T) {
 	handler := &cacheCountingHandler{descriptor: schedulingProbeDescriptor(t, "cache-read", harness.EffectMutabilityRead, true)}
 	registry, err := harnessports.NewEffectRegistry(handler)

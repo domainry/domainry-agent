@@ -107,7 +107,15 @@ func (conversationTaskListArtifactPolicy) AuthorizeConversationTools(_ context.C
 }
 
 func TestConversationTaskListBatchesRunAndResultReads(t *testing.T) {
-	const count = 10
+	for _, count := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("tasks_%d", count), func(t *testing.T) {
+			assertConversationTaskListBatchWidth(t, count)
+		})
+	}
+}
+
+func assertConversationTaskListBatchWidth(t *testing.T, count int) {
+	t.Helper()
 	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
 	policy := &collaborationAuthorizationBatchProbe{itemErrorAt: -1}
 	base := &collaborationAuthorizationListRepository{items: make([]agentsdk.ConversationDelegation, count), tasks: make([]agentsdk.ConversationTask, count)}

@@ -171,7 +171,7 @@ func (policy conversationTerminalCorrectionPolicy) toolCalls(ctx context.Context
 // continuation and completion. The terminal selector does not inspect plan
 // step kinds or statuses itself.
 type conversationRunPlanTerminalPolicy struct {
-	service *conversationUseCaseRoles
+	service conversationExecutionTerminalDependencies
 	claim   persistence.ConversationClaim
 }
 
@@ -195,7 +195,7 @@ func (policy conversationRunPlanTerminalPolicy) Complete(ctx context.Context) er
 // frozen step contract; route identities remain server-bound in
 // interactiveTerminalContract and are never accepted from free model text.
 type conversationExecutionTerminalPolicy struct {
-	service    *conversationUseCaseRoles
+	service    conversationExecutionTerminalDependencies
 	claim      persistence.ConversationClaim
 	result     conversationTerminalResultPolicy
 	completion conversationTaskCompletionTerminalPolicy
@@ -203,7 +203,14 @@ type conversationExecutionTerminalPolicy struct {
 	plan       conversationRunPlanTerminalPolicy
 }
 
-func newConversationExecutionTerminalPolicy(service *conversationUseCaseRoles, session *execution.RunSession, claim persistence.ConversationClaim, maxSteps int) conversationExecutionTerminalPolicy {
+type conversationExecutionTerminalDependencies interface {
+	conversationRepository() persistence.ConversationRepository
+	deriveInteractiveAnswerEvidence(context.Context, persistence.ConversationClaim, int, agentsdk.ConversationRun, string) (string, error)
+	finishConversationRunPlanForModelStop(context.Context, persistence.ConversationClaim) error
+	interactiveConversationTerminalContract(context.Context, persistence.ConversationClaim, agentsdk.ConversationStepRequest, int) (interactiveTerminalContract, error)
+}
+
+func newConversationExecutionTerminalPolicy(service conversationExecutionTerminalDependencies, session *execution.RunSession, claim persistence.ConversationClaim, maxSteps int) conversationExecutionTerminalPolicy {
 	return conversationExecutionTerminalPolicy{
 		service:    service,
 		claim:      claim,
@@ -221,7 +228,7 @@ func (policy conversationExecutionTerminalPolicy) ToolResults(ctx context.Contex
 	if err != nil || !selected {
 		return conversationTerminalDecision{kind: conversationTerminalNotSelected}, err
 	}
-	run, err := policy.service.repo.Run(ctx, policy.claim.Run.ConversationID, policy.claim.Run.ID, policy.claim.Authority)
+	run, err := policy.service.conversationRepository().Run(ctx, policy.claim.Run.ConversationID, policy.claim.Run.ID, policy.claim.Authority)
 	if err != nil {
 		return conversationTerminalDecision{}, err
 	}
@@ -235,7 +242,7 @@ func (policy conversationExecutionTerminalPolicy) ToolResults(ctx context.Contex
 }
 
 func (policy conversationExecutionTerminalPolicy) ModelStop(ctx context.Context, step persistence.ConversationExecutionStep, result agentsdk.ConversationStepResult) (conversationTerminalDecision, error) {
-	run, err := policy.service.repo.Run(ctx, policy.claim.Run.ConversationID, policy.claim.Run.ID, policy.claim.Authority)
+	run, err := policy.service.conversationRepository().Run(ctx, policy.claim.Run.ConversationID, policy.claim.Run.ID, policy.claim.Authority)
 	if err != nil {
 		return conversationTerminalDecision{}, err
 	}
@@ -272,7 +279,7 @@ func (policy conversationExecutionTerminalPolicy) ToolCalls(ctx context.Context,
 	if !resolution.seen {
 		return conversationTerminalDecision{kind: conversationTerminalNotSelected}, nil
 	}
-	run, err := policy.service.repo.Run(ctx, policy.claim.Run.ConversationID, policy.claim.Run.ID, policy.claim.Authority)
+	run, err := policy.service.conversationRepository().Run(ctx, policy.claim.Run.ConversationID, policy.claim.Run.ID, policy.claim.Authority)
 	if err != nil {
 		return conversationTerminalDecision{}, err
 	}

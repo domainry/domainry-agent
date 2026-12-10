@@ -153,7 +153,8 @@ func (source *conversationRunExecutionSourceAdapter) executeNext(ctx context.Con
 	slog.InfoContext(ctx, "conversation_run_claimed", "run_id", claim.Run.ID, "run_attempt", claim.Run.Attempt, "fence", claim.Fence)
 	_, _, _, runTimeout := service.conversationRunLimits(claim)
 	guard, err := agentexecution.NewRunLeaseGuard(ctx, agentexecution.RunLeaseGuardSpec{
-		LeaseTTL: service.options.Lease, RunTimeout: runTimeout, LostCause: errConversationRunLeaseLost,
+		LeaseTTL: service.options.Lease, RenewalTimeout: agentexecution.LeaseRenewalTimeout(service.options.Lease),
+		RunTimeout: runTimeout, LostCause: errConversationRunLeaseLost,
 	}, func(heartbeatCtx context.Context) (bool, error) {
 		return service.repo.Heartbeat(heartbeatCtx, claim, service.options.Lease)
 	})
@@ -318,7 +319,9 @@ func (source *taskRunExecutionSourceAdapter) executeClaim(ctx context.Context, c
 	if claim.Run.TimeoutSeconds > 0 {
 		runTimeout = time.Duration(claim.Run.TimeoutSeconds) * time.Second
 	}
-	guard, err := agentexecution.NewRunLeaseGuard(ctx, agentexecution.RunLeaseGuardSpec{LeaseTTL: source.leaseTTL, RunTimeout: runTimeout}, func(heartbeatCtx context.Context) (bool, error) {
+	guard, err := agentexecution.NewRunLeaseGuard(ctx, agentexecution.RunLeaseGuardSpec{
+		LeaseTTL: source.leaseTTL, RenewalTimeout: agentexecution.LeaseRenewalTimeout(source.leaseTTL), RunTimeout: runTimeout,
+	}, func(heartbeatCtx context.Context) (bool, error) {
 		result, renewErr := source.state.Heartbeat(heartbeatCtx, claim.Run.TenantID, claim.Run.ID, claim.Lease.Owner, claim.Lease.FencingToken, source.leaseTTL)
 		return !result.Lost, renewErr
 	})

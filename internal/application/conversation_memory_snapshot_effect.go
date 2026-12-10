@@ -14,7 +14,9 @@ import (
 	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
 
-type conversationMemorySnapshotEffectHost struct{ service *conversationUseCaseRoles }
+type conversationMemorySnapshotEffectHost struct {
+	service conversationToolUseCasesDependencies
+}
 
 func (host conversationMemorySnapshotEffectHost) AuthorizeConversationMemorySnapshotEffect(ctx context.Context, request enterpriseconversation.MemorySnapshotEffectRequest) (enterpriseconversation.MemorySnapshotEffectAuthorization, error) {
 	service := host.service
@@ -25,7 +27,7 @@ func (host conversationMemorySnapshotEffectHost) AuthorizeConversationMemorySnap
 	if err := service.authorizeConversationClaim(ctx, claim, "memory"); err != nil {
 		return enterpriseconversation.MemorySnapshotEffectAuthorization{}, err
 	}
-	conversation, err := service.repo.Get(ctx, claim.Run.ConversationID, claim.Authority)
+	conversation, err := service.conversationRepository().Get(ctx, claim.Run.ConversationID, claim.Authority)
 	if err != nil {
 		return enterpriseconversation.MemorySnapshotEffectAuthorization{}, fmt.Errorf("load Conversation Memory policy: %w", err)
 	}

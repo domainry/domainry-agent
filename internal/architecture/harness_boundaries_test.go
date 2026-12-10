@@ -477,7 +477,7 @@ func TestConversationOrdinaryToolsCannotBypassEffectJournal(t *testing.T) {
 	}
 	adapterSource := string(adapterRaw)
 	guard := strings.Index(adapterSource, `if input.parentID == ""`)
-	invoke := strings.Index(adapterSource, "s.options.ToolHost.InvokeConversationTool")
+	invoke := strings.Index(adapterSource, "s.conversationOptions().ToolHost.InvokeConversationTool")
 	if guard < 0 || invoke < 0 || guard > invoke || !strings.Contains(adapterSource[guard:invoke], `"tool_effect_required"`) {
 		t.Fatal("conversationProductToolExecutionAdapter does not fail closed before a top-level host invocation")
 	}
@@ -1913,7 +1913,7 @@ func TestConversationAgentCapacityUsesPhysicalCount(t *testing.T) {
 func TestReadyQueueClaimsUseHotPhysicalRowsBeforeColdPayloads(t *testing.T) {
 	base := filepath.Join("..", "infrastructure", "persistence", "database", "agent")
 	files := map[string][]string{
-		"conversation_ready_queue.go":      {"conversationClaimCandidateColumns", "runReadyQueueOrder()", `query.LessThanOrEqual("ready_at"`, "conversationClaimCapacityPredicate"},
+		"conversation_ready_queue.go":      {"conversationClaimCandidateColumns", "applyRunReadyQueueFairness", `query.LessThanOrEqual("ready_at"`, "conversationClaimCapacityPredicate"},
 		"agent_task_claim_store.go":        {"runClaimCandidateColumns", "agentTaskClaimUpdate", "claimAgentTaskCandidate"},
 		"agent_interactive_claim_store.go": {"runClaimCandidateColumns", "interactiveRunEligiblePredicate", "scanRunClaimCandidate"},
 	}
@@ -1961,8 +1961,9 @@ func TestReadyQueueFairnessAndAgingStayPhysicalAndSetBased(t *testing.T) {
 	}
 	ready := string(readyRaw)
 	for _, required := range []string{
-		`query.Descending("priority")`, `query.Ascending("tenant_turn_seq")`, `query.Ascending("user_turn_seq")`,
-		`SetExpression("priority", query.Add`, `Set("priority_aged_at"`, `Set("tenant_turn_seq"`, `SetExpression("user_turn_seq"`, `agentRunSchedulerClockTable`,
+		`query.QualifiedColumn(runReadyQueueCandidateAlias, "priority")`,
+		`query.QualifiedColumn(runReadyQueueTenantAlias, "last_sequence")`, `query.QualifiedColumn(runReadyQueueSubjectAlias, "last_sequence")`,
+		`SetExpression("priority", query.Add`, `Set("priority_aged_at"`, `agentRunSchedulerClockTable`, `agentRunSchedulerScopeTable`, `OnConflictDoUpdate`,
 	} {
 		if !strings.Contains(ready, required) {
 			t.Errorf("Ready Queue Scheduler is missing physical/set-based fairness path %q", required)

@@ -45,7 +45,7 @@ func (audit *conversationSourceAudit) artifactToolResult(ctx context.Context, ow
 	if !ok || !sameConversationToolDefinition(definition, execution.Definition) {
 		return nil, conversationFailure("conflict", "tool_changed")
 	}
-	policy := audit.s.options.PersonalAuthorizer
+	policy := audit.state.options.PersonalAuthorizer
 	if policy == nil {
 		return nil, conversationFailure("unavailable", "artifacts_unavailable")
 	}
@@ -172,7 +172,7 @@ func (audit *conversationSourceAudit) artifactToolResult(ctx context.Context, ow
 		if err != nil || len(items) > 50 {
 			return nil, conversationFailure("conflict", "artifact_result_invalid")
 		}
-		part, batchErr := newConversationArtifactReceiptBatch(audit.s, audit, audit.a).Authorize(ctx, items)
+		part, batchErr := newConversationArtifactReceiptBatch(audit.s, audit.state.repositoryCapabilities().content, audit.state.options, audit, audit.a).Authorize(ctx, items)
 		if batchErr != nil {
 			return nil, batchErr
 		}

@@ -25,7 +25,7 @@ func (batch *conversationPlanSourceBatch) Authorize(ctx context.Context, plan ag
 		return nil, conversationFailure("unavailable", "source_read_unavailable")
 	}
 	evidence, artifacts := planSourceReferences(plan)
-	records, err := newConversationResultRecordBatch(batch.audit.s.repositoryCapabilities().execution.callBatch, batch.producer).Load(ctx, evidence)
+	records, err := newConversationResultRecordBatch(batch.audit.state.repositoryCapabilities().execution.callBatch, batch.producer).Load(ctx, evidence)
 	if err != nil {
 		return nil, err
 	}
@@ -42,7 +42,7 @@ func (batch *conversationPlanSourceBatch) Authorize(ctx context.Context, plan ag
 			return nil, fmt.Errorf("authorize Plan Evidence batch starting at index %d: %w", start, err)
 		}
 	}
-	if err = newConversationPlanArtifactBatch(batch.audit.s, batch.audit, batch.audit.a).Authorize(ctx, artifacts); err != nil {
+	if err = newConversationPlanArtifactBatch(batch.audit.s, batch.audit.state.repositoryCapabilities().content, batch.audit.state.options, batch.audit, batch.audit.a).Authorize(ctx, artifacts); err != nil {
 		return nil, err
 	}
 	parts := make([][]agentsdk.ConversationRunReference, 0, len(records))

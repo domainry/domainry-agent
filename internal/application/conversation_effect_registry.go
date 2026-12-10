@@ -24,17 +24,19 @@ type conversationToolRegistrationCatalog struct {
 	protocols   *conversationToolProtocolRegistry
 }
 
-type conversationToolEffectAuthorizer struct{ service *conversationUseCaseRoles }
+type conversationToolEffectAuthorizer struct {
+	service conversationToolUseCasesDependencies
+}
 
 func (authorizer conversationToolEffectAuthorizer) AuthorizeConversationTool(ctx context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
-	if authorizer.service == nil || authorizer.service.options.ToolHost == nil {
+	if authorizer.service == nil || authorizer.service.conversationOptions().ToolHost == nil {
 		return agentsdk.ConversationToolAuthorization{}, conversationFailure("unavailable", "tool_host_unavailable")
 	}
 	bound, err := authorizer.service.bindConversationToolEffectClaim(ctx, request)
 	if err != nil {
 		return agentsdk.ConversationToolAuthorization{}, err
 	}
-	authorization, err := authorizer.service.options.ToolHost.AuthorizeConversationTool(ctx, bound)
+	authorization, err := authorizer.service.conversationOptions().ToolHost.AuthorizeConversationTool(ctx, bound)
 	if err != nil || !authorization.Granted {
 		return authorization, err
 	}
@@ -79,7 +81,7 @@ func (authorizer conversationToolEffectBatchAuthorizer) AuthorizeConversationToo
 }
 
 func (s *conversationToolUseCases) conversationToolEffectAuthorizer() agentsdk.ConversationToolAuthorizer {
-	base := conversationToolEffectAuthorizer{service: s.conversationUseCaseRoles}
+	base := conversationToolEffectAuthorizer{service: s.conversationToolUseCasesDependencies}
 	if batch, ok := s.options.ToolHost.(enterpriseconversation.ToolBatchAuthorizer); ok {
 		return conversationToolEffectBatchAuthorizer{conversationToolEffectAuthorizer: base, batch: batch}
 	}
@@ -116,10 +118,12 @@ func (s *conversationToolUseCases) bindConversationToolEffectClaims(ctx context.
 	return bound, nil
 }
 
-type conversationClaimBoundToolHost struct{ service *conversationUseCaseRoles }
+type conversationClaimBoundToolHost struct {
+	service conversationToolUseCasesDependencies
+}
 
 func (host conversationClaimBoundToolHost) ConversationTools(ctx context.Context, authority agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
-	return host.service.options.ToolHost.ConversationTools(ctx, authority)
+	return host.service.conversationOptions().ToolHost.ConversationTools(ctx, authority)
 }
 
 func (host conversationClaimBoundToolHost) AuthorizeConversationTool(ctx context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
@@ -127,7 +131,7 @@ func (host conversationClaimBoundToolHost) AuthorizeConversationTool(ctx context
 	if err != nil {
 		return agentsdk.ConversationToolAuthorization{}, err
 	}
-	return host.service.options.ToolHost.AuthorizeConversationTool(ctx, bound)
+	return host.service.conversationOptions().ToolHost.AuthorizeConversationTool(ctx, bound)
 }
 
 func (host conversationClaimBoundToolHost) InvokeConversationTool(ctx context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolResult, error) {
@@ -138,7 +142,7 @@ func (host conversationClaimBoundToolHost) InvokeConversationTool(ctx context.Co
 	callCtx, cancel := host.service.externalCallContext(ctx, time.Duration(bound.Definition.TimeoutMillis)*time.Millisecond)
 	defer cancel()
 	progressCtx, tracker := host.progressContext(callCtx, bound)
-	result, invokeErr := host.service.options.ToolHost.InvokeConversationTool(progressCtx, bound)
+	result, invokeErr := host.service.conversationOptions().ToolHost.InvokeConversationTool(progressCtx, bound)
 	if callCtx.Err() != nil && ctx.Err() == nil {
 		invokeErr = errors.Join(invokeErr, callCtx.Err())
 	}
@@ -156,7 +160,7 @@ func (host conversationClaimBoundToolHost) ReconcileConversationTool(ctx context
 	callCtx, cancel := host.service.externalCallContext(ctx, time.Duration(bound.Definition.TimeoutMillis)*time.Millisecond)
 	defer cancel()
 	progressCtx, tracker := host.progressContext(callCtx, bound)
-	result, reconcileErr := host.service.options.ToolHost.ReconcileConversationTool(progressCtx, bound)
+	result, reconcileErr := host.service.conversationOptions().ToolHost.ReconcileConversationTool(progressCtx, bound)
 	if callCtx.Err() != nil && ctx.Err() == nil {
 		reconcileErr = errors.Join(reconcileErr, callCtx.Err())
 	}
@@ -213,7 +217,7 @@ func (host conversationClaimBoundToolHost) progressContext(ctx context.Context, 
 		if err := host.service.appendConversationRunProgress(progressCtx, claim, "tool_progress", request.Call.Name, progress.Key, request.Call.ID, progress.Status, progress.Detail); err != nil {
 			return fmt.Errorf("project Conversation Tool Effect progress: %w", err)
 		}
-		if err := host.service.repo.AppendEvent(progressCtx, claim, "tool.progress", map[string]any{
+		if err := host.service.conversationRepository().AppendEvent(progressCtx, claim, "tool.progress", map[string]any{
 			"step": request.Step, "attempt": claim.Run.Attempt, "call_id": request.Call.ID, "tool": request.Call.Name,
 			"progress_key": progress.Key, "detail": progress.Detail, "status": progress.Status, "updated_at": time.Now().UTC(),
 		}); err != nil {
@@ -270,7 +274,7 @@ func (host conversationClaimBoundFullBatchToolHost) ReconcileConversationTools(c
 }
 
 func (s *conversationToolUseCases) conversationToolEffectHost() agentsdk.ConversationToolHost {
-	base := conversationClaimBoundToolHost{service: s.conversationUseCaseRoles}
+	base := conversationClaimBoundToolHost{service: s.conversationToolUseCasesDependencies}
 	invoker, batch := s.options.ToolHost.(enterpriseconversation.ToolBatchInvoker)
 	if !batch {
 		return base
@@ -492,11 +496,11 @@ func (s *conversationToolUseCases) assembleConversationEffectRuntime() error {
 	}
 	toolAuthorizer := s.conversationToolEffectAuthorizer()
 	toolHost := s.conversationToolEffectHost()
-	memoryHandler, err := enterpriseconversation.NewMemoryEffectHandler(conversationMemoryEffectHost{service: s.conversationUseCaseRoles})
+	memoryHandler, err := enterpriseconversation.NewMemoryEffectHandler(conversationMemoryEffectHost{service: s.conversationToolUseCasesDependencies})
 	appendHandler("handlers.memory", memoryHandler, err)
-	memorySnapshotHandler, err := enterpriseconversation.NewMemorySnapshotEffectHandler(conversationMemorySnapshotEffectHost{service: s.conversationUseCaseRoles})
+	memorySnapshotHandler, err := enterpriseconversation.NewMemorySnapshotEffectHandler(conversationMemorySnapshotEffectHost{service: s.conversationToolUseCasesDependencies})
 	appendHandler("handlers.memory_snapshot", memorySnapshotHandler, err)
-	modelHost := conversationModelEffectHost{service: s.conversationUseCaseRoles}
+	modelHost := conversationModelEffectHost{service: s.conversationToolUseCasesDependencies}
 	modelControls := make([]enterpriseconversation.ModelControlDescriptor, 0, len(modelKeys))
 	for _, control := range s.models.controls() {
 		if s.modelRouter != nil && !s.modelRouter.policy.Allows(control.Model.Key) {
@@ -518,8 +522,8 @@ func (s *conversationToolUseCases) assembleConversationEffectRuntime() error {
 		handlers = append(handlers, toolHandlers...)
 	}
 	if s.options.CodingRuntime != nil {
-		baseAuthorizer := conversationCodingAuthorizer{s: s.conversationUseCaseRoles}
-		authorizer := conversationCodingEffectAuthorizer{service: s.conversationUseCaseRoles, base: baseAuthorizer}
+		baseAuthorizer := conversationCodingAuthorizer{s: s.conversationToolUseCasesDependencies}
+		authorizer := conversationCodingEffectAuthorizer{service: s.conversationToolUseCasesDependencies, base: baseAuthorizer}
 		codingHandlers, codingErr := enterpriseconversation.NewCodingEffectHandlers(agentsdk.ConversationCodingTools(), authorizer, s.options.CodingRuntime)
 		if codingErr != nil {
 			handlerDiagnostics = append(handlerDiagnostics, fmt.Errorf("coding_tools.handlers: %w", codingErr))
@@ -528,7 +532,7 @@ func (s *conversationToolUseCases) assembleConversationEffectRuntime() error {
 		}
 	}
 	if s.options.CodeRuntime != nil {
-		host := conversationCodeEffectHost{service: s.conversationUseCaseRoles}
+		host := conversationCodeEffectHost{service: s.conversationToolUseCasesDependencies}
 		handler, err := enterpriseconversation.NewCodeEffectHandler(host, host)
 		appendHandler("tools.domainry_code.handler", handler, err)
 	}

@@ -7,6 +7,7 @@ import (
 	sharedoperation "github.com/domainry/domainry-foundation/operation"
 	sharedworkerscope "github.com/domainry/domainry-foundation/workerscope"
 	ormdialect "github.com/domainry/domainry-orm/dialect"
+	"github.com/domainry/domainry-orm/query"
 	_ "modernc.org/sqlite"
 )
 
@@ -30,6 +31,43 @@ func TestEngineRegistrySupportsAgentDatabaseDrivers(t *testing.T) {
 			}
 			if name != test.want || profile.Name() != test.want {
 				t.Fatalf("engine name=%q profile=%q want=%q", name, profile.Name(), test.want)
+			}
+		})
+	}
+}
+
+func TestConcreteEnginesOwnReadyQueueClaimLockSyntax(t *testing.T) {
+	tests := []struct {
+		driver string
+		want   string
+	}{
+		{driver: "postgres", want: `SELECT "ready_run"."run_id" FROM "agent_runs" AS "ready_run" LEFT JOIN "scheduler_scopes" AS "ready_turn" ON "ready_turn"."tenant_key" = "ready_run"."tenant_id" FOR UPDATE OF "ready_run" SKIP LOCKED`},
+		{driver: "mysql", want: "SELECT `ready_run`.`run_id` FROM `agent_runs` AS `ready_run` LEFT JOIN `scheduler_scopes` AS `ready_turn` ON `ready_turn`.`tenant_key` = `ready_run`.`tenant_id` FOR UPDATE SKIP LOCKED"},
+		{driver: "sqlite", want: `SELECT "ready_run"."run_id" FROM "agent_runs" AS "ready_run" LEFT JOIN "scheduler_scopes" AS "ready_turn" ON "ready_turn"."tenant_key" = "ready_run"."tenant_id"`},
+	}
+	for _, test := range tests {
+		t.Run(test.driver, func(t *testing.T) {
+			engine, name, err := engineFor(test.driver)
+			if err != nil {
+				t.Fatal(err)
+			}
+			renderer, err := ormdialect.New(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			builder := query.NewSelectBuilder(renderer.WithSchema(""), "agent_runs").Alias("ready_run").
+				Projections(query.Project(query.QualifiedColumn("ready_run", "run_id"))).
+				Join(query.LeftJoin("scheduler_scopes", "ready_turn", query.EqualExpressions(query.QualifiedColumn("ready_turn", "tenant_key"), query.QualifiedColumn("ready_run", "tenant_id"))))
+			builder, err = engine.ApplyReadyQueueClaimLock(builder, "ready_run", engine.Capabilities().SkipLocked)
+			if err != nil {
+				t.Fatal(err)
+			}
+			statement, _, err := builder.Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if statement != test.want {
+				t.Fatalf("statement=%s want=%s", statement, test.want)
 			}
 		})
 	}

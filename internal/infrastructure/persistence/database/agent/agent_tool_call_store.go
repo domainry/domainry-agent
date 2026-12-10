@@ -12,7 +12,6 @@ import (
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentmodel "github.com/domainry/domainry-agent-sdk/state"
 	agentharness "github.com/domainry/domainry-agent/internal/harness"
-	ormdialect "github.com/domainry/domainry-orm/dialect"
 	"github.com/domainry/domainry-orm/query"
 )
 
@@ -236,39 +235,20 @@ func (s *AgentTaskRunStore) finishAgentToolCallOnce(ctx context.Context, finish 
 }
 
 func (s *AgentTaskRunStore) loadToolLedgerForUpdate(ctx context.Context, tx *sql.Tx, tenantID, runID, owner string, token int64) (agentmodel.AgentTaskRun, error) {
-	if s.store.Profile().Name() == ormdialect.SQLite {
-		// Acquire the writer before reading the ledger. A deferred SQLite read
-		// cannot wait for another writer when upgrading its snapshot to a write.
-		statement, args, err := query.NewTenantUpdateBuilder(s.store.Renderer(), agentRunTable, tenantID).
-			SetExpression("updated_at", query.Column("updated_at")).
-			Where(agentTaskLeasePredicate(runID, owner, token)).Returning(agentTaskProjectionColumns()...).Build()
-		if err != nil {
-			return agentmodel.AgentTaskRun{}, err
-		}
-		run, _, err := scanAgentTaskProjection(tx.QueryRowContext(ctx, statement, args...))
-		if err != nil {
-			if err == sql.ErrNoRows {
-				return agentmodel.AgentTaskRun{}, agentError("conflict", "agent.task.tool_fence_rejected")
-			}
-			return agentmodel.AgentTaskRun{}, err
-		}
-		return run, nil
-	} else {
-		statement, args, err := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, tenantID).
-			Columns(agentTaskProjectionColumns()...).
-			Where(query.And(agentRunKindPredicate(agentRunKindTask), query.Equal("run_id", runID))).Limit(1).ForUpdate().Build()
-		if err != nil {
-			return agentmodel.AgentTaskRun{}, err
-		}
-		run, _, err := scanAgentTaskProjection(tx.QueryRowContext(ctx, statement, args...))
-		if err != nil {
-			return agentmodel.AgentTaskRun{}, err
-		}
-		if run.Status != agentmodel.AgentTaskRunRunning || run.Lease.Owner != owner || run.Lease.FencingToken != token {
+	statement, args, err := s.store.DatabaseEngine().BuildAgentTaskToolLedgerLock(
+		s.store.Renderer(), agentRunTable, tenantID, agentTaskLeasePredicate(runID, owner, token), agentTaskProjectionColumns(),
+	)
+	if err != nil {
+		return agentmodel.AgentTaskRun{}, err
+	}
+	run, _, err := scanAgentTaskProjection(tx.QueryRowContext(ctx, statement, args...))
+	if err != nil {
+		if err == sql.ErrNoRows {
 			return agentmodel.AgentTaskRun{}, agentError("conflict", "agent.task.tool_fence_rejected")
 		}
-		return run, nil
+		return agentmodel.AgentTaskRun{}, err
 	}
+	return run, nil
 }
 
 func retryAgentTaskStoreTransient(ctx context.Context, isTransient func(error) bool, operation func() error) error {

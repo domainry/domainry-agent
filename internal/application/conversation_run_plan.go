@@ -780,7 +780,7 @@ func (s *conversationExecutionUseCases) finalizeConversationRunPlan(ctx context.
 	if len(updates) == 0 {
 		return finalCode, nil
 	}
-	batch := newConversationRunProgressBatch(s.conversationUseCaseRoles, claim, len(updates))
+	batch := newConversationRunProgressBatch(s.repositoryCapabilities().execution.runProgressBatch, claim, len(updates))
 	for _, update := range updates {
 		if err = batch.Add(dataaccess.ConversationRunProgressAppend{
 			Attempt: claim.Run.Attempt, ProgressKey: update.key, Status: update.status,
@@ -901,7 +901,7 @@ func (s *conversationExecutionUseCases) appendConversationRunProgress(ctx contex
 		pending = append(pending, pendingProgressUpdate{index: index, item: dataaccess.ConversationRunProgressAppend{
 			Attempt: claim.Run.Attempt, ProgressKey: step.Key, Status: status, Detail: strings.TrimSpace(detail), UpdatedAt: now, CallID: callID,
 		}})
-		batch := newConversationRunProgressBatch(s.conversationUseCaseRoles, claim, len(pending))
+		batch := newConversationRunProgressBatch(s.repositoryCapabilities().execution.runProgressBatch, claim, len(pending))
 		for _, update := range pending {
 			if err := batch.Add(update.item); err != nil {
 				return err
@@ -1003,7 +1003,7 @@ func (s *conversationExecutionUseCases) finishConversationRunPlanForModelStop(ct
 	if len(pending) == 0 {
 		return nil
 	}
-	batch := newConversationRunProgressBatch(s.conversationUseCaseRoles, claim, len(pending))
+	batch := newConversationRunProgressBatch(s.repositoryCapabilities().execution.runProgressBatch, claim, len(pending))
 	for _, update := range pending {
 		if err := batch.Add(update.item); err != nil {
 			return err

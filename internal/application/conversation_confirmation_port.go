@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent-sdk/persistence"
 	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 )
 
@@ -16,27 +17,29 @@ type conversationConfirmationBatchVerifier interface {
 // public verification port, never Agent persistence or application objects.
 type assemblyConfirmationHost struct {
 	sdk.ConversationToolHost
-	service *conversationUseCaseRoles
+	runtimeID string
+	repo      persistence.ConversationRepository
+	ports     *conversationRepositoryPorts
 }
 
 func (h *assemblyConfirmationHost) VerifyConversationToolConfirmation(ctx context.Context, r sdk.ConversationToolRequest) (bool, error) {
-	if !r.Authority.Known || r.Authority.RuntimeID != h.service.runtimeID || r.Authority.TenantID == "" || r.Authority.UserID == "" || r.Definition.Effect != "write" || r.ConversationID == "" || r.RunID == "" || r.Call.ID == "" || r.Call.Name != r.Definition.Key || r.Confirmation == nil || r.ConfirmationID == "" {
+	if !r.Authority.Known || r.Authority.RuntimeID != h.runtimeID || r.Authority.TenantID == "" || r.Authority.UserID == "" || r.Definition.Effect != "write" || r.ConversationID == "" || r.RunID == "" || r.Call.ID == "" || r.Call.Name != r.Definition.Key || r.Confirmation == nil || r.ConfirmationID == "" {
 		return false, nil
 	}
 	if r.OutcomeInspectionToken != "" {
-		if inspector := h.service.repositoryCapabilities().execution.outcomes; inspector != nil {
+		if inspector := h.ports.execution.outcomes; inspector != nil {
 			return inspector.VerifyConversationOutcomeInspection(ctx, r)
 		}
 		return false, nil
 	}
-	repo := h.service.repositoryCapabilities().execution.interactions
+	repo := h.ports.execution.interactions
 	if repo == nil {
 		return false, conversationFailure("unavailable", "interaction_unavailable")
 	}
 	// Repository lookup checks current conversation ownership, the exact run
 	// and call, and any approved list scope. Caller-supplied receipt fields are
 	// compared to that durable record, never accepted on their own.
-	if _, err := h.service.repo.Run(ctx, r.ConversationID, r.RunID, r.Authority); err != nil {
+	if _, err := h.repo.Run(ctx, r.ConversationID, r.RunID, r.Authority); err != nil {
 		return false, err
 	}
 	record, found, err := repo.ExecutionInteraction(ctx, personalToolClaim(r), r.Step, r.Call.ID, "confirmation")
@@ -53,7 +56,7 @@ func (h *assemblyConfirmationHost) VerifyConversationToolConfirmation(ctx contex
 }
 
 func (h *assemblyConfirmationHost) VerifyConversationToolConfirmations(ctx context.Context, requests []sdk.ConversationToolRequest) ([]bool, []error, error) {
-	repo := h.service.repositoryCapabilities().execution.confirmationBatch
+	repo := h.ports.execution.confirmationBatch
 	if repo == nil {
 		return nil, nil, conversationFailure("unavailable", "confirmation_batch_unavailable")
 	}
@@ -87,8 +90,8 @@ func (h *assemblyConfirmationFullBatchHost) ReconcileConversationTools(ctx conte
 	return h.reconciler.ReconcileConversationTools(ctx, requests)
 }
 
-func newAssemblyConfirmationHost(host sdk.ConversationToolHost, service *conversationUseCaseRoles) sdk.ConversationToolHost {
-	base := &assemblyConfirmationHost{ConversationToolHost: host, service: service}
+func newAssemblyConfirmationHost(host sdk.ConversationToolHost, runtimeID string, repo persistence.ConversationRepository, ports *conversationRepositoryPorts) sdk.ConversationToolHost {
+	base := &assemblyConfirmationHost{ConversationToolHost: host, runtimeID: runtimeID, repo: repo, ports: ports}
 	authorizer, authorizesBatch := host.(enterpriseconversation.ToolBatchAuthorizer)
 	if !authorizesBatch {
 		return base

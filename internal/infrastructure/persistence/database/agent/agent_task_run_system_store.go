@@ -23,8 +23,8 @@ func (s *AgentTaskRunStore) ListAgentTaskRunsForWorker(ctx context.Context, scop
 	}
 	predicates := agentTaskSystemFilterPredicates(filter)
 	builder := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).
-		Columns(agentTaskProjectionColumns()...).Where(query.And(predicates...)).
-		OrderBy(runReadyQueueOrder()...).Limit(limit)
+		Alias(runReadyQueueCandidateAlias).Projections(runReadyQueueProjections(agentTaskProjectionColumns())...).Where(query.And(predicates...)).Limit(limit)
+	builder = applyRunReadyQueueFairness(builder, runReadyQueueKey(agentRunKindTask, ""), "")
 	statement, args, err := builder.Build()
 	if err != nil {
 		return nil, err
@@ -93,12 +93,9 @@ func (s *AgentTaskRunStore) claimNextForWorkerOnce(ctx context.Context, owner st
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
 	builder := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).
-		Columns(runClaimCandidateColumns...).Where(agentTaskEligiblePredicate(now)).OrderBy(runReadyQueueOrder()...).Limit(1)
-	locked, err := applyRunClaimLock(s.store, builder)
-	if err != nil {
-		return agentpersistence.AgentTaskClaim{}, false, err
-	}
-	statement, args, err := locked.Build()
+		Alias(runReadyQueueCandidateAlias).Projections(runReadyQueueProjections(runClaimCandidateColumns)...).Where(agentTaskEligiblePredicate(now)).Limit(1)
+	builder = applyRunReadyQueueFairness(builder, runReadyQueueKey(agentRunKindTask, ""), "")
+	statement, args, err := buildRunClaimQuery(s.store, builder)
 	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}

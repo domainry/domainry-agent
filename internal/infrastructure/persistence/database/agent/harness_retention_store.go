@@ -4,8 +4,6 @@ import (
 	"context"
 	"fmt"
 	"time"
-
-	ormdialect "github.com/domainry/domainry-orm/dialect"
 )
 
 // HarnessRetentionPolicy deliberately has no independent Journal, Effect or
@@ -50,7 +48,7 @@ func NewHarnessRetentionStore(store *Store, policy HarnessRetentionPolicy) (*Har
 	if store == nil || store.Database() == nil || store.Renderer() == nil || store.Profile() == nil {
 		return nil, fmt.Errorf("Harness retention store dependencies are incomplete")
 	}
-	if store.Profile().Name() != ormdialect.Postgres {
+	if !store.DatabaseEngine().SupportsHarnessSetBasedMaintenance() {
 		return nil, fmt.Errorf("Harness retention requires PostgreSQL")
 	}
 	if _, err := NewHarnessRetentionPolicy(policy.DeliveredOutboxTTL, policy.ChunkSize); err != nil {

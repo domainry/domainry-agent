@@ -21,13 +21,14 @@ type RunLeaseGuard struct {
 }
 
 type RunLeaseGuardSpec struct {
-	LeaseTTL   time.Duration
-	RunTimeout time.Duration
-	LostCause  error
+	LeaseTTL       time.Duration
+	RenewalTimeout time.Duration
+	RunTimeout     time.Duration
+	LostCause      error
 }
 
 func NewRunLeaseGuard(parent context.Context, spec RunLeaseGuardSpec, renew LeaseHeartbeatFunc) (*RunLeaseGuard, error) {
-	if parent == nil || spec.LeaseTTL <= 0 || renew == nil {
+	if parent == nil || spec.LeaseTTL <= 0 || spec.RenewalTimeout <= 0 || spec.RenewalTimeout >= spec.LeaseTTL/3 || renew == nil {
 		return nil, fmt.Errorf("Run lease guard configuration is invalid")
 	}
 	if err := parent.Err(); err != nil {
@@ -39,7 +40,7 @@ func NewRunLeaseGuard(parent context.Context, spec RunLeaseGuardSpec, renew Leas
 	}
 	ctx, cancel := context.WithCancelCause(base)
 	guard := &RunLeaseGuard{ctx: ctx, cancel: cancel, timeout: timeout}
-	heartbeat, err := StartLeaseHeartbeat(ctx, spec.LeaseTTL/3, renew, func(cause error) {
+	heartbeat, err := StartLeaseHeartbeat(ctx, spec.LeaseTTL/3, spec.RenewalTimeout, renew, func(cause error) {
 		if spec.LostCause != nil {
 			cause = errors.Join(spec.LostCause, cause)
 		}
@@ -52,6 +53,17 @@ func NewRunLeaseGuard(parent context.Context, spec RunLeaseGuardSpec, renew Leas
 	}
 	guard.heartbeat = heartbeat
 	return guard, nil
+}
+
+// LeaseRenewalTimeout keeps one renewal attempt bounded well inside the lease
+// interval. Callers use the same policy for every Run mode so a stuck database
+// call cannot pin shutdown or silently outlive the fencing lease.
+func LeaseRenewalTimeout(leaseTTL time.Duration) time.Duration {
+	timeout := leaseTTL / 6
+	if timeout > 5*time.Second {
+		return 5 * time.Second
+	}
+	return timeout
 }
 
 func (guard *RunLeaseGuard) Context() context.Context {
@@ -72,8 +84,8 @@ func (guard *RunLeaseGuard) Close() error {
 		return nil
 	}
 	guard.once.Do(func() {
-		guard.err = guard.heartbeat.Stop()
 		guard.cancel(nil)
+		guard.err = guard.heartbeat.Stop()
 		guard.timeout()
 	})
 	return guard.err

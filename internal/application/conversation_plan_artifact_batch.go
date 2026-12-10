@@ -12,13 +12,15 @@ import (
 // revision loading and source-graph validation for all Artifacts in one Plan.
 // Plan validation needs metadata and provenance, not Artifact body bytes.
 type conversationPlanArtifactBatch struct {
-	service   *conversationUseCaseRoles
+	service   conversationTaskArtifactDependencies
+	content   conversationContentRepositoryPorts
+	options   ConversationOptions
 	audit     *conversationSourceAudit
 	authority agentsdk.ConversationAuthority
 }
 
-func newConversationPlanArtifactBatch(service *conversationUseCaseRoles, audit *conversationSourceAudit, authority agentsdk.ConversationAuthority) *conversationPlanArtifactBatch {
-	return &conversationPlanArtifactBatch{service: service, audit: audit, authority: authority}
+func newConversationPlanArtifactBatch(service conversationTaskArtifactDependencies, content conversationContentRepositoryPorts, options ConversationOptions, audit *conversationSourceAudit, authority agentsdk.ConversationAuthority) *conversationPlanArtifactBatch {
+	return &conversationPlanArtifactBatch{service: service, content: content, options: options, audit: audit, authority: authority}
 }
 
 func (batch *conversationPlanArtifactBatch) Authorize(ctx context.Context, references []agentsdk.ConversationArtifactReference) error {
@@ -35,7 +37,7 @@ func (batch *conversationPlanArtifactBatch) Authorize(ctx context.Context, refer
 	records := make([]persistence.ConversationArtifactRecord, len(items))
 	for start := 0; start < len(items); start += conversationTaskArtifactRecordChunk {
 		end := min(start+conversationTaskArtifactRecordChunk, len(items))
-		loaded, err := newConversationTaskArtifactBatch(batch.service, batch.authority).Load(ctx, items[start:end])
+		loaded, err := newConversationTaskArtifactBatch(batch.service, batch.content, batch.options, batch.authority).Load(ctx, items[start:end])
 		if err != nil {
 			return fmt.Errorf("read Plan Artifact batch starting at index %d: %w", start, err)
 		}

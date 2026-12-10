@@ -103,7 +103,7 @@ func TestConversationTaskArtifactBatchAuthorizesAndReadsOneHundredOnce(t *testin
 		repo:    repository,
 		options: ConversationOptions{PersonalAuthorizer: policy}},
 	})
-	records, err := newConversationTaskArtifactBatch(conversationRolesForTest(service), authority).Load(t.Context(), items)
+	records, err := newConversationTaskArtifactBatch(conversationDependenciesForTest(service), service.repositoryCapabilities().content, service.options, authority).Load(t.Context(), items)
 	if err != nil || len(records) != len(items) {
 		t.Fatalf("records=%d err=%v", len(records), err)
 	}

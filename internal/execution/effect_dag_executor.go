@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 
 	"github.com/domainry/domainry-agent/internal/harness"
 	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
@@ -27,6 +26,11 @@ type effectExecutionGroup struct {
 	key      string
 	group    *effectDispatchGroup
 	prepared []harness.PreparedEffect
+}
+
+type effectGroupCompletion struct {
+	indexes []int
+	err     error
 }
 
 func (dispatcher *EffectDispatcher) executeDAG(ctx context.Context, prepared []harness.PreparedEffect, resolutions []harnessports.EffectResolution, outcomes []harnessports.EffectExecutionOutcome, cacheHits map[int]harnessports.EffectResult) error {
@@ -58,6 +62,7 @@ func (dispatcher *EffectDispatcher) executeDAG(ctx context.Context, prepared []h
 	}
 
 	completed := make([]bool, len(prepared))
+	running := make([]bool, len(prepared))
 	diagnostics := make([]error, 0)
 	remaining := 0
 	for index := range prepared {
@@ -67,74 +72,125 @@ func (dispatcher *EffectDispatcher) executeDAG(ctx context.Context, prepared []h
 			completed[index] = true
 		}
 	}
-	for remaining > 0 {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
+	limit := effectConcurrencyLimit(ctx, len(prepared))
+	executionContext, cancel := context.WithCancel(ctx)
+	defer cancel()
+	completions := make(chan effectGroupCompletion, limit)
+	runningGroups := 0
+	var fatalErr error
+	for remaining > 0 || runningGroups > 0 {
 		ready := make([]int, 0, remaining)
 		progressed := false
-		for index, effect := range prepared {
-			if completed[index] {
-				continue
-			}
-			blocked, failedDependency := false, harness.EffectID("")
-			request := effect.Request()
-			if request.Schedule != nil {
-				for _, dependencyID := range request.Schedule.Dependencies() {
-					dependencyIndex, inCollection := indexes[dependencyID]
-					if !inCollection {
-						continue
-					}
-					if !completed[dependencyIndex] {
-						blocked = true
-						break
-					}
-					if outcomes[dependencyIndex].Err != nil || !outcomes[dependencyIndex].Result.Valid() || outcomes[dependencyIndex].Result.Outcome() != harness.EffectOutcomeSucceeded {
-						failedDependency = dependencyID
-						break
-					}
+		if fatalErr == nil {
+			for index, effect := range prepared {
+				if completed[index] || running[index] {
+					continue
 				}
-				if predecessor := request.Schedule.ConflictPredecessor(); predecessor != "" && failedDependency == "" {
-					if dependencyIndex, inCollection := indexes[predecessor]; inCollection {
+				blocked, failedDependency := false, harness.EffectID("")
+				request := effect.Request()
+				if request.Schedule != nil {
+					for _, dependencyID := range request.Schedule.Dependencies() {
+						dependencyIndex, inCollection := indexes[dependencyID]
+						if !inCollection {
+							continue
+						}
 						if !completed[dependencyIndex] {
 							blocked = true
-						} else if outcomes[dependencyIndex].Err != nil || !outcomes[dependencyIndex].Result.Valid() || outcomes[dependencyIndex].Result.Outcome() != harness.EffectOutcomeSucceeded {
-							failedDependency = predecessor
+							break
+						}
+						if outcomes[dependencyIndex].Err != nil || !outcomes[dependencyIndex].Result.Valid() || outcomes[dependencyIndex].Result.Outcome() != harness.EffectOutcomeSucceeded {
+							failedDependency = dependencyID
+							break
+						}
+					}
+					if predecessor := request.Schedule.ConflictPredecessor(); predecessor != "" && failedDependency == "" {
+						if dependencyIndex, inCollection := indexes[predecessor]; inCollection {
+							if !completed[dependencyIndex] {
+								blocked = true
+							} else if outcomes[dependencyIndex].Err != nil || !outcomes[dependencyIndex].Result.Valid() || outcomes[dependencyIndex].Result.Outcome() != harness.EffectOutcomeSucceeded {
+								failedDependency = predecessor
+							}
 						}
 					}
 				}
+				if blocked {
+					continue
+				}
+				if failedDependency != "" {
+					outcomes[index].Err = fmt.Errorf("%w: Effect %q dependency %q did not succeed", ErrEffectPlanInvalid, request.ID, failedDependency)
+					completed[index] = true
+					remaining--
+					progressed = true
+					continue
+				}
+				ready = append(ready, index)
 			}
-			if blocked {
-				continue
-			}
-			if failedDependency != "" {
-				outcomes[index].Err = fmt.Errorf("%w: Effect %q dependency %q did not succeed", ErrEffectPlanInvalid, request.ID, failedDependency)
-				completed[index] = true
-				remaining--
-				progressed = true
-				continue
-			}
-			ready = append(ready, index)
 		}
-		ready = expandOrderedBatchReady(ready, completed, prepared, resolutions, indexes)
-		if len(ready) == 0 {
+		unavailable := make([]bool, len(completed))
+		for index := range unavailable {
+			unavailable[index] = completed[index] || running[index]
+		}
+		ready = expandOrderedBatchReady(ready, unavailable, prepared, resolutions, indexes)
+		availableGroups := limit - runningGroups
+		if fatalErr == nil && len(ready) > 0 && availableGroups > 0 {
+			groups := compileReadyExecutionGroups(ready, prepared, resolutions)
+			if len(groups) > availableGroups {
+				groups = groups[:availableGroups]
+			}
+			descriptors := make([]harnessports.EffectDescriptor, len(groups))
+			for index := range groups {
+				descriptors[index] = groups[index].group.descriptor
+			}
+			permits := dispatcher.resources.acquireGroups(descriptors)
+			for index := range groups {
+				group, permit := groups[index], permits[index]
+				permits[index] = nil
+				for _, effectIndex := range group.group.indexes {
+					running[effectIndex] = true
+				}
+				runningGroups++
+				go func() {
+					err := dispatcher.executeReadyGroup(executionContext, group, permit, outcomes)
+					if err != nil {
+						err = fmt.Errorf("execute Effect DAG group %q: %w", group.key, err)
+					}
+					completions <- effectGroupCompletion{indexes: append([]int(nil), group.group.indexes...), err: err}
+				}()
+			}
+			releaseEffectResourcePermits(permits)
+			progressed = true
+		}
+		if runningGroups == 0 {
+			if fatalErr != nil {
+				return fatalErr
+			}
+			if remaining == 0 {
+				break
+			}
 			if progressed {
 				continue
 			}
 			return fmt.Errorf("%w: no ready Effect in remaining DAG", ErrEffectPlanInvalid)
 		}
-		groups := compileReadyExecutionGroups(ready, prepared, resolutions)
-		if err := dispatcher.executeReadyGroups(ctx, groups, outcomes); err != nil {
-			var diagnostic *EffectBatchDiagnosticError
-			if !errors.As(err, &diagnostic) {
-				return err
-			}
-			diagnostics = append(diagnostics, err)
-		}
-		for _, index := range ready {
+		completion := <-completions
+		runningGroups--
+		for _, index := range completion.indexes {
+			running[index] = false
 			completed[index] = true
 			remaining--
 		}
+		if completion.err != nil {
+			var diagnostic *EffectBatchDiagnosticError
+			if errors.As(completion.err, &diagnostic) {
+				diagnostics = append(diagnostics, completion.err)
+			} else if fatalErr == nil {
+				fatalErr = completion.err
+				cancel()
+			}
+		}
+	}
+	if fatalErr != nil {
+		return fatalErr
 	}
 	return errors.Join(diagnostics...)
 }
@@ -207,40 +263,6 @@ func compileReadyExecutionGroups(ready []int, prepared []harness.PreparedEffect,
 		group.prepared = append(group.prepared, prepared[index].Clone())
 	}
 	return groups
-}
-
-func (dispatcher *EffectDispatcher) executeReadyGroups(ctx context.Context, groups []effectExecutionGroup, outcomes []harnessports.EffectExecutionOutcome) error {
-	errorsByGroup := make([]error, len(groups))
-	limit := effectConcurrencyLimit(ctx, len(groups))
-	for start := 0; start < len(groups); start += limit {
-		end := min(len(groups), start+limit)
-		descriptors := make([]harnessports.EffectDescriptor, end-start)
-		for index := start; index < end; index++ {
-			descriptors[index-start] = groups[index].group.descriptor
-		}
-		permits := dispatcher.resources.acquireGroups(descriptors)
-		var wait sync.WaitGroup
-		wait.Add(end - start)
-		for index := start; index < end; index++ {
-			index := index
-			permitIndex := index - start
-			permit := permits[permitIndex]
-			permits[permitIndex] = nil
-			go func() {
-				defer wait.Done()
-				errorsByGroup[index] = dispatcher.executeReadyGroup(ctx, groups[index], permit, outcomes)
-			}()
-		}
-		wait.Wait()
-		releaseEffectResourcePermits(permits)
-	}
-	joined := make([]error, 0, len(errorsByGroup))
-	for index, err := range errorsByGroup {
-		if err != nil {
-			joined = append(joined, fmt.Errorf("execute Effect DAG group %q: %w", groups[index].key, err))
-		}
-	}
-	return errors.Join(joined...)
 }
 
 func (dispatcher *EffectDispatcher) executeReadyGroup(ctx context.Context, value effectExecutionGroup, permit *effectResourcePermit, outcomes []harnessports.EffectExecutionOutcome) error {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/domainry/domainry-agent-sdk/modulehost"
 	agentstore "github.com/domainry/domainry-agent/internal/infrastructure/persistence/database/agent"
+	agentdriver "github.com/domainry/domainry-agent/internal/infrastructure/persistence/driver"
 	"github.com/domainry/domainry-agent/internal/infrastructure/persistence/migrationhost"
 	"github.com/domainry/domainry-agent/internal/infrastructure/persistence/mysql"
 	"github.com/domainry/domainry-agent/internal/infrastructure/persistence/postgres"
@@ -16,16 +17,15 @@ import (
 	sharedsubjectlifecycle "github.com/domainry/domainry-foundation/subjectlifecycle"
 	sharedworkerscope "github.com/domainry/domainry-foundation/workerscope"
 	ormdialect "github.com/domainry/domainry-orm/dialect"
-	ormdriver "github.com/domainry/domainry-orm/driver"
 )
 
-var engineRegistry = map[ormdialect.Name]func() ormdriver.Profile{
+var engineRegistry = map[ormdialect.Name]func() agentdriver.Engine{
 	ormdialect.SQLite:   sqlite.NewEngine,
 	ormdialect.MySQL:    mysql.NewEngine,
 	ormdialect.Postgres: postgres.NewEngine,
 }
 
-func engineFor(driver string) (ormdriver.Profile, ormdialect.Name, error) {
+func engineFor(driver string) (agentdriver.Engine, ormdialect.Name, error) {
 	parsed, err := ormdialect.Parse(driver)
 	if err != nil {
 		return nil, "", fmt.Errorf("Agent database driver %q is unsupported: %w", driver, err)

@@ -13,7 +13,7 @@ import (
 func (s *conversationAgentUseCases) configureProfile() error {
 	if s.options.AssembleTools != nil && s.options.ToolHost != nil {
 		original := s.options.ToolHost
-		h, err := s.options.AssembleTools(newAssemblyConfirmationHost(original, s.conversationUseCaseRoles))
+		h, err := s.options.AssembleTools(newAssemblyConfirmationHost(original, s.runtimeID, s.repo, s.repositoryCapabilities()))
 		if err != nil {
 			return err
 		}

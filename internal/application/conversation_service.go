@@ -443,7 +443,7 @@ func (s *ConversationService) List(ctx context.Context, in agentsdk.Conversation
 	for index, conversation := range page.Items {
 		delegationIDs[index] = conversation.DelegationID
 	}
-	authorizationErrors, err := newConversationDelegationAuthorizationBatch(s.conversationCollaborationUseCases.conversationUseCaseRoles, s.repositoryCapabilities().collaboration.delegations, a).Authorize(ctx, delegationIDs, "view")
+	authorizationErrors, err := newConversationDelegationAuthorizationBatch(s.conversationCollaborationUseCases.conversationCollaborationUseCasesDependencies, s.repositoryCapabilities().collaboration.delegations, a).Authorize(ctx, delegationIDs, "view")
 	if err != nil {
 		return agentsdk.ConversationPage{}, err
 	}

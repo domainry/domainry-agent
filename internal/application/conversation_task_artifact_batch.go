@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
@@ -18,12 +19,20 @@ const conversationTaskArtifactRecordChunk = 256
 // an Enterprise host once, while persistence uses bounded collection reads;
 // neither path loops over a single-item I/O method.
 type conversationTaskArtifactBatch struct {
-	service   *conversationUseCaseRoles
+	service   conversationTaskArtifactDependencies
+	content   conversationContentRepositoryPorts
+	options   ConversationOptions
 	authority agentsdk.ConversationAuthority
 }
 
-func newConversationTaskArtifactBatch(service *conversationUseCaseRoles, authority agentsdk.ConversationAuthority) *conversationTaskArtifactBatch {
-	return &conversationTaskArtifactBatch{service: service, authority: authority}
+type conversationTaskArtifactDependencies interface {
+	authorize(agentsdk.ConversationAuthority) error
+	authorizeConversationTool(context.Context, agentsdk.ConversationToolAuthorizer, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error)
+	externalCallContext(context.Context, time.Duration) (context.Context, context.CancelFunc)
+}
+
+func newConversationTaskArtifactBatch(service conversationTaskArtifactDependencies, content conversationContentRepositoryPorts, options ConversationOptions, authority agentsdk.ConversationAuthority) *conversationTaskArtifactBatch {
+	return &conversationTaskArtifactBatch{service: service, content: content, options: options, authority: authority}
 }
 
 func (batch *conversationTaskArtifactBatch) Load(ctx context.Context, items []agentsdk.ConversationArtifact) ([]persistence.ConversationArtifactRecord, error) {
@@ -36,9 +45,9 @@ func (batch *conversationTaskArtifactBatch) Load(ctx context.Context, items []ag
 	if err := batch.service.authorize(batch.authority); err != nil {
 		return nil, err
 	}
-	ports := batch.service.repositoryCapabilities().content
+	ports := batch.content
 	definition, known := artifactTool("artifact_read")
-	if !known || ports.artifacts == nil || ports.artifactRecords == nil || batch.service.options.PersonalAuthorizer == nil {
+	if !known || ports.artifacts == nil || ports.artifactRecords == nil || batch.options.PersonalAuthorizer == nil {
 		return nil, conversationFailure("unavailable", "artifacts_unavailable")
 	}
 	requests := make([]agentsdk.ConversationToolRequest, len(items))
@@ -74,7 +83,7 @@ func (batch *conversationTaskArtifactBatch) Load(ctx context.Context, items []ag
 }
 
 func (batch *conversationTaskArtifactBatch) authorize(ctx context.Context, requests []agentsdk.ConversationToolRequest) error {
-	policy := batch.service.options.PersonalAuthorizer
+	policy := batch.options.PersonalAuthorizer
 	if authorizer, ok := policy.(enterpriseconversation.ToolBatchAuthorizer); ok {
 		callCtx, cancel := batch.service.externalCallContext(ctx, 0)
 		decisions, itemErrors, err := authorizer.AuthorizeConversationTools(callCtx, requests)

@@ -59,7 +59,7 @@ func taskCompletionAtRevision(ctx context.Context, repo persistence.Conversation
 }
 
 func (audit *conversationSourceAudit) taskCompletionToolRecord(ctx context.Context, owner sdk.ConversationRunReference, record persistence.ConversationToolExecution) ([]sdk.ConversationRunReference, error) {
-	run, err := audit.s.repo.Run(ctx, owner.ConversationID, owner.RunID, audit.a)
+	run, err := audit.state.repo.Run(ctx, owner.ConversationID, owner.RunID, audit.a)
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +83,7 @@ func (audit *conversationSourceAudit) taskCompletionToolRecord(ctx context.Conte
 	if record.Result.ResourceID != run.BackgroundTask.TaskID {
 		return nil, fmt.Errorf("task completion identity: %w", invalidPersonalReceipt())
 	}
-	repo := audit.s.repositoryCapabilities().tasks.completions
+	repo := audit.state.repositoryCapabilities().tasks.completions
 	if repo == nil {
 		return nil, conversationFailure("unavailable", "task_completion_unavailable")
 	}
@@ -130,7 +130,7 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 	if !known || !sameConversationToolDefinition(definition, record.Definition) || record.Result == nil {
 		return nil, fmt.Errorf("task source definition: %w", invalidPersonalReceipt())
 	}
-	repo := audit.s.repositoryCapabilities().tasks.reads
+	repo := audit.state.repositoryCapabilities().tasks.reads
 	if repo == nil {
 		return nil, conversationFailure("unavailable", "tasks_unavailable")
 	}
@@ -193,7 +193,7 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 		queries[index] = dataaccess.ConversationTaskQuery{TaskID: saved.ID, Authority: audit.a}
 	}
 	var currentTasks []sdk.ConversationTask
-	if batchReader := audit.s.repositoryCapabilities().tasks.readBatch; batchReader != nil {
+	if batchReader := audit.state.repositoryCapabilities().tasks.readBatch; batchReader != nil {
 		var err error
 		currentTasks, err = newConversationTaskBatch(batchReader).Load(ctx, queries)
 		if err != nil {
@@ -245,14 +245,14 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 		conversationQueries[index] = dataaccess.ConversationRecordQuery{ConversationID: id, Authority: audit.a}
 	}
 	var conversationRecords []sdk.Conversation
-	if batchReader := audit.s.repositoryCapabilities().core.conversations; batchReader != nil {
+	if batchReader := audit.state.repositoryCapabilities().core.conversations; batchReader != nil {
 		var err error
 		conversationRecords, err = newConversationRecordBatch(batchReader).Load(ctx, conversationQueries)
 		if err != nil {
 			return nil, err
 		}
 	} else if len(conversationQueries) == 1 {
-		conversation, err := audit.s.repo.Get(ctx, conversationQueries[0].ConversationID, audit.a)
+		conversation, err := audit.state.repo.Get(ctx, conversationQueries[0].ConversationID, audit.a)
 		if err != nil {
 			return nil, err
 		}
@@ -313,14 +313,14 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 	completionRecords := make(map[conversationTaskCompletionKey]sdk.ConversationTaskCompletionRecord, len(completionQueries))
 	if len(completionQueries) > 0 {
 		var completions []sdk.ConversationTaskCompletionRecord
-		if batchReader := audit.s.repositoryCapabilities().tasks.completionReads; batchReader != nil {
+		if batchReader := audit.state.repositoryCapabilities().tasks.completionReads; batchReader != nil {
 			var err error
 			completions, err = newConversationTaskCompletionBatch(batchReader).Load(ctx, completionQueries)
 			if err != nil {
 				return nil, err
 			}
 		} else if len(completionQueries) == 1 {
-			repository := audit.s.repositoryCapabilities().tasks.completions
+			repository := audit.state.repositoryCapabilities().tasks.completions
 			if repository == nil {
 				return nil, conversationFailure("unavailable", "task_completion_unavailable")
 			}
@@ -343,14 +343,14 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 	resultMessages := make(map[conversationTaskResultMessageKey]sdk.ConversationMessage, len(messageQueries))
 	if len(messageQueries) > 0 {
 		var messages []sdk.ConversationMessage
-		if batchReader := audit.s.repositoryCapabilities().core.historyMessages; batchReader != nil {
+		if batchReader := audit.state.repositoryCapabilities().core.historyMessages; batchReader != nil {
 			var err error
 			messages, err = newConversationHistoryMessageBatch(batchReader).Load(ctx, messageQueries)
 			if err != nil {
 				return nil, err
 			}
 		} else if len(messageQueries) == 1 {
-			history := audit.s.repositoryCapabilities().core.history
+			history := audit.state.repositoryCapabilities().core.history
 			if history == nil {
 				return nil, conversationFailure("unavailable", "task_result_unavailable")
 			}
@@ -373,7 +373,7 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 			return nil, err
 		}
 		var err error
-		artifactRecords, err = newConversationTaskArtifactBatch(audit.s, audit.a).Load(ctx, artifactItems)
+		artifactRecords, err = newConversationTaskArtifactBatch(audit.s, audit.state.repositoryCapabilities().content, audit.state.options, audit.a).Load(ctx, artifactItems)
 		if err != nil {
 			return nil, err
 		}
@@ -443,7 +443,7 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 			id := conversationTaskExecutionConversation(current)
 			executionRef := sdk.ConversationRunReference{ConversationID: id, RunID: saved.ExecutionRunID, BeforeStep: saved.Progress.Steps + 1}
 			var run sdk.ConversationRun
-			if audit.s.sourceSnapshots != nil {
+			if audit.state.sourceSnapshots != nil {
 				entry, loaded := audit.preloaded[sourceSnapshotKey{reference: executionRef, authority: audit.evidenceAuthority(executionRef)}]
 				if !loaded {
 					return nil, fmt.Errorf("Task execution snapshot %s/%s before step %d: %w", executionRef.ConversationID, executionRef.RunID, executionRef.BeforeStep, conversationFailure("unavailable", "source_read_unavailable"))
@@ -454,7 +454,7 @@ func (audit *conversationSourceAudit) taskToolRecord(ctx context.Context, owner 
 				run = entry.snapshot.Run
 			} else {
 				var err error
-				run, err = audit.s.repo.Run(ctx, id, saved.ExecutionRunID, audit.a)
+				run, err = audit.state.repo.Run(ctx, id, saved.ExecutionRunID, audit.a)
 				if err != nil {
 					return nil, err
 				}

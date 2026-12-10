@@ -163,7 +163,7 @@ func (s *conversationToolUseCases) executeConversationToolEffectBatch(ctx contex
 	}
 	// Restore an approved list as one read. A multi-item collection must never
 	// loop over the single Interaction repository port.
-	confirmationReader := s.repositoryCapabilities().execution.toolConfirmations
+	confirmationReader := s.conversationUseCaseState.repositoryCapabilities().execution.toolConfirmations
 	hasConfirmationBatch := confirmationReader != nil
 	if hasConfirmationBatch {
 		callIDs := make([]string, len(calls))
@@ -663,7 +663,7 @@ func recoverConversationToolEffectRequest(state harness.State, candidate harness
 // whole settled collection and maps immutable product receipts in memory. It
 // never re-enters a Handler after Kernel settlement.
 func (s *conversationToolUseCases) replayConversationToolEffectBatch(ctx context.Context, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, requests []agentsdk.ConversationToolRequest) ([]agentsdk.ConversationToolResult, error) {
-	repo := s.repositoryCapabilities().execution.execution
+	repo := s.conversationUseCaseState.repositoryCapabilities().execution.execution
 	if repo == nil {
 		return nil, conversationFailure("unavailable", "execution_persistence_unavailable")
 	}

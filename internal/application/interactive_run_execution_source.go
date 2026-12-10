@@ -131,7 +131,9 @@ func (source *interactiveRunExecutionSourceAdapter) executeClaim(ctx context.Con
 	if timeout <= 0 {
 		timeout = 60 * time.Second
 	}
-	guard, err := agentexecution.NewRunLeaseGuard(ctx, agentexecution.RunLeaseGuardSpec{LeaseTTL: source.leaseTTL, RunTimeout: timeout}, func(heartbeatCtx context.Context) (bool, error) {
+	guard, err := agentexecution.NewRunLeaseGuard(ctx, agentexecution.RunLeaseGuardSpec{
+		LeaseTTL: source.leaseTTL, RenewalTimeout: agentexecution.LeaseRenewalTimeout(source.leaseTTL), RunTimeout: timeout,
+	}, func(heartbeatCtx context.Context) (bool, error) {
 		return source.state.HeartbeatInteractiveRun(heartbeatCtx, claim, source.leaseTTL)
 	})
 	if err != nil {

@@ -11,7 +11,7 @@ import (
 )
 
 func (audit *conversationSourceAudit) readDeliveredExecution(ctx context.Context, owner sdk.ConversationRunReference, record persistence.ConversationToolExecution) ([]sdk.ConversationRunReference, error) {
-	repo := audit.s.repositoryCapabilities().execution.read
+	repo := audit.state.repositoryCapabilities().execution.read
 	if repo == nil {
 		return nil, conversationFailure("unavailable", "source_read_unavailable")
 	}
@@ -38,7 +38,7 @@ func (audit *conversationSourceAudit) readDeliveredExecution(ctx context.Context
 		if err := audit.authorizeDeliveredExecutionData(ctx, ref.ConversationID); err != nil {
 			return nil, err
 		}
-		if _, err := audit.s.repo.Run(ctx, ref.ConversationID, ref.RunID, audit.a); err != nil {
+		if _, err := audit.state.repo.Run(ctx, ref.ConversationID, ref.RunID, audit.a); err != nil {
 			return nil, err
 		}
 		original, err := readCall(ref.ConversationID, ref.RunID, ref.Step, ref.CallID)
@@ -76,7 +76,7 @@ func (audit *conversationSourceAudit) readDeliveredExecution(ctx context.Context
 	if err := audit.authorizeDeliveredExecutionData(ctx, args.ConversationID); err != nil {
 		return nil, err
 	}
-	if _, err := audit.s.repo.Run(ctx, args.ConversationID, args.RunID, audit.a); err != nil {
+	if _, err := audit.state.repo.Run(ctx, args.ConversationID, args.RunID, audit.a); err != nil {
 		return nil, err
 	}
 	queries := make([]dataaccess.ConversationExecutionCallQuery, len(saved.Items))
@@ -95,7 +95,7 @@ func (audit *conversationSourceAudit) readDeliveredExecution(ctx context.Context
 			Authority:      audit.a,
 		}
 	}
-	records, err := newConversationExecutionCallBatch(audit.s.repositoryCapabilities().execution.callBatch).Load(ctx, queries)
+	records, err := newConversationExecutionCallBatch(audit.state.repositoryCapabilities().execution.callBatch).Load(ctx, queries)
 	if err != nil {
 		return nil, err
 	}

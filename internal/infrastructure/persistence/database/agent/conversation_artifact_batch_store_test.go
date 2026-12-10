@@ -55,6 +55,54 @@ func TestConversationArtifactRecordBatchKeepsPostgreSQLStatementsConstant(t *tes
 	}
 }
 
+func TestConversationTaskArtifactBatchKeepsPostgreSQLStatementsConstant(t *testing.T) {
+	for _, size := range []int{1, 10, 100} {
+		t.Run(fmt.Sprintf("task_artifacts_%d", size), func(t *testing.T) {
+			fixture := newPostgresHarnessFixture(t)
+			repository := newTestConversationStore(t, fixture.store)
+			authority := conversationTestAuthority()
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			requests := make([]dataaccess.ConversationTaskArtifactQuery, size)
+			insert := query.NewInsertBuilder(fixture.store.Renderer(), "_agent_artifacts").Columns(
+				"owner_key", "artifact_id", "version", "title", "search_title", "kind", "sha256", "byte_count",
+				"source_conversation_id", "source_run_id", "created_at", "updated_at",
+			)
+			for index := range requests {
+				conversationID := fmt.Sprintf("task-artifact-conversation-%03d", index)
+				runID := fmt.Sprintf("task-artifact-run-%03d", index)
+				artifact := agentsdk.ConversationArtifact{
+					ID: fmt.Sprintf("task-artifact-item-%03d", index), Version: 1, Title: "Artifact", Kind: "markdown",
+					SHA256: strings.Repeat("a", 64), Bytes: 1, SourceConversationID: conversationID, SourceRunID: runID,
+					CreatedAt: now.Add(time.Duration(index) * time.Millisecond), UpdatedAt: now.Add(time.Duration(index) * time.Millisecond),
+				}
+				insert.Values(newConversationArtifactRecord(artifact).insertValues(conversationOwner(authority))...)
+				requests[index] = dataaccess.ConversationTaskArtifactQuery{ConversationID: conversationID, RunID: runID, Authority: authority}
+			}
+			statement, args, err := insert.Build()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = fixture.postgresql.Database().ExecContext(t.Context(), statement, args...); err != nil {
+				t.Fatal(err)
+			}
+
+			fixture.postgresql.ResetStatementCount()
+			results, err := repository.ConversationTaskArtifacts(t.Context(), requests)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if statements := fixture.postgresql.StatementCount(); len(results) != size || statements != 1 {
+				t.Fatalf("Task Artifact results=%d/%d PostgreSQL statements=%d want=1", len(results), size, statements)
+			}
+			for index, result := range results {
+				if result.Query != requests[index] || result.Err != nil || len(result.Items) != 1 || result.Items[0].SourceRunID != requests[index].RunID {
+					t.Fatalf("Task Artifact result %d changed identity/value: %+v", index, result)
+				}
+			}
+		})
+	}
+}
+
 func TestConversationTaskArtifactBatchBoundsEachRunPartition(t *testing.T) {
 	store, database := openAgentStore(t)
 	repository := newTestConversationStore(t, store)

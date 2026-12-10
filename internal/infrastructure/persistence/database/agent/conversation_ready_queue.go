@@ -11,7 +11,7 @@ import (
 	"github.com/domainry/domainry-orm/query"
 )
 
-const conversationReadyQueueAlias = "ready_run"
+const conversationReadyQueueAlias = runReadyQueueCandidateAlias
 
 // conversationClaimCandidate is the hot scheduling projection. In particular,
 // it intentionally excludes the cold value snapshot and Harness envelope.
@@ -66,12 +66,9 @@ func (s *ConversationStore) selectConversationClaimCandidate(ctx context.Context
 		predicate = query.And(predicate, conversationClaimCapacityPredicate(limits, now.UnixMilli()))
 	}
 	builder := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Alias(conversationReadyQueueAlias).
-		Columns(conversationClaimCandidateColumns...).Where(predicate).OrderBy(runReadyQueueOrder()...).Limit(1)
-	locked, err := applyRunClaimLock(s.store, builder)
-	if err != nil {
-		return conversationClaimCandidate{}, false, err
-	}
-	statement, args, err := locked.Build()
+		Projections(runReadyQueueProjections(conversationClaimCandidateColumns)...).Where(predicate).Limit(1)
+	builder = applyRunReadyQueueFairness(builder, runReadyQueueKey(agentRunKindConversation, runtimeID), "owner_key")
+	statement, args, err := buildRunClaimQuery(s.store, builder)
 	if err != nil {
 		return conversationClaimCandidate{}, false, err
 	}

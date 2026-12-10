@@ -12,13 +12,15 @@ import (
 // one merged source-graph traversal. It is deliberately separate from the
 // single-resource body validation used by artifact_read.
 type conversationArtifactReceiptBatch struct {
-	service   *conversationUseCaseRoles
+	service   conversationTaskArtifactDependencies
+	content   conversationContentRepositoryPorts
+	options   ConversationOptions
 	audit     *conversationSourceAudit
 	authority agentsdk.ConversationAuthority
 }
 
-func newConversationArtifactReceiptBatch(service *conversationUseCaseRoles, audit *conversationSourceAudit, authority agentsdk.ConversationAuthority) *conversationArtifactReceiptBatch {
-	return &conversationArtifactReceiptBatch{service: service, audit: audit, authority: authority}
+func newConversationArtifactReceiptBatch(service conversationTaskArtifactDependencies, content conversationContentRepositoryPorts, options ConversationOptions, audit *conversationSourceAudit, authority agentsdk.ConversationAuthority) *conversationArtifactReceiptBatch {
+	return &conversationArtifactReceiptBatch{service: service, content: content, options: options, audit: audit, authority: authority}
 }
 
 func (batch *conversationArtifactReceiptBatch) Authorize(ctx context.Context, items []agentsdk.ConversationArtifact) ([]agentsdk.ConversationRunReference, error) {
@@ -28,7 +30,7 @@ func (batch *conversationArtifactReceiptBatch) Authorize(ctx context.Context, it
 	if batch == nil || batch.service == nil || batch.audit == nil {
 		return nil, conversationFailure("unavailable", "artifacts_unavailable")
 	}
-	records, err := newConversationTaskArtifactBatch(batch.service, batch.authority).Load(ctx, items)
+	records, err := newConversationTaskArtifactBatch(batch.service, batch.content, batch.options, batch.authority).Load(ctx, items)
 	if err != nil {
 		return nil, fmt.Errorf("read Artifact receipt batch: %w", err)
 	}

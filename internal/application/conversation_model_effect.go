@@ -17,7 +17,9 @@ import (
 
 type conversationRunSessionContextKey struct{}
 
-type conversationModelEffectHost struct{ service *conversationUseCaseRoles }
+type conversationModelEffectHost struct {
+	service conversationToolUseCasesDependencies
+}
 
 type conversationModelInvocation struct {
 	control       enterpriseconversation.ModelControlDescriptor
@@ -257,7 +259,7 @@ func (s *conversationModelUseCases) admitConversationModelInvocation(ctx context
 	}
 }
 
-func (invocation conversationModelInvocation) invoke(ctx context.Context, service *conversationUseCaseRoles) (enterpriseconversation.ModelEffectResult, error) {
+func (invocation conversationModelInvocation) invoke(ctx context.Context, service conversationToolUseCasesDependencies) (enterpriseconversation.ModelEffectResult, error) {
 	if service == nil || invocation.model == nil || !invocation.control.Valid() || !invocation.invocation.Valid() {
 		return enterpriseconversation.ModelEffectResult{}, enterpriseconversation.ErrModelEffectInvalid
 	}
@@ -271,7 +273,7 @@ func (invocation conversationModelInvocation) invoke(ctx context.Context, servic
 		if invocation.step == nil || invocation.request != nil {
 			return enterpriseconversation.ModelEffectResult{}, enterpriseconversation.ErrModelEffectInvalid
 		}
-		result, err := withConversationModelPermit(service.modelAdmissions, invocation.control, func() (agentsdk.ConversationStepResult, error) {
+		result, err := withConversationModelPermit(service.conversationModelAdmissions(), invocation.control, func() (agentsdk.ConversationStepResult, error) {
 			return service.invokeAdmittedConversationExecutionStep(callCtx, *invocation.step)
 		})
 		if err != nil {
@@ -286,7 +288,7 @@ func (invocation conversationModelInvocation) invoke(ctx context.Context, servic
 		if invocation.request == nil || invocation.step != nil {
 			return enterpriseconversation.ModelEffectResult{}, enterpriseconversation.ErrModelEffectInvalid
 		}
-		result, err := withConversationModelPermit(service.modelAdmissions, invocation.control, func() (agentsdk.ConversationModelResult, error) {
+		result, err := withConversationModelPermit(service.conversationModelAdmissions(), invocation.control, func() (agentsdk.ConversationModelResult, error) {
 			return service.generateConversationReplyAttemptWithModel(callCtx, invocation.claim, *invocation.request, invocation.model)
 		})
 		if err != nil {
@@ -301,7 +303,7 @@ func (invocation conversationModelInvocation) invoke(ctx context.Context, servic
 		if invocation.request == nil || invocation.step != nil {
 			return enterpriseconversation.ModelEffectResult{}, enterpriseconversation.ErrModelEffectInvalid
 		}
-		result, err := withConversationModelPermit(service.modelAdmissions, invocation.control, func() (agentsdk.ConversationModelResult, error) {
+		result, err := withConversationModelPermit(service.conversationModelAdmissions(), invocation.control, func() (agentsdk.ConversationModelResult, error) {
 			return invocation.model.GenerateConversation(callCtx, *invocation.request)
 		})
 		if err != nil {

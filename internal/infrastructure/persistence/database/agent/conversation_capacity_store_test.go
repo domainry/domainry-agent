@@ -3,6 +3,7 @@ package agent
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -93,73 +94,49 @@ func TestConversationReadyQueuePersistsTenantAndUserFairness(t *testing.T) {
 	})
 }
 
-func TestConversationReadyQueueFairnessDoesNotRewriteUnrelatedLiveLeases(t *testing.T) {
-	store, database := openAgentStore(t)
-	repo := newTestConversationStore(t, store)
-	authority := conversationTestAuthority()
-	enqueue := func(client string) agentsdk.ConversationRun {
-		conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: client}, authority)
-		if err != nil {
-			t.Fatal(err)
-		}
-		run, err := repo.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: client + "-message", Message: "fair work"}, authority)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return run
-	}
-	firstRun := enqueue("fair-live-one")
-	secondRun := enqueue("fair-live-two")
-	thirdRun := enqueue("fair-live-three")
-	allRunIDs := map[string]bool{firstRun.ID: true, secondRun.ID: true, thirdRun.ID: true}
-	readTurns := func() map[string]int64 {
-		t.Helper()
-		turns := map[string]int64{}
-		rows, err := database.QueryContext(t.Context(), `SELECT run_id, tenant_turn_seq FROM _agent_runs WHERE run_kind='conversation' AND run_id IN (?,?,?)`, firstRun.ID, secondRun.ID, thirdRun.ID)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var runID string
-			var turn int64
-			if err = rows.Scan(&runID, &turn); err != nil {
+func TestConversationReadyQueueFairnessWritesStayConstantWithQueueWidth(t *testing.T) {
+	changes := map[int]int64{}
+	for _, width := range []int{3, 100} {
+		t.Run(fmt.Sprintf("width_%d", width), func(t *testing.T) {
+			store, database := openAgentStore(t)
+			database.SetMaxOpenConns(1)
+			repo := newTestConversationStore(t, store)
+			authority := conversationTestAuthority()
+			for index := 0; index < width; index++ {
+				client := fmt.Sprintf("fair-width-%03d", index)
+				conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: client}, authority)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = repo.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: client + "-message", Message: "fair work"}, authority); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var before int64
+			if err := database.QueryRowContext(t.Context(), "SELECT total_changes()").Scan(&before); err != nil {
 				t.Fatal(err)
 			}
-			turns[runID] = turn
-		}
-		if err = rows.Err(); err != nil {
-			t.Fatal(err)
-		}
-		return turns
+			claim, found, err := repo.Claim(t.Context(), authority.RuntimeID, "fair-width-worker", time.Minute)
+			if err != nil || !found || claim.Run.ID == "" {
+				t.Fatalf("claim=%+v found=%v err=%v", claim, found, err)
+			}
+			var after int64
+			if err = database.QueryRowContext(t.Context(), "SELECT total_changes()").Scan(&after); err != nil {
+				t.Fatal(err)
+			}
+			changes[width] = after - before
+			var scopes int
+			var minimum, maximum int64
+			if err = database.QueryRowContext(t.Context(), `SELECT COUNT(*), MIN(last_sequence), MAX(last_sequence) FROM _agent_run_scheduler_scopes WHERE queue_key=? AND tenant_key=?`, runReadyQueueKey(agentRunKindConversation, authority.RuntimeID), conversationRunTenantKey(authority)).Scan(&scopes, &minimum, &maximum); err != nil {
+				t.Fatal(err)
+			}
+			if scopes != 2 || minimum != 1 || maximum != 1 {
+				t.Fatalf("fairness scopes=%d sequence=%d/%d", scopes, minimum, maximum)
+			}
+		})
 	}
-
-	first, found, err := repo.Claim(t.Context(), authority.RuntimeID, "fair-live-worker-one", time.Minute)
-	if err != nil || !found || !allRunIDs[first.Run.ID] {
-		t.Fatalf("first claim=%+v found=%v err=%v", first, found, err)
-	}
-	beforeSecondClaim := readTurns()
-	second, found, err := repo.Claim(t.Context(), authority.RuntimeID, "fair-live-worker-two", time.Minute)
-	if err != nil || !found || !allRunIDs[second.Run.ID] || second.Run.ID == first.Run.ID {
-		t.Fatalf("second claim=%+v found=%v err=%v", second, found, err)
-	}
-	remainingRunID := ""
-	for runID := range allRunIDs {
-		if runID != first.Run.ID && runID != second.Run.ID {
-			remainingRunID = runID
-			break
-		}
-	}
-
-	turns := readTurns()
-	if turns[firstRun.ID] == 0 || turns[secondRun.ID] == 0 || turns[thirdRun.ID] == 0 {
-		t.Fatalf("missing persisted fairness turns: %v", turns)
-	}
-	if turns[first.Run.ID] != beforeSecondClaim[first.Run.ID] {
-		t.Fatalf("second claim rewrote unrelated live lease: before=%v after=%v", beforeSecondClaim, turns)
-	}
-	if turns[second.Run.ID] != turns[remainingRunID] {
-		t.Fatalf("second claim did not advance selected tenant queue: %v", turns)
+	if changes[3] == 0 || changes[3] != changes[100] {
+		t.Fatalf("claim writes grew with queue width: width3=%d width100=%d", changes[3], changes[100])
 	}
 }
 

@@ -204,7 +204,7 @@ func (s *conversationToolUseCases) replayConversationCodeToolEffect(
 	parentCallID string,
 	dispatchIndex int,
 ) (agentsdk.ConversationToolResult, error) {
-	repository := s.repositoryCapabilities().execution.code
+	repository := s.conversationUseCaseState.repositoryCapabilities().execution.code
 	if repository == nil {
 		return agentsdk.ConversationToolResult{}, conversationFailure("unavailable", "execution_persistence_unavailable")
 	}

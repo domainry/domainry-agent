@@ -154,6 +154,6 @@ func conversationMigration(d modulehost.Dialect) (modulehost.SchemaMigration, er
 func conversationReadyQueueIndexSQL(d modulehost.Dialect) string {
 	return "CREATE INDEX " + d.Identifier("idx_agent_run_conversation_claim_v2") + " ON " + d.Table(agentRunTable) + " (" +
 		d.Identifier("run_kind") + ", " + d.Identifier("runtime_id") + ", " + d.Identifier("priority") + " DESC, " +
-		d.Identifier("tenant_turn_seq") + " ASC, " + d.Identifier("user_turn_seq") + " ASC, " + d.Identifier("ready_at") + " ASC, " +
+		d.Identifier("ready_at") + " ASC, " +
 		d.Identifier("created_at") + " ASC, " + d.Identifier("run_id") + " ASC, " + d.Identifier("status") + ", " + d.Identifier("lease_expires_at") + ")"
 }

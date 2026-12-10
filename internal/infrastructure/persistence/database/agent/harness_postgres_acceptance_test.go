@@ -817,6 +817,10 @@ func TestConversationReadyQueuePostgreSQLConcurrentClaimsRemainUnique(t *testing
 	)
 	fixture := newPostgresHarnessFixture(t)
 	repository, authority := fixture.prepareConversationClaims(t, runCount, false)
+	var deadlocksBefore int64
+	if err := fixture.store.Database().QueryRowContext(t.Context(), "SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()").Scan(&deadlocksBefore); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	start := make(chan struct{})
@@ -848,8 +852,10 @@ func TestConversationReadyQueuePostgreSQLConcurrentClaimsRemainUnique(t *testing
 			}
 		}(workerIndex)
 	}
+	startedAt := time.Now()
 	close(start)
 	wait.Wait()
+	elapsed := time.Since(startedAt)
 	close(claims)
 	close(errorsByWorker)
 	for err := range errorsByWorker {
@@ -867,6 +873,79 @@ func TestConversationReadyQueuePostgreSQLConcurrentClaimsRemainUnique(t *testing
 	}
 	if len(seen) != runCount || claimed.Load() != runCount {
 		t.Fatalf("unique claims=%d claimed_counter=%d want=%d", len(seen), claimed.Load(), runCount)
+	}
+	throughput := float64(runCount) / elapsed.Seconds()
+	t.Logf("Ready Queue concurrent claim throughput %.2f claims/s (%d claims in %s)", throughput, runCount, elapsed)
+	if throughput < 4 {
+		t.Fatalf("Ready Queue claim throughput %.2f claims/s is below the 4 claims/s acceptance floor", throughput)
+	}
+	var deadlocksAfter int64
+	if err := fixture.store.Database().QueryRowContext(t.Context(), "SELECT deadlocks FROM pg_stat_database WHERE datname=current_database()").Scan(&deadlocksAfter); err != nil {
+		t.Fatal(err)
+	}
+	if deadlocksAfter != deadlocksBefore {
+		t.Fatalf("Ready Queue concurrent claims added %d PostgreSQL deadlock(s)", deadlocksAfter-deadlocksBefore)
+	}
+}
+
+func TestConversationReadyQueuePostgreSQLClockWaitIsObservableAndBounded(t *testing.T) {
+	fixture := newPostgresHarnessFixture(t)
+	repository, authority := fixture.prepareConversationClaims(t, 1, false)
+	database := fixture.store.Database()
+	queueKey := runReadyQueueKey(agentRunKindConversation, authority.RuntimeID)
+	clockTable := fixture.store.Renderer().Table(agentRunSchedulerClockTable)
+	if _, err := database.ExecContext(t.Context(), "INSERT INTO "+clockTable+" (queue_key,next_sequence,updated_at) VALUES ($1,0,0) ON CONFLICT (queue_key) DO NOTHING", queueKey); err != nil {
+		t.Fatal(err)
+	}
+	blocker, err := database.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = blocker.Rollback() }()
+	var sequence int64
+	if err = blocker.QueryRowContext(t.Context(), "SELECT next_sequence FROM "+clockTable+" WHERE queue_key=$1 FOR UPDATE", queueKey).Scan(&sequence); err != nil {
+		t.Fatal(err)
+	}
+	type claimResult struct {
+		found bool
+		err   error
+	}
+	result := make(chan claimResult, 1)
+	startedAt := time.Now()
+	go func() {
+		_, found, claimErr := repository.Claim(t.Context(), authority.RuntimeID, "postgres-clock-wait-worker", time.Minute)
+		result <- claimResult{found: found, err: claimErr}
+	}()
+	waitObserved := false
+	deadline := time.Now().Add(2 * time.Second)
+	for !waitObserved && time.Now().Before(deadline) {
+		var waiters int
+		if err = database.QueryRowContext(t.Context(), `SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND pid<>pg_backend_pid() AND wait_event_type='Lock' AND query LIKE '%' || $1 || '%'`, agentRunSchedulerClockTable).Scan(&waiters); err != nil {
+			t.Fatal(err)
+		}
+		waitObserved = waiters > 0
+		if !waitObserved {
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+	if !waitObserved {
+		t.Fatal("PostgreSQL did not expose the blocked Ready Queue clock claimant")
+	}
+	if err = blocker.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case claimed := <-result:
+		if claimed.err != nil || !claimed.found {
+			t.Fatalf("claim after clock release found=%v err=%v", claimed.found, claimed.err)
+		}
+		if waited := time.Since(startedAt); waited > 2*time.Second {
+			t.Fatalf("Ready Queue clock waiter resumed in %s, want <=2s", waited)
+		} else {
+			t.Logf("Ready Queue clock lock wait observed and released in %s", waited)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Ready Queue claimant did not resume after the clock lock was released")
 	}
 }
 

@@ -86,20 +86,20 @@ func (s *conversationToolUseCases) assembleConversationToolExecutionAdapters() e
 	if s.options.CodeRuntime != nil {
 		registrations = append(registrations, conversationToolExecutionAdapterRegistration{
 			toolKey: agentsdk.ConversationCodeToolKey,
-			adapter: conversationCodeExecutionAdapter{service: s.conversationUseCaseRoles},
+			adapter: conversationCodeExecutionAdapter{service: s.conversationToolUseCasesDependencies},
 		})
 	}
 	if s.options.CodingRuntime != nil {
-		adapter := conversationCodingExecutionAdapter{service: s.conversationUseCaseRoles}
+		adapter := conversationCodingExecutionAdapter{service: s.conversationToolUseCasesDependencies}
 		for _, definition := range agentsdk.ConversationCodingTools() {
 			registrations = append(registrations, conversationToolExecutionAdapterRegistration{toolKey: definition.Key, adapter: adapter})
 		}
 	}
 	registrations = append(registrations,
-		conversationToolExecutionAdapterRegistration{toolKey: "execution_read", adapter: conversationExecutionReadAdapter{service: s.conversationUseCaseRoles}},
-		conversationToolExecutionAdapterRegistration{toolKey: "tool_result_read", adapter: conversationToolResultReadAdapter{service: s.conversationUseCaseRoles}},
+		conversationToolExecutionAdapterRegistration{toolKey: "execution_read", adapter: conversationExecutionReadAdapter{service: s.conversationToolUseCasesDependencies}},
+		conversationToolExecutionAdapterRegistration{toolKey: "tool_result_read", adapter: conversationToolResultReadAdapter{service: s.conversationToolUseCasesDependencies}},
 	)
-	registry, err := newConversationToolExecutionAdapterRegistry(conversationProductToolExecutionAdapter{service: s.conversationUseCaseRoles}, registrations...)
+	registry, err := newConversationToolExecutionAdapterRegistry(conversationProductToolExecutionAdapter{service: s.conversationToolUseCasesDependencies}, registrations...)
 	if err != nil {
 		return fmt.Errorf("assemble Conversation Tool execution adapters: %w", err)
 	}
@@ -107,13 +107,15 @@ func (s *conversationToolUseCases) assembleConversationToolExecutionAdapters() e
 	return nil
 }
 
-type conversationProductToolExecutionAdapter struct{ service *conversationUseCaseRoles }
+type conversationProductToolExecutionAdapter struct {
+	service conversationToolUseCasesDependencies
+}
 
 func (adapter conversationProductToolExecutionAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {
 	if adapter.service == nil {
 		return nil
 	}
-	return adapter.service.options.ToolHost
+	return adapter.service.conversationOptions().ToolHost
 }
 
 func (adapter conversationProductToolExecutionAdapter) ValidateReplay(context.Context, conversationToolExecutionInput, persistence.ConversationToolExecution) error {
@@ -122,7 +124,7 @@ func (adapter conversationProductToolExecutionAdapter) ValidateReplay(context.Co
 
 func (adapter conversationProductToolExecutionAdapter) Execute(ctx context.Context, input conversationToolExecutionInput) (conversationToolExecutionOutput, error) {
 	s := adapter.service
-	if s == nil || s.options.ToolHost == nil {
+	if s == nil || s.conversationOptions().ToolHost == nil {
 		return conversationToolExecutionOutput{}, conversationFailure("unavailable", "tool_host_unavailable")
 	}
 	// Ordinary top-level product Tools must execute through the durable Tool
@@ -131,20 +133,20 @@ func (adapter conversationProductToolExecutionAdapter) Execute(ctx context.Conte
 	// execute here without manufacturing an Effect receipt. The remaining use is
 	// a Code Effect's nested subtool; its parent owns reconciliation while the
 	// child ledger preserves the exact nested receipt.
-	if input.parentID == "" && !s.toolProtocols.DedicatedKey(input.request.Definition.Key) {
+	if input.parentID == "" && !s.conversationToolProtocols().DedicatedKey(input.request.Definition.Key) {
 		return conversationToolExecutionOutput{}, conversationFailure("unavailable", "tool_effect_required")
 	}
 	request, frozen, call := input.request, input.request.Definition, input.request.Call
 	toolCtx, cancel := s.externalCallContext(ctx, time.Duration(frozen.TimeoutMillis)*time.Millisecond)
 	toolCtx = toolsdk.WithProgressReporter(toolCtx, func(progressCtx context.Context, progress toolsdk.Progress) error {
-		return s.repo.AppendEvent(progressCtx, input.claim, "tool.progress", map[string]any{
+		return s.conversationRepository().AppendEvent(progressCtx, input.claim, "tool.progress", map[string]any{
 			"step": input.step.Number, "attempt": input.claim.Run.Attempt, "call_id": call.ID, "tool": call.Name,
 			"progress_key": progress.Key, "detail": progress.Detail, "status": progress.Status, "updated_at": time.Now().UTC(),
 		})
 	})
-	invoke := s.options.ToolHost.InvokeConversationTool
+	invoke := s.conversationOptions().ToolHost.InvokeConversationTool
 	if input.replayed && (input.recordState == "uncertain" || input.request.Definition.Idempotency == "reconcile") {
-		invoke = s.options.ToolHost.ReconcileConversationTool
+		invoke = s.conversationOptions().ToolHost.ReconcileConversationTool
 	}
 	result, invokeErr := invoke(toolCtx, request)
 	cancel()
@@ -180,13 +182,15 @@ func (adapter conversationProductToolExecutionAdapter) Execute(ctx context.Conte
 	return conversationToolExecutionOutput{result: result, releaseError: releaseErr}, nil
 }
 
-type conversationCodeExecutionAdapter struct{ service *conversationUseCaseRoles }
+type conversationCodeExecutionAdapter struct {
+	service conversationToolUseCasesDependencies
+}
 
 func (adapter conversationCodeExecutionAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {
 	if adapter.service == nil {
 		return nil
 	}
-	return adapter.service.options.PersonalAuthorizer
+	return adapter.service.conversationOptions().PersonalAuthorizer
 }
 
 func (adapter conversationCodeExecutionAdapter) ValidateReplay(ctx context.Context, input conversationToolExecutionInput, record persistence.ConversationToolExecution) error {
@@ -219,7 +223,9 @@ func (adapter conversationCodeExecutionAdapter) Execute(ctx context.Context, inp
 	return conversationToolExecutionOutput{result: result}, nil
 }
 
-type conversationCodingExecutionAdapter struct{ service *conversationUseCaseRoles }
+type conversationCodingExecutionAdapter struct {
+	service conversationToolUseCasesDependencies
+}
 
 func (adapter conversationCodingExecutionAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {
 	return conversationCodingAuthorizer{s: adapter.service}
@@ -260,10 +266,12 @@ func (adapter conversationCodingExecutionAdapter) Execute(ctx context.Context, i
 	return conversationToolExecutionOutput{result: result}, nil
 }
 
-type conversationExecutionReadAdapter struct{ service *conversationUseCaseRoles }
+type conversationExecutionReadAdapter struct {
+	service conversationToolUseCasesDependencies
+}
 
 func (adapter conversationExecutionReadAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {
-	return adapter.service.options.ToolHost
+	return adapter.service.conversationOptions().ToolHost
 }
 func (conversationExecutionReadAdapter) ValidateReplay(context.Context, conversationToolExecutionInput, persistence.ConversationToolExecution) error {
 	return nil
@@ -275,10 +283,12 @@ func (adapter conversationExecutionReadAdapter) Execute(ctx context.Context, inp
 	return conversationToolExecutionOutput{result: result}, nil
 }
 
-type conversationToolResultReadAdapter struct{ service *conversationUseCaseRoles }
+type conversationToolResultReadAdapter struct {
+	service conversationToolUseCasesDependencies
+}
 
 func (adapter conversationToolResultReadAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {
-	return adapter.service.options.ToolHost
+	return adapter.service.conversationOptions().ToolHost
 }
 func (conversationToolResultReadAdapter) ValidateReplay(context.Context, conversationToolExecutionInput, persistence.ConversationToolExecution) error {
 	return nil

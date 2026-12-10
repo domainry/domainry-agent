@@ -269,7 +269,7 @@ func (s *conversationCollaborationUseCases) sourceReleaseContext(ctx context.Con
 }
 
 func (audit *conversationSourceAudit) publishedSourceContext(ctx context.Context, ref sdk.ConversationRunReference) (context.Context, bool, error) {
-	repo := audit.s.repositoryCapabilities().sources.releases
+	repo := audit.state.repositoryCapabilities().sources.releases
 	if repo == nil {
 		return ctx, false, nil
 	}

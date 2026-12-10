@@ -267,6 +267,72 @@ type blockingRunExecutionSource struct {
 	exited  chan struct{}
 }
 
+type laneProbeRunExecutionSource struct {
+	name    string
+	entered chan RunExecutionLocator
+	release chan struct{}
+}
+
+func (source *laneProbeRunExecutionSource) Name() string { return source.name }
+func (*laneProbeRunExecutionSource) Recover(context.Context) (workerplatform.TickResult, error) {
+	return workerplatform.TickResult{}, nil
+}
+func (source *laneProbeRunExecutionSource) Execute(ctx context.Context, locator RunExecutionLocator) (workerplatform.TickResult, error) {
+	select {
+	case source.entered <- locator:
+	case <-ctx.Done():
+		return workerplatform.TickResult{}, ctx.Err()
+	}
+	select {
+	case <-source.release:
+		return workerplatform.TickResult{Worked: true, ProcessedCount: 1}, nil
+	case <-ctx.Done():
+		return workerplatform.TickResult{}, ctx.Err()
+	}
+}
+
+func TestRunExecutionRuntimeReservesInteractiveLaneFromLongTasks(t *testing.T) {
+	tasks := &laneProbeRunExecutionSource{name: taskRunExecutionSource, entered: make(chan RunExecutionLocator, 2), release: make(chan struct{}, 2)}
+	interactive := &laneProbeRunExecutionSource{name: interactiveRunExecutionSource, entered: make(chan RunExecutionLocator, 1), release: make(chan struct{}, 1)}
+	if _, err := NewRunExecutionRuntime(1, time.Hour, tasks, interactive); err == nil {
+		t.Fatal("one shared worker accepted Task plus Interactive sources without a latency reserve")
+	}
+	runtime, err := NewRunExecutionRuntime(2, time.Hour, tasks, interactive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = runtime.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = runtime.Close() })
+	runtime.Wake(RunExecutionLocator{Source: taskRunExecutionSource, TenantID: "tenant", RunID: "long-task-1"})
+	runtime.Wake(RunExecutionLocator{Source: taskRunExecutionSource, TenantID: "tenant", RunID: "long-task-2"})
+	select {
+	case first := <-tasks.entered:
+		if first.RunID != "long-task-1" {
+			t.Fatalf("first Task=%q", first.RunID)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("long Task did not occupy the general lane")
+	}
+	select {
+	case second := <-tasks.entered:
+		t.Fatalf("second long Task entered reserved capacity: %+v", second)
+	case <-time.After(20 * time.Millisecond):
+	}
+	runtime.Wake(RunExecutionLocator{Source: interactiveRunExecutionSource, TenantID: "tenant", RunID: "interactive-1"})
+	select {
+	case value := <-interactive.entered:
+		if value.RunID != "interactive-1" {
+			t.Fatalf("Interactive Run=%q", value.RunID)
+		}
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("Interactive Run waited behind long Tasks")
+	}
+	interactive.release <- struct{}{}
+	tasks.release <- struct{}{}
+}
+
 func (*blockingRunExecutionSource) Name() string { return "blocking" }
 func (source *blockingRunExecutionSource) Recover(ctx context.Context) (workerplatform.TickResult, error) {
 	select {

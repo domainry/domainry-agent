@@ -135,7 +135,7 @@ func (f *Factory) OpenSaaS(ctx context.Context, app agentsdk.ApplicationRef, hos
 		if err != nil {
 			return nil, fmt.Errorf("assemble SaaS Interactive Run source slot: %w", err)
 		}
-		binding.runExecution, err = agentapplication.NewRunExecutionRuntime(1, 5*time.Second, agentapplication.NewTaskRunExecutionSource(binding.taskExecution), binding.interactiveRunSlot)
+		binding.runExecution, err = agentapplication.NewRunExecutionRuntime(2, 5*time.Second, agentapplication.NewTaskRunExecutionSource(binding.taskExecution), binding.interactiveRunSlot)
 		if err != nil {
 			return nil, fmt.Errorf("assemble SaaS Agent Run execution runtime: %w", err)
 		}

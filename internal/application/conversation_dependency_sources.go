@@ -157,7 +157,7 @@ func (s *conversationCollaborationUseCases) dependencyContractContext(ctx contex
 }
 
 func (audit *conversationSourceAudit) preloadDependencies(ctx context.Context, dependencies []sdk.ConversationTaskDependency) error {
-	if len(dependencies) == 0 || audit.s.contractSources == nil {
+	if len(dependencies) == 0 || audit.state.contractSources == nil {
 		return nil
 	}
 	const batchLimit = 256
@@ -176,7 +176,7 @@ func (audit *conversationSourceAudit) preloadDependencies(ctx context.Context, d
 	}
 	for start := 0; start < len(queries); start += batchLimit {
 		end := min(start+batchLimit, len(queries))
-		results, err := audit.s.contractSources.ConversationContractPublications(ctx, queries[start:end])
+		results, err := audit.state.contractSources.ConversationContractPublications(ctx, queries[start:end])
 		if err != nil {
 			return err
 		}

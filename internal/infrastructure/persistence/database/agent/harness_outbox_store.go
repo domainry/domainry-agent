@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/domainry/domainry-agent/internal/harness"
-	ormdialect "github.com/domainry/domainry-orm/dialect"
 )
 
 var ErrHarnessOutboxClaimConflict = errors.New("Harness Outbox claim conflict")
@@ -52,7 +51,7 @@ func NewHarnessOutboxStore(store *Store) (*HarnessOutboxStore, error) {
 	if store == nil || store.Database() == nil || store.Renderer() == nil || store.Profile() == nil {
 		return nil, fmt.Errorf("Harness Outbox store dependencies are incomplete")
 	}
-	if store.Profile().Name() != ormdialect.Postgres {
+	if !store.DatabaseEngine().SupportsHarnessSetBasedMaintenance() {
 		return nil, fmt.Errorf("Harness Outbox delivery requires PostgreSQL")
 	}
 	return &HarnessOutboxStore{store: store}, nil

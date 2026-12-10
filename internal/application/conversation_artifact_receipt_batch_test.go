@@ -23,7 +23,7 @@ func TestConversationArtifactReceiptBatchUsesConstantCollectionCalls(t *testing.
 			}
 			policy := &conversationTaskArtifactBatchPolicy{}
 			service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repository, options: ConversationOptions{PersonalAuthorizer: policy}}})
-			if _, err := newConversationArtifactReceiptBatch(conversationRolesForTest(service), service.sourceAudit(authority), authority).Authorize(t.Context(), items); err != nil {
+			if _, err := newConversationArtifactReceiptBatch(conversationDependenciesForTest(service), service.repositoryCapabilities().content, service.options, service.sourceAudit(authority), authority).Authorize(t.Context(), items); err != nil {
 				t.Fatal(err)
 			}
 			if repository.artifactBatchCalls != 1 || repository.artifactBatchItems != count || repository.artifactSingleCalls != 0 {

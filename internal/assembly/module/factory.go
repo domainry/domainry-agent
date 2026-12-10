@@ -339,7 +339,7 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 		runSources = append(runSources, binding.conversationRunSlot)
 	}
 	runWorkers := conversationOptions.Workers
-	if runWorkers <= 0 {
+	if runWorkers < 2 {
 		runWorkers = 2
 	}
 	recoveryInterval := conversationOptions.Poll

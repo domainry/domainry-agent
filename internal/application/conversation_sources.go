@@ -44,7 +44,8 @@ type conversationSourceAudit struct {
 	catalog          map[string]conversationCompiledTool
 	catalogErr       error
 	catalogLoaded    bool
-	s                *conversationUseCaseRoles
+	s                conversationSourceAuditDependencies
+	state            *conversationUseCaseState
 	a                agentsdk.ConversationAuthority
 	cache            map[string]sourceAuditEntry
 	reading          map[agentsdk.ConversationRunReference]bool
@@ -66,11 +67,54 @@ func (s *conversationContextUseCases) sourceAudit(a agentsdk.ConversationAuthori
 	if len(conversationID) > 0 {
 		consumer = conversationID[0]
 	}
-	return &conversationSourceAudit{collaboration: map[string]agentsdk.ConversationCollaborationAccess{}, s: s.conversationUseCaseRoles, a: a, conversationID: consumer, cache: map[string]sourceAuditEntry{}, reading: map[agentsdk.ConversationRunReference]bool{}, records: map[string]bool{}, productReads: map[string][]agentsdk.ConversationRunReference{}, preloaded: map[sourceSnapshotKey]sourceSnapshotEntry{}, contracts: map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult{}, releases: map[dataaccess.ConversationSourceReleaseQuery]dataaccess.ConversationSourceReleaseResult{}, authorityResults: conversationSourceAuthorityCache{}, authorities: map[sourceLedgerKey]agentsdk.ConversationAuthority{}, toolRecords: map[string]sourceToolAuthorizationEntry{}, images: map[string][]byte{}}
+	return &conversationSourceAudit{collaboration: map[string]agentsdk.ConversationCollaborationAccess{}, s: s.conversationContextUseCasesDependencies, state: s.conversationUseCaseState, a: a, conversationID: consumer, cache: map[string]sourceAuditEntry{}, reading: map[agentsdk.ConversationRunReference]bool{}, records: map[string]bool{}, productReads: map[string][]agentsdk.ConversationRunReference{}, preloaded: map[sourceSnapshotKey]sourceSnapshotEntry{}, contracts: map[dataaccess.ConversationContractPublicationQuery]dataaccess.ConversationContractPublicationResult{}, releases: map[dataaccess.ConversationSourceReleaseQuery]dataaccess.ConversationSourceReleaseResult{}, authorityResults: conversationSourceAuthorityCache{}, authorities: map[sourceLedgerKey]agentsdk.ConversationAuthority{}, toolRecords: map[string]sourceToolAuthorizationEntry{}, images: map[string][]byte{}}
+}
+
+// conversationSourceAuditDependencies is the explicit cross-use-case port for
+// immutable source verification. The audit cannot retain the concrete use-case
+// graph, composition lifecycle, or mutable state; persistence/configuration is
+// injected separately through conversationUseCaseState.
+type conversationSourceAuditDependencies interface {
+	ConversationDelegationExecutions(context.Context, string, agentsdk.ConversationAuthority) ([]agentsdk.ConversationExecutionPublication, error)
+	Memories(context.Context, agentsdk.ConversationAuthority) ([]agentsdk.ConversationMemory, error)
+	artifactAccess(context.Context, agentsdk.ConversationAuthority, string, any) (persistence.ConversationArtifactRepository, error)
+	artifactContent(context.Context, persistence.ConversationArtifactRecord, agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactContent, error)
+	authorize(agentsdk.ConversationAuthority) error
+	authorizeCollaboration(context.Context, string, *agentsdk.ConversationDelegation, agentsdk.ConversationAuthority) error
+	authorizeCollaborationConversation(context.Context, string, string, agentsdk.ConversationAuthority) error
+	authorizeCollaborationConversationRecord(context.Context, agentsdk.Conversation, string, agentsdk.ConversationAuthority) error
+	authorizeCollaborationID(context.Context, string, string, agentsdk.ConversationAuthority) error
+	authorizeCollaborationTask(context.Context, agentsdk.ConversationTask, string, agentsdk.ConversationAuthority) error
+	authorizeConversationRecord(context.Context, string, string, persistence.ConversationToolExecution, agentsdk.ConversationAuthority, map[string]conversationCompiledTool, map[string]bool, string) error
+	authorizeConversationTool(context.Context, agentsdk.ConversationToolAuthorizer, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error)
+	authorizeRegisteredConversationContextSources(context.Context, persistence.ConversationClaim, *agentsdk.ConversationContextManifest, []agentsdk.ConversationStepMessage, string, int) ([]agentsdk.ConversationRunReference, error)
+	authorizeStoredToolResult(context.Context, agentsdk.ConversationToolRequest, agentsdk.ConversationToolResult) error
+	beginSourceAuthorizationEvaluation(context.Context) (context.Context, func() error)
+	checkConversationTaskCompletionSources(context.Context, agentsdk.ConversationTaskCompletionRecord, agentsdk.ConversationAuthority) error
+	checkConversationTaskCompletionSourcesBatch(context.Context, []agentsdk.ConversationTaskCompletionRecord, agentsdk.ConversationAuthority) error
+	collaborationAccess(context.Context, agentsdk.ConversationDelegation, agentsdk.ConversationAuthority) (agentsdk.ConversationCollaborationAccess, error)
+	collaborationAuthorizationCollection(context.Context, []conversationCollaborationAuthorizationItem, agentsdk.ConversationAuthority) ([]agentsdk.ConversationCollaborationAuthorization, []error, error)
+	collaborationRepository() (persistence.ConversationCollaborationRepository, error)
+	conversationToolAvailable(context.Context, agentsdk.ConversationAuthority, string) (bool, error)
+	delegationExecutionResultRecord(context.Context, string, agentsdk.ConversationResultReference, agentsdk.ConversationAuthority, *conversationSourceAudit) (persistence.ConversationToolExecution, error)
+	delegationRunSourceContext(context.Context, agentsdk.ConversationRun, agentsdk.ConversationAuthority) (context.Context, error)
+	delegationSourceResult(context.Context, agentsdk.ConversationRunReference, agentsdk.ConversationAuthority, agentsdk.ConversationAuthority, agentsdk.ConversationDelegationSourceRead, *conversationSourceAudit) (persistence.ConversationToolExecution, []agentsdk.ConversationRunReference, error)
+	dependencyContractContext(context.Context, agentsdk.ConversationDependencyInput, agentsdk.ConversationAuthority) (context.Context, persistence.ConversationContractPublicationRecord, error)
+	executionCatalog(context.Context, agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, map[string]conversationCompiledTool, error)
+	externalCallContext(context.Context, time.Duration) (context.Context, context.CancelFunc)
+	publishedReferenceContext(context.Context, agentsdk.ConversationRunReference, agentsdk.ConversationAuthority) (context.Context, error)
+	readConversationImage(context.Context, agentsdk.ConversationImageReference, agentsdk.ConversationAuthority) ([]byte, error)
+	readDelegationExecution(context.Context, string, agentsdk.ConversationRunReference, agentsdk.ConversationAuthority, *conversationSourceAudit) (agentsdk.ConversationRun, error)
+	sourceAccessContext(context.Context) (context.Context, context.CancelFunc)
+	sourceAudit(agentsdk.ConversationAuthority, ...string) *conversationSourceAudit
+	sourceAuthorityBatch(context.Context, []dataaccess.ConversationSourceAuthorityQuery) (context.Context, []dataaccess.ConversationSourceAuthorityResult, error)
+	sourceEvaluationID(context.Context) uint64
+	sourceReleaseContext(context.Context, string, string, agentsdk.ConversationAuthority, agentsdk.ConversationAuthority, []agentsdk.ConversationRunReference) (context.Context, error)
+	trustedCollaborationTool(string) (agentsdk.ConversationToolDefinition, bool)
 }
 
 func (audit *conversationSourceAudit) preloadReleases(ctx context.Context, queries []dataaccess.ConversationSourceReleaseQuery) error {
-	reader := audit.s.repositoryCapabilities().sources.releaseBatch
+	reader := audit.state.repositoryCapabilities().sources.releaseBatch
 	if reader == nil || len(queries) == 0 {
 		return nil
 	}
@@ -112,8 +156,8 @@ func (audit *conversationSourceAudit) preloadPublicationMetadata(ctx context.Con
 	if len(refs) == 0 {
 		return ctx, nil
 	}
-	capabilities := audit.s.repositoryCapabilities().sources
-	authorityReader := audit.s.sourceAuthorities
+	capabilities := audit.state.repositoryCapabilities().sources
+	authorityReader := audit.state.sourceAuthorities
 	if authorityReader == nil {
 		authorityReader = capabilities.authorityBatch
 	}
@@ -163,7 +207,7 @@ func (audit *conversationSourceAudit) preload(ctx context.Context, refs []agents
 	if len(refs) == 0 {
 		return nil
 	}
-	if audit.s.sourceSnapshots == nil {
+	if audit.state.sourceSnapshots == nil {
 		// Constructor-composed production services require this port. Keeping
 		// nil as a no-op supports focused object tests that inject the single
 		// repository directly without creating a fake batch implementation.
@@ -203,7 +247,7 @@ func (audit *conversationSourceAudit) preload(ctx context.Context, refs []agents
 	if len(queries) == 0 {
 		return nil
 	}
-	results, err := audit.s.sourceSnapshots.ConversationSourceSnapshots(ctx, queries)
+	results, err := audit.state.sourceSnapshots.ConversationSourceSnapshots(ctx, queries)
 	if err != nil {
 		return err
 	}
@@ -355,7 +399,7 @@ func (audit *conversationSourceAudit) run(ctx context.Context, ref agentsdk.Conv
 	if loaded, ok := audit.preloaded[snapshotKey]; ok {
 		snapshot, err = loaded.snapshot, loaded.err
 	} else {
-		repo := audit.s.repositoryCapabilities().sources.sources
+		repo := audit.state.repositoryCapabilities().sources.sources
 		if repo == nil {
 			return nil, conversationFailure("unavailable", "source_read_unavailable")
 		}
@@ -609,7 +653,7 @@ func (audit *conversationSourceAudit) history(ctx context.Context, id string, th
 	}()
 	var after int64
 	for page := 0; page < 256 && after < through; page++ {
-		messages, err := audit.s.repo.History(ctx, id, after, through, 1000, audit.evidenceAuthority(agentsdk.ConversationRunReference{ConversationID: id}))
+		messages, err := audit.state.repo.History(ctx, id, after, through, 1000, audit.evidenceAuthority(agentsdk.ConversationRunReference{ConversationID: id}))
 		if err != nil {
 			return nil, err
 		}
@@ -667,7 +711,7 @@ func (audit *conversationSourceAudit) historyReferences(ctx context.Context, ref
 		queries = append(queries, dataaccess.ConversationHistoryMessageQuery{ConversationID: reference.conversationID, MessageID: reference.messageID, Authority: audit.a})
 		indexes = append(indexes, index)
 	}
-	messages, err := newConversationHistoryMessageBatch(audit.s.repositoryCapabilities().core.historyMessages).Load(ctx, queries)
+	messages, err := newConversationHistoryMessageBatch(audit.state.repositoryCapabilities().core.historyMessages).Load(ctx, queries)
 	if err != nil {
 		return nil, err
 	}
@@ -761,10 +805,10 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 	if err != nil {
 		return nil, err
 	}
-	if !readCollaborationSource && selectedConversationAgent(ctx) != nil && audit.s.options.ToolHost != nil {
+	if !readCollaborationSource && selectedConversationAgent(ctx) != nil && audit.state.options.ToolHost != nil {
 		request := agentsdk.ConversationToolRequest{Authority: audit.a, ConversationID: owner.ConversationID, RunID: owner.RunID, Step: record.Step, Call: record.Call, Definition: record.Definition}
 		if !audit.productRecordPreauthorized(ctx, owner, record) {
-			auth, err := audit.s.authorizeConversationTool(ctx, audit.s.options.ToolHost, request)
+			auth, err := audit.s.authorizeConversationTool(ctx, audit.state.options.ToolHost, request)
 			if err != nil {
 				return nil, err
 			}
@@ -782,8 +826,8 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 	for _, d := range agentPersonalConversationTools() {
 		personal = personal || d.Key == record.Call.Name
 	}
-	if !personal && (audit.s.profile != nil || len(audit.s.options.ToolDefinitions) > 0) {
-		if audit.s.options.ToolHost == nil {
+	if !personal && (audit.state.profile != nil || len(audit.state.options.ToolDefinitions) > 0) {
+		if audit.state.options.ToolHost == nil {
 			return nil, conversationFailure("forbidden", "tool_access_denied")
 		}
 		request := agentsdk.ConversationToolRequest{Authority: audit.a, ConversationID: owner.ConversationID, RunID: owner.RunID, Step: record.Step, Call: record.Call, Definition: record.Definition}
@@ -920,7 +964,7 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 				ref.BeforeStep = record.Step + 1
 			}
 			executionCtx := ctx
-			if audit.s.repositoryCapabilities().sources.authorities != nil && !readCollaborationSource {
+			if audit.state.repositoryCapabilities().sources.authorities != nil && !readCollaborationSource {
 				// The saved task projection already passed the raw execution
 				// permission above. Keep that data-reading purpose for its exact
 				// original run. A different original role still needs a matching
@@ -997,7 +1041,7 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 				return nil, err
 			}
 		}
-		repo := audit.s.repositoryCapabilities().execution.read
+		repo := audit.state.repositoryCapabilities().execution.read
 		if repo == nil {
 			return nil, conversationFailure("unavailable", "source_read_unavailable")
 		}
@@ -1025,7 +1069,7 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 				return nil, err
 			}
 		}
-		repo := audit.s.repositoryCapabilities().execution.read
+		repo := audit.state.repositoryCapabilities().execution.read
 		if repo == nil || len(page.Items) > 5 {
 			return nil, conversationFailure("unavailable", "source_reference_invalid")
 		}
@@ -1039,7 +1083,7 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 				Authority:      audit.a,
 			}
 		}
-		records, err := newConversationExecutionCallBatch(audit.s.repositoryCapabilities().execution.callBatch).Load(ctx, queries)
+		records, err := newConversationExecutionCallBatch(audit.state.repositoryCapabilities().execution.callBatch).Load(ctx, queries)
 		if err != nil {
 			return nil, err
 		}
@@ -1071,7 +1115,7 @@ func (audit *conversationSourceAudit) recordCurrent(ctx context.Context, owner a
 	// of static ConversationOptions. A contract version change must not erase a
 	// historical result, but the key must still exist and the host must
 	// reauthorize the exact stored call/result under current policy.
-	if audit.conversationID != "" && audit.s.options.ToolHost != nil {
+	if audit.conversationID != "" && audit.state.options.ToolHost != nil {
 		tool, err := audit.currentProductTool(ctx, record.Call.Name)
 		if err != nil {
 			return nil, err

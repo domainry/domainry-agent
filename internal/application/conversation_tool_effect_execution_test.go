@@ -587,7 +587,7 @@ func TestConversationProductAdapterRejectsTopLevelExecution(t *testing.T) {
 	definition := conversationEffectDefinition()
 	host := &conversationEffectSingleHost{definition: definition}
 	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: host}}})
-	adapter := conversationProductToolExecutionAdapter{service: conversationRolesForTest(service)}
+	adapter := conversationProductToolExecutionAdapter{service: conversationDependenciesForTest(service)}
 	_, err := adapter.Execute(t.Context(), conversationToolExecutionInput{
 		request: agentsdk.ConversationToolRequest{Definition: definition, Call: agentsdk.ConversationToolCall{ID: "top", Name: definition.Key, Arguments: `{}`}},
 	})

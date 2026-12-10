@@ -9,11 +9,11 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/modulehost"
 	"github.com/domainry/domainry-agent/internal/infrastructure/persistence/base"
+	agentdriver "github.com/domainry/domainry-agent/internal/infrastructure/persistence/driver"
 	sharedartifact "github.com/domainry/domainry-foundation/artifact"
 	shareddefinition "github.com/domainry/domainry-foundation/definition"
 	sharedoperation "github.com/domainry/domainry-foundation/operation"
 	sharedworkerscope "github.com/domainry/domainry-foundation/workerscope"
-	ormdriver "github.com/domainry/domainry-orm/driver"
 )
 
 func agentError(class agentsdk.ErrorClass, code string) error {
@@ -28,9 +28,10 @@ type Store struct {
 	definitions     shareddefinition.Store
 	operations      *sharedoperation.SQLStore
 	workerScopes    *sharedworkerscope.Store
+	databaseEngine  agentdriver.Engine
 }
 
-func NewStore(database modulehost.Database, renderer modulehost.Dialect, profile ormdriver.Profile, installationID string) (*Store, error) {
+func NewStore(database modulehost.Database, renderer modulehost.Dialect, profile agentdriver.Engine, installationID string) (*Store, error) {
 	if database == nil || renderer == nil || profile == nil || strings.TrimSpace(installationID) == "" {
 		return nil, fmt.Errorf("Agent database, dialect, engine profile and installation identity are required")
 	}
@@ -39,11 +40,19 @@ func NewStore(database modulehost.Database, renderer modulehost.Dialect, profile
 		return nil, fmt.Errorf("Agent database dialect does not support shared Definitions")
 	}
 	return &Store{
-		SQLDatabase:  base.NewSQLDatabase(database, renderer, profile),
-		definitions:  shareddefinition.NewStore(database, definitionDialect, installationID),
-		operations:   sharedoperation.NewSQLStore(database, sharedoperation.AdaptDialect(renderer)),
-		workerScopes: sharedworkerscope.NewStore(database, renderer),
+		SQLDatabase:    base.NewSQLDatabase(database, renderer, profile),
+		definitions:    shareddefinition.NewStore(database, definitionDialect, installationID),
+		operations:     sharedoperation.NewSQLStore(database, sharedoperation.AdaptDialect(renderer)),
+		workerScopes:   sharedworkerscope.NewStore(database, renderer),
+		databaseEngine: profile,
 	}, nil
+}
+
+func (s *Store) DatabaseEngine() agentdriver.Engine {
+	if s == nil {
+		return nil
+	}
+	return s.databaseEngine
 }
 
 func (s *Store) BindArtifactPersistence(store sharedartifact.ManagedStore, content sharedartifact.ContentStore, writer sharedartifact.ContentWriter) error {

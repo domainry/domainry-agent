@@ -67,7 +67,7 @@ func (audit *conversationSourceAudit) preauthorizeProductRecords(ctx context.Con
 }
 
 func (audit *conversationSourceAudit) preauthorizeProductRecordGroups(ctx context.Context, candidates []sourceToolRecordCandidate) error {
-	batcher := audit.s.options.SourceAuthorizationBatcher
+	batcher := audit.state.options.SourceAuthorizationBatcher
 	if batcher == nil || releasedSourcePurpose(ctx) != "" || len(candidates) == 0 {
 		return nil
 	}
@@ -148,7 +148,7 @@ func (audit *conversationSourceAudit) authorizeProductRecord(ctx context.Context
 	if err := audit.connectedTool(ctx, request.Call.Name); err != nil {
 		return err
 	}
-	authorization, err := audit.s.authorizeConversationTool(ctx, audit.s.options.ToolHost, request)
+	authorization, err := audit.s.authorizeConversationTool(ctx, audit.state.options.ToolHost, request)
 	if err != nil {
 		return err
 	}

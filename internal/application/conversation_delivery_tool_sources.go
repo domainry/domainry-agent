@@ -32,7 +32,7 @@ func (audit *conversationSourceAudit) deliveryToolResult(ctx context.Context, ow
 		}
 	}
 	registered := false
-	for _, definition := range audit.s.options.ToolDefinitions {
+	for _, definition := range audit.state.options.ToolDefinitions {
 		if definition.Key == record.Call.Name {
 			if !sameConversationToolDefinition(definition, record.Definition) {
 				return true, conversationFailure("conflict", "tool_changed")
@@ -44,7 +44,7 @@ func (audit *conversationSourceAudit) deliveryToolResult(ctx context.Context, ow
 	if !registered {
 		return false, nil
 	}
-	if reader, ok := audit.s.options.ToolAvailability.(toolsdk.ResultReadAvailability); ok {
+	if reader, ok := audit.state.options.ToolAvailability.(toolsdk.ResultReadAvailability); ok {
 		checkCtx, cancel := audit.s.externalCallContext(ctx, 5*time.Second)
 		ready, err := reader.ConversationToolResultReadAvailable(checkCtx, audit.a, record.Call.Name)
 		if err == nil {
@@ -68,7 +68,7 @@ func (audit *conversationSourceAudit) deliveryToolResult(ctx context.Context, ow
 	}
 	ctx, cancel := audit.s.externalCallContext(ctx, time.Duration(record.Definition.TimeoutMillis)*time.Millisecond)
 	defer cancel()
-	err := authorizeToolResultRead(ctx, audit.s.options.ToolHost, request, *record.Result)
+	err := authorizeToolResultRead(ctx, audit.state.options.ToolHost, request, *record.Result)
 	var coded *toolsdk.Error
 	if errors.As(err, &coded) && coded.Class == "unavailable" && coded.Code == toolsdk.ResultReadUnsupportedCode {
 		// Unmigrated tools still need both their original execution grant and

@@ -9,7 +9,7 @@ import (
 
 func TestRunLeaseGuardOwnsTimeoutAndLeaseLoss(t *testing.T) {
 	t.Run("timeout", func(t *testing.T) {
-		guard, err := NewRunLeaseGuard(t.Context(), RunLeaseGuardSpec{LeaseTTL: time.Second, RunTimeout: time.Millisecond}, func(context.Context) (bool, error) {
+		guard, err := NewRunLeaseGuard(t.Context(), RunLeaseGuardSpec{LeaseTTL: time.Second, RenewalTimeout: 100 * time.Millisecond, RunTimeout: time.Millisecond}, func(context.Context) (bool, error) {
 			return true, nil
 		})
 		if err != nil {
@@ -26,7 +26,7 @@ func TestRunLeaseGuardOwnsTimeoutAndLeaseLoss(t *testing.T) {
 
 	t.Run("lease loss", func(t *testing.T) {
 		cause := errors.New("conversation lease lost")
-		guard, err := NewRunLeaseGuard(t.Context(), RunLeaseGuardSpec{LeaseTTL: 3 * time.Millisecond, LostCause: cause}, func(context.Context) (bool, error) {
+		guard, err := NewRunLeaseGuard(t.Context(), RunLeaseGuardSpec{LeaseTTL: 3 * time.Millisecond, RenewalTimeout: 500 * time.Microsecond, LostCause: cause}, func(context.Context) (bool, error) {
 			return false, nil
 		})
 		if err != nil {

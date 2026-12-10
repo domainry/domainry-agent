@@ -20,7 +20,7 @@ type conversationRunProgressBatch struct {
 	items      []dataaccess.ConversationRunProgressAppend
 }
 
-func newConversationRunProgressBatch(service *conversationUseCaseRoles, claim persistence.ConversationClaim, capacity int) *conversationRunProgressBatch {
+func newConversationRunProgressBatch(repository dataaccess.ConversationRunProgressBatchAppender, claim persistence.ConversationClaim, capacity int) *conversationRunProgressBatch {
 	if capacity < 0 {
 		capacity = 0
 	}
@@ -28,7 +28,7 @@ func newConversationRunProgressBatch(service *conversationUseCaseRoles, claim pe
 		capacity = conversationRunProgressBatchLimit
 	}
 	return &conversationRunProgressBatch{
-		repository: service.repositoryCapabilities().execution.runProgressBatch,
+		repository: repository,
 		claim:      claim,
 		items:      make([]dataaccess.ConversationRunProgressAppend, 0, capacity),
 	}

@@ -21,6 +21,6 @@ func replaceConversationRepositoryForTest(service *ConversationService, repo per
 	service.repositoryPorts = compileConversationRepositoryPortsForTest(repo)
 }
 
-func conversationRolesForTest(service *ConversationService) *conversationUseCaseRoles {
-	return bindConversationServiceForTest(service).conversationAgentUseCases.conversationUseCaseRoles
+func conversationDependenciesForTest(service *ConversationService) *ConversationService {
+	return bindConversationServiceForTest(service)
 }

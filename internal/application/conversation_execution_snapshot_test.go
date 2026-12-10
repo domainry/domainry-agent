@@ -69,7 +69,7 @@ func executionSnapshotFixture() (*ConversationService, *executionSnapshotReposit
 	h := &executionSnapshotHost{definition: definition, allowed: true}
 	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, repo: r, options: ConversationOptions{ToolHost: h, ToolDefinitions: []sdk.ConversationToolDefinition{definition}}}})
-	registry, err := newConversationToolExecutionAdapterRegistry(conversationProductToolExecutionAdapter{service: conversationRolesForTest(s)})
+	registry, err := newConversationToolExecutionAdapterRegistry(conversationProductToolExecutionAdapter{service: conversationDependenciesForTest(s)})
 	if err != nil {
 		panic(err)
 	}

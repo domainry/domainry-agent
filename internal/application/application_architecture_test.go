@@ -105,7 +105,7 @@ func TestConversationUseCasesDoNotRetainFacadeAndShareOneState(t *testing.T) {
 		"conversationModelUseCases":         true,
 		"conversationTaskUseCases":          true,
 		"conversationToolUseCases":          true,
-		"conversationUseCaseRoles":          true,
+		"conversationUseCaseGraph":          true,
 	}
 	found := map[string]bool{}
 	for _, declaration := range file.Decls {
@@ -147,11 +147,43 @@ func TestConversationUseCasesDoNotRetainFacadeAndShareOneState(t *testing.T) {
 		service.conversationModelUseCases.conversationUseCaseState,
 		service.conversationTaskUseCases.conversationUseCaseState,
 		service.conversationToolUseCases.conversationUseCaseState,
-		service.conversationAgentUseCases.conversationUseCaseRoles.conversationUseCaseState,
 	}
 	for index, candidate := range shared {
 		if candidate != state {
 			t.Errorf("Conversation use-case state %d is a copy instead of the shared compiled state", index)
+		}
+	}
+}
+
+func TestConversationUseCasesCannotRetainConcreteCompositionGraphOrPeers(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "conversation_use_cases.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, declaration := range file.Decls {
+		general, ok := declaration.(*ast.GenDecl)
+		if !ok || general.Tok != token.TYPE {
+			continue
+		}
+		for _, specification := range general.Specs {
+			typeSpec, ok := specification.(*ast.TypeSpec)
+			if !ok || !strings.HasSuffix(typeSpec.Name.Name, "UseCases") {
+				continue
+			}
+			structure, ok := typeSpec.Type.(*ast.StructType)
+			if !ok {
+				t.Fatalf("%s must remain a struct with explicit state and role ports", typeSpec.Name.Name)
+			}
+			ast.Inspect(structure, func(node ast.Node) bool {
+				identifier, ok := node.(*ast.Ident)
+				if !ok {
+					return true
+				}
+				if identifier.Name == "conversationUseCaseGraph" || identifier.Name != typeSpec.Name.Name && strings.HasPrefix(identifier.Name, "conversation") && strings.HasSuffix(identifier.Name, "UseCases") {
+					t.Errorf("%s retains concrete composition object %s instead of a role-specific dependency interface", typeSpec.Name.Name, identifier.Name)
+				}
+				return true
+			})
 		}
 	}
 }
@@ -181,14 +213,14 @@ func TestConversationConstructionDoesNotInferDependenciesAtRuntime(t *testing.T)
 }
 
 func TestConversationGenerationUsesExecutionStepLoop(t *testing.T) {
-	file, err := parser.ParseFile(token.NewFileSet(), "conversation_execution.go", nil, 0)
+	file, err := parser.ParseFile(token.NewFileSet(), "conversation_execution_agent_loop.go", nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	found := false
 	for _, declaration := range file.Decls {
 		function, ok := declaration.(*ast.FuncDecl)
-		if !ok || function.Name.Name != "generateConversationExecution" {
+		if !ok || function.Name.Name != "Run" || function.Recv == nil {
 			continue
 		}
 		ast.Inspect(function.Body, func(node ast.Node) bool {
@@ -209,5 +241,21 @@ func TestConversationGenerationUsesExecutionStepLoop(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("Conversation generation owns its iteration instead of delegating it to execution.StepLoop")
+	}
+	entry, err := parser.ParseFile(token.NewFileSet(), "conversation_execution.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, declaration := range entry.Decls {
+		function, ok := declaration.(*ast.FuncDecl)
+		if !ok || function.Name.Name != "generateConversationExecution" {
+			continue
+		}
+		ast.Inspect(function.Body, func(node ast.Node) bool {
+			if _, ownsStepCallback := node.(*ast.FuncLit); ownsStepCallback {
+				t.Error("Conversation generation inlines a business-aware step callback instead of using conversationExecutionStepDriver")
+			}
+			return true
+		})
 	}
 }

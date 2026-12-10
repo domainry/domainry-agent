@@ -8,7 +8,7 @@ require (
 	github.com/domainry/domainry-identity-sdk v0.1.50
 	github.com/domainry/domainry-lifecycle-sdk v0.1.35
 	github.com/domainry/domainry-monitoring-sdk v0.2.9
-	github.com/domainry/domainry-orm v0.1.37
+	github.com/domainry/domainry-orm v0.1.39
 	github.com/domainry/domainry-tools-sdk v0.1.32
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
@@ -47,11 +47,11 @@ require (
 	go.opentelemetry.io/proto/otlp v1.11.0 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.uber.org/zap v1.27.1
-	golang.org/x/mod v0.40.0 // indirect
+	golang.org/x/mod v0.40.0
 	golang.org/x/net v0.58.0 // indirect
 	golang.org/x/sync v0.22.0 // indirect
 	golang.org/x/text v0.41.0 // indirect
-	golang.org/x/tools v0.49.0 // indirect
+	golang.org/x/tools v0.49.0
 	google.golang.org/genproto/googleapis/api v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260803160001-6ac0973c030d // indirect
 	google.golang.org/grpc v1.83.2 // indirect

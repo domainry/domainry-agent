@@ -80,18 +80,14 @@ func (s *AgentTaskRunStore) claimInteractiveRunOnce(ctx context.Context, tenantI
 	var args []any
 	if tenantID != "" {
 		builder := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, tenantID).
-			Columns(runClaimCandidateColumns...).Where(query.And(predicates...)).OrderBy(runReadyQueueOrder()...).Limit(1)
-		builder, err = applyRunClaimLock(s.store, builder)
-		if err == nil {
-			statement, args, err = builder.Build()
-		}
+			Alias(runReadyQueueCandidateAlias).Projections(runReadyQueueProjections(runClaimCandidateColumns)...).Where(query.And(predicates...)).Limit(1)
+		builder = applyRunReadyQueueFairness(builder, runReadyQueueKey(agentRunKindInteractive, ""), "user_id")
+		statement, args, err = buildRunClaimQuery(s.store, builder)
 	} else {
-		builder := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).
-			Columns(runClaimCandidateColumns...).Where(query.And(predicates...)).OrderBy(runReadyQueueOrder()...).Limit(1)
-		builder, err = applyRunClaimLock(s.store, builder)
-		if err == nil {
-			statement, args, err = builder.Build()
-		}
+		builder := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Alias(runReadyQueueCandidateAlias).
+			Projections(runReadyQueueProjections(runClaimCandidateColumns)...).Where(query.And(predicates...)).Limit(1)
+		builder = applyRunReadyQueueFairness(builder, runReadyQueueKey(agentRunKindInteractive, ""), "user_id")
+		statement, args, err = buildRunClaimQuery(s.store, builder)
 	}
 	if err != nil {
 		return enterpriseinteractive.RunClaim{}, false, err
@@ -122,7 +118,7 @@ func (s *AgentTaskRunStore) claimInteractiveRunOnce(ctx context.Context, tenantI
 	if !updated {
 		return enterpriseinteractive.RunClaim{}, false, nil
 	}
-	if err = s.readyQueue.advanceTurns(ctx, tx, turn, agentRunKindInteractive, "", candidate.scopeKey, candidate.runID, "user_id", candidate.userID.String, now); err != nil {
+	if err = s.readyQueue.advanceTurns(ctx, tx, turn, agentRunKindInteractive, "", candidate.scopeKey, candidate.userID.String, now); err != nil {
 		return enterpriseinteractive.RunClaim{}, false, err
 	}
 	load, loadArgs, err := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, candidate.scopeKey).

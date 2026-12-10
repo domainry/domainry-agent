@@ -22,6 +22,14 @@ type runClaimCandidate struct {
 
 var runClaimCandidateColumns = []string{"scope_key", "run_id", "fencing_token", "user_id"}
 
+func runReadyQueueProjections(columns []string) []query.Projection {
+	projections := make([]query.Projection, len(columns))
+	for index, column := range columns {
+		projections[index] = query.Project(query.QualifiedColumn(runReadyQueueCandidateAlias, column))
+	}
+	return projections
+}
+
 func scanRunClaimCandidate(row rowScanner) (runClaimCandidate, error) {
 	var candidate runClaimCandidate
 	if err := row.Scan(&candidate.scopeKey, &candidate.runID, &candidate.fence, &candidate.userID); err != nil {
@@ -33,15 +41,43 @@ func scanRunClaimCandidate(row rowScanner) (runClaimCandidate, error) {
 	return candidate, nil
 }
 
-func runReadyQueueOrder() []query.Order {
-	return []query.Order{
-		query.Descending("priority"),
-		query.Ascending("tenant_turn_seq"),
-		query.Ascending("user_turn_seq"),
-		query.Ascending("ready_at"),
-		query.Ascending("created_at"),
-		query.Ascending("run_id"),
+const (
+	runReadyQueueCandidateAlias = "ready_run"
+	runReadyQueueTenantAlias    = "ready_tenant_turn"
+	runReadyQueueSubjectAlias   = "ready_subject_turn"
+)
+
+func applyRunReadyQueueFairness(builder *query.SelectBuilder, queueKey, subjectColumn string) *query.SelectBuilder {
+	joins := []query.Join{query.LeftJoin(agentRunSchedulerScopeTable, runReadyQueueTenantAlias, query.And(
+		query.EqualValue(query.QualifiedColumn(runReadyQueueTenantAlias, "queue_key"), queueKey),
+		query.EqualValue(query.QualifiedColumn(runReadyQueueTenantAlias, "scope_kind"), "tenant"),
+		query.EqualExpressions(query.QualifiedColumn(runReadyQueueTenantAlias, "tenant_key"), query.QualifiedColumn(runReadyQueueCandidateAlias, "tenant_id")),
+		query.EqualValue(query.QualifiedColumn(runReadyQueueTenantAlias, "subject_key"), ""),
+	))}
+	if subjectColumn = strings.TrimSpace(subjectColumn); subjectColumn != "" {
+		joins = append(joins, query.LeftJoin(agentRunSchedulerScopeTable, runReadyQueueSubjectAlias, query.And(
+			query.EqualValue(query.QualifiedColumn(runReadyQueueSubjectAlias, "queue_key"), queueKey),
+			query.EqualValue(query.QualifiedColumn(runReadyQueueSubjectAlias, "scope_kind"), "subject"),
+			query.EqualExpressions(query.QualifiedColumn(runReadyQueueSubjectAlias, "tenant_key"), query.QualifiedColumn(runReadyQueueCandidateAlias, "tenant_id")),
+			query.EqualExpressions(query.QualifiedColumn(runReadyQueueSubjectAlias, "subject_key"), query.QualifiedColumn(runReadyQueueCandidateAlias, subjectColumn)),
+		)))
 	}
+	return builder.Join(joins...).OrderBy(runReadyQueueOrder(subjectColumn != "")...)
+}
+
+func runReadyQueueOrder(includeSubject bool) []query.Order {
+	orders := []query.Order{
+		query.DescendingExpression(query.QualifiedColumn(runReadyQueueCandidateAlias, "priority")),
+		query.AscendingExpression(query.Coalesce(query.QualifiedColumn(runReadyQueueTenantAlias, "last_sequence"), query.Value(int64(0)))),
+	}
+	if includeSubject {
+		orders = append(orders, query.AscendingExpression(query.Coalesce(query.QualifiedColumn(runReadyQueueSubjectAlias, "last_sequence"), query.Value(int64(0)))))
+	}
+	return append(orders,
+		query.AscendingExpression(query.QualifiedColumn(runReadyQueueCandidateAlias, "ready_at")),
+		query.AscendingExpression(query.QualifiedColumn(runReadyQueueCandidateAlias, "created_at")),
+		query.AscendingExpression(query.QualifiedColumn(runReadyQueueCandidateAlias, "run_id")),
+	)
 }
 
 const (
@@ -82,42 +118,18 @@ func (scheduler *runReadyQueueScheduler) age(ctx context.Context, tx *sql.Tx, el
 	return nil
 }
 
-func (scheduler *runReadyQueueScheduler) advanceTurns(ctx context.Context, tx *sql.Tx, turn runReadyQueueTurn, kind, runtimeID, tenantID, claimedRunID, userColumn, userID string, now time.Time) error {
-	if scheduler == nil || scheduler.store == nil || tx == nil || strings.TrimSpace(kind) == "" || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(claimedRunID) == "" || now.IsZero() {
+func (scheduler *runReadyQueueScheduler) advanceTurns(ctx context.Context, tx *sql.Tx, turn runReadyQueueTurn, kind, runtimeID, tenantID, subjectID string, now time.Time) error {
+	if scheduler == nil || scheduler.store == nil || tx == nil || strings.TrimSpace(kind) == "" || strings.TrimSpace(tenantID) == "" || now.IsZero() {
 		return fmt.Errorf("Ready Queue fairness turn is invalid")
 	}
 	queueKey := runReadyQueueKey(kind, runtimeID)
 	if turn.queueKey != queueKey || turn.current < 0 || turn.current == 1<<63-1 {
 		return fmt.Errorf("Ready Queue fairness turn reservation is invalid")
 	}
-	var eligible query.Predicate
 	switch kind {
-	case agentRunKindTask:
-		eligible = query.Or(
-			query.And(query.In("status", "pending", "retry_scheduled"), query.LessThanOrEqual("ready_at", now.UTC().UnixMilli())),
-			query.And(query.Equal("status", "running"), query.LessThanOrEqual("lease_expires_at", now.UTC().UnixMilli())),
-		)
-	case agentRunKindInteractive:
-		eligible = query.And(query.Equal("status", "running"), query.LessThanOrEqual("lease_expires_at", now.UTC().UnixMilli()))
-	case agentRunKindConversation:
-		eligible = query.Or(
-			query.And(query.Equal("status", "queued"), query.LessThanOrEqual("ready_at", now.UTC().UnixMilli())),
-			query.And(query.Equal("status", "running"), query.LessThanOrEqual("ready_at", now.UTC().UnixMilli()), query.LessThanOrEqual("lease_expires_at", now.UTC().UnixMilli())),
-		)
+	case agentRunKindTask, agentRunKindInteractive, agentRunKindConversation:
 	default:
 		return fmt.Errorf("Ready Queue fairness run kind %q is invalid", kind)
-	}
-	// The selected Run has already received a fresh lease and is no longer
-	// eligible by time. Keep it in the fairness update, but leave unrelated
-	// live leases untouched: rewriting every active Run in the tenant makes a
-	// claim contend with other workers' heartbeat and commit paths.
-	predicates := []query.Predicate{
-		agentRunKindPredicate(kind),
-		query.Equal("tenant_id", tenantID),
-		query.Or(query.Equal("run_id", claimedRunID), eligible),
-	}
-	if runtimeID = strings.TrimSpace(runtimeID); runtimeID != "" {
-		predicates = append(predicates, query.Equal("runtime_id", runtimeID))
 	}
 	next := turn.current + 1
 	updateClock, updateClockArgs, err := query.NewUpdateBuilder(scheduler.store.Renderer(), agentRunSchedulerClockTable).
@@ -137,18 +149,22 @@ func (scheduler *runReadyQueueScheduler) advanceTurns(ctx context.Context, tx *s
 	if !advanced {
 		return fmt.Errorf("Ready Queue clock %q changed concurrently", queueKey)
 	}
-	builder := query.NewUpdateBuilder(scheduler.store.Renderer(), agentRunTable).
-		Set("tenant_turn_seq", next).
-		Where(query.And(predicates...))
-	if userColumn = strings.TrimSpace(userColumn); userColumn != "" && strings.TrimSpace(userID) != "" {
-		builder = builder.SetExpression("user_turn_seq", query.CaseWhen(query.Equal(userColumn, userID), next).Else(query.Column("user_turn_seq")))
+	updatedAt := now.UTC().UnixMilli()
+	scopes := query.NewInsertBuilder(scheduler.store.Renderer(), agentRunSchedulerScopeTable).
+		Columns("queue_key", "scope_kind", "tenant_key", "subject_key", "last_sequence", "updated_at").
+		Values(queueKey, "tenant", tenantID, "", next, updatedAt)
+	if subjectID = strings.TrimSpace(subjectID); subjectID != "" {
+		scopes.Values(queueKey, "subject", tenantID, subjectID, next, updatedAt)
 	}
-	statement, args, err := builder.Build()
+	statement, args, err := scopes.OnConflictDoUpdate(
+		[]string{"queue_key", "scope_kind", "tenant_key", "subject_key"},
+		query.Assign("last_sequence", next), query.Assign("updated_at", updatedAt),
+	).Build()
 	if err != nil {
-		return fmt.Errorf("build Ready Queue fairness turn: %w", err)
+		return fmt.Errorf("build Ready Queue fairness scope advance: %w", err)
 	}
 	if _, err = tx.ExecContext(ctx, statement, args...); err != nil {
-		return fmt.Errorf("advance Ready Queue fairness turn: %w", err)
+		return fmt.Errorf("advance Ready Queue fairness scopes: %w", err)
 	}
 	return nil
 }
@@ -201,13 +217,17 @@ func (scheduler *runReadyQueueScheduler) lockTurn(ctx context.Context, tx *sql.T
 	return turn, nil
 }
 
-func applyRunClaimLock(store *Store, builder *query.SelectBuilder) (*query.SelectBuilder, error) {
-	if store == nil || builder == nil || store.Profile() == nil || !store.Profile().Capabilities().RowLock {
-		return builder, nil
+func buildRunClaimQuery(store *Store, builder *query.SelectBuilder) (string, []any, error) {
+	if store == nil || builder == nil {
+		return "", nil, fmt.Errorf("Ready Queue claim query is invalid")
 	}
-	locked, err := store.Profile().ApplyClaimLock(builder, store.Profile().Capabilities().SkipLocked)
+	engine := store.DatabaseEngine()
+	if engine == nil || !engine.Capabilities().RowLock {
+		return builder.Build()
+	}
+	locked, err := engine.ApplyReadyQueueClaimLock(builder, runReadyQueueCandidateAlias, engine.Capabilities().SkipLocked)
 	if err != nil {
-		return nil, fmt.Errorf("apply Ready Queue claim lock: %w", err)
+		return "", nil, fmt.Errorf("apply Ready Queue claim lock: %w", err)
 	}
-	return locked, nil
+	return locked.Build()
 }

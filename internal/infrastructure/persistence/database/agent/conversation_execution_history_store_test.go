@@ -218,7 +218,7 @@ func TestExecutionHistoryReadsResultsWithoutJSONProjectionForAllDialects(t *test
 	for _, name := range []ormdialect.Name{ormdialect.SQLite, ormdialect.MySQL, ormdialect.Postgres} {
 		t.Run(string(name), func(t *testing.T) {
 			renderer, _ := ormdialect.ParseRenderer(string(name), "", "")
-			other, err := NewStore(store.Database(), renderer, store.Profile(), "history-sql")
+			other, err := NewStore(store.Database(), renderer, store.DatabaseEngine(), "history-sql")
 			if err != nil {
 				t.Fatal(err)
 			}

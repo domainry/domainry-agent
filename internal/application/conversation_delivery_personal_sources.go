@@ -99,7 +99,7 @@ func (audit *conversationSourceAudit) attestDeliveryPersonalRecord(ctx context.C
 	}
 	ctx, cancel := audit.s.sourceAccessContext(ctx)
 	defer cancel()
-	reader := audit.s.repositoryCapabilities().execution.read
+	reader := audit.state.repositoryCapabilities().execution.read
 	if reader == nil {
 		return false, nil
 	} // Legacy stores retain the original policy.
@@ -112,7 +112,7 @@ func (audit *conversationSourceAudit) attestDeliveryPersonalRecord(ctx context.C
 	if err := audit.connectedTool(ctx, definition.Key); err != nil {
 		return true, err
 	}
-	if _, err := audit.s.repo.Get(ctx, owner.ConversationID, audit.evidenceAuthority(owner)); err != nil {
+	if _, err := audit.state.repo.Get(ctx, owner.ConversationID, audit.evidenceAuthority(owner)); err != nil {
 		return true, err
 	}
 	// ReadExecutionCall enforces the actual user's conversation/run ownership.

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
 
 // conversationPlanInputBatch validates every Evidence and Artifact reference
@@ -11,15 +12,24 @@ import (
 // ports; per-record work is limited to current authorization and in-memory
 // identity checks.
 type conversationPlanInputBatch struct {
-	service        *conversationUseCaseRoles
+	service        conversationPlanInputDependencies
+	records        dataaccess.ConversationExecutionCallBatchReader
+	adapters       *conversationToolExecutionAdapterRegistry
+	content        conversationContentRepositoryPorts
+	options        ConversationOptions
 	authority      agentsdk.ConversationAuthority
 	conversationID string
 	runID          string
 	step           int
 }
 
-func newConversationPlanInputBatch(service *conversationUseCaseRoles, authority agentsdk.ConversationAuthority, conversationID, runID string, step int) *conversationPlanInputBatch {
-	return &conversationPlanInputBatch{service: service, authority: authority, conversationID: conversationID, runID: runID, step: step}
+type conversationPlanInputDependencies interface {
+	conversationAuthorizedResultDependencies
+	conversationTaskArtifactDependencies
+}
+
+func newConversationPlanInputBatch(service conversationPlanInputDependencies, records dataaccess.ConversationExecutionCallBatchReader, adapters *conversationToolExecutionAdapterRegistry, content conversationContentRepositoryPorts, options ConversationOptions, authority agentsdk.ConversationAuthority, conversationID, runID string, step int) *conversationPlanInputBatch {
+	return &conversationPlanInputBatch{service: service, records: records, adapters: adapters, content: content, options: options, authority: authority, conversationID: conversationID, runID: runID, step: step}
 }
 
 func (batch *conversationPlanInputBatch) Validate(ctx context.Context, plan agentsdk.ConversationPlan, current map[string]conversationCompiledTool) error {
@@ -33,9 +43,9 @@ func (batch *conversationPlanInputBatch) Validate(ctx context.Context, plan agen
 		}
 	}
 	audit := batch.service.sourceAudit(batch.authority, batch.conversationID)
-	results := newConversationAuthorizedResultSetWithAudit(batch.service, batch.authority, batch.conversationID, current, audit)
+	results := newConversationAuthorizedResultSetWithAudit(batch.service, batch.records, batch.adapters, batch.authority, batch.conversationID, current, audit)
 	if err := results.Load(ctx, evidence); err != nil {
 		return err
 	}
-	return newConversationPlanArtifactBatch(batch.service, audit, batch.authority).Authorize(ctx, artifacts)
+	return newConversationPlanArtifactBatch(batch.service, batch.content, batch.options, audit, batch.authority).Authorize(ctx, artifacts)
 }

@@ -68,3 +68,31 @@ func (state *conversationUseCaseState) repositoryCapabilities() *conversationRep
 	}
 	return state.repositoryPorts
 }
+
+func (state *conversationUseCaseState) conversationOptions() ConversationOptions {
+	if state == nil {
+		return ConversationOptions{}
+	}
+	return state.options
+}
+
+func (state *conversationUseCaseState) conversationRepository() agentpersistence.ConversationRepository {
+	if state == nil {
+		return nil
+	}
+	return state.repo
+}
+
+func (state *conversationUseCaseState) conversationModelAdmissions() *conversationModelAdmissionController {
+	if state == nil {
+		return nil
+	}
+	return state.modelAdmissions
+}
+
+func (state *conversationUseCaseState) conversationToolProtocols() *conversationToolProtocolRegistry {
+	if state == nil {
+		return nil
+	}
+	return state.toolProtocols
+}

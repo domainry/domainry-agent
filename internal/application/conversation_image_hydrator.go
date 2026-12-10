@@ -20,6 +20,7 @@ type conversationPreparedImage struct {
 // remain singular because the storage contract has no batch-content port.
 type conversationImageHydrator struct {
 	service   conversationImageHydrationService
+	snapshots dataaccess.ConversationSourceSnapshotBatchReader
 	claim     persistence.ConversationClaim
 	sourceCtx context.Context
 	prepared  map[string]conversationPreparedImage
@@ -30,13 +31,12 @@ type conversationImageHydrationService interface {
 	delegationRunSourceContext(context.Context, agentsdk.ConversationRun, agentsdk.ConversationAuthority) (context.Context, error)
 	sourceAudit(agentsdk.ConversationAuthority, ...string) *conversationSourceAudit
 	sharedEvidenceAuthority(context.Context, agentsdk.ConversationRunReference, agentsdk.ConversationAuthority) (agentsdk.ConversationAuthority, error)
-	repositoryCapabilities() *conversationRepositoryPorts
 	readConversationImage(context.Context, agentsdk.ConversationImageReference, agentsdk.ConversationAuthority) ([]byte, error)
 }
 
-func newConversationImageHydrator(service conversationImageHydrationService, claim persistence.ConversationClaim) *conversationImageHydrator {
+func newConversationImageHydrator(service conversationImageHydrationService, snapshots dataaccess.ConversationSourceSnapshotBatchReader, claim persistence.ConversationClaim) *conversationImageHydrator {
 	return &conversationImageHydrator{
-		service: service, claim: claim,
+		service: service, snapshots: snapshots, claim: claim,
 		prepared: make(map[string]conversationPreparedImage), downloads: make(map[string][]byte),
 	}
 }
@@ -134,7 +134,7 @@ func (hydrator *conversationImageHydrator) Prepare(ctx context.Context, groups [
 		pendingQueries = append(pendingQueries, dataaccess.ConversationSourceSnapshotQuery{Reference: ref, Authority: producer})
 		pendingReferences = append(pendingReferences, ref)
 	}
-	loaded, err := newConversationSourceSnapshotQueryBatch(hydrator.service.repositoryCapabilities().sources.snapshotBatch).Load(sourceCtx, pendingQueries)
+	loaded, err := newConversationSourceSnapshotQueryBatch(hydrator.snapshots).Load(sourceCtx, pendingQueries)
 	if err != nil {
 		return err
 	}

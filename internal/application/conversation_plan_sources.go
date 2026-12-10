@@ -45,11 +45,11 @@ func (audit *conversationSourceAudit) planToolRecord(ctx context.Context, owner 
 		}
 	}
 	producer := audit.evidenceAuthority(owner)
-	reader := audit.s.repositoryCapabilities().execution.read
+	reader := audit.state.repositoryCapabilities().execution.read
 	if reader == nil {
 		return nil, conversationFailure("unavailable", "execution_read_unavailable")
 	}
-	if _, err := audit.s.repo.Get(ctx, owner.ConversationID, producer); err != nil {
+	if _, err := audit.state.repo.Get(ctx, owner.ConversationID, producer); err != nil {
 		return nil, err
 	}
 	original, err := reader.ReadExecutionCall(ctx, owner.ConversationID, owner.RunID, record.Step, record.Call.ID, producer)
@@ -67,7 +67,7 @@ func (audit *conversationSourceAudit) planToolRecord(ctx context.Context, owner 
 	if schemaErr != nil || validateToolJSON(schema, []byte(record.Call.Arguments)) != nil || decodePersonalReceipt([]byte(record.Call.Arguments), &update) != nil || decodePersonalReceipt(record.Result.Content, &saved) != nil || record.Result.ResourceID != saved.Plan.TaskID || !planSourceMatchesUpdate(saved.Plan, update, owner, record.Step) {
 		return nil, fmt.Errorf("plan source receipt: %w", invalidPersonalReceipt())
 	}
-	repo := audit.s.repositoryCapabilities().tasks.plans
+	repo := audit.state.repositoryCapabilities().tasks.plans
 	if repo == nil {
 		return nil, conversationFailure("unavailable", "plans_unavailable")
 	}
@@ -78,7 +78,7 @@ func (audit *conversationSourceAudit) planToolRecord(ctx context.Context, owner 
 	if mustConversationDigest(stored) != mustConversationDigest(saved.Plan) {
 		return nil, conversationFailure("conflict", "plan_reference_changed")
 	}
-	tasks := audit.s.repositoryCapabilities().tasks.reads
+	tasks := audit.state.repositoryCapabilities().tasks.reads
 	if tasks == nil {
 		return nil, conversationFailure("unavailable", "tasks_unavailable")
 	}
@@ -92,7 +92,7 @@ func (audit *conversationSourceAudit) planToolRecord(ctx context.Context, owner 
 			return nil, err
 		}
 	}
-	if _, err = audit.s.repo.Get(ctx, executionConversationID, producer); err != nil {
+	if _, err = audit.state.repo.Get(ctx, executionConversationID, producer); err != nil {
 		return nil, err
 	}
 	roots := []sdk.ConversationRunReference{{ConversationID: owner.ConversationID, RunID: owner.RunID, BeforeStep: record.Step + 2}}

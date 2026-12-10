@@ -169,7 +169,7 @@ func newCrossConversationPlanInputBatchFixture(count int) (*ConversationService,
 		}
 	}
 	repository.resultRecords = records
-	registry, err := newConversationToolExecutionAdapterRegistry(conversationProductToolExecutionAdapter{service: conversationRolesForTest(service)})
+	registry, err := newConversationToolExecutionAdapterRegistry(conversationProductToolExecutionAdapter{service: conversationDependenciesForTest(service)})
 	if err != nil {
 		panic(err)
 	}
@@ -209,7 +209,7 @@ func TestConversationPlanInputBatchUsesConstantCollectionCalls(t *testing.T) {
 	for _, count := range []int{1, 10, 100} {
 		t.Run(fmt.Sprintf("items_%d", count), func(t *testing.T) {
 			service, repository, host, artifactPolicy, authority, plan := newConversationPlanInputBatchFixture(count)
-			err := newConversationPlanInputBatch(conversationRolesForTest(service), authority, "conversation", "active-run", 200).Validate(t.Context(), plan, nil)
+			err := newConversationPlanInputBatch(conversationDependenciesForTest(service), service.repositoryCapabilities().execution.callBatch, service.toolExecutionAdapters, service.repositoryCapabilities().content, service.options, authority, "conversation", "active-run", 200).Validate(t.Context(), plan, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -232,7 +232,7 @@ func TestConversationPlanInputBatchUsesConstantCollectionCalls(t *testing.T) {
 func TestConversationPlanInputBatchBatchesCrossConversationEvidenceAuthorization(t *testing.T) {
 	const count = 100
 	service, repository, host, artifactPolicy, authority, plan, current := newCrossConversationPlanInputBatchFixture(count)
-	err := newConversationPlanInputBatch(conversationRolesForTest(service), authority, "conversation", "active-run", 200).Validate(t.Context(), plan, current)
+	err := newConversationPlanInputBatch(conversationDependenciesForTest(service), service.repositoryCapabilities().execution.callBatch, service.toolExecutionAdapters, service.repositoryCapabilities().content, service.options, authority, "conversation", "active-run", 200).Validate(t.Context(), plan, current)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestConversationPlanInputBatchRejectsForwardEvidenceBeforeIO(t *testing.T) 
 	service, repository, host, artifactPolicy, authority, plan := newConversationPlanInputBatchFixture(1)
 	plan.Steps[0].Evidence[0].RunID = "active-run"
 	plan.Steps[0].Evidence[0].Step = 200
-	err := newConversationPlanInputBatch(conversationRolesForTest(service), authority, "conversation", "active-run", 200).Validate(t.Context(), plan, nil)
+	err := newConversationPlanInputBatch(conversationDependenciesForTest(service), service.repositoryCapabilities().execution.callBatch, service.toolExecutionAdapters, service.repositoryCapabilities().content, service.options, authority, "conversation", "active-run", 200).Validate(t.Context(), plan, nil)
 	if err == nil || !strings.Contains(err.Error(), "plan_evidence_invalid") {
 		t.Fatalf("forward Plan Evidence error=%v", err)
 	}

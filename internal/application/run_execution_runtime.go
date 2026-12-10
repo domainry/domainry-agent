@@ -162,23 +162,29 @@ func (slot *RunExecutionSourceSlot) Execute(ctx context.Context, locator RunExec
 // It owns one worker pool shared by every Run mode. Sources own business
 // adaptation only; they do not create polling/recovery goroutines.
 type RunExecutionRuntime struct {
-	workers          int
-	recoveryInterval time.Duration
-	wakeups          chan RunExecutionLocator
-	sources          map[string]RunExecutionSource
-	ordered          []RunExecutionSource
+	workers            int
+	generalWorkers     int
+	interactiveWorkers int
+	recoveryInterval   time.Duration
+	generalWakeups     chan RunExecutionLocator
+	interactiveWakeups chan RunExecutionLocator
+	sources            map[string]RunExecutionSource
+	ordered            []RunExecutionSource
+	generalSources     []RunExecutionSource
+	interactiveSources []RunExecutionSource
 
-	mu             sync.Mutex
-	cancel         context.CancelFunc
-	phase          runExecutionRuntimePhase
-	active         int
-	idle           chan struct{}
-	workersDone    chan struct{}
-	drainStartedAt time.Time
-	drainTimeouts  uint64
-	commitFailures uint64
-	wg             sync.WaitGroup
-	next           atomic.Uint64
+	mu              sync.Mutex
+	cancel          context.CancelFunc
+	phase           runExecutionRuntimePhase
+	active          int
+	idle            chan struct{}
+	workersDone     chan struct{}
+	drainStartedAt  time.Time
+	drainTimeouts   uint64
+	commitFailures  uint64
+	wg              sync.WaitGroup
+	generalNext     atomic.Uint64
+	interactiveNext atomic.Uint64
 }
 
 type runExecutionRuntimePhase uint8
@@ -243,13 +249,31 @@ func NewRunExecutionRuntime(workers int, recoveryInterval time.Duration, sources
 	}
 	sort.Strings(names)
 	ordered := make([]RunExecutionSource, len(names))
+	generalSources := make([]RunExecutionSource, 0, len(names))
+	interactiveSources := make([]RunExecutionSource, 0, 1)
 	for index, name := range names {
 		ordered[index] = byName[name]
+		if name == interactiveRunExecutionSource {
+			interactiveSources = append(interactiveSources, byName[name])
+		} else {
+			generalSources = append(generalSources, byName[name])
+		}
+	}
+	generalWorkers, interactiveWorkers := workers, 0
+	if len(interactiveSources) > 0 && len(generalSources) > 0 {
+		if workers < 2 {
+			return nil, fmt.Errorf("Run execution runtime requires at least two workers when Interactive and long-running sources share the pool")
+		}
+		generalWorkers, interactiveWorkers = workers-1, 1
+	} else if len(interactiveSources) > 0 {
+		generalWorkers, interactiveWorkers = 0, workers
 	}
 	runtime := &RunExecutionRuntime{
-		workers: workers, recoveryInterval: recoveryInterval,
-		wakeups: make(chan RunExecutionLocator, max(64, workers*64)),
-		sources: byName, ordered: ordered,
+		workers: workers, generalWorkers: generalWorkers, interactiveWorkers: interactiveWorkers,
+		recoveryInterval:   recoveryInterval,
+		generalWakeups:     make(chan RunExecutionLocator, max(64, workers*64)),
+		interactiveWakeups: make(chan RunExecutionLocator, max(64, workers*64)),
+		sources:            byName, ordered: ordered, generalSources: generalSources, interactiveSources: interactiveSources,
 	}
 	runtime.idle = closedSignal()
 	for _, source := range ordered {
@@ -287,9 +311,13 @@ func (runtime *RunExecutionRuntime) Start(parent context.Context) error {
 	ctx, cancel := context.WithCancel(parent)
 	runtime.cancel, runtime.phase = cancel, runExecutionRuntimeRunning
 	runtime.workersDone = make(chan struct{})
-	for index := 0; index < runtime.workers; index++ {
+	for index := 0; index < runtime.generalWorkers; index++ {
 		runtime.wg.Add(1)
-		go runtime.worker(ctx, index)
+		go runtime.worker(ctx, "general", index, runtime.generalWakeups, runtime.generalSources, &runtime.generalNext)
+	}
+	for index := 0; index < runtime.interactiveWorkers; index++ {
+		runtime.wg.Add(1)
+		go runtime.worker(ctx, "interactive", index, runtime.interactiveWakeups, runtime.interactiveSources, &runtime.interactiveNext)
 	}
 	workersDone := runtime.workersDone
 	go func() {
@@ -309,8 +337,12 @@ func (runtime *RunExecutionRuntime) Wake(locator RunExecutionLocator) {
 	if !running {
 		return
 	}
+	wakeups := runtime.generalWakeups
+	if locator.Source == interactiveRunExecutionSource {
+		wakeups = runtime.interactiveWakeups
+	}
 	select {
-	case runtime.wakeups <- locator:
+	case wakeups <- locator:
 	default:
 		// Wakeups are explicitly lossy. Periodic recovery claims the durable row.
 	}
@@ -392,10 +424,10 @@ func (runtime *RunExecutionRuntime) Drain(ctx context.Context) (RunExecutionDrai
 	}
 }
 
-func (runtime *RunExecutionRuntime) worker(ctx context.Context, index int) {
+func (runtime *RunExecutionRuntime) worker(ctx context.Context, lane string, index int, wakeups <-chan RunExecutionLocator, sources []RunExecutionSource, next *atomic.Uint64) {
 	defer runtime.wg.Done()
 	recoverTick := func(tickContext context.Context) (workerplatform.TickResult, error) {
-		result, err := runtime.recover(tickContext)
+		result, err := runtime.recoverFrom(tickContext, sources, next)
 		return runtime.handleHarnessCommitFailure(tickContext, "recovery", result, err)
 	}
 	executeTick := func(tickContext context.Context, locator RunExecutionLocator) (workerplatform.TickResult, error) {
@@ -403,8 +435,8 @@ func (runtime *RunExecutionRuntime) worker(ctx context.Context, index int) {
 		return runtime.handleHarnessCommitFailure(tickContext, "execute", result, err)
 	}
 	done := workerplatform.StartWakeableRecoveryLoop(ctx, workerplatform.Identity{
-		Owner: "agent", Name: fmt.Sprintf("run_execution_%02d", index),
-	}, runtime.recoveryInterval, runtime.wakeups, recoverTick, executeTick)
+		Owner: "agent", Name: fmt.Sprintf("run_execution_%s_%02d", lane, index),
+	}, runtime.recoveryInterval, wakeups, recoverTick, executeTick)
 	<-done
 }
 
@@ -448,18 +480,21 @@ func (runtime *RunExecutionRuntime) handleHarnessCommitFailure(ctx context.Conte
 	return result, nil
 }
 
-func (runtime *RunExecutionRuntime) recover(ctx context.Context) (workerplatform.TickResult, error) {
+func (runtime *RunExecutionRuntime) recoverFrom(ctx context.Context, sources []RunExecutionSource, next *atomic.Uint64) (workerplatform.TickResult, error) {
 	if err := ctx.Err(); err != nil {
 		return workerplatform.TickResult{}, err
+	}
+	if len(sources) == 0 || next == nil {
+		return workerplatform.TickResult{}, nil
 	}
 	if !runtime.beginOperation() {
 		return workerplatform.TickResult{}, nil
 	}
 	defer runtime.endOperation()
-	index := int((runtime.next.Add(1) - 1) % uint64(len(runtime.ordered)))
-	result, err := runtime.ordered[index].Recover(ctx)
+	index := int((next.Add(1) - 1) % uint64(len(sources)))
+	result, err := sources[index].Recover(ctx)
 	if err != nil {
-		return result, fmt.Errorf("recover %s Run: %w", runtime.ordered[index].Name(), err)
+		return result, fmt.Errorf("recover %s Run: %w", sources[index].Name(), err)
 	}
 	return result, nil
 }

@@ -62,7 +62,7 @@ func (audit *conversationSourceAudit) memoizedProductRead(record persistence.Con
 			return false
 		}
 	}
-	for _, definition := range audit.s.options.ToolDefinitions {
+	for _, definition := range audit.state.options.ToolDefinitions {
 		if definition.Key == record.Call.Name && sameConversationToolDefinition(definition, record.Definition) {
 			return true
 		}

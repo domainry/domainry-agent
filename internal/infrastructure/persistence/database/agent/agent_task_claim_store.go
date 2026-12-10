@@ -106,12 +106,9 @@ func (s *AgentTaskRunStore) selectAgentTaskClaimCandidate(ctx context.Context, t
 		predicate = query.And(predicate, query.Equal("run_id", runID))
 	}
 	builder := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, tenantID).
-		Columns(runClaimCandidateColumns...).Where(predicate).OrderBy(runReadyQueueOrder()...).Limit(1)
-	locked, err := applyRunClaimLock(s.store, builder)
-	if err != nil {
-		return runClaimCandidate{}, false, err
-	}
-	statement, args, err := locked.Build()
+		Alias(runReadyQueueCandidateAlias).Projections(runReadyQueueProjections(runClaimCandidateColumns)...).Where(predicate).Limit(1)
+	builder = applyRunReadyQueueFairness(builder, runReadyQueueKey(agentRunKindTask, ""), "")
+	statement, args, err := buildRunClaimQuery(s.store, builder)
 	if err != nil {
 		return runClaimCandidate{}, false, err
 	}
@@ -136,7 +133,7 @@ func (s *AgentTaskRunStore) claimAgentTaskCandidate(ctx context.Context, tx *sql
 	if err != nil || !updated {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	if err = s.readyQueue.advanceTurns(ctx, tx, turn, agentRunKindTask, "", candidate.scopeKey, candidate.runID, "", "", now); err != nil {
+	if err = s.readyQueue.advanceTurns(ctx, tx, turn, agentRunKindTask, "", candidate.scopeKey, "", now); err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
 	load, loadArgs, err := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, candidate.scopeKey).

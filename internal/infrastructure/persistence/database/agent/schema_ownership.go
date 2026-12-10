@@ -73,9 +73,15 @@ func SchemaOwnership() []schemaownership.Table {
 			DeletionPolicy:   "clock rows may be deleted only after the corresponding runtime queue is retired and has no active runs",
 		},
 		{
+			Name: agentRunSchedulerScopeTable, Owner: MigrationOwner, Kind: schemaownership.KindState, TenantScope: schemaownership.ScopeTenant,
+			RetentionClass: schemaownership.RetentionTechnicalTTL, PrimaryKey: []string{"id"},
+			BoundedQueryPath: "exact queue/scope/tenant/subject lookup; one or two scope rows advance per successful claim",
+			DeletionPolicy:   "fairness scope rows may be deleted only after the corresponding runtime queue is retired and has no active runs",
+		},
+		{
 			Name: agentRunTable, Owner: MigrationOwner, Kind: schemaownership.KindState, TenantScope: schemaownership.ScopeTenant,
 			RetentionClass: schemaownership.RetentionProduct, PrimaryKey: []string{"id"},
-			BoundedQueryPath: "run_kind plus tenant or owner/conversation scope; priority/priority_aged_at/tenant_turn_seq/user_turn_seq/ready_at claim candidates use hot physical projections and dedicated indexes; kernel_retry_at and scheduler ready_at are separate; kernel/spec/handler digests form the indexed active-Runtime deployment gate; parent child-admission revision/count/delegated-cost counters are physical CAS fields",
+			BoundedQueryPath: "run_kind plus tenant or owner/conversation scope; priority/priority_aged_at/ready_at claim candidates use hot physical projections and exact fairness-scope lookups; kernel_retry_at and scheduler ready_at are separate; kernel/spec/handler digests form the indexed active-Runtime deployment gate; parent child-admission revision/count/delegated-cost counters are physical CAS fields",
 			DeletionPolicy:   "terminal runs follow product retention; conversation and interactive rows participate in scoped deletion and subject erasure",
 		},
 		{

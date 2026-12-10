@@ -35,7 +35,7 @@ func (audit *conversationSourceAudit) authorizeDeliveredExecutionDataBatch(ctx c
 		seen[conversationID] = true
 		queries = append(queries, dataaccess.ConversationRecordQuery{ConversationID: conversationID, Authority: audit.a})
 	}
-	conversations, err := newConversationRecordBatch(audit.s.repositoryCapabilities().core.conversations).Load(ctx, queries)
+	conversations, err := newConversationRecordBatch(audit.state.repositoryCapabilities().core.conversations).Load(ctx, queries)
 	if err != nil {
 		return fmt.Errorf("authorize delivered execution conversations: %w", err)
 	}
@@ -77,7 +77,7 @@ func (batch *conversationDeliveredHistoryBatch) Load(ctx context.Context, refere
 	if err := audit.authorizeDeliveredExecutionDataBatch(ctx, conversationIDs); err != nil {
 		return nil, nil, err
 	}
-	messages, err := newConversationHistoryMessageBatch(audit.s.repositoryCapabilities().core.historyMessages).Load(ctx, messageQueries)
+	messages, err := newConversationHistoryMessageBatch(audit.state.repositoryCapabilities().core.historyMessages).Load(ctx, messageQueries)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read delivered History messages: %w", err)
 	}

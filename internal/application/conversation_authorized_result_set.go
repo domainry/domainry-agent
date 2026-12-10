@@ -6,6 +6,7 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 )
 
 type conversationAuthorizedResultEntry struct {
@@ -18,7 +19,9 @@ type conversationAuthorizedResultEntry struct {
 // execution-call collection port, authorized as one collection, and cached so
 // repeated compaction passes never repeat storage or policy I/O.
 type conversationAuthorizedResultSet struct {
-	service   *conversationUseCaseRoles
+	service   conversationAuthorizedResultDependencies
+	records   dataaccess.ConversationExecutionCallBatchReader
+	adapters  *conversationToolExecutionAdapterRegistry
 	authority agentsdk.ConversationAuthority
 	recipient string
 	current   map[string]conversationCompiledTool
@@ -26,17 +29,23 @@ type conversationAuthorizedResultSet struct {
 	audit     *conversationSourceAudit
 }
 
-func newConversationAuthorizedResultSet(service *conversationUseCaseRoles, authority agentsdk.ConversationAuthority, recipient string, current map[string]conversationCompiledTool) *conversationAuthorizedResultSet {
+type conversationAuthorizedResultDependencies interface {
+	authorizeCollaborationConversation(context.Context, string, string, agentsdk.ConversationAuthority) error
+	authorizeConversationRecord(context.Context, string, string, persistence.ConversationToolExecution, agentsdk.ConversationAuthority, map[string]conversationCompiledTool, map[string]bool, string) error
+	sourceAudit(agentsdk.ConversationAuthority, ...string) *conversationSourceAudit
+}
+
+func newConversationAuthorizedResultSet(service conversationAuthorizedResultDependencies, records dataaccess.ConversationExecutionCallBatchReader, adapters *conversationToolExecutionAdapterRegistry, authority agentsdk.ConversationAuthority, recipient string, current map[string]conversationCompiledTool) *conversationAuthorizedResultSet {
 	var audit *conversationSourceAudit
 	if service != nil {
 		audit = service.sourceAudit(authority, recipient)
 	}
-	return newConversationAuthorizedResultSetWithAudit(service, authority, recipient, current, audit)
+	return newConversationAuthorizedResultSetWithAudit(service, records, adapters, authority, recipient, current, audit)
 }
 
-func newConversationAuthorizedResultSetWithAudit(service *conversationUseCaseRoles, authority agentsdk.ConversationAuthority, recipient string, current map[string]conversationCompiledTool, audit *conversationSourceAudit) *conversationAuthorizedResultSet {
+func newConversationAuthorizedResultSetWithAudit(service conversationAuthorizedResultDependencies, records dataaccess.ConversationExecutionCallBatchReader, adapters *conversationToolExecutionAdapterRegistry, authority agentsdk.ConversationAuthority, recipient string, current map[string]conversationCompiledTool, audit *conversationSourceAudit) *conversationAuthorizedResultSet {
 	return &conversationAuthorizedResultSet{
-		service: service, authority: authority, recipient: recipient, current: current,
+		service: service, records: records, adapters: adapters, authority: authority, recipient: recipient, current: current,
 		entries: make(map[string]conversationAuthorizedResultEntry), audit: audit,
 	}
 }
@@ -74,7 +83,7 @@ func (set *conversationAuthorizedResultSet) Load(ctx context.Context, references
 	if len(missing) == 0 {
 		return nil
 	}
-	records, err := newConversationResultRecordBatch(set.service.repositoryCapabilities().execution.callBatch, set.authority).Load(ctx, missing)
+	records, err := newConversationResultRecordBatch(set.records, set.authority).Load(ctx, missing)
 	if err != nil {
 		return fmt.Errorf("load authorized Conversation results: %w", err)
 	}
@@ -128,10 +137,10 @@ func (set *conversationAuthorizedResultSet) authorize(ctx context.Context, refer
 		if !sameConversationToolDefinition(compiled.definition, record.Definition) {
 			return conversationFailure("conflict", "tool_changed")
 		}
-		if set.service.toolExecutionAdapters == nil {
+		if set.adapters == nil {
 			return conversationFailure("unavailable", "tool_adapter_unavailable")
 		}
-		adapter, err := set.service.toolExecutionAdapters.Resolve(record.Call.Name)
+		adapter, err := set.adapters.Resolve(record.Call.Name)
 		if err != nil {
 			return fmt.Errorf("resolve Conversation result Tool adapter at index %d: %w", index, err)
 		}

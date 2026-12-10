@@ -47,6 +47,7 @@ func SchemaMigrations(driver, schema string) ([]modulehost.SchemaMigration, erro
 		{name: agentReleaseIncidentItemTable, builder: agentReleaseIncidentItemTableBuilder(renderer)},
 		{name: agentReleaseRegressionTable, builder: agentReleaseRegressionTableBuilder(renderer)},
 		{name: agentRunSchedulerClockTable, builder: agentRunSchedulerClockTableBuilder(renderer)},
+		{name: agentRunSchedulerScopeTable, builder: agentRunSchedulerScopeTableBuilder(renderer)},
 		{name: agentRunTable, builder: agentRunTableBuilder(renderer)},
 		{name: harnessRunJournalTable, builder: harnessRunJournalTableBuilder(renderer)},
 		{name: harnessRunEffectTable, builder: harnessRunEffectTableBuilder(renderer)},
@@ -75,10 +76,10 @@ func SchemaMigrations(driver, schema string) ([]modulehost.SchemaMigration, erro
 		name    string
 		columns []string
 	}{
-		{name: "idx_agent_run_harness_claim_v1", columns: []string{"harness_mode", "kernel_status", "priority", "tenant_turn_seq", "user_turn_seq", "ready_at", "lease_expires_at", "created_at", "run_id"}},
-		{name: "idx_agent_run_task_claim_v1", columns: []string{"run_kind", "tenant_id", "status", "priority", "tenant_turn_seq", "ready_at", "lease_expires_at", "created_at", "run_id"}},
-		{name: "idx_agent_run_task_global_claim_v1", columns: []string{"run_kind", "status", "priority", "tenant_turn_seq", "ready_at", "lease_expires_at", "created_at", "run_id"}},
-		{name: "idx_agent_run_interactive_claim_v1", columns: []string{"run_kind", "status", "priority", "tenant_turn_seq", "user_turn_seq", "ready_at", "lease_expires_at", "created_at", "run_id"}},
+		{name: "idx_agent_run_harness_claim_v1", columns: []string{"harness_mode", "kernel_status", "priority", "ready_at", "lease_expires_at", "created_at", "run_id"}},
+		{name: "idx_agent_run_task_claim_v1", columns: []string{"run_kind", "tenant_id", "status", "priority", "ready_at", "lease_expires_at", "created_at", "run_id"}},
+		{name: "idx_agent_run_task_global_claim_v1", columns: []string{"run_kind", "status", "priority", "ready_at", "lease_expires_at", "created_at", "run_id"}},
+		{name: "idx_agent_run_interactive_claim_v1", columns: []string{"run_kind", "status", "priority", "ready_at", "lease_expires_at", "created_at", "run_id"}},
 		{name: "idx_agent_run_priority_aging_v1", columns: []string{"run_kind", "status", "ready_at", "priority_aged_at", "created_at", "priority"}},
 		{name: "idx_agent_run_task_process_v1", columns: []string{"run_kind", "tenant_id", "process_id", "status"}},
 		{name: "idx_agent_run_task_key_v1", columns: []string{"run_kind", "tenant_id", "task_key", "status"}},
@@ -261,6 +262,17 @@ func agentRunSchedulerClockTableBuilder(renderer modulehost.Dialect) *ormschema.
 	).PrimaryKey("id").Unique("queue_key")
 }
 
+func agentRunSchedulerScopeTableBuilder(renderer modulehost.Dialect) *ormschema.TableBuilder {
+	return ormschema.NewTableWithRequiredColumns(renderer, agentRunSchedulerScopeTable, physicalID()).IfNotExists().Columns(
+		required("queue_key", ormschema.TextKey(191)),
+		required("scope_kind", ormschema.TextKey(16)),
+		required("tenant_key", ormschema.TextKey(255)),
+		required("subject_key", ormschema.TextKey(255)).DefaultValue(""),
+		required("last_sequence", ormschema.BigInt()).DefaultValue(0),
+		required("updated_at", ormschema.BigInt()).DefaultValue(0),
+	).PrimaryKey("id").Unique("queue_key", "scope_kind", "tenant_key", "subject_key")
+}
+
 const (
 	agentReleaseManifestTable            = "_agent_release_manifests"
 	agentReleaseReportTable              = "_agent_release_report_bindings"
@@ -282,6 +294,7 @@ const (
 	harnessChildResultTable              = "_agent_run_child_results"
 	harnessChildControlTable             = "_agent_run_child_controls"
 	agentRunSchedulerClockTable          = "_agent_run_scheduler_clocks"
+	agentRunSchedulerScopeTable          = "_agent_run_scheduler_scopes"
 	agentTaskToolCallTable               = "_agent_task_tool_calls"
 	agentTaskOperatorActionTable         = "_agent_task_operator_actions"
 	agentTaskMemoryReceiptTable          = "_agent_task_memory_candidate_receipts"
@@ -485,8 +498,6 @@ func agentRunTableBuilder(renderer modulehost.Dialect) *ormschema.TableBuilder {
 		required("status", ormschema.TextKey(64)),
 		required("priority", ormschema.BigInt()).DefaultValue(0),
 		required("priority_aged_at", ormschema.BigInt()).DefaultValue(0),
-		required("tenant_turn_seq", ormschema.BigInt()).DefaultValue(0),
-		required("user_turn_seq", ormschema.BigInt()).DefaultValue(0),
 		required("ready_at", ormschema.BigInt()).DefaultValue(0),
 		required("kernel_retry_at", ormschema.BigInt()).DefaultValue(0),
 		required("lease_owner", ormschema.TextKey(255)).DefaultValue(""),

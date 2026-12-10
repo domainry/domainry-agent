@@ -657,7 +657,7 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 		if saveErr := s.saveClaimedRun(ctx, tx, v, old); saveErr != nil {
 			return saveErr
 		}
-		if schedulerErr := s.readyQueue.advanceTurns(ctx, tx, turn, agentRunKindConversation, runtimeID, conversationRunTenantKey(v.Authority), v.Run.ID, "owner_key", conversationOwner(v.Authority), now); schedulerErr != nil {
+		if schedulerErr := s.readyQueue.advanceTurns(ctx, tx, turn, agentRunKindConversation, runtimeID, conversationRunTenantKey(v.Authority), conversationOwner(v.Authority), now); schedulerErr != nil {
 			return schedulerErr
 		}
 		claim = agentpersistence.ConversationClaim{Authority: v.Authority, Run: v.Run, Owner: owner, Fence: v.Fence, ExpiresAt: time.UnixMilli(v.Expires), TraceContext: append(json.RawMessage(nil), v.TraceContext...), EligibleAt: v.EligibleAt}
