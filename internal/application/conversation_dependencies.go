@@ -153,8 +153,31 @@ func (s *conversationCollaborationUseCases) ConversationAgreementHistory(ctx con
 }
 
 func (s *conversationCollaborationUseCases) dependencyStates(ctx context.Context, d sdk.ConversationDelegation, a sdk.ConversationAuthority) ([]sdk.ConversationDependencyState, error) {
-	out := []sdk.ConversationDependencyState{}
-	if len(d.Dependencies) == 0 {
+	collections, err := s.dependencyStateCollections(ctx, []sdk.ConversationDelegation{d}, a)
+	if err != nil {
+		return nil, err
+	}
+	return collections[0], nil
+}
+
+// dependencyStateCollections owns the list boundary for current dependency
+// facts. It flattens every Task's edges, reads and authorizes bounded layers,
+// then restores the per-Task shape in memory. The number of backend calls is
+// determined by the collection limit, never by the number of Tasks.
+func (s *conversationCollaborationUseCases) dependencyStateCollections(ctx context.Context, delegations []sdk.ConversationDelegation, a sdk.ConversationAuthority) ([][]sdk.ConversationDependencyState, error) {
+	out := make([][]sdk.ConversationDependencyState, len(delegations))
+	type dependencyItem struct {
+		delegationIndex int
+		edge            sdk.ConversationTaskDependency
+	}
+	items := make([]dependencyItem, 0)
+	for delegationIndex, delegation := range delegations {
+		out[delegationIndex] = []sdk.ConversationDependencyState{}
+		for _, edge := range delegation.Dependencies {
+			items = append(items, dependencyItem{delegationIndex: delegationIndex, edge: edge})
+		}
+	}
+	if len(items) == 0 {
 		return out, nil
 	}
 	batch := s.contractSources
@@ -164,49 +187,53 @@ func (s *conversationCollaborationUseCases) dependencyStates(ctx context.Context
 	if batch == nil {
 		return nil, conversationFailure("unavailable", "dependency_source_unavailable")
 	}
-	queries := make([]dataaccess.ConversationContractPublicationQuery, len(d.Dependencies))
-	for index, edge := range d.Dependencies {
-		queries[index] = dataaccess.ConversationContractPublicationQuery{DelegationID: edge.DelegationID, Revision: max(1, edge.AgreementRevision), Reader: a}
-	}
-	publications, err := newConversationContractPublicationBatch(batch).Load(ctx, queries)
-	if err != nil {
-		return nil, dependencySourceError(err)
-	}
-	delegations := make([]sdk.ConversationDelegation, len(publications))
-	items := make([]conversationCollaborationAuthorizationItem, len(publications))
-	for index, publication := range publications {
-		delegations[index] = publication.delegation
-		items[index] = conversationCollaborationAuthorizationItem{operations: []string{"view"}, delegation: &delegations[index]}
-	}
-	decisions, itemErrors, err := s.collaborationAuthorizationCollection(ctx, items, a)
-	if err != nil {
-		return nil, fmt.Errorf("authorize Conversation dependency state collection: %w", err)
-	}
-	for index, edge := range d.Dependencies {
-		upstream := publications[index].delegation
-		if upstream.SubjectExited {
-			return nil, conversationFailure("forbidden", "dependency_source_unavailable")
+	const batchLimit = conversationCollaborationAuthorizationCollectionLimit
+	for start := 0; start < len(items); start += batchLimit {
+		end := min(start+batchLimit, len(items))
+		queries := make([]dataaccess.ConversationContractPublicationQuery, end-start)
+		for index, item := range items[start:end] {
+			queries[index] = dataaccess.ConversationContractPublicationQuery{DelegationID: item.edge.DelegationID, Revision: max(1, item.edge.AgreementRevision), Reader: a}
 		}
-		if itemErrors[index] != nil {
-			return nil, fmt.Errorf("authorize Conversation dependency state item %d: %w", index, itemErrors[index])
-		}
-		if !slices.Contains(decisions[index].Allowed, "view") {
-			return nil, conversationFailure("forbidden", "collaboration_access_denied")
-		}
-		state := sdk.ConversationDependencyState{DelegationID: edge.DelegationID, CurrentBriefVersion: upstream.Brief.Version, CurrentAgreementRevision: max(1, upstream.AgreementRevision), State: "current"}
-		values, err := execution.DependencyProjection(upstream.Brief, upstream.StructuredInput, edge.Fields)
+		publications, err := newConversationContractPublicationBatch(batch).Load(ctx, queries)
 		if err != nil {
-			return nil, err
+			return nil, dependencySourceError(err)
 		}
-		if mustConversationDigest(values) != edge.Digest {
-			state.State = "changed"
+		upstreams := make([]sdk.ConversationDelegation, len(publications))
+		authorizationItems := make([]conversationCollaborationAuthorizationItem, len(publications))
+		for index, publication := range publications {
+			upstreams[index] = publication.delegation
+			authorizationItems[index] = conversationCollaborationAuthorizationItem{operations: []string{"view"}, delegation: &upstreams[index]}
 		}
-		for _, change := range upstream.PendingChanges {
-			if change.SourceDelegationID != upstream.ID {
-				state.State = "needs_review"
+		decisions, itemErrors, err := s.collaborationAuthorizationCollection(ctx, authorizationItems, a)
+		if err != nil {
+			return nil, fmt.Errorf("authorize Conversation dependency state collection: %w", err)
+		}
+		for index, item := range items[start:end] {
+			upstream := publications[index].delegation
+			if upstream.SubjectExited {
+				return nil, conversationFailure("forbidden", "dependency_source_unavailable")
 			}
+			if itemErrors[index] != nil {
+				return nil, fmt.Errorf("authorize Conversation dependency state item %d: %w", start+index, itemErrors[index])
+			}
+			if !slices.Contains(decisions[index].Allowed, "view") {
+				return nil, conversationFailure("forbidden", "collaboration_access_denied")
+			}
+			state := sdk.ConversationDependencyState{DelegationID: item.edge.DelegationID, CurrentBriefVersion: upstream.Brief.Version, CurrentAgreementRevision: max(1, upstream.AgreementRevision), State: "current"}
+			values, projectErr := execution.DependencyProjection(upstream.Brief, upstream.StructuredInput, item.edge.Fields)
+			if projectErr != nil {
+				return nil, projectErr
+			}
+			if mustConversationDigest(values) != item.edge.Digest {
+				state.State = "changed"
+			}
+			for _, change := range upstream.PendingChanges {
+				if change.SourceDelegationID != upstream.ID {
+					state.State = "needs_review"
+				}
+			}
+			out[item.delegationIndex] = append(out[item.delegationIndex], state)
 		}
-		out = append(out, state)
 	}
 	return out, nil
 }

@@ -55,8 +55,11 @@ func (batch *conversationTaskArtifactBatch) Load(ctx context.Context, items []ag
 		}
 		queries[index] = dataaccess.ConversationArtifactRecordQuery{ArtifactID: item.ID, Version: item.Version}
 	}
-	if err := batch.authorize(ctx, requests); err != nil {
-		return nil, err
+	for start := 0; start < len(requests); start += conversationTaskArtifactRecordChunk {
+		end := min(start+conversationTaskArtifactRecordChunk, len(requests))
+		if err := batch.authorize(ctx, requests[start:end]); err != nil {
+			return nil, fmt.Errorf("authorize Task Artifact read chunk starting at index %d: %w", start, err)
+		}
 	}
 	records := make([]persistence.ConversationArtifactRecord, len(queries))
 	for start := 0; start < len(queries); start += conversationTaskArtifactRecordChunk {

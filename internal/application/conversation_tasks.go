@@ -646,10 +646,10 @@ func (s *conversationTaskUseCases) conversationTaskArtifacts(ctx context.Context
 }
 
 func (s *conversationTaskUseCases) projectConversationTask(ctx context.Context, task agentsdk.ConversationTask, a agentsdk.ConversationAuthority, detail bool) (agentsdk.ConversationTaskDetail, error) {
-	return s.projectConversationTaskWithDelegation(ctx, task, a, detail, nil)
+	return s.projectConversationTaskWithLoad(ctx, task, a, detail, nil)
 }
 
-func (s *conversationTaskUseCases) projectConversationTaskWithDelegation(ctx context.Context, task agentsdk.ConversationTask, a agentsdk.ConversationAuthority, detail bool, loadedDelegation *agentsdk.ConversationDelegation) (agentsdk.ConversationTaskDetail, error) {
+func (s *conversationTaskUseCases) projectConversationTaskWithLoad(ctx context.Context, task agentsdk.ConversationTask, a agentsdk.ConversationAuthority, detail bool, loaded *conversationTaskProjectionLoad) (agentsdk.ConversationTaskDetail, error) {
 	brief := task.Brief
 	if brief == nil {
 		value := agentsdk.DefaultConversationTaskBrief(task.Goal)
@@ -698,11 +698,11 @@ func (s *conversationTaskUseCases) projectConversationTaskWithDelegation(ctx con
 	var dependencies []agentsdk.ConversationDependencyState
 	if task.DelegationID != "" {
 		var d agentsdk.ConversationDelegation
-		if loadedDelegation != nil {
-			if loadedDelegation.ID != task.DelegationID {
+		if loaded != nil && loaded.delegation != nil {
+			if loaded.delegation.ID != task.DelegationID {
 				return out, conversationFailure("conflict", "task_delegation_invalid")
 			}
-			d = *loadedDelegation
+			d = *loaded.delegation
 		} else {
 			repo, err := s.collaborationRepository()
 			if err != nil {
@@ -716,7 +716,16 @@ func (s *conversationTaskUseCases) projectConversationTaskWithDelegation(ctx con
 		}
 		delegationStatus = d.Status
 		superseded = d.TaskID != task.ID || d.ConversationID != conversationTaskExecutionConversation(task) || max(1, task.AgreementRevision) != d.AgreementRevision || len(d.PendingChanges) > 0
-		if work := s.repositoryCapabilities().tasks.workAccounting; work != nil {
+		if loaded != nil && loaded.workLoaded {
+			if loaded.workErr != nil {
+				return out, loaded.workErr
+			}
+			if loaded.work != nil {
+				work := *loaded.work
+				out.Work = &work
+				allocation = work.Allocation
+			}
+		} else if work := s.repositoryCapabilities().tasks.workAccounting; work != nil {
 			budget, total, workErr := work.ConversationWorkBudget(ctx, d.ID, a)
 			if workErr != nil {
 				return out, workErr
@@ -727,10 +736,14 @@ func (s *conversationTaskUseCases) projectConversationTaskWithDelegation(ctx con
 			}
 			out.Work = &agentsdk.ConversationTaskWorkSummary{Budget: budget, TotalUsage: total, Allocation: allocation}
 		}
-		var dependencyErr error
-		dependencies, dependencyErr = s.dependencyStates(ctx, d, a)
-		if dependencyErr != nil {
-			return out, dependencyErr
+		if loaded != nil && loaded.dependenciesLoaded {
+			dependencies = append([]agentsdk.ConversationDependencyState(nil), loaded.dependencies...)
+		} else {
+			var dependencyErr error
+			dependencies, dependencyErr = s.dependencyStates(ctx, d, a)
+			if dependencyErr != nil {
+				return out, dependencyErr
+			}
 		}
 		if superseded {
 			out.Control = agentsdk.ConversationTaskControlState{ResumeBlocker: "delegation_superseded"}
@@ -742,7 +755,16 @@ func (s *conversationTaskUseCases) projectConversationTaskWithDelegation(ctx con
 		return out, nil
 	}
 	out.Diagnostic = conversationTaskDiagnostic(task, out.GoalProgress, nil, allocation, dependencies)
-	run, err := s.Run(ctx, conversationTaskExecutionConversation(task), task.ExecutionRunID, a)
+	var run agentsdk.ConversationRun
+	var err error
+	if loaded != nil && loaded.runLoaded {
+		err = loaded.runErr
+		if loaded.run != nil {
+			run = *loaded.run
+		}
+	} else {
+		run, err = s.Run(ctx, conversationTaskExecutionConversation(task), task.ExecutionRunID, a)
+	}
 	if err != nil {
 		var coded *agentsdk.Error
 		if errors.As(err, &coded) && (coded.Class == "not_found" || coded.Class == "forbidden") {
@@ -780,7 +802,16 @@ func (s *conversationTaskUseCases) projectConversationTaskWithDelegation(ctx con
 		if history == nil {
 			return out, conversationFailure("unavailable", "task_result_unavailable")
 		}
-		message, messageErr := history.HistoryMessage(ctx, conversationTaskExecutionConversation(task), task.ResultMessageID, a)
+		var message agentsdk.ConversationMessage
+		var messageErr error
+		if loaded != nil && loaded.msgLoaded {
+			messageErr = loaded.messageErr
+			if loaded.message != nil {
+				message = *loaded.message
+			}
+		} else {
+			message, messageErr = history.HistoryMessage(ctx, conversationTaskExecutionConversation(task), task.ResultMessageID, a)
+		}
 		if messageErr != nil {
 			return out, messageErr
 		}
@@ -789,6 +820,12 @@ func (s *conversationTaskUseCases) projectConversationTaskWithDelegation(ctx con
 		}
 		preview := truncateUTF8(message.Content, 4096)
 		out.Result = &agentsdk.ConversationTaskResult{MessageID: message.ID, Preview: preview, Bytes: len(message.Content), Complete: len(preview) == len(message.Content)}
+	}
+	if loaded != nil && loaded.artifactsLoaded {
+		out.Artifacts = append([]agentsdk.ConversationArtifact(nil), loaded.artifacts...)
+		out.ArtifactsComplete = loaded.artifactsComplete
+		out.ArtifactsOmitted = loaded.artifactsOmitted
+		return out, nil
 	}
 	out.Artifacts, out.ArtifactsComplete, out.ArtifactsOmitted, err = s.conversationTaskArtifacts(ctx, task, a)
 	return out, err
@@ -836,6 +873,8 @@ func (s *conversationTaskUseCases) ConversationTasks(ctx context.Context, in age
 	if err != nil {
 		return out, err
 	}
+	authorizedTasks := make([]agentsdk.ConversationTask, 0, len(page.Items))
+	authorizedDelegations := make([]agentsdk.ConversationDelegation, 0, len(page.Items))
 	for index, task := range page.Items {
 		if authorizationErrors[index] != nil {
 			if collaborationDenied(authorizationErrors[index]) {
@@ -843,11 +882,15 @@ func (s *conversationTaskUseCases) ConversationTasks(ctx context.Context, in age
 			}
 			return agentsdk.ConversationTaskPage{}, fmt.Errorf("authorize Conversation Task list item %d: %w", index, authorizationErrors[index])
 		}
-		var delegation *agentsdk.ConversationDelegation
-		if task.DelegationID != "" {
-			delegation = &delegations[index]
-		}
-		view, projectErr := s.projectConversationTaskWithDelegation(ctx, task, a, false, delegation)
+		authorizedTasks = append(authorizedTasks, task)
+		authorizedDelegations = append(authorizedDelegations, delegations[index])
+	}
+	loads, err := s.loadConversationTaskListProjection(ctx, authorizedTasks, authorizedDelegations, a)
+	if err != nil {
+		return out, err
+	}
+	for index, task := range authorizedTasks {
+		view, projectErr := s.projectConversationTaskWithLoad(ctx, task, a, false, &loads[index])
 		if projectErr != nil {
 			return out, projectErr
 		}

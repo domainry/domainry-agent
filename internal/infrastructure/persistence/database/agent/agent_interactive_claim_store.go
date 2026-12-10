@@ -118,7 +118,7 @@ func (s *AgentTaskRunStore) claimInteractiveRunOnce(ctx context.Context, tenantI
 	if !updated {
 		return enterpriseinteractive.RunClaim{}, false, nil
 	}
-	if err = s.readyQueue.advanceTurns(ctx, tx, agentRunKindInteractive, "", candidate.scopeKey, "user_id", candidate.userID.String, now); err != nil {
+	if err = s.readyQueue.advanceTurns(ctx, tx, agentRunKindInteractive, "", candidate.scopeKey, candidate.runID, "user_id", candidate.userID.String, now); err != nil {
 		return enterpriseinteractive.RunClaim{}, false, err
 	}
 	load, loadArgs, err := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, candidate.scopeKey).

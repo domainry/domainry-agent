@@ -77,20 +77,35 @@ func (scheduler *runReadyQueueScheduler) age(ctx context.Context, tx *sql.Tx, el
 	return nil
 }
 
-func (scheduler *runReadyQueueScheduler) advanceTurns(ctx context.Context, tx *sql.Tx, kind, runtimeID, tenantID, userColumn, userID string, now time.Time) error {
-	if scheduler == nil || scheduler.store == nil || tx == nil || strings.TrimSpace(kind) == "" || strings.TrimSpace(tenantID) == "" || now.IsZero() {
+func (scheduler *runReadyQueueScheduler) advanceTurns(ctx context.Context, tx *sql.Tx, kind, runtimeID, tenantID, claimedRunID, userColumn, userID string, now time.Time) error {
+	if scheduler == nil || scheduler.store == nil || tx == nil || strings.TrimSpace(kind) == "" || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(claimedRunID) == "" || now.IsZero() {
 		return fmt.Errorf("Ready Queue fairness turn is invalid")
 	}
-	predicates := []query.Predicate{agentRunKindPredicate(kind), query.Equal("tenant_id", tenantID)}
+	var eligible query.Predicate
 	switch kind {
 	case agentRunKindTask:
-		predicates = append(predicates, query.In("status", "pending", "retry_scheduled", "running"))
+		eligible = query.Or(
+			query.And(query.In("status", "pending", "retry_scheduled"), query.LessThanOrEqual("ready_at", now.UTC().UnixMilli())),
+			query.And(query.Equal("status", "running"), query.LessThanOrEqual("lease_expires_at", now.UTC().UnixMilli())),
+		)
 	case agentRunKindInteractive:
-		predicates = append(predicates, query.Equal("status", "running"))
+		eligible = query.And(query.Equal("status", "running"), query.LessThanOrEqual("lease_expires_at", now.UTC().UnixMilli()))
 	case agentRunKindConversation:
-		predicates = append(predicates, query.In("status", "queued", "running"))
+		eligible = query.Or(
+			query.And(query.Equal("status", "queued"), query.LessThanOrEqual("ready_at", now.UTC().UnixMilli())),
+			query.And(query.Equal("status", "running"), query.LessThanOrEqual("ready_at", now.UTC().UnixMilli()), query.LessThanOrEqual("lease_expires_at", now.UTC().UnixMilli())),
+		)
 	default:
 		return fmt.Errorf("Ready Queue fairness run kind %q is invalid", kind)
+	}
+	// The selected Run has already received a fresh lease and is no longer
+	// eligible by time. Keep it in the fairness update, but leave unrelated
+	// live leases untouched: rewriting every active Run in the tenant makes a
+	// claim contend with other workers' heartbeat and commit paths.
+	predicates := []query.Predicate{
+		agentRunKindPredicate(kind),
+		query.Equal("tenant_id", tenantID),
+		query.Or(query.Equal("run_id", claimedRunID), eligible),
 	}
 	if runtimeID = strings.TrimSpace(runtimeID); runtimeID != "" {
 		predicates = append(predicates, query.Equal("runtime_id", runtimeID))

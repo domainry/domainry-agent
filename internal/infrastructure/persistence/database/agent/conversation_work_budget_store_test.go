@@ -12,6 +12,7 @@ import (
 
 	sdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
+	"github.com/domainry/domainry-agent/internal/dataaccess"
 	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	"github.com/domainry/domainry-agent/internal/harness"
 )
@@ -84,6 +85,24 @@ func TestConversationWorkBudgetControlStateIsPhysical(t *testing.T) {
 	}
 	if revision != 1 || maxInput != 100 || maxOutput != 50 || maxDuration != 30_000 {
 		t.Fatalf("physical work budget projection drifted: revision=%d input=%d output=%d duration=%d", revision, maxInput, maxOutput, maxDuration)
+	}
+}
+
+func TestConversationTaskWorkBatchReadsBudgetAndAllocationAsCollections(t *testing.T) {
+	repo, authority, delegation := peerFixtureWithWorkBudget(t, sdk.ConversationWorkBudget{
+		MaxInputTokens: 100, MaxOutputTokens: 50, MaxDurationSeconds: 30,
+	})
+	request := dataaccess.ConversationTaskWorkQuery{DelegationID: delegation.ID, RootConversationID: delegation.RootConversationID, Authority: authority}
+	results, err := repo.ConversationTaskWorkBatch(t.Context(), []dataaccess.ConversationTaskWorkQuery{request})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].Query != request || results[0].Err != nil {
+		t.Fatalf("Task work batch result=%+v", results)
+	}
+	work := results[0].Work
+	if work.Budget.MaxInputTokens != 100 || work.Budget.MaxOutputTokens != 50 || work.Budget.MaxDurationSeconds != 30 || work.TotalUsage.StartedAt.IsZero() || work.Allocation.Usage.StartedAt.IsZero() {
+		t.Fatalf("Task work batch projection=%+v", work)
 	}
 }
 

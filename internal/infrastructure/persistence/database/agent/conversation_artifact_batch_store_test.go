@@ -2,7 +2,9 @@ package agent
 
 import (
 	"fmt"
+	"strings"
 	"testing"
+	"time"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/persistence"
@@ -50,5 +52,48 @@ func TestConversationArtifactRecordBatchKeepsPostgreSQLStatementsConstant(t *tes
 				}
 			}
 		})
+	}
+}
+
+func TestConversationTaskArtifactBatchBoundsEachRunPartition(t *testing.T) {
+	store, database := openAgentStore(t)
+	repository := newTestConversationStore(t, store)
+	authority := conversationTestAuthority()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	insert := query.NewInsertBuilder(store.Renderer(), "_agent_artifacts").Columns(
+		"owner_key", "artifact_id", "version", "title", "search_title", "kind", "sha256", "byte_count",
+		"source_conversation_id", "source_run_id", "created_at", "updated_at",
+	)
+	for runIndex, count := range []int{51, 3} {
+		for artifactIndex := 0; artifactIndex < count; artifactIndex++ {
+			id := fmt.Sprintf("task-artifact-%d-%03d", runIndex, artifactIndex)
+			created := now.Add(time.Duration(artifactIndex) * time.Millisecond)
+			artifact := agentsdk.ConversationArtifact{
+				ID: id, Version: 1, Title: "Artifact " + id, Kind: "markdown", SHA256: strings.Repeat("a", 64), Bytes: 1,
+				SourceConversationID: fmt.Sprintf("conversation-%d", runIndex), SourceRunID: fmt.Sprintf("run-%d", runIndex), CreatedAt: created, UpdatedAt: created,
+			}
+			insert.Values(newConversationArtifactRecord(artifact).insertValues(conversationOwner(authority))...)
+		}
+	}
+	statement, args, err := insert.Build()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = database.ExecContext(t.Context(), statement, args...); err != nil {
+		t.Fatal(err)
+	}
+	requests := []dataaccess.ConversationTaskArtifactQuery{
+		{ConversationID: "conversation-0", RunID: "run-0", Authority: authority},
+		{ConversationID: "conversation-1", RunID: "run-1", Authority: authority},
+	}
+	results, err := repository.ConversationTaskArtifacts(t.Context(), requests)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 2 || len(results[0].Items) != 50 || results[0].Complete || len(results[1].Items) != 3 || !results[1].Complete {
+		t.Fatalf("Task Artifact batch result=%+v", results)
+	}
+	if results[0].Items[0].ID != "task-artifact-0-050" || results[1].Items[0].ID != "task-artifact-1-002" {
+		t.Fatalf("Task Artifact ordering changed: first=%q second=%q", results[0].Items[0].ID, results[1].Items[0].ID)
 	}
 }

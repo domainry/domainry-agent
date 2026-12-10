@@ -128,6 +128,39 @@ func TestDependencyStatesLoadsCurrentAggregatesAsOneBatch(t *testing.T) {
 	}
 }
 
+func TestDependencyStateCollectionsFlattenTaskListIntoBoundedBatches(t *testing.T) {
+	service, _, policy, reader, _ := contractPublicationServiceFixture()
+	probe := &dependencyContractBatchProbe{}
+	service.contractSources = probe
+	delegations := make([]sdk.ConversationDelegation, 10)
+	for delegationIndex := range delegations {
+		delegations[delegationIndex].Dependencies = make([]sdk.ConversationTaskDependency, 10)
+		for edgeIndex := range delegations[delegationIndex].Dependencies {
+			id := fmt.Sprintf("dependency-list-%02d-%02d", delegationIndex, edgeIndex)
+			values, err := execution.DependencyProjection(sdk.ConversationTaskBrief{Version: 1, Goal: id}, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			delegations[delegationIndex].Dependencies[edgeIndex] = sdk.ConversationTaskDependency{
+				ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: id, AgreementRevision: 1, BriefVersion: 1},
+				Digest:                      mustConversationDigest(values), Values: values,
+			}
+		}
+	}
+	states, err := service.dependencyStateCollections(t.Context(), delegations, reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := range states {
+		if len(states[index]) != 10 {
+			t.Fatalf("Task %d dependency states=%d want=10", index, len(states[index]))
+		}
+	}
+	if probe.calls != 1 || len(probe.widths) != 1 || probe.widths[0] != 100 || policy.batchCalls != 1 || policy.singularCalls != 0 {
+		t.Fatalf("publication_calls=%d widths=%v policy_batch=%d policy_singular=%d", probe.calls, probe.widths, policy.batchCalls, policy.singularCalls)
+	}
+}
+
 type dependencySourceTestRepository struct {
 	*contractPublicationTestRepository
 	upstream sdk.ConversationDelegation

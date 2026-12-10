@@ -128,7 +128,7 @@ func (s *AgentTaskRunStore) claimAgentTaskCandidate(ctx context.Context, tx *sql
 	if err != nil || !updated {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	if err = s.readyQueue.advanceTurns(ctx, tx, agentRunKindTask, "", candidate.scopeKey, "", "", now); err != nil {
+	if err = s.readyQueue.advanceTurns(ctx, tx, agentRunKindTask, "", candidate.scopeKey, candidate.runID, "", "", now); err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
 	load, loadArgs, err := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, candidate.scopeKey).

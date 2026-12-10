@@ -123,11 +123,13 @@ type conversationTaskRepositoryPorts struct {
 	businessEvents  persistence.BusinessEventConversationTaskMutationRepository
 	workBudget      conversationWorkBudgetReader
 	workAccounting  conversationWorkAccountingReader
+	workBatch       dataaccess.ConversationTaskWorkBatchReader
 	harness         conversationTaskHarnessRepository
 }
 
 type conversationContentRepositoryPorts struct {
 	artifacts               persistence.ConversationArtifactRepository
+	taskArtifacts           dataaccess.ConversationTaskArtifactBatchReader
 	artifactRecords         dataaccess.ConversationArtifactRecordBatchReader
 	artifactMutations       persistence.ConversationArtifactMutationRepository
 	attachments             persistence.ConversationAttachmentRepository
@@ -231,10 +233,12 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		businessEvents:  conversationRepositoryPort[persistence.BusinessEventConversationTaskMutationRepository](repo),
 		workBudget:      conversationRepositoryPort[conversationWorkBudgetReader](repo),
 		workAccounting:  conversationRepositoryPort[conversationWorkAccountingReader](repo),
+		workBatch:       conversationRepositoryPort[dataaccess.ConversationTaskWorkBatchReader](repo),
 		harness:         conversationRepositoryPort[conversationTaskHarnessRepository](repo),
 	}
 	ports.content = conversationContentRepositoryPorts{
 		artifacts:               conversationRepositoryPort[persistence.ConversationArtifactRepository](repo),
+		taskArtifacts:           conversationRepositoryPort[dataaccess.ConversationTaskArtifactBatchReader](repo),
 		artifactRecords:         conversationRepositoryPort[dataaccess.ConversationArtifactRecordBatchReader](repo),
 		artifactMutations:       conversationRepositoryPort[persistence.ConversationArtifactMutationRepository](repo),
 		attachments:             conversationRepositoryPort[persistence.ConversationAttachmentRepository](repo),
@@ -289,6 +293,9 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		if ports.content.artifacts != nil && ports.content.artifactRecords == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("artifact:v1 requires artifact-record-batch:v1"))
 		}
+		if ports.content.artifacts != nil && ports.tasks.reads != nil && ports.content.taskArtifacts == nil {
+			diagnostics = append(diagnostics, fmt.Errorf("artifact:v1 plus task-read:v1 requires task-artifact-batch:v1"))
+		}
 		if ports.tasks.workers != nil && ports.tasks.harness == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("task-worker:v1 requires task-harness-admission:v1"))
 		}
@@ -297,6 +304,9 @@ func compileConversationRepositoryPorts(repo persistence.ConversationRepository,
 		}
 		if ports.tasks.completions != nil && ports.tasks.completionReads == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("task-completion:v1 requires task-completion-read-batch:v1"))
+		}
+		if ports.tasks.workAccounting != nil && ports.tasks.workBatch == nil {
+			diagnostics = append(diagnostics, fmt.Errorf("work-accounting:v1 requires task-work-batch:v1"))
 		}
 		if ports.collaboration.collaboration != nil && ports.collaboration.peerHarness == nil {
 			diagnostics = append(diagnostics, fmt.Errorf("collaboration:v1 requires peer-harness-admission:v1"))
@@ -318,7 +328,7 @@ func compileConversationRepositoryCapabilityDescriptor(ports *conversationReposi
 		value any
 	}{
 		{"agent-ancestry:v1", ports.collaboration.agentAncestry}, {"agent-discovery:v1", ports.collaboration.agentDiscovery},
-		{"artifact-mutation:v1", ports.content.artifactMutations}, {"artifact-record-batch:v1", ports.content.artifactRecords}, {"artifact:v1", ports.content.artifacts}, {"attachment:v1", ports.content.attachments},
+		{"artifact-mutation:v1", ports.content.artifactMutations}, {"artifact-record-batch:v1", ports.content.artifactRecords}, {"artifact:v1", ports.content.artifacts}, {"attachment:v1", ports.content.attachments}, {"task-artifact-batch:v1", ports.content.taskArtifacts},
 		{"business-event-task:v1", ports.tasks.businessEvents}, {"capacity:v1", ports.core.capacity}, {"code-execution:v1", ports.execution.code}, {"conversation-record-batch:v1", ports.core.conversations},
 		{"collaboration:v1", ports.collaboration.collaboration}, {"commit-decision:v1", ports.core.commits}, {"confirmation-batch:v1", ports.execution.confirmationBatch},
 		{"contract-publication-batch:v1", ports.sources.contractBatch}, {"contract-publication:v1", ports.sources.contracts},
@@ -335,7 +345,7 @@ func compileConversationRepositoryCapabilityDescriptor(ports *conversationReposi
 		{"run-runtime-validation:v1", ports.core.runtimeValidator}, {"run:v1", ports.core.runs}, {"scheduled-task:v1", ports.tasks.scheduled},
 		{"source-authority-batch:v1", ports.sources.authorityBatch}, {"source-authority:v1", ports.sources.authorities}, {"source-release-batch:v1", ports.sources.releaseBatch}, {"source-release:v1", ports.sources.releases}, {"source-snapshot-batch:v1", ports.sources.snapshotBatch}, {"source:v1", ports.sources.sources},
 		{"task-agreement:v1", ports.tasks.agreements}, {"task-completion-read-batch:v1", ports.tasks.completionReads}, {"task-completion:v1", ports.tasks.completions}, {"task-control:v1", ports.tasks.controls}, {"task-harness-admission:v1", ports.tasks.harness}, {"task-mutation:v1", ports.tasks.mutations}, {"task-plan:v1", ports.tasks.plans}, {"task-read-batch:v1", ports.tasks.readBatch}, {"task-read:v1", ports.tasks.reads}, {"task-worker:v1", ports.tasks.workers},
-		{"tool-confirmation-batch:v1", ports.execution.toolConfirmations}, {"tool-rejection-batch:v1", ports.execution.toolRejections}, {"work-accounting:v1", ports.tasks.workAccounting}, {"work-budget:v1", ports.tasks.workBudget},
+		{"tool-confirmation-batch:v1", ports.execution.toolConfirmations}, {"tool-rejection-batch:v1", ports.execution.toolRejections}, {"work-accounting:v1", ports.tasks.workAccounting}, {"work-budget:v1", ports.tasks.workBudget}, {"task-work-batch:v1", ports.tasks.workBatch},
 	}
 	names := make([]string, 0, len(values)+1)
 	names = append(names, "conversation-base:v1")

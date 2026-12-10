@@ -810,6 +810,66 @@ func TestConversationReadyQueuePostgreSQLStatementBudget(t *testing.T) {
 	}
 }
 
+func TestConversationReadyQueuePostgreSQLConcurrentClaimsRemainUnique(t *testing.T) {
+	const (
+		runCount = 64
+		workers  = 16
+	)
+	fixture := newPostgresHarnessFixture(t)
+	repository, authority := fixture.prepareConversationClaims(t, runCount, false)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	start := make(chan struct{})
+	claims := make(chan agentpersistence.ConversationClaim, runCount)
+	errorsByWorker := make(chan error, workers)
+	var claimed atomic.Int64
+	var wait sync.WaitGroup
+	wait.Add(workers)
+	for workerIndex := 0; workerIndex < workers; workerIndex++ {
+		go func(workerIndex int) {
+			defer wait.Done()
+			<-start
+			owner := fmt.Sprintf("postgres-concurrent-worker-%02d", workerIndex)
+			for claimed.Load() < runCount {
+				claim, found, err := repository.Claim(ctx, authority.RuntimeID, owner, time.Minute)
+				if err != nil {
+					errorsByWorker <- fmt.Errorf("worker %d claim: %w", workerIndex, err)
+					return
+				}
+				if !found {
+					if ctx.Err() != nil {
+						errorsByWorker <- ctx.Err()
+						return
+					}
+					continue
+				}
+				claimed.Add(1)
+				claims <- claim
+			}
+		}(workerIndex)
+	}
+	close(start)
+	wait.Wait()
+	close(claims)
+	close(errorsByWorker)
+	for err := range errorsByWorker {
+		t.Error(err)
+	}
+	seen := make(map[string]agentpersistence.ConversationClaim, runCount)
+	for claim := range claims {
+		if prior, duplicate := seen[claim.Run.ID]; duplicate {
+			t.Fatalf("Conversation Run %q was claimed twice: first=%+v second=%+v", claim.Run.ID, prior, claim)
+		}
+		if claim.Fence != 2 || claim.Owner == "" || claim.Run.Status != "running" {
+			t.Fatalf("invalid concurrent claim: %+v", claim)
+		}
+		seen[claim.Run.ID] = claim
+	}
+	if len(seen) != runCount || claimed.Load() != runCount {
+		t.Fatalf("unique claims=%d claimed_counter=%d want=%d", len(seen), claimed.Load(), runCount)
+	}
+}
+
 func TestConversationHeartbeatPostgreSQLDistinguishesTerminalReleaseFromTakeover(t *testing.T) {
 	fixture := newPostgresHarnessFixture(t)
 	repository := newTestConversationStore(t, fixture.store)

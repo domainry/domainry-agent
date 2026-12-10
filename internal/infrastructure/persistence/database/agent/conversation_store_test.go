@@ -553,3 +553,32 @@ func TestConversationDraftCommitReplayAndAttemptFence(t *testing.T) {
 		t.Fatal("snapshot event cursor mismatch", err)
 	}
 }
+
+func TestConversationDeltaDoesNotRewriteColdRunPayload(t *testing.T) {
+	store, database := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	authority := conversationTestAuthority()
+	conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "delta-cold-payload"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run, err := repo.Enqueue(t.Context(), conversation.ID, agentsdk.ConversationSend{ClientMessageID: "delta-cold-payload-message", Message: "question"}, authority)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, found, err := repo.Claim(t.Context(), authority.RuntimeID, "delta-cold-payload-worker", time.Minute)
+	if err != nil || !found {
+		t.Fatalf("claim found=%v err=%v", found, err)
+	}
+	trigger := `CREATE TRIGGER reject_cold_payload_rewrite BEFORE UPDATE OF payload_json ON _agent_runs WHEN OLD.run_id='` + run.ID + `' BEGIN SELECT RAISE(ABORT, 'cold payload rewritten'); END`
+	if _, err = database.ExecContext(t.Context(), trigger); err != nil {
+		t.Fatal(err)
+	}
+	if err = repo.AppendDelta(t.Context(), claim, 0, "durable delta"); err != nil {
+		t.Fatalf("AppendDelta rewrote cold payload: %v", err)
+	}
+	snapshot, err := repo.Run(t.Context(), conversation.ID, run.ID, authority)
+	if err != nil || snapshot.DraftText != "durable delta" {
+		t.Fatalf("draft=%q err=%v", snapshot.DraftText, err)
+	}
+}

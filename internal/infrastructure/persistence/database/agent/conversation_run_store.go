@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -30,6 +31,7 @@ type conversationRunRow struct {
 	Owner                    string
 	Fence, Expires, EventSeq int64
 	TraceContext             json.RawMessage
+	DurablePayload           json.RawMessage
 	EligibleAt               time.Time
 	KernelStatus             harness.RunState
 	KernelAttemptNumber      uint32
@@ -236,6 +238,7 @@ func decodeConversationRun(raw, envelopeJSON []byte, authority agentsdk.Conversa
 		v.HarnessEnvelope = cloneHarnessRunEnvelope(&envelope)
 	}
 	v.TraceContext = append(json.RawMessage(nil), durable.TraceContext...)
+	v.DurablePayload = append(json.RawMessage(nil), raw...)
 	v.EligibleAt = time.UnixMilli(physical.eligibleAt).UTC()
 	v.Run.RequestHash = requestHash
 	v.Run.LastEventSeq = v.EventSeq
@@ -243,16 +246,20 @@ func decodeConversationRun(raw, envelopeJSON []byte, authority agentsdk.Conversa
 }
 
 func conversationRunPayload(v conversationRunRow) ([]byte, error) {
-	raw, err := marshalDurableJSON(conversationRunDurablePayload{
-		Agent: v.Run.Agent, Lifecycle: v.Run.Lifecycle, Plan: v.Run.Plan, Steps: v.Run.Steps,
-		Interaction: v.Run.Interaction, WriteScope: v.Run.WriteScope, BackgroundTask: v.Run.BackgroundTask,
-		Usage: v.Run.Usage, Context: v.Run.Context, Memory: v.Run.Memory,
-		TraceContext: append(json.RawMessage(nil), v.TraceContext...),
-	})
+	raw, err := marshalDurableJSON(conversationRunDurableState(v))
 	if err != nil {
 		return nil, fmt.Errorf("encode durable Conversation Run %s: %w", v.Run.ID, err)
 	}
 	return raw, nil
+}
+
+func conversationRunDurableState(v conversationRunRow) conversationRunDurablePayload {
+	return conversationRunDurablePayload{
+		Agent: v.Run.Agent, Lifecycle: v.Run.Lifecycle, Plan: v.Run.Plan, Steps: v.Run.Steps,
+		Interaction: v.Run.Interaction, WriteScope: v.Run.WriteScope, BackgroundTask: v.Run.BackgroundTask,
+		Usage: v.Run.Usage, Context: v.Run.Context, Memory: v.Run.Memory,
+		TraceContext: append(json.RawMessage(nil), v.TraceContext...),
+	}
 }
 
 func cloneHarnessRunEnvelope(envelope *harness.RunEnvelope) *harness.RunEnvelope {
@@ -317,10 +324,17 @@ func (s *ConversationStore) saveRunState(ctx context.Context, tx *sql.Tx, v, old
 	if err != nil {
 		return err
 	}
-	builder := query.NewUpdateBuilder(s.store.Renderer(), agentRunTable).Set("payload_json", payload).Set("authority_tenant_id", v.Authority.TenantID).Set("user_id", v.Authority.UserID).Set("role_key", v.Authority.RoleKey).Set("conversation_agent_id", conversationRunAgentID(v.Run)).Set("status", v.Run.Status).Set("memory_candidate_state", memoryCandidateState(v.Run.Memory)).Set("lease_owner", v.Owner).Set("fencing_token", v.Fence).Set("lease_expires_at", v.Expires).Set("event_seq", v.EventSeq).
+	builder := query.NewUpdateBuilder(s.store.Renderer(), agentRunTable).Set("authority_tenant_id", v.Authority.TenantID).Set("user_id", v.Authority.UserID).Set("role_key", v.Authority.RoleKey).Set("conversation_agent_id", conversationRunAgentID(v.Run)).Set("status", v.Run.Status).Set("memory_candidate_state", memoryCandidateState(v.Run.Memory)).Set("lease_owner", v.Owner).Set("fencing_token", v.Fence).Set("lease_expires_at", v.Expires).Set("event_seq", v.EventSeq).
 		Set("conversation_attempt", v.Run.Attempt).Set("conversation_user_seq", v.Run.UserSeq).Set("conversation_assistant_message_id", v.Run.AssistantMessageID).Set("conversation_last_input_seq", v.Run.LastInputSeq).Set("conversation_error_code", v.Run.ErrorCode).Set("updated_at", v.Run.UpdatedAt.UnixMilli()).
 		Set("conversation_draft_text", v.Run.DraftText).Set("conversation_draft_bytes", v.Run.DraftBytes).Set("conversation_draft_message_id", v.Run.DraftMessageID).Set("conversation_draft_message_seq", v.Run.DraftMessageSeq).Set("conversation_model", v.Run.Model).Set("conversation_eligible_at", v.EligibleAt.UnixMilli()).
 		Set("conversation_model_present", v.ModelPresent).Set("conversation_model_run_attempt", v.ModelRunAttempt).Set("conversation_model_step", v.ModelStep).Set("conversation_model_attempt", v.ModelAttempt)
+	// Compare against the immutable bytes read from the database. Run rows are
+	// copied by value throughout the transition code, so slices and maps in an
+	// in-memory "old" value may share backing storage with the candidate and
+	// cannot safely serve as a dirty-check baseline.
+	if !bytes.Equal(payload, old.DurablePayload) {
+		builder.Set("payload_json", payload)
+	}
 	if bindKernelFence {
 		builder.Set("kernel_lease_owner", v.Owner).Set("kernel_fencing_token", v.Fence)
 	}
@@ -617,7 +631,7 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 		if saveErr := s.saveClaimedRun(ctx, tx, v, old); saveErr != nil {
 			return saveErr
 		}
-		if schedulerErr := s.readyQueue.advanceTurns(ctx, tx, agentRunKindConversation, runtimeID, conversationRunTenantKey(v.Authority), "owner_key", conversationOwner(v.Authority), now); schedulerErr != nil {
+		if schedulerErr := s.readyQueue.advanceTurns(ctx, tx, agentRunKindConversation, runtimeID, conversationRunTenantKey(v.Authority), v.Run.ID, "owner_key", conversationOwner(v.Authority), now); schedulerErr != nil {
 			return schedulerErr
 		}
 		claim = agentpersistence.ConversationClaim{Authority: v.Authority, Run: v.Run, Owner: owner, Fence: v.Fence, ExpiresAt: time.UnixMilli(v.Expires), TraceContext: append(json.RawMessage(nil), v.TraceContext...), EligibleAt: v.EligibleAt}
