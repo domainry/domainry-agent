@@ -188,6 +188,117 @@ func TestConversationUseCasesCannotRetainConcreteCompositionGraphOrPeers(t *test
 	}
 }
 
+func TestConversationExecutionUseCasesOwnsFiveDisjointCapabilityPorts(t *testing.T) {
+	wantPorts := map[string]bool{
+		"conversationExecutionStateDependencies":               true,
+		"conversationExecutionModelDependencies":               true,
+		"conversationExecutionToolDependencies":                true,
+		"conversationExecutionSourceAuthorizationDependencies": true,
+		"conversationExecutionLifecycleDependencies":           true,
+	}
+	useCases, err := parser.ParseFile(token.NewFileSet(), "conversation_use_cases.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundPorts := map[string]bool{}
+	for _, declaration := range useCases.Decls {
+		general, ok := declaration.(*ast.GenDecl)
+		if !ok || general.Tok != token.TYPE {
+			continue
+		}
+		for _, specification := range general.Specs {
+			typeSpec, ok := specification.(*ast.TypeSpec)
+			if !ok || typeSpec.Name.Name != "conversationExecutionUseCases" {
+				continue
+			}
+			structure, ok := typeSpec.Type.(*ast.StructType)
+			if !ok {
+				t.Fatal("conversationExecutionUseCases must be a struct")
+			}
+			for _, field := range structure.Fields.List {
+				identifier, embedded := field.Type.(*ast.Ident)
+				if embedded && wantPorts[identifier.Name] {
+					foundPorts[identifier.Name] = true
+				}
+				ast.Inspect(field.Type, func(node ast.Node) bool {
+					identifier, ok := node.(*ast.Ident)
+					if ok && (identifier.Name == "conversationExecutionUseCasesDependencies" || identifier.Name == "conversationUseCaseGraph" || strings.HasSuffix(identifier.Name, "UseCases")) {
+						t.Errorf("Execution retains aggregate or peer dependency %s", identifier.Name)
+					}
+					return true
+				})
+			}
+		}
+	}
+	for name := range wantPorts {
+		if !foundPorts[name] {
+			t.Errorf("Execution capability port %s is not held explicitly", name)
+		}
+	}
+
+	dependencies, err := parser.ParseFile(token.NewFileSet(), "conversation_execution_dependencies.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundInterfaces := map[string]bool{}
+	methodOwners := map[string]string{}
+	for _, declaration := range dependencies.Decls {
+		general, ok := declaration.(*ast.GenDecl)
+		if !ok || general.Tok != token.TYPE {
+			continue
+		}
+		for _, specification := range general.Specs {
+			typeSpec, ok := specification.(*ast.TypeSpec)
+			if !ok || !wantPorts[typeSpec.Name.Name] {
+				continue
+			}
+			contract, ok := typeSpec.Type.(*ast.InterfaceType)
+			if !ok {
+				t.Errorf("Execution capability port %s is not an interface", typeSpec.Name.Name)
+				continue
+			}
+			foundInterfaces[typeSpec.Name.Name] = true
+			if len(contract.Methods.List) == 0 || len(contract.Methods.List) > 20 {
+				t.Errorf("Execution capability port %s has %d members; keep each cohesive and bounded", typeSpec.Name.Name, len(contract.Methods.List))
+			}
+			for _, method := range contract.Methods.List {
+				if len(method.Names) != 1 {
+					t.Errorf("Execution capability port %s embeds another interface", typeSpec.Name.Name)
+					continue
+				}
+				name := method.Names[0].Name
+				if owner := methodOwners[name]; owner != "" {
+					t.Errorf("Execution dependency %s belongs to both %s and %s", name, owner, typeSpec.Name.Name)
+				}
+				methodOwners[name] = typeSpec.Name.Name
+				ast.Inspect(method.Type, func(node ast.Node) bool {
+					identifier, ok := node.(*ast.Ident)
+					if ok && (identifier.Name == "ConversationService" || identifier.Name == "conversationUseCaseGraph" || strings.HasSuffix(identifier.Name, "UseCases")) {
+						t.Errorf("Execution capability %s exposes concrete composition type %s", name, identifier.Name)
+					}
+					return true
+				})
+			}
+		}
+	}
+	for name := range wantPorts {
+		if !foundInterfaces[name] {
+			t.Errorf("missing Execution capability interface %s", name)
+		}
+	}
+	if len(methodOwners) != 54 {
+		t.Errorf("Execution external capability inventory=%d want=54; classify additions explicitly and remove obsolete dependencies", len(methodOwners))
+	}
+
+	state := &conversationUseCaseState{}
+	execution := (&ConversationService{conversationUseCaseState: state}).bindConversationUseCases().conversationExecutionUseCases
+	if execution.conversationExecutionStateDependencies == nil || execution.conversationExecutionModelDependencies == nil ||
+		execution.conversationExecutionToolDependencies == nil || execution.conversationExecutionSourceAuthorizationDependencies == nil ||
+		execution.conversationExecutionLifecycleDependencies == nil {
+		t.Fatal("Conversation composition did not bind every Execution capability port")
+	}
+}
+
 func TestConversationConstructionDoesNotInferDependenciesAtRuntime(t *testing.T) {
 	for _, path := range []string{"conversation_service.go", "conversation_repository_ports.go"} {
 		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)

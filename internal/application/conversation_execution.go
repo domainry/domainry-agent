@@ -632,7 +632,7 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 		messages = view.Apply(messages)
 	}
 	maxSteps, maxToolCalls, maxOutputBytes, _ := s.conversationRunLimits(claim)
-	terminalPolicy := newConversationExecutionTerminalPolicy(s.conversationExecutionUseCasesDependencies, kernelSession, claim, maxSteps)
+	terminalPolicy := newConversationExecutionTerminalPolicy(s, kernelSession, claim, maxSteps)
 	toolAdmission, err := newConversationToolAdmissionPolicy(maxToolCalls)
 	if err != nil {
 		return agentsdk.ConversationModelResult{}, err

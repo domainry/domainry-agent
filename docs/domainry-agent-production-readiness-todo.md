@@ -235,7 +235,7 @@
 实现范围：
 
 - [x] 增加可重复的包级 Fan-in、Fan-out、接口成员数、构造依赖数和文件/代码量基线报告。
-- [ ] 先按执行状态、模型调用、工具执行、来源授权、生命周期五类能力拆分 Execution 依赖。
+- [x] 先按执行状态、模型调用、工具执行、来源授权、生命周期五类能力拆分 Execution 依赖。
 - [ ] 再按同样原则收敛 Tool 和 Task 依赖，禁止重新注入完整 Composition Graph。
 - [ ] 只移动依赖方向已经稳定的叶子能力；如果会制造 Import Cycle，则先在原包内形成明确组件边界。
 - [ ] 为每个拆分增加架构约束测试，防止 Use Case 重新持有 Facade、Peer Use Case 或完整 Graph。
@@ -246,6 +246,8 @@
 - 包级 `fan_out` 是生产文件的去重直接 Import 数；`local_fan_in`/`local_fan_out` 只统计当前模块包之间的边。测试文件计入文件数和代码行，但不会污染生产依赖图、接口或构造依赖。
 - 接口同时记录直接成员和递归展开的本包方法，防止把 56 项大接口改写成若干嵌入接口后制造虚假的复杂度下降；构造依赖按生产构造函数的显式入参数量计算；命名 Struct 字段数用于持续观察共享 State。
 - 本次机器可读基线为 `docs/benchmarks/domainry-agent-application-architecture-baseline-2026-12-11.json`，覆盖 55 个包。`internal/application` 的生产/测试文件为 `195/137`、生产/测试行数为 `48,052/20,889`、直接 Import 为 `58`、本模块 Fan-in/Fan-out 均为 `12`。最大构造依赖是 `newConversationPlanInputBatch=9`。
+- Execution 不再持有 56 项聚合接口，改为显式持有 `state=12`、`model=12`、`tool=7`、`source_authorization=19`、`lifecycle=4` 五个互不重叠的 Port。原聚合接口嵌入的 Terminal/Authorized Result 共 7 项里有 4 项是 Execution 自身方法，现由 Execution 直接满足窄策略接口，不再通过 Composition Graph 把自己反向注入自己。
+- 架构测试固定五个 Port 的显式持有、每类最多 20 项、54 项外部能力不得跨类重复，并禁止 Port 暴露 Facade、Peer Use Case 或完整 Graph；Composition 逐项绑定五个 Port，缺少任意一项都会失败。
 
 验收标准：
 
