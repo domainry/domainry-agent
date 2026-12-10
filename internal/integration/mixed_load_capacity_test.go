@@ -712,6 +712,62 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	}
 	stopMonitor := observer.start(ctx)
 	loadStarted := time.Now()
+	finalized := false
+	finalizeEvidence := func() error {
+		if finalized {
+			return nil
+		}
+		finalized = true
+		stopMonitor()
+		model.release()
+		finalizeContext, finalizeCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer finalizeCancel()
+
+		closeErr := binding.Close(finalizeContext)
+		closed = true
+		report.ElapsedSeconds = time.Since(loadStarted).Seconds()
+		report.Locks, report.Resources = observer.finish()
+		trace := postgres.QueryTraceSnapshot()
+		report.Statements, report.QueryErrors = trace.Statements, trace.Errors
+		report.TransientQueryRetries = trace.TransientErrors
+		report.TransientQueryErrorSamples = append([]string(nil), trace.TransientErrorSamples...)
+		report.QueryErrorSamples = append([]string(nil), trace.ErrorSamples...)
+		report.ClaimCandidateStatements, report.SuccessfulClaimCandidateRows = trace.ClaimStatements, trace.ClaimRows
+		if report.SuccessfulClaimCandidateRows > 0 {
+			report.ClaimCandidateAttemptsPerSuccessful = float64(report.ClaimCandidateStatements) / float64(report.SuccessfulClaimCandidateRows)
+		}
+		report.StatementsPerRun = float64(trace.Statements) / float64(config.Runs)
+		report.ClaimLatency = durationPercentiles(trace.ClaimDurations)
+		walBytes, walErr := observer.walBytes(finalizeContext, startLSN)
+		if walErr == nil {
+			report.WALBytes = walBytes
+			report.WALBytesPerRun = float64(walBytes) / float64(config.Runs)
+		}
+		poolEnd := postgres.Database().Stats()
+		report.Pool = capacityPoolEvidence{
+			MaxOpen: poolEnd.MaxOpenConnections, WaitCount: poolEnd.WaitCount - poolStart.WaitCount,
+			WaitDurationMS:    (poolEnd.WaitDuration - poolStart.WaitDuration).Milliseconds(),
+			MaxIdleClosed:     poolEnd.MaxIdleClosed - poolStart.MaxIdleClosed,
+			MaxLifetimeClosed: poolEnd.MaxLifetimeClosed - poolStart.MaxLifetimeClosed, InUseAtEnd: poolEnd.InUse,
+		}
+		report.ProviderStarts, _ = model.snapshot()
+		interactiveLatency, interactiveLatencyErr := interactiveQueueLatency(finalizeContext, observer, model)
+		if interactiveLatencyErr == nil {
+			report.InteractiveQueueToExecution = interactiveLatency
+		}
+		statuses, terminalRuns, statusErr := capacityRunStatuses(finalizeContext, observer)
+		if statusErr == nil {
+			report.RunStatuses = statuses
+			if report.ElapsedSeconds > 0 {
+				report.ThroughputRPS = float64(terminalRuns) / report.ElapsedSeconds
+			}
+		}
+		integrityErr := loadCapacityIntegrity(finalizeContext, observer, &report, taskHost, interactiveHost)
+		return errors.Join(closeErr, walErr, interactiveLatencyErr, statusErr, integrityErr)
+	}
+	defer func() {
+		returnErr = errors.Join(returnErr, finalizeEvidence())
+	}()
 
 	startTask := func(index int) error {
 		runID := fmt.Sprintf("capacity-task-%06d", index)
@@ -825,46 +881,7 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 		stopMonitor()
 		return report, interactiveErr
 	}
-	report.ElapsedSeconds = time.Since(loadStarted).Seconds()
-	report.ThroughputRPS = float64(config.Runs) / report.ElapsedSeconds
-	stopMonitor()
-
-	closeCtx, closeCancel := context.WithTimeout(context.Background(), 30*time.Second)
-	closeErr := binding.Close(closeCtx)
-	closeCancel()
-	closed = true
-	if closeErr != nil {
-		return report, closeErr
-	}
-	report.Locks, report.Resources = observer.finish()
-	trace := postgres.QueryTraceSnapshot()
-	report.Statements, report.QueryErrors = trace.Statements, trace.Errors
-	report.TransientQueryRetries = trace.TransientErrors
-	report.TransientQueryErrorSamples = append([]string(nil), trace.TransientErrorSamples...)
-	report.QueryErrorSamples = append([]string(nil), trace.ErrorSamples...)
-	report.ClaimCandidateStatements, report.SuccessfulClaimCandidateRows = trace.ClaimStatements, trace.ClaimRows
-	if report.SuccessfulClaimCandidateRows > 0 {
-		report.ClaimCandidateAttemptsPerSuccessful = float64(report.ClaimCandidateStatements) / float64(report.SuccessfulClaimCandidateRows)
-	}
-	report.StatementsPerRun = float64(trace.Statements) / float64(config.Runs)
-	report.ClaimLatency = durationPercentiles(trace.ClaimDurations)
-	if report.WALBytes, err = observer.walBytes(ctx, startLSN); err != nil {
-		return report, err
-	}
-	report.WALBytesPerRun = float64(report.WALBytes) / float64(config.Runs)
-	poolEnd := postgres.Database().Stats()
-	report.Pool = capacityPoolEvidence{
-		MaxOpen: poolEnd.MaxOpenConnections, WaitCount: poolEnd.WaitCount - poolStart.WaitCount,
-		WaitDurationMS:    (poolEnd.WaitDuration - poolStart.WaitDuration).Milliseconds(),
-		MaxIdleClosed:     poolEnd.MaxIdleClosed - poolStart.MaxIdleClosed,
-		MaxLifetimeClosed: poolEnd.MaxLifetimeClosed - poolStart.MaxLifetimeClosed, InUseAtEnd: poolEnd.InUse,
-	}
-	report.ProviderStarts, _ = model.snapshot()
-	report.InteractiveQueueToExecution, err = interactiveQueueLatency(ctx, observer, model)
-	if err != nil {
-		return report, err
-	}
-	if err = loadCapacityIntegrity(ctx, observer, &report, taskHost, interactiveHost); err != nil {
+	if err = finalizeEvidence(); err != nil {
 		return report, err
 	}
 	report.Phase = "validation"

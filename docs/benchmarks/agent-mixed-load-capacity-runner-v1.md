@@ -43,3 +43,5 @@ Runner 在 General Worker 被受控长 Task 占满时注入 Interactive 请求�
 Ready Queue 固定单次 Claim 语句预算由 PostgreSQL acceptance test 的 `statementsPerClaim` 断言负责；容量 JSON 记录所有候选 Claim 尝试、成功候选行和空轮询造成的尝试/成功比。两者含义不同，不能用轮询比值冒充单次事务 SQL 预算。
 
 每次测试创建独立临时 schema，并由测试清理函数删除。失败证据也会先写 JSON；不得删除失败样本后只保留重跑成功结果。
+
+成功、超时和中途失败共用同一个 evidence finalizer：停止 Runtime 后统一采集 Run 状态、Provider 启动数、SQL/`40001`、连接池、锁等待、WAL、Goroutine、Heap 和完整性结果。失败报告不得以提前返回为由留下全零指标。
