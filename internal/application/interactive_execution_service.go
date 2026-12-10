@@ -22,19 +22,20 @@ import (
 )
 
 type InteractiveExecutionDependencies struct {
-	State         agentpersistence.AgentInteractiveStateService
-	Runner        agentsdk.InteractiveRunner
-	Host          agentmodulehost.InteractiveHost
-	Audit         agentmodulehost.AuditHost
-	Proposals     *ProposalService
-	Now           func() time.Time
-	NewID         func() (string, error)
-	WakeTask      func(context.Context, string, string)
-	TaskModel     enterprisetask.ModelSnapshotProvider
-	TaskHandlers  interface{ HarnessHandlerDigest() agentharness.Digest }
-	ReleaseDigest agentharness.Digest
-	WorkerID      string
-	LeaseTTL      time.Duration
+	State                agentpersistence.AgentInteractiveStateService
+	Runner               agentsdk.InteractiveRunner
+	Host                 agentmodulehost.InteractiveHost
+	Audit                agentmodulehost.AuditHost
+	Proposals            *ProposalService
+	Now                  func() time.Time
+	NewID                func() (string, error)
+	WakeTask             func(context.Context, string, string)
+	TaskModel            enterprisetask.ModelSnapshotProvider
+	TaskHandlers         interface{ HarnessHandlerDigest() agentharness.Digest }
+	ReleaseDigest        agentharness.Digest
+	WorkerID             string
+	LeaseTTL             time.Duration
+	EffectResourceLimits execution.EffectResourceLimits
 }
 
 // InteractiveExecutionService owns the conversation execution use case.
@@ -55,6 +56,7 @@ type InteractiveExecutionService struct {
 	taskHandlers  interface{ HarnessHandlerDigest() agentharness.Digest }
 	taskCompiler  *enterprisetask.RunCompiler
 	modelEffects  interactiveModelEffectExecutor
+	effectLimits  execution.EffectResourceLimits
 	handlerDigest agentharness.Digest
 	releaseDigest agentharness.Digest
 	modelErr      error
@@ -90,10 +92,14 @@ func NewInteractiveExecutionService(dependencies InteractiveExecutionDependencie
 		newID = newAgentExecutionID
 	}
 	ports := compileInteractiveExecutionPorts(dependencies.State)
+	effectLimits := dependencies.EffectResourceLimits
+	if !effectLimits.Valid() {
+		effectLimits = execution.DefaultEffectResourceLimits()
+	}
 	service := &InteractiveExecutionService{
 		state: dependencies.State, runner: dependencies.Runner, host: dependencies.Host, audit: dependencies.Audit, proposals: dependencies.Proposals,
 		ports: ports,
-		now:   now, newID: newID, wakeTask: dependencies.WakeTask, runCompiler: enterpriseinteractive.NewRunCompiler(),
+		now:   now, newID: newID, wakeTask: dependencies.WakeTask, runCompiler: enterpriseinteractive.NewRunCompiler(), effectLimits: effectLimits,
 		taskModel: dependencies.TaskModel, taskHandlers: dependencies.TaskHandlers, taskCompiler: enterprisetask.NewRunCompiler(),
 	}
 	service.releaseDigest = dependencies.ReleaseDigest
@@ -116,7 +122,7 @@ func NewInteractiveExecutionService(dependencies InteractiveExecutionDependencie
 			registry, service.modelErr = harnessports.NewEffectRegistry(handler)
 			if service.modelErr == nil {
 				var dispatcher *execution.EffectDispatcher
-				dispatcher, service.modelErr = execution.NewEffectDispatcher(registry)
+				dispatcher, service.modelErr = execution.NewEffectDispatcherWithResourceLimits(registry, effectLimits)
 				if service.modelErr == nil {
 					var runtime *execution.EffectRuntime
 					runtime, service.modelErr = execution.NewEffectRuntime(dispatcher, 5*time.Second)

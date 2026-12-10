@@ -8,21 +8,23 @@ import (
 	"github.com/domainry/domainry-agent-sdk/modulehost"
 	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
 	agentapplication "github.com/domainry/domainry-agent/internal/application"
+	agentexecution "github.com/domainry/domainry-agent/internal/execution"
 	agenthttp "github.com/domainry/domainry-agent/internal/transport/http/module"
 	"github.com/domainry/domainry-foundation/modulehttp"
 )
 
 type ApplicationAdapterDependencies struct {
-	Binding            agentsdk.Binding
-	DialogState        agentsdk.AgentDialogStateService
-	TaskState          agentpersistence.AgentTaskStateService
-	InteractiveState   agentpersistence.AgentInteractiveStateService
-	ToolLedger         agentpersistence.AgentToolCallLedger
-	TaskExecution      *agentapplication.TaskExecutionService
-	InteractiveRunner  agentsdk.InteractiveRunner
-	Host               modulehost.ApplicationHost
-	TaskOperations     *agentapplication.TaskOperationsService
-	InteractiveRunSlot *agentapplication.RunExecutionSourceSlot
+	Binding                         agentsdk.Binding
+	DialogState                     agentsdk.AgentDialogStateService
+	TaskState                       agentpersistence.AgentTaskStateService
+	InteractiveState                agentpersistence.AgentInteractiveStateService
+	ToolLedger                      agentpersistence.AgentToolCallLedger
+	TaskExecution                   *agentapplication.TaskExecutionService
+	InteractiveRunner               agentsdk.InteractiveRunner
+	Host                            modulehost.ApplicationHost
+	TaskOperations                  *agentapplication.TaskOperationsService
+	InteractiveRunSlot              *agentapplication.RunExecutionSourceSlot
+	InteractiveEffectResourceLimits agentexecution.EffectResourceLimits
 }
 
 // BindApplicationAdapter is the single Module/SaaS composition path for all
@@ -43,6 +45,7 @@ func BindApplicationAdapter(dependencies ApplicationAdapterDependencies) (module
 	execution := agentapplication.NewInteractiveExecutionService(agentapplication.InteractiveExecutionDependencies{
 		State: dependencies.InteractiveState, Runner: dependencies.InteractiveRunner, Host: host.InteractiveAgent(), Audit: host.AuditAgent(), Proposals: proposals,
 		TaskModel: dependencies.TaskExecution, TaskHandlers: dependencies.TaskExecution,
+		EffectResourceLimits: dependencies.InteractiveEffectResourceLimits,
 		WakeTask: func(_ context.Context, tenantID, runID string) {
 			dependencies.TaskExecution.Wake(tenantID, runID)
 		},

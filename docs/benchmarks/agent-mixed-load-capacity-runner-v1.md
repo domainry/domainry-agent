@@ -32,7 +32,7 @@ go test -tags=capacity ./internal/integration -run '^TestPostgreSQLMixedRunCapac
 
 JSON 记录源码、Go/PostgreSQL/CPU、负载比例、Worker Lane 拓扑、Claim 与 Interactive 延迟分位数、吞吐、SQL/Run、WAL/Run、连接池等待、数据库锁等待、Goroutine、Heap、Effect 和一致性结果。
 
-Task 与 Conversation 原先使用了不同的 Model Effect 并发装配：Conversation 按 Worker 数配置，Task 却固定使用通用默认值 `4`。当 Worker 大于 4 时，额外 Task 会被内部资源池判为可重试失败，无法形成目标 Worker 容量。当前 Module Assembly 已把 Task 的既有 Model Effect 资源池容量绑定为 `runtime_workers`；JSON 通过 `task_model_effect_capacity` 固化这个事实。这里没有取消资源池，也没有引入另一套锁。
+Task、Interactive 与 Conversation 原先使用了不同的 Model Effect 并发装配：Conversation 按 Worker 数配置，Task 和 Interactive 却固定使用通用默认值 `4`。当目标并发大于 4 时，额外调用会被内部资源池判为可重试失败，无法形成目标 Worker 容量。当前 Module Assembly 已把 Task 和 Interactive 的既有 Model Effect 资源池容量绑定为 `runtime_workers`；JSON 通过 `task_model_effect_capacity` 和 `interactive_model_effect_capacity` 固化这个事实。这里没有取消资源池，也没有引入另一套锁。
 
 Conversation 的生产上限是单用户最多排队 1,000 个 Run。10,000 Run profile 会按 `conversation_users=ceil(conversation_runs/1000)` 确定性分布到同一 Tenant 的多个用户，而不是放宽现有单用户保护；Tenant 队列上限按本次总 Run 数配置。
 

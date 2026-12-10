@@ -330,6 +330,8 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 	if err = binding.taskExecution.ConfigureEffectResourceLimits(taskEffectLimits); err != nil {
 		return nil, err
 	}
+	binding.interactiveEffectLimits = agentexecution.DefaultEffectResourceLimits()
+	binding.interactiveEffectLimits.Model = runWorkers
 	conversationOptions.ReleaseDigest = releaseDigest
 	binding.interactiveRunSlot, err = agentapplication.NewRunExecutionSourceSlot("interactive")
 	if err != nil {
@@ -578,6 +580,7 @@ type binding struct {
 	conversationToolActions []actioncontract.ActionDefinition
 	monitoring              monitoringmodulehost.Provider
 	monitoringControls      *agentapplication.TaskOperationsService
+	interactiveEffectLimits agentexecution.EffectResourceLimits
 	applicationHostBound    bool
 	closed                  bool
 }
@@ -727,7 +730,8 @@ func (b *binding) BindApplicationHost(host modulehost.ApplicationHost) error {
 	adapter, err := agentcomposition.BindApplicationAdapter(agentcomposition.ApplicationAdapterDependencies{
 		Binding: b, DialogState: b.dialogState, TaskState: b.taskState, InteractiveState: b.interactive,
 		ToolLedger: ledger, TaskExecution: b.taskExecution, InteractiveRunner: b.runner, Host: host, TaskOperations: monitoringControls,
-		InteractiveRunSlot: b.interactiveRunSlot,
+		InteractiveRunSlot:              b.interactiveRunSlot,
+		InteractiveEffectResourceLimits: b.interactiveEffectLimits,
 	})
 	if err != nil {
 		return err

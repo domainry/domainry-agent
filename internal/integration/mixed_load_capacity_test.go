@@ -108,10 +108,11 @@ type capacityLockEvidence struct {
 }
 
 type capacityLaneEvidence struct {
-	RuntimeWorkers             int `json:"runtime_workers"`
-	GeneralWorkers             int `json:"general_workers"`
-	ReservedInteractiveWorkers int `json:"reserved_interactive_workers"`
-	TaskModelEffectCapacity    int `json:"task_model_effect_capacity"`
+	RuntimeWorkers                 int `json:"runtime_workers"`
+	GeneralWorkers                 int `json:"general_workers"`
+	ReservedInteractiveWorkers     int `json:"reserved_interactive_workers"`
+	TaskModelEffectCapacity        int `json:"task_model_effect_capacity"`
+	InteractiveModelEffectCapacity int `json:"interactive_model_effect_capacity"`
 }
 
 type mixedLoadCapacityReport struct {
@@ -611,7 +612,7 @@ func runPostgreSQLMixedLoad(t *testing.T, config mixedLoadConfig) (report mixedL
 	report.Counts = config.counts()
 	report.Lanes = capacityLaneEvidence{
 		RuntimeWorkers: config.Workers, GeneralWorkers: config.Workers - 1,
-		ReservedInteractiveWorkers: 1, TaskModelEffectCapacity: config.Workers,
+		ReservedInteractiveWorkers: 1, TaskModelEffectCapacity: config.Workers, InteractiveModelEffectCapacity: config.Workers,
 	}
 	report.RunStatuses = make(map[string]map[string]int64)
 	report.Environment = capacityEnvironment{GoVersion: runtime.Version(), OS: runtime.GOOS, Architecture: runtime.GOARCH, LogicalCPU: runtime.NumCPU()}
@@ -1092,7 +1093,7 @@ func validateCapacityReport(report mixedLoadCapacityReport) error {
 			return fmt.Errorf("%s provider starts=%d want=%d", kind, report.ProviderStarts[kind], expectation.count)
 		}
 	}
-	if report.Lanes.GeneralWorkers != report.Config.Workers-1 || report.Lanes.ReservedInteractiveWorkers != 1 || report.Lanes.TaskModelEffectCapacity != report.Config.Workers {
+	if report.Lanes.GeneralWorkers != report.Config.Workers-1 || report.Lanes.ReservedInteractiveWorkers != 1 || report.Lanes.TaskModelEffectCapacity != report.Config.Workers || report.Lanes.InteractiveModelEffectCapacity != report.Config.Workers {
 		return fmt.Errorf("runtime lane topology is invalid: %+v", report.Lanes)
 	}
 	if !report.InteractiveStartedWhileGeneralBlocked {
