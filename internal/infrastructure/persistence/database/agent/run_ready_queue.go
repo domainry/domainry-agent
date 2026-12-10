@@ -54,6 +54,11 @@ const (
 // statement each, inside the same transaction as candidate selection/claim.
 type runReadyQueueScheduler struct{ store *Store }
 
+type runReadyQueueTurn struct {
+	queueKey string
+	current  int64
+}
+
 func (scheduler *runReadyQueueScheduler) age(ctx context.Context, tx *sql.Tx, eligible query.Predicate, now time.Time) error {
 	if scheduler == nil || scheduler.store == nil || tx == nil || eligible == nil || now.IsZero() {
 		return fmt.Errorf("Ready Queue aging request is invalid")
@@ -77,9 +82,13 @@ func (scheduler *runReadyQueueScheduler) age(ctx context.Context, tx *sql.Tx, el
 	return nil
 }
 
-func (scheduler *runReadyQueueScheduler) advanceTurns(ctx context.Context, tx *sql.Tx, kind, runtimeID, tenantID, claimedRunID, userColumn, userID string, now time.Time) error {
+func (scheduler *runReadyQueueScheduler) advanceTurns(ctx context.Context, tx *sql.Tx, turn runReadyQueueTurn, kind, runtimeID, tenantID, claimedRunID, userColumn, userID string, now time.Time) error {
 	if scheduler == nil || scheduler.store == nil || tx == nil || strings.TrimSpace(kind) == "" || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(claimedRunID) == "" || now.IsZero() {
 		return fmt.Errorf("Ready Queue fairness turn is invalid")
+	}
+	queueKey := runReadyQueueKey(kind, runtimeID)
+	if turn.queueKey != queueKey || turn.current < 0 || turn.current == 1<<63-1 {
+		return fmt.Errorf("Ready Queue fairness turn reservation is invalid")
 	}
 	var eligible query.Predicate
 	switch kind {
@@ -110,15 +119,29 @@ func (scheduler *runReadyQueueScheduler) advanceTurns(ctx context.Context, tx *s
 	if runtimeID = strings.TrimSpace(runtimeID); runtimeID != "" {
 		predicates = append(predicates, query.Equal("runtime_id", runtimeID))
 	}
-	turn, err := scheduler.nextTurn(ctx, tx, kind, runtimeID, now)
+	next := turn.current + 1
+	updateClock, updateClockArgs, err := query.NewUpdateBuilder(scheduler.store.Renderer(), agentRunSchedulerClockTable).
+		Set("next_sequence", next).Set("updated_at", now.UTC().UnixMilli()).
+		Where(query.And(query.Equal("queue_key", queueKey), query.Equal("next_sequence", turn.current))).Build()
 	if err != nil {
-		return err
+		return fmt.Errorf("build Ready Queue clock advance: %w", err)
+	}
+	clockResult, err := tx.ExecContext(ctx, updateClock, updateClockArgs...)
+	if err != nil {
+		return fmt.Errorf("advance Ready Queue clock: %w", err)
+	}
+	advanced, err := agentTaskExactlyOneRow(clockResult)
+	if err != nil {
+		return fmt.Errorf("inspect Ready Queue clock advance: %w", err)
+	}
+	if !advanced {
+		return fmt.Errorf("Ready Queue clock %q changed concurrently", queueKey)
 	}
 	builder := query.NewUpdateBuilder(scheduler.store.Renderer(), agentRunTable).
-		Set("tenant_turn_seq", turn).
+		Set("tenant_turn_seq", next).
 		Where(query.And(predicates...))
 	if userColumn = strings.TrimSpace(userColumn); userColumn != "" && strings.TrimSpace(userID) != "" {
-		builder = builder.SetExpression("user_turn_seq", query.CaseWhen(query.Equal(userColumn, userID), turn).Else(query.Column("user_turn_seq")))
+		builder = builder.SetExpression("user_turn_seq", query.CaseWhen(query.Equal(userColumn, userID), next).Else(query.Column("user_turn_seq")))
 	}
 	statement, args, err := builder.Build()
 	if err != nil {
@@ -130,58 +153,52 @@ func (scheduler *runReadyQueueScheduler) advanceTurns(ctx context.Context, tx *s
 	return nil
 }
 
-func (scheduler *runReadyQueueScheduler) nextTurn(ctx context.Context, tx *sql.Tx, kind, runtimeID string, now time.Time) (int64, error) {
+func runReadyQueueKey(kind, runtimeID string) string {
 	queueKey := strings.TrimSpace(kind)
 	if runtimeID = strings.TrimSpace(runtimeID); runtimeID != "" {
 		queueKey += ":" + runtimeID
 	}
+	return queueKey
+}
+
+// lockTurn establishes the queue-wide lock before a claimant can lock any Run
+// row. The fixed clock -> Run order prevents the fairness projection from
+// waiting on a peer that is itself waiting on the clock. The sequence advances
+// only after a candidate is claimed, so an empty poll does not consume a turn.
+func (scheduler *runReadyQueueScheduler) lockTurn(ctx context.Context, tx *sql.Tx, kind, runtimeID string, now time.Time) (runReadyQueueTurn, error) {
+	if scheduler == nil || scheduler.store == nil || tx == nil || strings.TrimSpace(kind) == "" || now.IsZero() {
+		return runReadyQueueTurn{}, fmt.Errorf("Ready Queue clock lock is invalid")
+	}
+	queueKey := runReadyQueueKey(kind, runtimeID)
 	insert, insertArgs, err := query.NewInsertBuilder(scheduler.store.Renderer(), agentRunSchedulerClockTable).
 		Columns("queue_key", "next_sequence", "updated_at").Values(queueKey, int64(0), now.UTC().UnixMilli()).
 		OnConflictDoNothing("queue_key").Build()
 	if err != nil {
-		return 0, fmt.Errorf("build Ready Queue clock admission: %w", err)
+		return runReadyQueueTurn{}, fmt.Errorf("build Ready Queue clock admission: %w", err)
 	}
 	if _, err = tx.ExecContext(ctx, insert, insertArgs...); err != nil {
-		return 0, fmt.Errorf("admit Ready Queue clock: %w", err)
+		return runReadyQueueTurn{}, fmt.Errorf("admit Ready Queue clock: %w", err)
 	}
 	selectBuilder := query.NewSelectBuilder(scheduler.store.Renderer(), agentRunSchedulerClockTable).
 		Columns("next_sequence").Where(query.Equal("queue_key", queueKey)).Limit(1)
 	if scheduler.store.Profile() != nil && scheduler.store.Profile().Capabilities().RowLock {
 		selectBuilder, err = scheduler.store.Profile().ApplyClaimLock(selectBuilder, false)
 		if err != nil {
-			return 0, fmt.Errorf("apply Ready Queue clock lock: %w", err)
+			return runReadyQueueTurn{}, fmt.Errorf("apply Ready Queue clock lock: %w", err)
 		}
 	}
 	selectStatement, selectArgs, err := selectBuilder.Build()
 	if err != nil {
-		return 0, fmt.Errorf("build Ready Queue clock read: %w", err)
+		return runReadyQueueTurn{}, fmt.Errorf("build Ready Queue clock read: %w", err)
 	}
-	var current int64
-	if err = tx.QueryRowContext(ctx, selectStatement, selectArgs...).Scan(&current); err != nil {
-		return 0, fmt.Errorf("read Ready Queue clock: %w", err)
+	turn := runReadyQueueTurn{queueKey: queueKey}
+	if err = tx.QueryRowContext(ctx, selectStatement, selectArgs...).Scan(&turn.current); err != nil {
+		return runReadyQueueTurn{}, fmt.Errorf("read Ready Queue clock: %w", err)
 	}
-	if current < 0 || current == 1<<63-1 {
-		return 0, fmt.Errorf("Ready Queue clock %q is exhausted", queueKey)
+	if turn.current < 0 || turn.current == 1<<63-1 {
+		return runReadyQueueTurn{}, fmt.Errorf("Ready Queue clock %q is exhausted", queueKey)
 	}
-	next := current + 1
-	update, updateArgs, err := query.NewUpdateBuilder(scheduler.store.Renderer(), agentRunSchedulerClockTable).
-		Set("next_sequence", next).Set("updated_at", now.UTC().UnixMilli()).
-		Where(query.And(query.Equal("queue_key", queueKey), query.Equal("next_sequence", current))).Build()
-	if err != nil {
-		return 0, fmt.Errorf("build Ready Queue clock advance: %w", err)
-	}
-	result, err := tx.ExecContext(ctx, update, updateArgs...)
-	if err != nil {
-		return 0, fmt.Errorf("advance Ready Queue clock: %w", err)
-	}
-	advanced, err := agentTaskExactlyOneRow(result)
-	if err != nil {
-		return 0, fmt.Errorf("inspect Ready Queue clock advance: %w", err)
-	}
-	if !advanced {
-		return 0, fmt.Errorf("Ready Queue clock %q changed concurrently", queueKey)
-	}
-	return next, nil
+	return turn, nil
 }
 
 func applyRunClaimLock(store *Store, builder *query.SelectBuilder) (*query.SelectBuilder, error) {

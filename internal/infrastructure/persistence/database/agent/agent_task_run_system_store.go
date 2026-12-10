@@ -80,11 +80,15 @@ func (s *AgentTaskRunStore) ClaimNextAgentTaskRunForWorker(ctx context.Context, 
 }
 
 func (s *AgentTaskRunStore) claimNextForWorkerOnce(ctx context.Context, owner string, now time.Time, duration time.Duration) (claim agentpersistence.AgentTaskClaim, found bool, returnErr error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
 	defer rollbackSQLTransaction(tx, "system Agent Task claim", &returnErr)
+	turn, err := s.readyQueue.lockTurn(ctx, tx, agentRunKindTask, "", now)
+	if err != nil {
+		return agentpersistence.AgentTaskClaim{}, false, err
+	}
 	if err = s.readyQueue.age(ctx, tx, agentTaskEligiblePredicate(now), now); err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
@@ -105,7 +109,7 @@ func (s *AgentTaskRunStore) claimNextForWorkerOnce(ctx context.Context, owner st
 	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	return s.claimAgentTaskCandidate(ctx, tx, candidate, owner, now, duration)
+	return s.claimAgentTaskCandidate(ctx, tx, turn, candidate, owner, now, duration)
 }
 
 func agentTaskSystemFilterPredicates(filter agentpersistence.AgentTaskRunFilter) []query.Predicate {

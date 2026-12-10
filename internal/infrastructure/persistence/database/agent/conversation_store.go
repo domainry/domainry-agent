@@ -374,8 +374,21 @@ func conversationCAS(ctx context.Context, db conversationDB, statement string, a
 	return nil
 }
 func (s *ConversationStore) transaction(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.transactionWithIsolation(ctx, sql.LevelSerializable, fn)
+}
+
+// claimTransaction uses Read Committed because the Ready Queue clock row is
+// the explicit serialization point for claims. Running a transaction that
+// waits on that row under Serializable guarantees avoidable 40001 failures:
+// its snapshot predates the clock owner it just waited for. Candidate row
+// locks plus fenced CAS continue to protect the selected Run.
+func (s *ConversationStore) claimTransaction(ctx context.Context, fn func(*sql.Tx) error) error {
+	return s.transactionWithIsolation(ctx, sql.LevelReadCommitted, fn)
+}
+
+func (s *ConversationStore) transactionWithIsolation(ctx context.Context, isolation sql.IsolationLevel, fn func(*sql.Tx) error) error {
 	for attempt := 0; ; attempt++ {
-		err := s.transactionOnce(ctx, fn)
+		err := s.transactionOnce(ctx, isolation, fn)
 		if err == nil || attempt >= 4 || !s.store.IsTransientError(err) {
 			return err
 		}
@@ -387,8 +400,8 @@ func (s *ConversationStore) transaction(ctx context.Context, fn func(*sql.Tx) er
 	}
 }
 
-func (s *ConversationStore) transactionOnce(ctx context.Context, fn func(*sql.Tx) error) (returnErr error) {
-	tx, err := s.store.Database().BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+func (s *ConversationStore) transactionOnce(ctx context.Context, isolation sql.IsolationLevel, fn func(*sql.Tx) error) (returnErr error) {
+	tx, err := s.store.Database().BeginTx(ctx, &sql.TxOptions{Isolation: isolation})
 	if err != nil {
 		return fmt.Errorf("begin Conversation transaction: %w", err)
 	}

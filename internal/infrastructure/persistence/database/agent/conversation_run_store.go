@@ -581,8 +581,12 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 	if runtimeID == "" || owner == "" || ttl <= 0 {
 		return claim, false, conversationError("bad_request", "claim_invalid")
 	}
-	err := s.transaction(ctx, func(tx *sql.Tx) error {
+	err := s.claimTransaction(ctx, func(tx *sql.Tx) error {
 		now := time.Now().UTC()
+		turn, turnErr := s.readyQueue.lockTurn(ctx, tx, agentRunKindConversation, runtimeID, now)
+		if turnErr != nil {
+			return turnErr
+		}
 		candidate, candidateFound, candidateErr := s.selectConversationClaimCandidate(ctx, tx, runtimeID, now)
 		if candidateErr != nil || !candidateFound {
 			return candidateErr
@@ -653,7 +657,7 @@ func (s *ConversationStore) Claim(ctx context.Context, runtimeID, owner string, 
 		if saveErr := s.saveClaimedRun(ctx, tx, v, old); saveErr != nil {
 			return saveErr
 		}
-		if schedulerErr := s.readyQueue.advanceTurns(ctx, tx, agentRunKindConversation, runtimeID, conversationRunTenantKey(v.Authority), v.Run.ID, "owner_key", conversationOwner(v.Authority), now); schedulerErr != nil {
+		if schedulerErr := s.readyQueue.advanceTurns(ctx, tx, turn, agentRunKindConversation, runtimeID, conversationRunTenantKey(v.Authority), v.Run.ID, "owner_key", conversationOwner(v.Authority), now); schedulerErr != nil {
 			return schedulerErr
 		}
 		claim = agentpersistence.ConversationClaim{Authority: v.Authority, Run: v.Run, Owner: owner, Fence: v.Fence, ExpiresAt: time.UnixMilli(v.Expires), TraceContext: append(json.RawMessage(nil), v.TraceContext...), EligibleAt: v.EligibleAt}

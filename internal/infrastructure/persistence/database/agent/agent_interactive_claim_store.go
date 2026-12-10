@@ -54,11 +54,15 @@ func (s *AgentTaskRunStore) retryInteractiveClaim(ctx context.Context, claim fun
 }
 
 func (s *AgentTaskRunStore) claimInteractiveRunOnce(ctx context.Context, tenantID, runID, owner string, now time.Time, leaseTTL time.Duration) (claim enterpriseinteractive.RunClaim, found bool, returnErr error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return enterpriseinteractive.RunClaim{}, false, err
 	}
 	defer rollbackSQLTransaction(tx, "Interactive Run claim", &returnErr)
+	turn, err := s.readyQueue.lockTurn(ctx, tx, agentRunKindInteractive, "", now)
+	if err != nil {
+		return enterpriseinteractive.RunClaim{}, false, err
+	}
 
 	predicates := []query.Predicate{interactiveRunEligiblePredicate(now)}
 	if runID != "" {
@@ -118,7 +122,7 @@ func (s *AgentTaskRunStore) claimInteractiveRunOnce(ctx context.Context, tenantI
 	if !updated {
 		return enterpriseinteractive.RunClaim{}, false, nil
 	}
-	if err = s.readyQueue.advanceTurns(ctx, tx, agentRunKindInteractive, "", candidate.scopeKey, candidate.runID, "user_id", candidate.userID.String, now); err != nil {
+	if err = s.readyQueue.advanceTurns(ctx, tx, turn, agentRunKindInteractive, "", candidate.scopeKey, candidate.runID, "user_id", candidate.userID.String, now); err != nil {
 		return enterpriseinteractive.RunClaim{}, false, err
 	}
 	load, loadArgs, err := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, candidate.scopeKey).

@@ -64,24 +64,32 @@ func (s *AgentTaskRunStore) ClaimAgentTaskRun(ctx context.Context, tenantID, run
 var _ agentpersistence.AgentTaskRunDirectClaimRepository = (*AgentTaskRunStore)(nil)
 
 func (s *AgentTaskRunStore) claimAgentTaskRunOnce(ctx context.Context, tenantID, runID, owner string, now time.Time, duration time.Duration) (claim agentpersistence.AgentTaskClaim, found bool, returnErr error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
 	defer rollbackSQLTransaction(tx, "direct Agent Task claim", &returnErr)
+	turn, err := s.readyQueue.lockTurn(ctx, tx, agentRunKindTask, "", now)
+	if err != nil {
+		return agentpersistence.AgentTaskClaim{}, false, err
+	}
 	candidate, candidateFound, err := s.selectAgentTaskClaimCandidate(ctx, tx, tenantID, runID, now)
 	if err != nil || !candidateFound {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	return s.claimAgentTaskCandidate(ctx, tx, candidate, owner, now, duration)
+	return s.claimAgentTaskCandidate(ctx, tx, turn, candidate, owner, now, duration)
 }
 
 func (s *AgentTaskRunStore) claimNextOnce(ctx context.Context, tenantID string, owner string, now time.Time, duration time.Duration) (claim agentpersistence.AgentTaskClaim, found bool, returnErr error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
 	defer rollbackSQLTransaction(tx, "next Agent Task claim", &returnErr)
+	turn, err := s.readyQueue.lockTurn(ctx, tx, agentRunKindTask, "", now)
+	if err != nil {
+		return agentpersistence.AgentTaskClaim{}, false, err
+	}
 	if err = s.readyQueue.age(ctx, tx, query.And(agentTaskEligiblePredicate(now), query.Equal("tenant_id", tenantID)), now); err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
@@ -89,7 +97,7 @@ func (s *AgentTaskRunStore) claimNextOnce(ctx context.Context, tenantID string, 
 	if err != nil || !candidateFound {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	return s.claimAgentTaskCandidate(ctx, tx, candidate, owner, now, duration)
+	return s.claimAgentTaskCandidate(ctx, tx, turn, candidate, owner, now, duration)
 }
 
 func (s *AgentTaskRunStore) selectAgentTaskClaimCandidate(ctx context.Context, tx *sql.Tx, tenantID, runID string, now time.Time) (runClaimCandidate, bool, error) {
@@ -114,7 +122,7 @@ func (s *AgentTaskRunStore) selectAgentTaskClaimCandidate(ctx context.Context, t
 	return candidate, err == nil, err
 }
 
-func (s *AgentTaskRunStore) claimAgentTaskCandidate(ctx context.Context, tx *sql.Tx, candidate runClaimCandidate, owner string, now time.Time, duration time.Duration) (agentpersistence.AgentTaskClaim, bool, error) {
+func (s *AgentTaskRunStore) claimAgentTaskCandidate(ctx context.Context, tx *sql.Tx, turn runReadyQueueTurn, candidate runClaimCandidate, owner string, now time.Time, duration time.Duration) (agentpersistence.AgentTaskClaim, bool, error) {
 	token, expires := candidate.fence+1, now.Add(duration)
 	statement, args, err := agentTaskClaimUpdate(s.store, candidate.scopeKey, candidate.runID, owner, token, candidate.fence, expires, now)
 	if err != nil {
@@ -128,7 +136,7 @@ func (s *AgentTaskRunStore) claimAgentTaskCandidate(ctx context.Context, tx *sql
 	if err != nil || !updated {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	if err = s.readyQueue.advanceTurns(ctx, tx, agentRunKindTask, "", candidate.scopeKey, candidate.runID, "", "", now); err != nil {
+	if err = s.readyQueue.advanceTurns(ctx, tx, turn, agentRunKindTask, "", candidate.scopeKey, candidate.runID, "", "", now); err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
 	load, loadArgs, err := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, candidate.scopeKey).
