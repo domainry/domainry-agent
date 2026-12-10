@@ -47,6 +47,8 @@ Ready Queue 固定单次 Claim 语句预算由 PostgreSQL acceptance test 的 `s
 
 修复 aging 后的第二个 10,000 Run 失败样本证明 Runner 原先把两个不同阶段错误地共用一个超时：Provider gate 持续关闭期间，先并发写入近 10,000 条积压 Run；这一入库阶段消耗约 130 秒，却同时侵占 Worker Drain 的 182 秒上限和早期 Task Deadline，释放 Provider 后只剩约 52 秒，观测到的约 3,355 个终态恰好是剩余时间内的正常吞吐。当前 JSON 分别记录 `admission_elapsed_seconds`、`execution_elapsed_seconds` 和端到端 `elapsed_seconds`；`AGENT_CAPACITY_ADMISSION_TIMEOUT` 只约束建队列，`AGENT_CAPACITY_TIMEOUT` 从 Provider gate 释放时开始约束 Worker 执行。`throughput_runs_per_second` 只以执行阶段计时，避免把造测试数据的耗时冒充 Worker 吞吐；Task Deadline 同时覆盖两段上限。
 
+分段计时后的第三个 10,000 Run 失败样本进一步证明，真实入库只需约 `13.3s`，完整 `182s` 执行阶段只完成 3,762 条，Claim P95 约 `104.8ms`。源码路径显示，普通 Task Worker 已经拿到明确 `tenant_id`，却仍把该 Tenant 的所有候选 Run JOIN 到同一个 tenant fairness scope 后整体排序；fairness 值在这个查询里是常量，不能改变选择结果，只会让每次 Claim 随同租户 backlog 变宽。当前 tenant-local Task/Interactive Claim 直接按 `ready_at/created_at/run_id` 走 FIFO；只有全局跨 Tenant 恢复继续使用 scope fairness。对应 Task 索引也按 FIFO 顺序重排，4,000 条同租户 backlog 的 PostgreSQL 计划从 Bitmap/Sort 收敛为 `Index Scan + Limit`，约 `0.012ms`、4 shared blocks。
+
 每次测试创建独立临时 schema，并由测试清理函数删除。失败证据也会先写 JSON；不得删除失败样本后只保留重跑成功结果。
 
 成功、超时和中途失败共用同一个 evidence finalizer：停止 Runtime 后统一采集 Run 状态、Provider 启动数、SQL/`40001`、连接池、锁等待、WAL、Goroutine、Heap 和完整性结果。失败报告不得以提前返回为由留下全零指标。

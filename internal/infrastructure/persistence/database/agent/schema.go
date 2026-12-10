@@ -77,7 +77,7 @@ func SchemaMigrations(driver, schema string) ([]modulehost.SchemaMigration, erro
 		columns []string
 	}{
 		{name: "idx_agent_run_harness_claim_v1", columns: []string{"harness_mode", "kernel_status", "ready_at", "lease_expires_at", "created_at", "run_id"}},
-		{name: "idx_agent_run_task_claim_v1", columns: []string{"run_kind", "tenant_id", "status", "ready_at", "lease_expires_at", "created_at", "run_id"}},
+		{name: "idx_agent_run_task_claim_v1", columns: []string{"run_kind", "tenant_id", "ready_at", "created_at", "run_id", "status", "lease_expires_at"}},
 		{name: "idx_agent_run_task_global_claim_v1", columns: []string{"run_kind", "status", "ready_at", "lease_expires_at", "created_at", "run_id"}},
 		{name: "idx_agent_run_interactive_claim_v1", columns: []string{"run_kind", "status", "ready_at", "lease_expires_at", "created_at", "run_id"}},
 		{name: "idx_agent_run_task_process_v1", columns: []string{"run_kind", "tenant_id", "process_id", "status"}},

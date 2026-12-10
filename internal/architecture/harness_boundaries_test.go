@@ -1963,7 +1963,7 @@ func TestReadyQueueFairnessStaysPhysicalAndBounded(t *testing.T) {
 	for _, required := range []string{
 		`query.QualifiedColumn(runReadyQueueTenantAlias, "last_sequence")`, `query.QualifiedColumn(runReadyQueueSubjectAlias, "last_sequence")`,
 		`query.QualifiedColumn(runReadyQueueCandidateAlias, "ready_at")`, `query.QualifiedColumn(runReadyQueueCandidateAlias, "created_at")`,
-		`agentRunSchedulerClockTable`, `agentRunSchedulerScopeTable`, `OnConflictDoUpdate`,
+		`runReadyQueueFIFOOrder`, `agentRunSchedulerClockTable`, `agentRunSchedulerScopeTable`, `OnConflictDoUpdate`,
 	} {
 		if !strings.Contains(ready, required) {
 			t.Errorf("Ready Queue Scheduler is missing bounded physical fairness path %q", required)

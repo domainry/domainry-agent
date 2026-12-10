@@ -72,11 +72,15 @@ func runReadyQueueOrder(includeSubject bool) []query.Order {
 	if includeSubject {
 		orders = append(orders, query.AscendingExpression(query.Coalesce(query.QualifiedColumn(runReadyQueueSubjectAlias, "last_sequence"), query.Value(int64(0)))))
 	}
-	return append(orders,
+	return append(orders, runReadyQueueFIFOOrder()...)
+}
+
+func runReadyQueueFIFOOrder() []query.Order {
+	return []query.Order{
 		query.AscendingExpression(query.QualifiedColumn(runReadyQueueCandidateAlias, "ready_at")),
 		query.AscendingExpression(query.QualifiedColumn(runReadyQueueCandidateAlias, "created_at")),
 		query.AscendingExpression(query.QualifiedColumn(runReadyQueueCandidateAlias, "run_id")),
-	)
+	}
 }
 
 // runReadyQueueScheduler owns the mutable fairness projection. It never loads

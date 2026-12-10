@@ -145,7 +145,7 @@ func TestConversationReadyQueueOldestEligibleRunPreventsStarvation(t *testing.T)
 	repo := newTestConversationStore(t, store)
 	a := conversationTestAuthority()
 	b := a
-	b.TenantID = "aging-tenant-b"
+	b.TenantID = "fifo-tenant-b"
 	enqueue := func(client string, authority agentsdk.ConversationAuthority) agentsdk.ConversationRun {
 		conversation, err := repo.Create(t.Context(), agentsdk.ConversationCreate{ClientID: client}, authority)
 		if err != nil {
@@ -157,8 +157,8 @@ func TestConversationReadyQueueOldestEligibleRunPreventsStarvation(t *testing.T)
 		}
 		return run
 	}
-	low := enqueue("aging-low", a)
-	high := enqueue("aging-high", b)
+	low := enqueue("fifo-old", a)
+	high := enqueue("fifo-new", b)
 	now := time.Now().UTC()
 	old := now.Add(-time.Minute).UnixMilli()
 	if _, err := database.ExecContext(t.Context(), `UPDATE _agent_runs SET ready_at=?, created_at=? WHERE run_kind='conversation' AND run_id=?`, old, old, low.ID); err != nil {

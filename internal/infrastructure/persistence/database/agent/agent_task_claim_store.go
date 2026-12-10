@@ -104,7 +104,11 @@ func (s *AgentTaskRunStore) selectAgentTaskClaimCandidate(ctx context.Context, t
 	}
 	builder := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, tenantID).
 		Alias(runReadyQueueCandidateAlias).Projections(runReadyQueueProjections(runClaimCandidateColumns)...).Where(predicate).Limit(1)
-	builder = applyRunReadyQueueFairness(builder, runReadyQueueKey(agentRunKindTask, ""), "")
+	// This repository path is already scoped to one tenant. Every candidate
+	// would join the same tenant fairness row, so sorting the whole tenant queue
+	// by that constant only makes claim cost grow with backlog width. Global
+	// cross-tenant recovery keeps the fairness join in claimNextForWorkerOnce.
+	builder = builder.OrderBy(runReadyQueueFIFOOrder()...)
 	statement, args, err := buildRunClaimQuery(s.store, builder)
 	if err != nil {
 		return runClaimCandidate{}, false, err

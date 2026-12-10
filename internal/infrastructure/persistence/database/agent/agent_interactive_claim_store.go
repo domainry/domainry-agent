@@ -73,7 +73,7 @@ func (s *AgentTaskRunStore) claimInteractiveRunOnce(ctx context.Context, tenantI
 	if tenantID != "" {
 		builder := query.NewTenantSelectBuilder(s.store.Renderer(), agentRunTable, tenantID).
 			Alias(runReadyQueueCandidateAlias).Projections(runReadyQueueProjections(runClaimCandidateColumns)...).Where(query.And(predicates...)).Limit(1)
-		builder = applyRunReadyQueueFairness(builder, runReadyQueueKey(agentRunKindInteractive, ""), "user_id")
+		builder = builder.OrderBy(runReadyQueueFIFOOrder()...)
 		statement, args, err = buildRunClaimQuery(s.store, builder)
 	} else {
 		builder := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).Alias(runReadyQueueCandidateAlias).

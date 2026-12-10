@@ -370,7 +370,7 @@ Conversation Worker 强制停机语义现已补齐并由第三条 PostgreSQL 进
 
 根本原因与实测结论：2026-12-05 的冻结基线是 `_agent_runs` 173 个物理列、20 个索引；该历史证据继续保留。2026-12-10 的 PRD-001 复测证明 `priority/priority_aged_at` 没有业务写入来源，却在 queue clock 锁内制造万行批量更新，因此最终 schema 删除两列和两个无效索引，当前实测为 169 列、18 个索引。PostgreSQL 16.16 上 task/interactive/conversation 各 4,000 行的平均行宽约 1,860/1,930/1,926 bytes，P95 均小于 2KB；六条热读仍无 `_agent_runs` 顺序扫描。一次 Kernel Start 决策仍严格为 5 statements，1/10/100 实测 WAL 约为 5.0/56.2/552.3KB。历史机器可读证据为 `docs/benchmarks/agent-run-wide-table-postgres-2026-12-05.json`，新的容量证据由 PRD-001 Runner 绑定候选提交输出。
 
-2026-12-05 的旧测量曾依赖测试数据人工写入不同 priority，得到 Conversation claim 有序索引 A/B 结论；生产源码实际从不写入业务 priority，所有 Run 都从 `0` 开始，所以这不是生产形态。2026-12-10 已删除该伪前提和未被真实计划使用的 claim/aging 索引，改为直接冻结生产查询计划：12,000 行下 Conversation Ready Queue 约 4.8ms、3,050 shared blocks，无 `_agent_runs` 顺序扫描；Task scheduler 约 0.1ms。这里仍不据字段数量拆表，后续若要继续降低 Conversation fairness sort，必须用真实 scope 数和队列宽度证明新查询结构端到端更好。
+2026-12-05 的旧测量曾依赖测试数据人工写入不同 priority，得到 Conversation claim 有序索引 A/B 结论；生产源码实际从不写入业务 priority，所有 Run 都从 `0` 开始，所以这不是生产形态。2026-12-10 已删除该伪前提和未被真实计划使用的 claim/aging 索引，改为直接冻结生产查询计划：12,000 行下 Conversation Ready Queue 约 4.4ms、3,039 shared blocks，无 `_agent_runs` 顺序扫描；4,000 条同租户 Task 的 tenant-local scheduler 为 `Index Scan + Limit`，约 0.012ms、4 shared blocks。这里仍不据字段数量拆表，后续若要继续降低 Conversation fairness sort，必须用真实 scope 数和队列宽度证明新查询结构端到端更好。
 
 - [x] 统计各运行类型的实际行宽、SQL NULL/默认语义比例、每次决策 SET/实际变化列数和 1/10/100 WAL 写入量；fixture 用一次集合 INSERT，决策测量调用真正的 `CommitDecisionBatch`，没有循环单条 I/O。
 - [x] 对 admission、scheduler、lease takeover、Conversation ready queue、committed-state recovery、conversation projection read 执行 PostgreSQL `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`；六条路径均使用索引且没有 `_agent_runs` 顺序扫描。

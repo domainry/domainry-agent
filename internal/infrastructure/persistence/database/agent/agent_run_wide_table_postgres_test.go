@@ -191,7 +191,7 @@ func (analyzer *postgresAgentRunWideTableAnalyzer) seedRepresentativeRows(ctx co
 	) SELECT
 		kind,
 		kind || '-scope-' || lpad(series::text, 6, '0'),
-		'tenant-' || lpad((series % 128)::text, 3, '0'),
+		CASE WHEN kind='task' THEN 'capacity-tenant' ELSE 'tenant-' || lpad((series % 128)::text, 3, '0') END,
 		kind || '-run-' || lpad(series::text, 6, '0'),
 		kind || '-command-' || lpad(series::text, 6, '0'),
 		CASE WHEN kind='conversation' THEN 'user-' || lpad((series % 512)::text, 3, '0') END,
@@ -307,7 +307,7 @@ func (analyzer *postgresAgentRunWideTableAnalyzer) measurePlans(ctx context.Cont
 		return nil, err
 	}
 	scopeTable := analyzer.fixture.store.Renderer().Table(agentRunSchedulerScopeTable)
-	scheduler, err := analyzer.explain(ctx, "scheduler_task", `SELECT scope_key,run_id,fencing_token,user_id FROM `+table+` AS ready_run LEFT JOIN `+scopeTable+` AS ready_tenant_turn ON ready_tenant_turn.queue_key='task' AND ready_tenant_turn.scope_kind='tenant' AND ready_tenant_turn.tenant_key=ready_run.tenant_id AND ready_tenant_turn.subject_key='' WHERE tenant_id=$1 AND ((run_kind='task' AND status IN ('pending','retry_scheduled') AND ready_at<=$2) OR (run_kind='task' AND status='running' AND lease_expires_at<=$2)) ORDER BY COALESCE(ready_tenant_turn.last_sequence,0) ASC,ready_at ASC,created_at ASC,run_id ASC LIMIT 1`, "tenant-001", now)
+	scheduler, err := analyzer.explain(ctx, "scheduler_task", `SELECT scope_key,run_id,fencing_token,user_id FROM `+table+` AS ready_run WHERE tenant_id=$1 AND ((run_kind='task' AND status IN ('pending','retry_scheduled') AND ready_at<=$2) OR (run_kind='task' AND status='running' AND lease_expires_at<=$2)) ORDER BY ready_at ASC,created_at ASC,run_id ASC LIMIT 1`, "capacity-tenant", now)
 	if err != nil {
 		return nil, err
 	}
@@ -597,6 +597,9 @@ func TestPostgreSQLAgentRunWideTableMeasurement(t *testing.T) {
 		}
 		if plan.Name == "ready_queue_conversation" && (plan.SharedHitBlocks > 4096 || plan.ExecutionMilliseconds > 10) {
 			t.Fatalf("Conversation Ready Queue plan regressed: %+v", plan)
+		}
+		if plan.Name == "scheduler_task" && (!containsString(plan.Indexes, "idx_agent_run_task_claim_v1") || plan.SharedHitBlocks > 64 || plan.ExecutionMilliseconds > 1) {
+			t.Fatalf("tenant-local Task Ready Queue plan regressed: %+v", plan)
 		}
 	}
 	for _, write := range evidence.DecisionWrites {
