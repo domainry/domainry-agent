@@ -314,12 +314,11 @@ func conversationEffectFixture(t *testing.T, size int, host agentsdk.Conversatio
 		Authority: authority, Owner: "worker-1", Fence: 1,
 		Run: agentsdk.ConversationRun{ID: fmt.Sprintf("run-effect-production-%d", size), ConversationID: "conversation-effect-production", Attempt: 1},
 	}
-	service := bindConversationServiceForTest(&ConversationService{
-		runtimeID: authority.RuntimeID,
-		repo:      &conversationEffectExecutionRepository{},
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID,
+		repo: &conversationEffectExecutionRepository{},
 		options: ConversationOptions{
 			ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{definition}, ExternalCallTimeout: time.Second,
-		},
+		}},
 	})
 	if err := service.assembleConversationEffectRuntime(); err != nil {
 		t.Fatal(err)
@@ -383,11 +382,10 @@ func TestConversationPlannedMultiCallIsRejectedBeforeExternalExecution(t *testin
 	definition := conversationEffectDefinition()
 	host := &conversationEffectBatchHost{definition: definition}
 	repository := &conversationPlanRejectionRepository{}
-	service := bindConversationServiceForTest(&ConversationService{
-		repo: repository,
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repository,
 		options: ConversationOptions{
 			ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{definition}, ExternalCallTimeout: time.Second,
-		},
+		}},
 	})
 	claim := persistence.ConversationClaim{
 		Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"},
@@ -421,7 +419,7 @@ func TestConversationExecutionLimitRejectsCollectionWithOnePersistenceCall(t *te
 
 	definition := conversationEffectDefinition()
 	repository := &conversationPlanRejectionRepository{}
-	service := bindConversationServiceForTest(&ConversationService{repo: repository})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repository}})
 	claim := persistence.ConversationClaim{
 		Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"},
 		Run:       agentsdk.ConversationRun{ID: "execution-limit", ConversationID: "conversation", Attempt: 1},
@@ -450,7 +448,7 @@ func TestConversationPlannedUnexpectedSingleCallIsRejectedBeforeExternalExecutio
 	definition := conversationEffectDefinition()
 	host := &conversationEffectBatchHost{definition: definition}
 	repository := &conversationPlanRejectionRepository{}
-	service := bindConversationServiceForTest(&ConversationService{repo: repository, options: ConversationOptions{ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{definition}}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repository, options: ConversationOptions{ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{definition}}}})
 	claim := persistence.ConversationClaim{
 		Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"},
 		Run: agentsdk.ConversationRun{ID: "planned-single-repeat", ConversationID: "conversation", Attempt: 1, Plan: &agentsdk.ConversationRunPlan{Steps: []agentsdk.ConversationRunPlanStep{
@@ -521,12 +519,11 @@ func TestConversationExecutionDispatchesMixedHandlersWithoutLegacyFallback(t *te
 		Authority: authority, Owner: "worker-1", Fence: 1,
 		Run: agentsdk.ConversationRun{ID: "run-effect-mixed", ConversationID: "conversation-effect-mixed", Attempt: 1},
 	}
-	service := bindConversationServiceForTest(&ConversationService{
-		runtimeID: authority.RuntimeID,
-		repo:      &conversationEffectExecutionRepository{},
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID,
+		repo: &conversationEffectExecutionRepository{},
 		options: ConversationOptions{
 			ToolHost: host, ToolDefinitions: host.definitions, ExternalCallTimeout: time.Second,
-		},
+		}},
 	})
 	if err := service.assembleConversationEffectRuntime(); err != nil {
 		t.Fatal(err)
@@ -589,8 +586,8 @@ func TestConversationLifecycleToolStagesRemainInsideEffectJournal(t *testing.T) 
 func TestConversationProductAdapterRejectsTopLevelExecution(t *testing.T) {
 	definition := conversationEffectDefinition()
 	host := &conversationEffectSingleHost{definition: definition}
-	service := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host}})
-	adapter := conversationProductToolExecutionAdapter{service: service}
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: host}}})
+	adapter := conversationProductToolExecutionAdapter{service: conversationRolesForTest(service)}
 	_, err := adapter.Execute(t.Context(), conversationToolExecutionInput{
 		request: agentsdk.ConversationToolRequest{Definition: definition, Call: agentsdk.ConversationToolCall{ID: "top", Name: definition.Key, Arguments: `{}`}},
 	})
@@ -643,13 +640,12 @@ func TestConversationCodingUsesGenericEffectLifecycle(t *testing.T) {
 		Authority: authority, Owner: "worker-1", Fence: 1,
 		Run: agentsdk.ConversationRun{ID: "run-coding-effect", ConversationID: "conversation-coding-effect", Attempt: 1},
 	}
-	service := bindConversationServiceForTest(&ConversationService{
-		runtimeID: authority.RuntimeID,
-		repo:      &conversationEffectExecutionRepository{},
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID,
+		repo: &conversationEffectExecutionRepository{},
 		options: ConversationOptions{
 			ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{productDefinition}, PersonalAuthorizer: personalAuthorizer,
 			CodingRuntime: coding, ExternalCallTimeout: time.Second,
-		},
+		}},
 	})
 	if err := service.assembleConversationEffectRuntime(); err != nil {
 		t.Fatal(err)

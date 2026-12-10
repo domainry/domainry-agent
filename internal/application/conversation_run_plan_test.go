@@ -70,7 +70,7 @@ func TestConversationRunPlannerIsProductReplaceableAndReceivesOwnedCopies(t *tes
 		OutputSchema: json.RawMessage(`{"type":"object"}`), ActionKey: "test.lookup", Effect: "read", Idempotency: "natural", TimeoutMillis: 1000, MaxOutputBytes: 1024,
 	}
 	planner := &runPlannerStub{}
-	service := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: runPlannerToolHost{definition: definition}, ToolDefinitions: []agentsdk.ConversationToolDefinition{definition}, RunPlanner: planner}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: runPlannerToolHost{definition: definition}, ToolDefinitions: []agentsdk.ConversationToolDefinition{definition}, RunPlanner: planner}}})
 	input := agentsdk.ConversationModelRequest{Messages: []agentsdk.ConversationModelMessage{{Role: "system", Content: "product policy"}, {Role: "user", Content: "do it"}}}
 	claim := persistence.ConversationClaim{Authority: agentsdk.ConversationAuthority{Known: true}, Run: agentsdk.ConversationRun{ID: "run", ConversationID: "conversation", Attempt: 2}}
 	invocation, err := enterpriseconversation.NewModelInvocationBoundary(time.Now().Add(time.Second))
@@ -322,7 +322,7 @@ func TestConversationRunProgressBindsRepeatedToolCallsToDistinctSteps(t *testing
 		{Key: "second", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: "tool", Tools: []string{"lookup"}}},
 	}}
 	repo := &runProgressRepository{}
-	service := bindConversationServiceForTest(&ConversationService{repo: repo})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo}})
 	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{Plan: plan}}
 	for _, update := range []struct{ callID, status string }{{"call-1", "started"}, {"call-1", "completed"}, {"call-2", "started"}, {"call-2", "completed"}} {
 		if err := service.appendConversationRunProgress(t.Context(), claim, "tool", "lookup", "", update.callID, update.status, update.status); err != nil {
@@ -339,7 +339,7 @@ func TestConversationRunProgressKeepsWriteToolDetailsInsideTheAtomicPlanStep(t *
 		{Key: "send", Status: "started", CallID: "call-1", Binding: agentsdk.ConversationRunPlanBinding{Kind: "tool", Tools: []string{"send"}}},
 	}}
 	repo := &runProgressRepository{}
-	service := bindConversationServiceForTest(&ConversationService{repo: repo})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo}})
 	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{Plan: plan}}
 	if err := service.appendConversationRunProgress(t.Context(), claim, "tool_progress", "send", "provider_call", "call-1", "started", "æ­£å¨è°ç¨å¤é¨æå¡"); err != nil {
 		t.Fatal(err)
@@ -355,7 +355,7 @@ func TestConversationRunProgressKeepsModelRetryOnTheActiveStep(t *testing.T) {
 		{Key: "answer", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: "model"}},
 	}}
 	repo := &runProgressRepository{}
-	service := bindConversationServiceForTest(&ConversationService{repo: repo})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo}})
 	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{Plan: plan}}
 	for _, status := range []string{"started", "started", "completed", "started", "completed"} {
 		if err := service.appendConversationRunProgress(t.Context(), claim, "model", "", "", "", status, status); err != nil {
@@ -374,7 +374,7 @@ func TestConversationRunProgressDoesNotAdvanceFinalModelAcrossPendingRequiredToo
 		{Key: "answer", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: "model"}},
 	}}
 	repo := &runProgressRepository{}
-	service := bindConversationServiceForTest(&ConversationService{repo: repo})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo}})
 	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{Plan: plan}}
 	for _, status := range []string{"started", "completed"} {
 		if err := service.appendConversationRunProgress(t.Context(), claim, "model", "", "", "", status, status); err != nil {
@@ -684,7 +684,7 @@ func TestConversationRunProgressRejectsAnUnplannedRepeatWithoutChangingCompleted
 	plan := &agentsdk.ConversationRunPlan{Steps: []agentsdk.ConversationRunPlanStep{
 		{Key: "lookup", Status: "completed", CallID: "call-1", Binding: agentsdk.ConversationRunPlanBinding{Kind: "tool", Tools: []string{"lookup"}}},
 	}}
-	service := bindConversationServiceForTest(&ConversationService{repo: &runProgressRepository{}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: &runProgressRepository{}}})
 	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{Plan: plan}}
 	err := service.appendConversationRunProgress(t.Context(), claim, "tool", "lookup", "", "call-2", "started", "")
 	if err == nil || !strings.Contains(err.Error(), "run_plan_progress_order") || plan.Steps[0].CallID != "call-1" || plan.Steps[0].Status != "completed" {
@@ -698,7 +698,7 @@ func TestConversationRunProgressTreatsSameCompletedCallReplayAsIdempotent(t *tes
 		{Key: "publish", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: "tool", Tools: []string{"publish"}}},
 	}}
 	repository := &runProgressRepository{}
-	service := bindConversationServiceForTest(&ConversationService{repo: repository})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repository}})
 	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{Plan: plan}}
 	for _, status := range []string{agentsdk.ConversationRunProgressStarted, agentsdk.ConversationRunProgressCompleted} {
 		if err := service.appendConversationRunProgress(t.Context(), claim, "tool", "lookup", "", "call-1", status, ""); err != nil {
@@ -716,7 +716,7 @@ func TestConversationRunProgressDoesNotSkipOptionalToolBeforeModelResultIsKnown(
 		{Key: "write", Status: "planned", Optional: true, Binding: agentsdk.ConversationRunPlanBinding{Kind: "tool", Tools: []string{"create"}}},
 		{Key: "answer", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: "model"}},
 	}}
-	service := bindConversationServiceForTest(&ConversationService{repo: &runProgressRepository{}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: &runProgressRepository{}}})
 	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{Plan: plan}}
 
 	if err := service.appendConversationRunProgress(t.Context(), claim, "model", "", "", "", "started", ""); err != nil {
@@ -734,7 +734,7 @@ func TestConversationRunPlanModelStopSkipsUnusedOptionalToolThenCompletesSummary
 		{Key: "answer", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: "model"}},
 	}}
 	repo := &runProgressRepository{}
-	service := bindConversationServiceForTest(&ConversationService{repo: repo})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo}})
 	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{Plan: plan}}
 
 	if err := service.finishConversationRunPlanForModelStop(t.Context(), claim); err != nil {
@@ -755,7 +755,7 @@ func TestConversationRunPlanModelStopPreservesBatchCauseAndDoesNotMutatePlan(t *
 		{Key: "answer", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: "model"}},
 	}}
 	repo := &runProgressRepository{batchErr: want}
-	service := bindConversationServiceForTest(&ConversationService{repo: repo})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo}})
 	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{Plan: plan}}
 
 	err := service.finishConversationRunPlanForModelStop(t.Context(), claim)
@@ -780,7 +780,7 @@ func TestConversationRunProgressSkipsOptionalPrefixInOneBatchAtScale(t *testing.
 			})
 			plan := &agentsdk.ConversationRunPlan{Steps: steps}
 			repo := &runProgressRepository{}
-			service := bindConversationServiceForTest(&ConversationService{repo: repo})
+			service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo}})
 			claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{Attempt: 1, Plan: plan}}
 
 			if err := service.appendConversationRunProgress(t.Context(), claim, "tool", "required_write", "", "call-required", agentsdk.ConversationRunProgressStarted, ""); err != nil {
@@ -807,7 +807,7 @@ func TestConversationRunProgressRejectsStartingARequiredStepOutOfOrderBeforePers
 		{Key: "second", Status: "planned", Binding: agentsdk.ConversationRunPlanBinding{Kind: "tool", Tools: []string{"second"}}},
 	}}
 	repo := &runProgressRepository{}
-	service := bindConversationServiceForTest(&ConversationService{repo: repo})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo}})
 	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{Plan: plan}}
 	err := service.appendConversationRunProgress(t.Context(), claim, "tool", "second", "", "call-2", "started", "")
 	if err == nil || !strings.Contains(err.Error(), "run_plan_progress_order") || len(repo.events) != 0 || plan.Steps[1].Status != "planned" {

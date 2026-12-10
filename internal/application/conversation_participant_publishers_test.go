@@ -32,7 +32,7 @@ func TestParticipantFirstPublicationChecksOriginalSourcesWithActualNewPublisher(
 	original.publicationAuthority = &oldPublisher
 	policy.deniedRole = oldPublisher.RoleKey
 	repo := &participantPublicationTestRepository{contractPublicationTestRepository: original}
-	s.repo = repo
+	replaceConversationRepositoryForTest(s, repo)
 	grants := []sdk.ConversationDelegationParticipantInput{{UserID: "participant", Operations: []string{"view"}}}
 	in := sdk.ConversationDelegationUpdate{ClientID: "explicit-new-sharing", ExpectedRevision: repo.d.Revision, Action: "set_participants", Participants: &grants}
 	if _, err := s.updateDelegationParticipants(t.Context(), repo.d, in, publisher); err != nil || repo.writes != 1 || len(repo.reads) == 0 {
@@ -50,7 +50,7 @@ func TestParticipantGrantRechecksActualPublisherWithoutBorrowingReaderRole(t *te
 	publisher.UserID, publisher.RoleKey = "owner", "granting-role"
 	d := sdk.ConversationDelegation{ID: "work", OwnerUserID: publisher.UserID, Participants: []sdk.ConversationDelegationParticipant{{UserID: reader.UserID, Revision: 3, Operations: []string{"view", "communicate"}, Publisher: &publisher}}}
 	policy := &executionBindingTestPolicy{deniedRole: "revoked"}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: policy}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: reader.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: policy}}})
 	if err := s.authorizeCollaboration(t.Context(), "view", &d, reader); err != nil {
 		t.Fatal("valid explicit publisher did not release the agreement", err)
 	}

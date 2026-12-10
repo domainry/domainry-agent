@@ -95,7 +95,7 @@ func taskStartRequest(t *testing.T, allowed []string, budget agentsdk.Conversati
 
 func TestPrepareConversationTaskFreezesGoalScopeAuthorizationAndBudget(t *testing.T) {
 	host := &conversationTaskCatalogHost{definitions: taskDefinitions(t, "task_start", "time_now", "calculate")}
-	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions, MaxInputBytes: 16 * 1024, MaxSteps: 12, MaxToolCalls: 8, MaxOutputBytes: 8192, RunTimeout: 5 * time.Minute}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions, MaxInputBytes: 16 * 1024, MaxSteps: 12, MaxToolCalls: 8, MaxOutputBytes: 8192, RunTimeout: 5 * time.Minute}}})
 	budget := agentsdk.ConversationTaskBudget{MaxSteps: 4, MaxToolCalls: 3, MaxOutputBytes: 2048, TimeoutSeconds: 30}
 	task, err := s.prepareConversationTask(t.Context(), taskStartRequest(t, []string{"time_now", "calculate"}, budget))
 	if err != nil {
@@ -117,7 +117,7 @@ func TestPrepareConversationTaskFreezesGoalScopeAuthorizationAndBudget(t *testin
 
 func TestPrepareConversationTaskKeepsExplicitAgreementFieldsAndInfersTheRemainder(t *testing.T) {
 	host := &conversationTaskCatalogHost{definitions: taskDefinitions(t, "task_start")}
-	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions, MaxInputBytes: 16 * 1024, MaxSteps: 12, MaxToolCalls: 8, MaxOutputBytes: 8192, RunTimeout: 5 * time.Minute}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions, MaxInputBytes: 16 * 1024, MaxSteps: 12, MaxToolCalls: 8, MaxOutputBytes: 8192, RunTimeout: 5 * time.Minute}}})
 	budget := agentsdk.ConversationTaskBudget{MaxSteps: 3, MaxToolCalls: 2, MaxOutputBytes: 1024, TimeoutSeconds: 30}
 	brief := agentsdk.ConversationTaskBrief{
 		Version: 1, Goal: "核对发布", Deliverable: "发布核对报告", Audience: "项目负责人",
@@ -156,7 +156,7 @@ func TestPrepareConversationTaskKeepsExplicitAgreementFieldsAndInfersTheRemainde
 
 func TestPrepareConversationTaskRejectsRecursiveUnavailableAndDeploymentExceedingScope(t *testing.T) {
 	host := &conversationTaskCatalogHost{definitions: taskDefinitions(t, "task_start", "time_now"), denied: map[string]bool{"time_now": true}}
-	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions, MaxInputBytes: 16 * 1024, MaxSteps: 4, MaxToolCalls: 4, MaxOutputBytes: 2048, RunTimeout: time.Minute}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions, MaxInputBytes: 16 * 1024, MaxSteps: 4, MaxToolCalls: 4, MaxOutputBytes: 2048, RunTimeout: time.Minute}}})
 	valid := agentsdk.ConversationTaskBudget{MaxSteps: 2, MaxToolCalls: 2, MaxOutputBytes: 1024, TimeoutSeconds: 30}
 	for _, test := range []struct {
 		name    string
@@ -185,13 +185,13 @@ func TestConversationTaskRunCatalogAndBudgetsStayFrozen(t *testing.T) {
 	definitions := taskDefinitions(t, "task_start", "time_now", "calculate", "plan_update", "completion_submit")
 	host := &conversationTaskCatalogHost{definitions: definitions}
 	checked := []string{}
-	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions, ToolAvailability: catalogAvailabilityFunc(func(_ context.Context, _ agentsdk.ConversationAuthority, key string) (bool, error) {
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions, ToolAvailability: catalogAvailabilityFunc(func(_ context.Context, _ agentsdk.ConversationAuthority, key string) (bool, error) {
 		checked = append(checked, key)
 		if key != "time_now" {
 			return false, errors.New("unselected connection must not be inspected")
 		}
 		return true, nil
-	}), MaxSteps: 12, MaxToolCalls: 8, MaxOutputBytes: 8192, RunTimeout: 5 * time.Minute}})
+	}), MaxSteps: 12, MaxToolCalls: 8, MaxOutputBytes: 8192, RunTimeout: 5 * time.Minute}}})
 	var selected agentsdk.ConversationToolDefinition
 	for _, definition := range definitions {
 		if definition.Key == "time_now" {
@@ -262,7 +262,7 @@ func TestPersonalHostAcceptsOnlyRunBoundCompletionSchema(t *testing.T) {
 		ID: "run", ConversationID: "conversation", WriteScope: &agentsdk.ConversationWriteScope{BackgroundTasks: true},
 		BackgroundTask: &agentsdk.ConversationTaskExecution{TaskID: "task", CompletionDataSchema: dataSchema},
 	}}
-	host := &PersonalConversationHost{repo: repo, tasks: bindConversationServiceForTest(&ConversationService{}), authorizer: &conversationTaskCatalogHost{}}
+	host := bindPersonalConversationHostForTest(&PersonalConversationHost{repo: repo, tasks: bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{}}), authorizer: &conversationTaskCatalogHost{}})
 	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	request := agentsdk.ConversationToolRequest{Authority: authority, ConversationID: "conversation", RunID: "run", Definition: definition}
 	authorization, err := host.AuthorizeConversationTool(t.Context(), request)
@@ -283,7 +283,7 @@ func TestPersonalHostAcceptsOnlyRunBoundCompletionSchema(t *testing.T) {
 
 func TestConversationPlanAndCompletionToolsAreOnlyVisibleToEligibleBackgroundTaskRuns(t *testing.T) {
 	definitions := taskDefinitions(t, "time_now", "plan_update", "completion_submit")
-	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: &conversationTaskCatalogHost{definitions: definitions}, ToolDefinitions: definitions}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: &conversationTaskCatalogHost{definitions: definitions}, ToolDefinitions: definitions}}})
 	visible, compiled, err := s.executionCatalogForRun(t.Context(), persistence.ConversationClaim{})
 	if err != nil || len(visible) != 1 || visible[0].Key != "time_now" || len(compiled) != 1 {
 		t.Fatalf("interactive catalog=%+v compiled=%d err=%v", visible, len(compiled), err)
@@ -362,7 +362,7 @@ func TestConversationTaskDiagnosticChoosesWaitAdjustAndConcreteBlockers(t *testi
 
 func TestConversationTaskWorkerWaitsForStateTransitionWhenQueueIsEmpty(t *testing.T) {
 	repo := &idleConversationTaskRepository{}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", options: ConversationOptions{Poll: 5 * time.Millisecond}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: "runtime", options: ConversationOptions{Poll: 5 * time.Millisecond}}})
 	runtime := newConversationMaintenanceRuntime(t.Context(), s)
 	s.maintenance = runtime
 	ctx, cancel := context.WithCancel(t.Context())

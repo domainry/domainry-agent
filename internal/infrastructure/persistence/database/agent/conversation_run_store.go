@@ -308,19 +308,41 @@ func (s *ConversationStore) Run(ctx context.Context, id, runID string, a agentsd
 	return v.Run, err
 }
 func (s *ConversationStore) saveRun(ctx context.Context, tx *sql.Tx, v, old conversationRunRow) error {
-	return s.saveRunState(ctx, tx, v, old, false)
+	return s.saveRunState(ctx, tx, v, old, false, conversationRunPayloadAuto)
 }
 
 func (s *ConversationStore) saveClaimedRun(ctx context.Context, tx *sql.Tx, v, old conversationRunRow) error {
-	return s.saveRunState(ctx, tx, v, old, true)
+	return s.saveRunState(ctx, tx, v, old, true, conversationRunPayloadProjectionOnly)
 }
 
-func (s *ConversationStore) saveRunState(ctx context.Context, tx *sql.Tx, v, old conversationRunRow, bindKernelFence bool) error {
+func (s *ConversationStore) saveRunProjection(ctx context.Context, tx *sql.Tx, v, old conversationRunRow) error {
+	return s.saveRunState(ctx, tx, v, old, false, conversationRunPayloadProjectionOnly)
+}
+
+type conversationRunPayloadMode uint8
+
+const (
+	conversationRunPayloadAuto conversationRunPayloadMode = iota
+	conversationRunPayloadProjectionOnly
+)
+
+func conversationRunPayloadUpdate(v, old conversationRunRow, mode conversationRunPayloadMode) ([]byte, bool, error) {
+	if mode == conversationRunPayloadProjectionOnly {
+		return nil, false, nil
+	}
+	payload, err := conversationRunPayload(v)
+	if err != nil {
+		return nil, false, err
+	}
+	return payload, !bytes.Equal(payload, old.DurablePayload), nil
+}
+
+func (s *ConversationStore) saveRunState(ctx context.Context, tx *sql.Tx, v, old conversationRunRow, bindKernelFence bool, payloadMode conversationRunPayloadMode) error {
 	if conversationOwner(v.Authority) != conversationOwner(old.Authority) {
 		return conversationError("forbidden", "authority_invalid")
 	}
 	v.Run.UpdatedAt = time.Now().UTC()
-	payload, err := conversationRunPayload(v)
+	payload, payloadChanged, err := conversationRunPayloadUpdate(v, old, payloadMode)
 	if err != nil {
 		return err
 	}
@@ -332,7 +354,7 @@ func (s *ConversationStore) saveRunState(ctx context.Context, tx *sql.Tx, v, old
 	// copied by value throughout the transition code, so slices and maps in an
 	// in-memory "old" value may share backing storage with the candidate and
 	// cannot safely serve as a dirty-check baseline.
-	if !bytes.Equal(payload, old.DurablePayload) {
+	if payloadChanged {
 		builder.Set("payload_json", payload)
 	}
 	if bindKernelFence {
@@ -858,7 +880,7 @@ func (s *ConversationStore) AppendDelta(ctx context.Context, claim agentpersiste
 		if err = s.event(ctx, tx, &v, "message.delta", map[string]any{"attempt": v.Run.Attempt, "offset": offset, "text": delta}); err != nil {
 			return err
 		}
-		return s.saveRun(ctx, tx, v, old)
+		return s.saveRunProjection(ctx, tx, v, old)
 	})
 }
 func (s *ConversationStore) Finish(ctx context.Context, claim agentpersistence.ConversationClaim, result agentsdk.ConversationModelResult, code string) error {

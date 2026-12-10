@@ -82,7 +82,7 @@ func TestInteractiveEvidenceLoadsAllPriorToolsInOneHistoryBatch(t *testing.T) {
 			ID: citation.ID, Source: citation.Source, Operation: citation.Operation, ObjectKey: citation.ObjectKey, RecordID: citation.RecordID,
 		}}},
 	}}}
-	service := bindConversationServiceForTest(&ConversationService{repo: repo})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo}})
 	run := agentsdk.ConversationRun{
 		Agent: &agentsdk.ConversationAgentSnapshot{Profile: agentsdk.AgentSchema{
 			Config: map[string]any{execution.InteractiveEvidenceBindingsConfigKey: map[string]any{

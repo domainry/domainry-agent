@@ -8,7 +8,7 @@ import (
 )
 
 func TestHydratedModelRequestsCarryClaimConversationID(t *testing.T) {
-	service := bindConversationServiceForTest(&ConversationService{})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{}})
 	claim := persistence.ConversationClaim{Run: agentsdk.ConversationRun{ConversationID: "conversation-1"}}
 
 	modelRequest, err := service.hydrateConversationModelRequest(t.Context(), claim, agentsdk.ConversationModelRequest{})

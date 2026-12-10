@@ -356,7 +356,7 @@ func disagreementResolutionOptions(budget agenteval.Budget, tools *disagreementR
 	timeout := time.Duration(budget.TimeoutMillis) * time.Millisecond
 	return agentapplication.ConversationOptions{
 		CollaborationAuthorizer: disagreementResolutionAuthorizer{}, ExecutionAuthorizer: disagreementResolutionAuthorizer{},
-		ToolHost: tools, ToolDefinitions: append([]agentsdk.ConversationToolDefinition(nil), tools.definitions...),
+		ToolHost: tools, SourceAuthorizationBatcher: tools, ToolDefinitions: append([]agentsdk.ConversationToolDefinition(nil), tools.definitions...),
 		ContextBytes: evaluationConversationContextBytes, MaxInputBytes: evaluationConversationMaxInputBytes, MaxOutputBytes: evaluationConversationOutputBytes(budget), SummaryBytes: evaluationConversationSummaryBytes,
 		MaxSteps: budget.MaxSteps, MaxToolCalls: budget.MaxToolCalls, MaxArgumentBytes: 16 * 1024, MaxParallelTools: 1,
 		MaxQueuedPerUser: 8, MaxQueuedPerTenant: 16, MaxRunningPerUser: 1, MaxRunningPerTenant: 1,

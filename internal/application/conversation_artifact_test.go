@@ -136,16 +136,15 @@ func TestArtifactPagesLoadImmutableRecordsInOneBatch(t *testing.T) {
 		repository.records[versionQuery] = persistence.ConversationArtifactRecord{Artifact: versionItem, Sources: &agentsdk.ConversationSources{Version: 1}}
 	}
 	sourceScopes := 0
-	service := bindConversationServiceForTest(&ConversationService{
-		runtimeID: authority.RuntimeID,
-		repo:      repository,
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID,
+		repo: repository,
 		options: ConversationOptions{
 			PersonalAuthorizer: artifactPageGrantPolicy{},
 			BeginSourceAuthorizationScope: func(ctx context.Context) (context.Context, func() error) {
 				sourceScopes++
 				return ctx, func() error { return nil }
 			},
-		},
+		}},
 	})
 	page, err := service.Artifacts(t.Context(), agentsdk.ConversationArtifactQuery{Limit: 50}, authority)
 	if err != nil || len(page.Items) != 50 {

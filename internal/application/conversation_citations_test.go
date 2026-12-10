@@ -78,9 +78,8 @@ func TestConversationMessagesProjectsCitationsWithOneBatchRead(t *testing.T) {
 			Content: fmt.Sprintf("answer [[cite:citation-%03d]]", index),
 		})
 	}
-	service := bindConversationServiceForTest(&ConversationService{
-		runtimeID: authority.RuntimeID, repo: repository, sourceSnapshots: repository,
-		options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}},
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repository, sourceSnapshots: repository,
+		options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}},
 	})
 	page, err := service.Messages(t.Context(), "conversation", agentsdk.ConversationMessageQuery{Limit: 100}, authority)
 	if err != nil {
@@ -102,9 +101,8 @@ func TestConversationMessagesReturnsBatchCitationError(t *testing.T) {
 	repository := &messageCitationBatchProbe{batchErr: want, messages: []agentsdk.ConversationMessage{{
 		ID: "message", ConversationID: "conversation", RunID: "run", Role: "assistant", Content: "answer",
 	}}}
-	service := bindConversationServiceForTest(&ConversationService{
-		runtimeID: authority.RuntimeID, repo: repository, sourceSnapshots: repository,
-		options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}},
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repository, sourceSnapshots: repository,
+		options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}},
 	})
 	if _, err := service.Messages(t.Context(), "conversation", agentsdk.ConversationMessageQuery{}, authority); !errors.Is(err, want) {
 		t.Fatalf("message citation batch error=%v want=%v", err, want)

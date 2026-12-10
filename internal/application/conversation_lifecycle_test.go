@@ -53,7 +53,7 @@ func TestConversationLifecycleEmitsQueuedTaskTerminalEvent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := bindConversationServiceForTest(&ConversationService{lifecyclePolicies: policies, lifecycleObservers: observers, lifecycleManifest: manifest, lifecycleDiagnostics: newConversationLifecycleDiagnosticQueue(8)})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{lifecyclePolicies: policies, lifecycleObservers: observers, lifecycleManifest: manifest, lifecycleDiagnostics: newConversationLifecycleDiagnosticQueue(8)}})
 	task := agentsdk.ConversationTask{ID: "task-one", Status: agentsdk.ConversationTaskStatusCancelled, SourceConversationID: "conversation-one", Lifecycle: cloneConversationLifecycleManifest(manifest)}
 	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	service.dispatchConversationQueuedTaskFinishedLifecycle(t.Context(), task, authority)
@@ -75,7 +75,7 @@ func TestPrepareConversationLifecycleSeparatesRolesAndFreezesContracts(t *testin
 	if len(policies) != 1 || len(observers) != 1 || manifest == nil || manifest.ContractVersion != agentsdk.ConversationLifecycleContractVersion || manifest.Digest == "" || manifest.Extensions[0].Key != "early" || manifest.Extensions[1].Key != "late" || manifest.Extensions[0].ConfigurationVersion != "config-1" {
 		t.Fatalf("lifecycle manifest was not canonical: %+v", manifest)
 	}
-	service := bindConversationServiceForTest(&ConversationService{lifecyclePolicies: policies, lifecycleObservers: observers, lifecycleManifest: manifest, lifecycleDiagnostics: newConversationLifecycleDiagnosticQueue(8)})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{lifecyclePolicies: policies, lifecycleObservers: observers, lifecycleManifest: manifest, lifecycleDiagnostics: newConversationLifecycleDiagnosticQueue(8)}})
 	if err = service.selectConversationLifecycle(cloneConversationLifecycleManifest(manifest)); err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestConversationLifecycleValidatesRoleAndDecisionBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := bindConversationServiceForTest(&ConversationService{lifecyclePolicies: policies, lifecycleObservers: observers, lifecycleManifest: manifest, lifecycleDiagnostics: newConversationLifecycleDiagnosticQueue(8)})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{lifecyclePolicies: policies, lifecycleObservers: observers, lifecycleManifest: manifest, lifecycleDiagnostics: newConversationLifecycleDiagnosticQueue(8)}})
 	if _, err = service.evaluateConversationLifecyclePolicies(t.Context(), agentsdk.ConversationLifecycleEvent{Stage: agentsdk.ConversationLifecycleContextAssembling}); err == nil || err.Error() != "agent.conversation.lifecycle_extension_failed" {
 		t.Fatalf("prompt-expanding Policy was accepted or leaked detail: %v", err)
 	}
@@ -133,7 +133,7 @@ func TestConversationLifecycleValidatesRoleAndDecisionBoundaries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service = bindConversationServiceForTest(&ConversationService{lifecyclePolicies: policies, lifecycleObservers: observers, lifecycleManifest: manifest, lifecycleDiagnostics: newConversationLifecycleDiagnosticQueue(8)})
+	service = bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{lifecyclePolicies: policies, lifecycleObservers: observers, lifecycleManifest: manifest, lifecycleDiagnostics: newConversationLifecycleDiagnosticQueue(8)}})
 	if _, err = service.evaluateConversationLifecyclePolicies(t.Context(), agentsdk.ConversationLifecycleEvent{Stage: agentsdk.ConversationLifecycleInputAdmitting}); err == nil || err.Error() != "agent.conversation.lifecycle_extension_failed" {
 		t.Fatalf("private extension error leaked or did not fail closed: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestConversationLifecycleObserverFailureIsSanitizedAndCannotReturnDecision(
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := bindConversationServiceForTest(&ConversationService{lifecycleObservers: observers, lifecycleManifest: manifest, lifecycleDiagnostics: newConversationLifecycleDiagnosticQueue(8)})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{lifecycleObservers: observers, lifecycleManifest: manifest, lifecycleDiagnostics: newConversationLifecycleDiagnosticQueue(8)}})
 	service.observeConversationLifecycle(t.Context(), agentsdk.ConversationLifecycleEvent{Stage: agentsdk.ConversationLifecycleModelCompleted})
 	diagnostics := service.lifecycleDiagnostics.snapshot()
 	if len(diagnostics) != 1 || diagnostics[0].ExtensionKey != "observer" || diagnostics[0].Code != "observer_failed" || diagnostics[0].Stage != agentsdk.ConversationLifecycleModelCompleted {

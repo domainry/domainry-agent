@@ -59,7 +59,7 @@ func TestCodingRuntimeCatalogAuthorizationAndScope(t *testing.T) {
 	authority := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "developer"}
 	policy := &codingTestPolicy{}
 	runtime := &codingTestRuntime{}
-	service := bindConversationServiceForTest(&ConversationService{repo: nil, options: ConversationOptions{ToolHost: codingTestHost{policy}, PersonalAuthorizer: policy, CodingRuntime: runtime}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: nil, options: ConversationOptions{ToolHost: codingTestHost{policy}, PersonalAuthorizer: policy, CodingRuntime: runtime}}})
 	if err := service.assembleConversationToolExecutionAdapters(); err != nil {
 		t.Fatal(err)
 	}

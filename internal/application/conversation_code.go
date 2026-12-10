@@ -14,7 +14,7 @@ import (
 	"github.com/domainry/domainry-agent/internal/execution"
 )
 
-type conversationCodeEffectHost struct{ service *ConversationService }
+type conversationCodeEffectHost struct{ service *conversationUseCaseRoles }
 
 type conversationEffectClaimContextKey struct{}
 type conversationKernelSessionContextKey struct{}

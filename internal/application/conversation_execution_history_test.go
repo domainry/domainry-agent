@@ -38,7 +38,7 @@ func (r *conversationSingleExecutionReadProbe) ExecutionTools(context.Context, p
 
 func TestExecutionHistoryRejectsMissingBatchCapabilityWithoutSingleReads(t *testing.T) {
 	repo := &conversationSingleExecutionReadProbe{}
-	service := bindConversationServiceForTest(&ConversationService{repo: repo})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo}})
 	_, _, _, err := service.executionHistory(t.Context(), persistence.ConversationClaim{}, 100)
 	if err == nil || !strings.Contains(err.Error(), "history batch repository is unavailable") {
 		t.Fatalf("missing batch error=%v", err)
@@ -46,15 +46,15 @@ func TestExecutionHistoryRejectsMissingBatchCapabilityWithoutSingleReads(t *test
 	if repo.stepCalls != 0 || repo.toolCalls != 0 {
 		t.Fatalf("single reads were used: steps=%d tools=%d", repo.stepCalls, repo.toolCalls)
 	}
-	_, startupErr := compileConversationRepositoryPorts(repo, true)
-	if startupErr == nil || !strings.Contains(startupErr.Error(), "execution:v1 requires execution-history:v1") {
-		t.Fatalf("startup capability error=%v", startupErr)
+	ports := compileConversationRepositoryPortsForTest(repo)
+	if ports.execution.execution == nil || ports.execution.history != nil {
+		t.Fatalf("focused test adapter did not preserve missing history capability: %+v", ports.execution)
 	}
 }
 
 func TestExecutionHistoryPreservesBatchFailureCause(t *testing.T) {
 	want := errors.New("database unavailable")
-	service := bindConversationServiceForTest(&ConversationService{repo: &conversationHistoryBatchFailureProbe{err: want}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: &conversationHistoryBatchFailureProbe{err: want}}})
 	_, _, _, err := service.executionHistory(t.Context(), persistence.ConversationClaim{}, 1)
 	if !errors.Is(err, want) || !strings.Contains(err.Error(), "read conversation execution history batch") {
 		t.Fatalf("batch failure error=%v", err)

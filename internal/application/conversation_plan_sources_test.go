@@ -45,7 +45,7 @@ func TestPlanSourceReadsExactHistoricalVersionAndRejectsForgedReceipt(t *testing
 	current := plan
 	current.Version = 2
 	repo := &planReceiptRepository{personalReceiptRepository: &personalReceiptRepository{a: a, record: record}, plan: plan, task: sdk.ConversationTask{ID: plan.TaskID, SourceConversationID: "producer", Plan: &current}}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, repo: repo}})
 	owner := sdk.ConversationRunReference{ConversationID: "producer", RunID: "run"}
 	roots, err := s.sourceAudit(a).record(t.Context(), owner, record)
 	if err != nil || len(roots) != 1 || roots[0] != (sdk.ConversationRunReference{ConversationID: "producer", RunID: "run", BeforeStep: 4}) {

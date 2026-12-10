@@ -134,6 +134,7 @@ func (adapter *TaskContractAdapter) Run(ctx context.Context, environment *Enviro
 			return agenteval.DriverResult{}, hostErr
 		}
 		options.ToolHost = personal
+		options.PersonalHost = personal
 		options.PersonalAuthorizer = authorizer
 	} else {
 		options.ToolHost = taskContractEmptyTools{}

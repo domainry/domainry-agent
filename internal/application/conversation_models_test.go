@@ -87,7 +87,7 @@ func TestConversationModelSelectionFreezesCapabilitiesAndIgnoresMutableSource(t 
 		capabilities: agentsdk.ConversationModelCapabilities{ContextTokenLimit: 64000, StructuredOutput: true, ProtocolContinuation: true, ReasoningEfforts: []string{"low", "high"}},
 		defaultLevel: "low",
 	}
-	service := bindConversationServiceForTest(&ConversationService{model: model, options: ConversationOptions{ContextBytes: 100000}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{model: model, options: ConversationOptions{ContextBytes: 100000}}})
 	bindConversationModelControlPlaneForTest(t, service, model, nil)
 	selection, err := service.resolveConversationModelSelection(&agentsdk.ConversationModelRequestSelection{Key: "default", ReasoningEffort: "high"}, "default", "")
 	if err != nil || selection.Identity != model.identity || selection.ReasoningEffort != "high" || selection.Capabilities.ContextTokenLimit != 64000 {
@@ -114,7 +114,7 @@ func TestConversationStepBudgetPolicyNarrowsOnlyInitialNoToolSteps(t *testing.T)
 		capabilities: agentsdk.ConversationModelCapabilities{ReasoningEfforts: []string{"high", "low"}},
 		defaultLevel: "high", noToolLevel: "low", noToolMax: 256,
 	}
-	service := bindConversationServiceForTest(&ConversationService{model: model})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{model: model}})
 	bindConversationModelControlPlaneForTest(t, service, model, nil)
 	policy, err := service.conversationStepBudgetPolicy("default")
 	if err != nil {
@@ -190,7 +190,7 @@ func TestConversationModelRegistryFreezesControlPlaneAndDoesNotReadSourceMapAtRu
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := bindConversationServiceForTest(&ConversationService{models: registry})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{models: registry}})
 	delete(source, "reasoner")
 	model.capabilities.ContextTokenLimit = 128000
 
@@ -269,7 +269,7 @@ func TestConversationContextLimitDoesNotCompareTokensDirectlyToBytes(t *testing.
 		identity:     agentsdk.ConversationModelIdentity{Provider: "fixture", Protocol: "chat_completions", Model: "compact", Fingerprint: "v1"},
 		capabilities: agentsdk.ConversationModelCapabilities{ContextTokenLimit: 4096},
 	}
-	service := bindConversationServiceForTest(&ConversationService{model: model, options: ConversationOptions{ContextBytes: 100000}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{model: model, options: ConversationOptions{ContextBytes: 100000}}})
 	if got := service.conversationContextLimit(t.Context()); got != 100000 {
 		t.Fatalf("context byte limit=%d, want independent byte limit 100000", got)
 	}
@@ -277,7 +277,7 @@ func TestConversationContextLimitDoesNotCompareTokensDirectlyToBytes(t *testing.
 
 func TestConversationModelSelectionRejectsUnsupportedReasoning(t *testing.T) {
 	model := &capabilityTestModel{identity: agentsdk.ConversationModelIdentity{Provider: "fixture", Protocol: "responses", Model: "reasoner", Fingerprint: "v1"}, capabilities: agentsdk.ConversationModelCapabilities{ReasoningEfforts: []string{"low"}}}
-	service := bindConversationServiceForTest(&ConversationService{model: model})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{model: model}})
 	bindConversationModelControlPlaneForTest(t, service, model, nil)
 	if _, err := service.resolveConversationModelSelection(&agentsdk.ConversationModelRequestSelection{Key: "default", ReasoningEffort: "high"}, "default", ""); conversationModelFailureCode(err, "") != "reasoning_effort_unsupported" {
 		t.Fatalf("unsupported effort was accepted: %v", err)

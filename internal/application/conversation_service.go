@@ -2,24 +2,17 @@ package application
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
-	agentpersistence "github.com/domainry/domainry-agent-sdk/persistence"
-	"github.com/domainry/domainry-agent/internal/dataaccess"
-	"github.com/domainry/domainry-agent/internal/definition"
 	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	enterprisememory "github.com/domainry/domainry-agent/internal/enterprise/memory"
 	"github.com/domainry/domainry-agent/internal/execution"
 	agentharness "github.com/domainry/domainry-agent/internal/harness"
-	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 	toolsdk "github.com/domainry/domainry-tools-sdk"
 )
 
@@ -81,13 +74,17 @@ type ConversationOptions struct {
 	// RunPlanningTimeout bounds the whole planning attempt/retry sequence.
 	RunPlanningTimeout time.Duration
 
-	CollaborationAuthorizer                                       agentsdk.ConversationCollaborationAuthorizer
-	ExecutionAuthorizer                                           agentsdk.ConversationExecutionAuthorizer
-	AttachmentAuthorizer                                          agentsdk.ConversationAttachmentAuthorizer
-	ArtifactStorage                                               agentsdk.ConversationArtifactStorage
-	ArtifactExportTTL                                             time.Duration
-	PersonalAuthorizer                                            agentsdk.ConversationToolAuthorizer
-	ToolHost                                                      agentsdk.ConversationToolHost
+	CollaborationAuthorizer agentsdk.ConversationCollaborationAuthorizer
+	ExecutionAuthorizer     agentsdk.ConversationExecutionAuthorizer
+	AttachmentAuthorizer    agentsdk.ConversationAttachmentAuthorizer
+	ArtifactStorage         agentsdk.ConversationArtifactStorage
+	ArtifactExportTTL       time.Duration
+	PersonalAuthorizer      agentsdk.ConversationToolAuthorizer
+	ToolHost                agentsdk.ConversationToolHost
+	// PersonalHost is the explicitly composed built-in host. It is separate
+	// from ToolHost because ToolHost may be wrapped by product adapters before
+	// startup; the application never discovers the concrete host at runtime.
+	PersonalHost                                                  *PersonalConversationHost
 	CodeRuntime                                                   agentsdk.ConversationCodeRuntime
 	CodingRuntime                                                 agentsdk.ConversationCodingRuntime
 	ToolAvailability                                              agentsdk.ConversationToolAvailability
@@ -194,6 +191,7 @@ type ConversationSourceAuthorizationBatcher interface {
 }
 
 type ConversationService struct {
+	*conversationUseCaseState
 	*conversationAgentUseCases
 	*conversationArtifactUseCases
 	*conversationCollaborationUseCases
@@ -203,51 +201,6 @@ type ConversationService struct {
 	*conversationModelUseCases
 	*conversationTaskUseCases
 	*conversationToolUseCases
-
-	profile               *definition.Profile
-	repo                  agentpersistence.ConversationRepository
-	repositoryPorts       *conversationRepositoryPorts
-	repositoryPortsFrozen bool
-	runRepository         enterpriseconversation.RunRepository
-	runCompiler           *enterpriseconversation.RunCompiler
-	runOrchestrator       *conversationRunOrchestrator
-	runRuntime            *execution.RunRuntime
-	effectRegistry        *harnessports.EffectRegistry
-	effectDispatcher      *execution.EffectDispatcher
-	effectRuntime         *execution.EffectRuntime
-	handlerDigest         agentharness.Digest
-	harnessSpec           agentharness.HarnessSpec
-	registeredTools       *conversationToolRegistrationCatalog
-	toolProtocols         *conversationToolProtocolRegistry
-	toolEffectAdapters    *enterpriseconversation.ToolEffectAdapterRegistry
-	toolExecutionAdapters *conversationToolExecutionAdapterRegistry
-	interactionRegistry   *enterpriseconversation.InteractionRegistry
-	memoryManagement      *enterprisememory.ManagementService
-	backgroundAdmission   *enterpriseconversation.BackgroundRunAdmissionPolicy
-	peerAdmission         *enterpriseconversation.PeerRunAdmissionPolicy
-	sourceSnapshots       dataaccess.ConversationSourceSnapshotBatchReader
-	sourceAuthorities     dataaccess.ConversationSourceAuthorityBatchReader
-	contractSources       dataaccess.ConversationContractPublicationBatchReader
-	model                 agentsdk.ConversationModel
-	models                *conversationModelRegistry
-	modelAdmissions       *conversationModelAdmissionController
-	modelRouter           *conversationModelRouter
-	runtimeID, owner      string
-	options               ConversationOptions
-	modelRetryPolicy      agentharness.RetryPolicy
-	documentWake          chan struct{}
-	maintenance           *conversationMaintenanceRuntime
-	runControl            *conversationRunControl
-	executionWakeMu       sync.RWMutex
-	executionWake         func(RunExecutionLocator)
-	executionRuntime      *RunExecutionRuntime
-	lifecyclePolicies     []conversationLifecycleBinding
-	lifecycleObservers    []conversationLifecycleBinding
-	lifecycleManifest     *agentsdk.ConversationLifecycleManifest
-	lifecycleDiagnostics  *conversationLifecycleDiagnosticQueue
-	collaborationTools    []agentsdk.ConversationToolDefinition
-	catalogCacheMu        sync.Mutex
-	catalogCache          map[string]conversationCatalogCacheEntry
 }
 
 func (s *ConversationService) bindRunExecutionWake(wake func(RunExecutionLocator)) error {
@@ -293,225 +246,37 @@ func applyConversationContextDefault(options *ConversationOptions) {
 	}
 }
 
-func NewConversationService(ctx context.Context, repo agentpersistence.ConversationRepository, model agentsdk.ConversationModel, runtimeID string, options ConversationOptions) (*ConversationService, error) {
+func NewConversationService(ctx context.Context, repo ConversationRepositorySet, model agentsdk.ConversationModel, runtimeID string, options ConversationOptions) (*ConversationService, error) {
 	if ctx == nil || repo == nil || strings.TrimSpace(runtimeID) == "" || len(runtimeID) > 255 {
 		return nil, fmt.Errorf("conversation repository and runtime identity are required")
 	}
-	repositoryPorts, err := compileConversationRepositoryPorts(repo, true)
-	if err != nil {
-		return nil, fmt.Errorf("compile Conversation repository capabilities: %w", err)
-	}
-	runRepository := repositoryPorts.core.runs
-	commitStore := repositoryPorts.core.commits
-	preparedEffectStore := repositoryPorts.core.preparedEffects
-	runStores, err := harnessports.NewRunStores(commitStore, preparedEffectStore)
-	if err != nil {
-		return nil, fmt.Errorf("compile conversation Harness Stores: %w", err)
-	}
-	runRuntime, err := execution.NewRunRuntime(agentharness.NewStateMachineKernel(), runStores, execution.WallClock{})
-	if err != nil {
-		return nil, fmt.Errorf("assemble conversation Run Runtime: %w", err)
-	}
-	interactionRegistry, err := assembleConversationInteractionRegistry()
+	foundation, err := compileConversationServiceFoundation(repo)
 	if err != nil {
 		return nil, err
 	}
-	memoryRepository := repositoryPorts.core.memoryManagement
-	memoryManagement, err := enterprisememory.NewManagementService(memoryRepository, execution.WallClock{})
-	if err != nil {
-		return nil, fmt.Errorf("assemble Enterprise Memory management: %w", err)
-	}
-	sourceSnapshots := repositoryPorts.sources.snapshotBatch
-	sourceAuthorities := repositoryPorts.sources.authorityBatch
-	contractSources := repositoryPorts.sources.contractBatch
-	sourceRepositoryEnabled := repositoryPorts.sources.sources != nil
-	if options.ExecutionAuthorizer == nil {
-		options.ExecutionAuthorizer, _ = options.PersonalAuthorizer.(agentsdk.ConversationExecutionAuthorizer)
-	}
-	if options.ExecutionAuthorizer == nil {
-		options.ExecutionAuthorizer, _ = options.ToolHost.(agentsdk.ConversationExecutionAuthorizer)
-	}
-	if options.CollaborationAuthorizer == nil {
-		options.CollaborationAuthorizer, _ = options.PersonalAuthorizer.(agentsdk.ConversationCollaborationAuthorizer)
-	}
-	if options.CollaborationAuthorizer == nil {
-		options.CollaborationAuthorizer, _ = options.ExecutionAuthorizer.(agentsdk.ConversationCollaborationAuthorizer)
-	}
-	if options.CollaborationAuthorizer == nil {
-		options.CollaborationAuthorizer, _ = options.ToolHost.(agentsdk.ConversationCollaborationAuthorizer)
-	}
-	if options.SourceAuthorizationBatcher == nil {
-		options.SourceAuthorizationBatcher, _ = options.ToolHost.(ConversationSourceAuthorizationBatcher)
-	}
-	if options.SourceAuthorizationBatcher == nil {
-		options.SourceAuthorizationBatcher, _ = options.PersonalAuthorizer.(ConversationSourceAuthorizationBatcher)
-	}
-	if sourceRepositoryEnabled && len(options.ToolDefinitions) > 0 && options.SourceAuthorizationBatcher == nil {
-		return nil, fmt.Errorf("registered Conversation Tool sources require batch current authorization")
-	}
-	rawConfig, err := newConversationHarnessConfigLoader().Load(options)
-	if err != nil {
-		return nil, fmt.Errorf("load Conversation Harness configuration: %w", err)
-	}
-	compiledConfig, err := newConversationHarnessConfigCompiler().Compile(rawConfig, repositoryPorts.core.capacity != nil)
-	if err != nil {
-		return nil, fmt.Errorf("compile Conversation Harness configuration: %w", err)
-	}
-	options, modelRetryPolicy := compiledConfig.options, compiledConfig.modelRetryPolicy
-	if options.ToolHost != nil {
-		if _, ok := model.(agentsdk.ConversationAgentModel); !ok {
-			return nil, fmt.Errorf("conversation tool host requires a tool-capable model")
-		}
-		if repositoryPorts.execution.execution == nil {
-			return nil, fmt.Errorf("conversation tool host requires execution persistence")
-		}
-		if options.ToolAvailability == nil {
-			options.ToolAvailability, _ = options.ToolHost.(agentsdk.ConversationToolAvailability)
-		}
-	} else if options.ToolAvailability != nil {
-		return nil, fmt.Errorf("conversation tool availability requires a tool host")
-	}
-	if options.CodeRuntime != nil {
-		if options.ToolHost == nil || options.PersonalAuthorizer == nil {
-			return nil, fmt.Errorf("conversation code Runtime requires a tool host and current action authorization")
-		}
-		if repositoryPorts.execution.code == nil {
-			return nil, fmt.Errorf("conversation code Runtime requires nested execution persistence")
-		}
-	}
-	if options.CodingRuntime != nil && (options.ToolHost == nil || options.PersonalAuthorizer == nil) {
-		return nil, fmt.Errorf("conversation coding Runtime requires a tool host and current action authorization")
-	}
-	var personalHost *PersonalConversationHost
-	if personal, ok := options.ToolHost.(*PersonalConversationHost); ok {
-		copy := *personal
-		personalHost = &copy
-		options.ToolHost = &copy
-	}
-	capacity := repositoryPorts.core.capacity
-	capacityEnabled := capacity != nil
-	if capacityEnabled {
-		limits := agentsdk.ConversationExecutionLimits{
-			MaxQueuedPerUser: options.MaxQueuedPerUser, MaxQueuedPerTenant: options.MaxQueuedPerTenant,
-			MaxRunningPerUser: options.MaxRunningPerUser, MaxRunningPerTenant: options.MaxRunningPerTenant,
-		}
-		if err := capacity.ConfigureConversationExecutionLimits(limits); err != nil {
-			return nil, err
-		}
-	}
-	var followUps agentpersistence.ConversationFollowUpEventRepository
-	if options.FollowUpPublisher != nil {
-		followUps = repositoryPorts.core.followUps
-		if followUps == nil {
-			return nil, fmt.Errorf("conversation follow-up publisher requires durable event persistence")
-		}
-	}
-	var b [16]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return nil, err
-	}
-	modelRegistry, err := compileConversationModelRegistryWithResources(model, options.RunPlanningModel, options.AgentModels, options.AgentModelPrices, options.AgentModelBillingPrices, options.AgentModelResources, options.Workers)
-	if err != nil {
-		return nil, fmt.Errorf("compile Conversation Model registry: %w", err)
-	}
-	modelAdmissions, err := newConversationModelAdmissionController(modelRegistry, conversationModelWallClock{})
-	if err != nil {
-		return nil, fmt.Errorf("compile Conversation Model admission controller: %w", err)
-	}
-	var modelRouter *conversationModelRouter
-	if len(modelRegistry.keys) > 0 {
-		modelRouter, err = newConversationModelRouter(modelRegistry, options.AgentModelPolicy, modelAdmissions)
-		if err != nil {
-			return nil, fmt.Errorf("compile Conversation Model policy/router: %w", err)
-		}
-	}
-	if options.RunPlanningEnabled && options.RunPlanningModel != nil && (modelRouter == nil || !modelRouter.policy.Allows("planning")) {
-		return nil, fmt.Errorf("Conversation Model policy denies the planning model")
-	}
-	lifecyclePolicies, lifecycleObservers, lifecycleManifest, err := prepareConversationLifecycle(options.LifecyclePolicies, options.LifecycleObservers)
+	configuration, err := compileConversationServiceConfiguration(foundation.repositoryPorts, model, options)
 	if err != nil {
 		return nil, err
 	}
-	s := (&ConversationService{repo: repo, repositoryPorts: repositoryPorts, repositoryPortsFrozen: true, runRepository: runRepository, runCompiler: enterpriseconversation.NewRunCompiler(), runRuntime: runRuntime, interactionRegistry: interactionRegistry, memoryManagement: memoryManagement, backgroundAdmission: enterpriseconversation.NewBackgroundRunAdmissionPolicy(), peerAdmission: enterpriseconversation.NewPeerRunAdmissionPolicy(), sourceSnapshots: sourceSnapshots, sourceAuthorities: sourceAuthorities, contractSources: contractSources, model: model, models: modelRegistry, modelAdmissions: modelAdmissions, modelRouter: modelRouter, runtimeID: runtimeID, owner: hex.EncodeToString(b[:]), options: options, modelRetryPolicy: modelRetryPolicy, runControl: newConversationRunControl(), toolProtocols: standardConversationToolProtocolRegistry(), lifecyclePolicies: lifecyclePolicies, lifecycleObservers: lifecycleObservers, lifecycleManifest: lifecycleManifest, lifecycleDiagnostics: newConversationLifecycleDiagnosticQueue(256)}).bindConversationUseCases()
-	s.documentWake = make(chan struct{}, 1)
-	if personalHost != nil {
-		personalHost.artifacts = s
-		personalHost.repositoryPorts = repositoryPorts
-		personalHost.repositoryPortsFrozen = true
-		if repositoryPorts.tasks.mutations != nil && model != nil && options.MaxInputBytes >= 32 && options.MaxOutputBytes >= 256 && options.RunTimeout >= time.Second {
-			if repositoryPorts.tasks.workers != nil {
-				personalHost.tasks = s
-			}
-		}
-	}
-	if repositoryPorts.collaboration.collaboration != nil && s.options.ToolHost != nil && s.options.PersonalAuthorizer != nil {
-		collaborationTools, err := conversationCollaborationToolsForOptions(s.options)
-		if err != nil {
-			return nil, fmt.Errorf("invalid conversation collaboration task limits: %w", err)
-		}
-		s.collaborationTools = collaborationTools
-		s.options.ToolHost = &collaborationToolHost{ConversationToolHost: s.options.ToolHost, service: s}
-	}
-	if err := s.configureProfile(); err != nil {
+	models, err := compileConversationServiceModels(model, configuration.options)
+	if err != nil {
 		return nil, err
 	}
-	if s.options.ToolHost != nil && len(s.options.Skills) > 0 {
-		s.options.ToolHost = &skillToolHost{ConversationToolHost: s.options.ToolHost, service: s}
-	}
-	if s.options.ToolHost != nil && s.options.BindToolPolicy != nil {
-		policy, err := s.options.BindToolPolicy(s.options.ToolHost, s.options.ToolAvailability)
-		if err != nil {
-			return nil, err
-		}
-		if policy == nil {
-			return nil, fmt.Errorf("bound tool policy is required")
-		}
-		s.options.ToolAvailability = policy
-	}
-	if s.options.ToolHost != nil {
-		if err := s.assembleConversationToolExecutionAdapters(); err != nil {
-			return nil, err
-		}
-	}
-	if err := s.prepareConversationToolRegistrations(personalHost != nil); err != nil {
+	service := newCompiledConversationService(repo, model, runtimeID, foundation, configuration, models)
+	if err = configureCompiledConversationService(service, configuration.personalHost); err != nil {
 		return nil, err
 	}
-	if err := s.assembleConversationEffectRuntime(); err != nil {
+	if err = assembleCompiledConversationRunOrchestrator(service); err != nil {
 		return nil, err
 	}
-	admission, err := newConversationRunAdmission(conversationRunAdmissionDependencies{
-		lifecycle: s.conversationExecutionUseCases, agents: s.conversationAgentUseCases,
-		models: s.conversationModelUseCases, sessions: s.conversationExecutionUseCases,
-		authority: s, plans: s.conversationExecutionUseCases,
-		sourceContext:   s.conversationCollaborationUseCases,
-		sourceAuthority: s.conversationContextUseCases, contexts: s.conversationContextUseCases,
-		repository: s.repo, limits: s.conversationTaskUseCases, control: s.runControl,
-		toolExecutionEnabled: s.options.ToolHost != nil,
-		planningEnabled:      s.options.RunPlanningEnabled || s.options.RunPlanner != nil,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("assemble Conversation Run admission: %w", err)
-	}
-	effectSettlement, err := newConversationRunEffectSettlement(s.conversationExecutionUseCases, s, s.conversationContextUseCases, s.options.ToolHost != nil)
-	if err != nil {
-		return nil, fmt.Errorf("assemble Conversation Run Effect settlement: %w", err)
-	}
-	delivery, err := newConversationRunDeliveryCoordinator(s.conversationExecutionUseCases, s.conversationToolUseCases, s.conversationTaskUseCases, s.conversationExecutionUseCases)
-	if err != nil {
-		return nil, fmt.Errorf("assemble Conversation Run delivery: %w", err)
-	}
-	s.runOrchestrator, err = newConversationRunOrchestrator(admission, effectSettlement, delivery, s.runControl)
-	if err != nil {
-		return nil, fmt.Errorf("assemble Conversation Run orchestrator: %w", err)
-	}
-	harnessSpec, err := newConversationHarnessSpecCompiler().Compile(s)
+	harnessSpec, err := newConversationHarnessSpecCompiler().Compile(service)
 	if err != nil {
 		return nil, fmt.Errorf("compile Conversation HarnessSpec: %w", err)
 	}
-	s.harnessSpec = harnessSpec
-	s.maintenance = newConversationMaintenanceRuntime(ctx, s)
-	s.maintenance.Start(repositoryPorts, followUps)
-	return s, nil
+	service.harnessSpec = harnessSpec
+	service.maintenance = newConversationMaintenanceRuntime(ctx, service)
+	service.maintenance.Start(foundation.repositoryPorts, configuration.followUps)
+	return service, nil
 }
 
 func (s *ConversationService) HarnessSpecDigest() agentharness.Digest {
@@ -678,7 +443,7 @@ func (s *ConversationService) List(ctx context.Context, in agentsdk.Conversation
 	for index, conversation := range page.Items {
 		delegationIDs[index] = conversation.DelegationID
 	}
-	authorizationErrors, err := newConversationDelegationAuthorizationBatch(s, s.repositoryCapabilities().collaboration.delegations, a).Authorize(ctx, delegationIDs, "view")
+	authorizationErrors, err := newConversationDelegationAuthorizationBatch(s.conversationCollaborationUseCases.conversationUseCaseRoles, s.repositoryCapabilities().collaboration.delegations, a).Authorize(ctx, delegationIDs, "view")
 	if err != nil {
 		return agentsdk.ConversationPage{}, err
 	}

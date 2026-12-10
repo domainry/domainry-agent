@@ -17,7 +17,7 @@ import (
 
 type conversationRunSessionContextKey struct{}
 
-type conversationModelEffectHost struct{ service *ConversationService }
+type conversationModelEffectHost struct{ service *conversationUseCaseRoles }
 
 type conversationModelInvocation struct {
 	control       enterpriseconversation.ModelControlDescriptor
@@ -257,7 +257,7 @@ func (s *conversationModelUseCases) admitConversationModelInvocation(ctx context
 	}
 }
 
-func (invocation conversationModelInvocation) invoke(ctx context.Context, service *ConversationService) (enterpriseconversation.ModelEffectResult, error) {
+func (invocation conversationModelInvocation) invoke(ctx context.Context, service *conversationUseCaseRoles) (enterpriseconversation.ModelEffectResult, error) {
 	if service == nil || invocation.model == nil || !invocation.control.Valid() || !invocation.invocation.Valid() {
 		return enterpriseconversation.ModelEffectResult{}, enterpriseconversation.ErrModelEffectInvalid
 	}

@@ -86,20 +86,20 @@ func (s *conversationToolUseCases) assembleConversationToolExecutionAdapters() e
 	if s.options.CodeRuntime != nil {
 		registrations = append(registrations, conversationToolExecutionAdapterRegistration{
 			toolKey: agentsdk.ConversationCodeToolKey,
-			adapter: conversationCodeExecutionAdapter{service: s.ConversationService},
+			adapter: conversationCodeExecutionAdapter{service: s.conversationUseCaseRoles},
 		})
 	}
 	if s.options.CodingRuntime != nil {
-		adapter := conversationCodingExecutionAdapter{service: s.ConversationService}
+		adapter := conversationCodingExecutionAdapter{service: s.conversationUseCaseRoles}
 		for _, definition := range agentsdk.ConversationCodingTools() {
 			registrations = append(registrations, conversationToolExecutionAdapterRegistration{toolKey: definition.Key, adapter: adapter})
 		}
 	}
 	registrations = append(registrations,
-		conversationToolExecutionAdapterRegistration{toolKey: "execution_read", adapter: conversationExecutionReadAdapter{service: s.ConversationService}},
-		conversationToolExecutionAdapterRegistration{toolKey: "tool_result_read", adapter: conversationToolResultReadAdapter{service: s.ConversationService}},
+		conversationToolExecutionAdapterRegistration{toolKey: "execution_read", adapter: conversationExecutionReadAdapter{service: s.conversationUseCaseRoles}},
+		conversationToolExecutionAdapterRegistration{toolKey: "tool_result_read", adapter: conversationToolResultReadAdapter{service: s.conversationUseCaseRoles}},
 	)
-	registry, err := newConversationToolExecutionAdapterRegistry(conversationProductToolExecutionAdapter{service: s.ConversationService}, registrations...)
+	registry, err := newConversationToolExecutionAdapterRegistry(conversationProductToolExecutionAdapter{service: s.conversationUseCaseRoles}, registrations...)
 	if err != nil {
 		return fmt.Errorf("assemble Conversation Tool execution adapters: %w", err)
 	}
@@ -107,7 +107,7 @@ func (s *conversationToolUseCases) assembleConversationToolExecutionAdapters() e
 	return nil
 }
 
-type conversationProductToolExecutionAdapter struct{ service *ConversationService }
+type conversationProductToolExecutionAdapter struct{ service *conversationUseCaseRoles }
 
 func (adapter conversationProductToolExecutionAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {
 	if adapter.service == nil {
@@ -180,7 +180,7 @@ func (adapter conversationProductToolExecutionAdapter) Execute(ctx context.Conte
 	return conversationToolExecutionOutput{result: result, releaseError: releaseErr}, nil
 }
 
-type conversationCodeExecutionAdapter struct{ service *ConversationService }
+type conversationCodeExecutionAdapter struct{ service *conversationUseCaseRoles }
 
 func (adapter conversationCodeExecutionAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {
 	if adapter.service == nil {
@@ -219,7 +219,7 @@ func (adapter conversationCodeExecutionAdapter) Execute(ctx context.Context, inp
 	return conversationToolExecutionOutput{result: result}, nil
 }
 
-type conversationCodingExecutionAdapter struct{ service *ConversationService }
+type conversationCodingExecutionAdapter struct{ service *conversationUseCaseRoles }
 
 func (adapter conversationCodingExecutionAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {
 	return conversationCodingAuthorizer{s: adapter.service}
@@ -260,7 +260,7 @@ func (adapter conversationCodingExecutionAdapter) Execute(ctx context.Context, i
 	return conversationToolExecutionOutput{result: result}, nil
 }
 
-type conversationExecutionReadAdapter struct{ service *ConversationService }
+type conversationExecutionReadAdapter struct{ service *conversationUseCaseRoles }
 
 func (adapter conversationExecutionReadAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {
 	return adapter.service.options.ToolHost
@@ -275,7 +275,7 @@ func (adapter conversationExecutionReadAdapter) Execute(ctx context.Context, inp
 	return conversationToolExecutionOutput{result: result}, nil
 }
 
-type conversationToolResultReadAdapter struct{ service *ConversationService }
+type conversationToolResultReadAdapter struct{ service *conversationUseCaseRoles }
 
 func (adapter conversationToolResultReadAdapter) Authorizer() agentsdk.ConversationToolAuthorizer {
 	return adapter.service.options.ToolHost

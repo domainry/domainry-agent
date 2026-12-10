@@ -73,9 +73,9 @@ func TestDeliveryPublicationPreviewAndCommitRecheckCanonicalHistoryAndCurrentSou
 	record := sdk.ConversationDeliveryRecord{Revision: 7, Kind: "accept_delivery", Reason: "Protected original basis", Delivery: sdk.ConversationDelegationDelivery{Summary: "Protected original findings", BriefVersion: 1, Evidence: []sdk.ConversationRunReference{root}}, Verification: sdk.ConversationDeliveryVerification{ActorID: issuer.UserID, Source: &sdk.ConversationRunReference{ConversationID: "private-issuer", RunID: "private-assessment"}}}
 	r := &publicationTestRepository{sameUserRoleSourceGraph: sameUserRoleSourceGraph{snapshots: map[string]persistence.ConversationSourceSnapshot{root.RunID: {Authority: original}}, reads: map[string][]sdk.ConversationAuthority{}}, issuer: issuer, executor: a, records: map[int64]sdk.ConversationDeliveryRecord{7: record}, d: sdk.ConversationDelegation{ID: "delegation", OwnerUserID: issuer.UserID, ExecutionSubject: executionSubject(a), Status: "accepted_delivery", Revision: 9}}
 	policy := &executionBindingTestPolicy{deniedRole: "revoked"}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: r, options: ConversationOptions{CollaborationAuthorizer: policy}})
-	without := bindConversationServiceForTest(&ConversationService{runtimeID: s.runtimeID, options: s.options,
-		repo: publicationWithoutProvenance{ConversationRepository: r, ConversationCollaborationRepository: r, ConversationDelegationExecutionRepository: r, ConversationDeliveryPublicationRepository: r, ConversationDeliveryVerificationRepository: r}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, repo: r, options: ConversationOptions{CollaborationAuthorizer: policy}}})
+	without := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: s.runtimeID, options: s.options,
+		repo: publicationWithoutProvenance{ConversationRepository: r, ConversationCollaborationRepository: r, ConversationDelegationExecutionRepository: r, ConversationDeliveryPublicationRepository: r, ConversationDeliveryVerificationRepository: r}}})
 	if out, err := without.PreviewConversationDeliveryPublication(t.Context(), r.d.ID, sdk.ConversationDeliveryPublicationRequest{DeliveryRevision: 7}, a); err == nil || out.Record.Delivery.Summary != "" {
 		t.Fatal("missing private provenance ports exposed an unverified original", out, err)
 	}

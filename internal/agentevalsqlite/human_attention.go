@@ -301,7 +301,7 @@ func resolveHumanAttention(ctx context.Context, service agentsdk.ConversationSer
 func humanAttentionOptions(budget agenteval.Budget, host *humanAttentionHost) agentapplication.ConversationOptions {
 	timeout := time.Duration(budget.TimeoutMillis) * time.Millisecond
 	return agentapplication.ConversationOptions{
-		CollaborationAuthorizer: host, ExecutionAuthorizer: host, ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{host.definition},
+		CollaborationAuthorizer: host, ExecutionAuthorizer: host, ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{host.definition},
 		ContextBytes: evaluationConversationContextBytes, MaxInputBytes: evaluationConversationMaxInputBytes, MaxOutputBytes: evaluationConversationOutputBytes(budget), SummaryBytes: evaluationConversationSummaryBytes,
 		MaxSteps: budget.MaxSteps, MaxToolCalls: budget.MaxToolCalls, MaxArgumentBytes: 16 * 1024, MaxParallelTools: 1,
 		Workers: 1, Lease: evaluationConversationLease, Poll: 5 * time.Millisecond, RunTimeout: timeout, ExternalCallTimeout: timeout, InteractionTTL: timeout,

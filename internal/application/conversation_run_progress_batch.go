@@ -20,7 +20,7 @@ type conversationRunProgressBatch struct {
 	items      []dataaccess.ConversationRunProgressAppend
 }
 
-func newConversationRunProgressBatch(service *ConversationService, claim persistence.ConversationClaim, capacity int) *conversationRunProgressBatch {
+func newConversationRunProgressBatch(service *conversationUseCaseRoles, claim persistence.ConversationClaim, capacity int) *conversationRunProgressBatch {
 	if capacity < 0 {
 		capacity = 0
 	}

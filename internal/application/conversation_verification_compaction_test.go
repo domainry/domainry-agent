@@ -71,7 +71,7 @@ func TestCompletionReceiptsLoadsOneHundredCallsInOneBatch(t *testing.T) {
 		}
 		refs[index] = sdk.ConversationResultReference{ConversationID: "conversation", RunID: "run", Step: index, CallID: callID, SHA256: mustConversationDigest(result)}
 	}
-	service := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, repo: repo}})
 	if err := service.checkCompletionReceipts(t.Context(), refs, a, "conversation"); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,7 @@ func TestCompletionReceiptsAuditOnlyLargestPrefixPerRun(t *testing.T) {
 		repo.records[fmt.Sprintf("%s\x00%s\x00%d\x00%s", item.conversationID, item.runID, item.step, item.callID)] = record
 		refs = append(refs, sdk.ConversationResultReference{ConversationID: item.conversationID, RunID: item.runID, Step: item.step, CallID: item.callID, SHA256: mustConversationDigest(result)})
 	}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, repo: repo}})
 	if err := s.checkCompletionReceipts(t.Context(), refs, a, ""); err != nil {
 		t.Fatal(err)
 	}

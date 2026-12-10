@@ -101,7 +101,7 @@ func (p privateDisagreementSources) ConversationDisagreementHistory(ctx context.
 
 func TestPeerDisagreementContextAndHistoryRetainSourceBoundaries(t *testing.T) {
 	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
-	s := bindConversationServiceForTest(&ConversationService{repo: privateDisagreementSources{}, runtimeID: "runtime", options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: privateDisagreementSources{}, runtimeID: "runtime", options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}}})
 	claim := persistence.ConversationClaim{Authority: a, Run: sdk.ConversationRun{ID: "receiver-run", ConversationID: "receiver", BackgroundTask: &sdk.ConversationTaskExecution{DelegationID: "d"}}}
 	input, err := s.appendConversationDisagreements(t.Context(), claim, sdk.ConversationStepRequest{})
 	if err != nil || len(input.Messages) != 2 || strings.Contains(input.Messages[1].Content, "private-derived-conclusion") || !strings.Contains(input.Messages[1].Content, `"omitted":true`) {

@@ -12,7 +12,7 @@ func TestManagementReceiptUsesCurrentCanonicalGrantAndRejectsExtraContent(t *tes
 	manager.UserID, manager.RoleKey = "manager", "current-management-role"
 	repo := &participantReceiptTestRepository{delegation: sdk.ConversationDelegation{ID: "work", OwnerUserID: owner.UserID, Status: "paused", Revision: 5, Brief: sdk.ConversationTaskBrief{Version: 1, Goal: "PRIVATE-AGREEMENT"}, Participants: []sdk.ConversationDelegationParticipant{{UserID: manager.UserID, Operations: []string{"view", "manage"}, Revision: 1, Publisher: &owner}}}}
 	policy := &participantManagementTestPolicy{}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: owner.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: policy}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: owner.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: policy}}})
 	receipt := sdk.ConversationDelegationDetail{ManagementOnly: true, Messages: []sdk.ConversationAgentMessage{}, ConversationDelegation: sdk.ConversationDelegation{ID: "work", OwnerUserID: owner.UserID, Status: "paused", Revision: 4, Decision: "Original management receipt"}}
 	audit := s.sourceAudit(manager)
 	if err := audit.collaborationResult(t.Context(), receipt); err != nil {

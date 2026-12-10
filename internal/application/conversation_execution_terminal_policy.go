@@ -171,7 +171,7 @@ func (policy conversationTerminalCorrectionPolicy) toolCalls(ctx context.Context
 // continuation and completion. The terminal selector does not inspect plan
 // step kinds or statuses itself.
 type conversationRunPlanTerminalPolicy struct {
-	service *ConversationService
+	service *conversationUseCaseRoles
 	claim   persistence.ConversationClaim
 }
 
@@ -195,7 +195,7 @@ func (policy conversationRunPlanTerminalPolicy) Complete(ctx context.Context) er
 // frozen step contract; route identities remain server-bound in
 // interactiveTerminalContract and are never accepted from free model text.
 type conversationExecutionTerminalPolicy struct {
-	service    *ConversationService
+	service    *conversationUseCaseRoles
 	claim      persistence.ConversationClaim
 	result     conversationTerminalResultPolicy
 	completion conversationTaskCompletionTerminalPolicy
@@ -203,7 +203,7 @@ type conversationExecutionTerminalPolicy struct {
 	plan       conversationRunPlanTerminalPolicy
 }
 
-func newConversationExecutionTerminalPolicy(service *ConversationService, session *execution.RunSession, claim persistence.ConversationClaim, maxSteps int) conversationExecutionTerminalPolicy {
+func newConversationExecutionTerminalPolicy(service *conversationUseCaseRoles, session *execution.RunSession, claim persistence.ConversationClaim, maxSteps int) conversationExecutionTerminalPolicy {
 	return conversationExecutionTerminalPolicy{
 		service:    service,
 		claim:      claim,

@@ -165,7 +165,7 @@ func TestArchivedExecutionLinksRecoverExactFactsWithoutCopyingValues(t *testing.
 		references = append(references, agentsdk.ConversationRunReference{ConversationID: "conversation-1", RunID: runID})
 	}
 	references = append(references, agentsdk.ConversationRunReference{ConversationID: "conversation-1", RunID: "run-source"})
-	service := bindConversationServiceForTest(&ConversationService{repo: repo, sourceSnapshots: repo})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo, sourceSnapshots: repo}})
 	claim := persistence.ConversationClaim{Authority: authority, Run: agentsdk.ConversationRun{ID: "current-run", ConversationID: "conversation-1"}}
 	message, err := service.conversationArchivedExecutionLinkMessage(t.Context(), claim, agentsdk.ConversationSummary{
 		ID: "summary-1", ConversationID: "conversation-1", ThroughSeq: 4,

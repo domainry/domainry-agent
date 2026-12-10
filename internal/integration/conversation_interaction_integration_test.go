@@ -163,7 +163,7 @@ func TestConversationQuestionPersistsAcrossServiceRestartAndContinuesSameCall(t 
 		}
 		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", Content: "已按项目组织。"}, FinishReason: "stop"}, nil
 	}
-	options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Workers: 1, Poll: 10 * time.Millisecond}
+	options := application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Workers: 1, Poll: 10 * time.Millisecond}
 	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
@@ -225,7 +225,7 @@ func TestConversationConfirmationDuplicatesAndUnknownResultKeepOriginalAuthoriza
 		}
 		return model.answerResult(), nil
 	}
-	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestConversationConfirmationRejectsChangedToolsAndRevokedAccess(t *testing.
 			model.step = func(int, agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
 				return model.callResult(`{"title":"one"}`), nil
 			}
-			options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Poll: 10 * time.Millisecond}
+			options := application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Poll: 10 * time.Millisecond}
 			if change == "expired" {
 				options.InteractionTTL = 50 * time.Millisecond
 			}
@@ -353,7 +353,7 @@ func TestConversationQuestionCannotShareAStepWithOtherCalls(t *testing.T) {
 	model.step = func(int, agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
 		return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: []agentsdk.ConversationToolCall{{ID: "one", Name: "ask_user", Arguments: `{"question":"第一项？"}`}, {ID: "two", Name: "ask_user", Arguments: `{"question":"第二项？"}`}}}, FinishReason: "tool_calls"}, nil
 	}
-	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +389,7 @@ func TestConversationInteractionRemoteRoundTrip(t *testing.T) {
 		}
 		return model.answerResult(), nil
 	}
-	service, err := conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, a.RuntimeID, application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 	if err != nil {
 		t.Fatal(err)
 	}

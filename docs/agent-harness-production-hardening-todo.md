@@ -387,7 +387,7 @@ Conversation Worker 强制停机语义现已补齐并由第三条 PostgreSQL 进
 
 ### PROD-011 收紧 Application 对象边界
 
-根本原因：代码盘点后的真实问题不是生产文件数量，而是原 `conversationRunExecutor` 只保存完整 `*ConversationService`，约 250 行执行链再通过 facade 访问准入、Context、模型、Effect、Memory、终态提交和通知；九个 use-case 分组也都反向嵌入完整 facade。`conversationExecutionUseCases` 当前仍有 90 个生产方法，所以按方法数或文件名继续拆壳只会制造更多伪对象。2026-12-05 已先沿最关键的 Conversation Run 调用链收口：Run 主循环不再持有 facade，后续 use-case 分组是否继续拆分仍必须以状态所有权和复用证据决定。
+根本原因：代码盘点后的真实问题不是生产文件数量，而是原 `conversationRunExecutor` 只保存完整 `*ConversationService`，约 250 行执行链再通过 facade 访问准入、Context、模型、Effect、Memory、终态提交和通知；九个 use-case 分组也都反向嵌入完整 facade。按方法数或文件名继续拆壳只会制造更多伪对象。当前实现已按状态所有权完成第二阶段收口：九个 use-case 不再持有 facade，只共享同一个启动期编译的 `conversationUseCaseState`，跨职责行为只经显式 role graph 调用；`ConversationService` 仅组合同一个 state 和稳定 SDK 用例入口，不复制运行状态。Agent 步骤的有界顺序、取消和步数预算由 `internal/execution.StepLoop` 持有，Conversation 回调只实现单步业务协议。
 
 本轮对象不变量：`conversationRunAdmission` 只负责让 claim 获得唯一一份冻结、当前授权且未超预算的模型输入；`conversationRunEffectSettlement` 只允许一个已准入输入产生 retry、wait 或已验证结果三类互斥结局，并结算同步 Memory Effect；`conversationRunDeliveryCoordinator` 保证 Plan 终结和 Kernel/产品终态投影提交先于本地唤醒及 lifecycle 通知；`conversationRunOrchestrator` 只拥有一次 claim 从进程内登记到 retry/wait/terminal 的协调。四个对象都通过窄接口构造注入，不保存 `*ConversationService`。
 
@@ -396,6 +396,9 @@ Conversation Worker 强制停机语义现已补齐并由第三条 PostgreSQL 进
 - [x] 将 source/admission、Effect settlement、delivery coordination 拆为三个有独立不变量的对象；已有 `EffectRuntime` 继续拥有批量 Effect 执行状态，不额外包装单条 Effect 循环。
 - [x] 四个对象的构造函数完整注入窄角色依赖；生产工具协议 registry 改为每个 Service 启动时构造并冻结引用，删除包级可变 registry；架构测试禁止 Application 生产代码调用 `context.Background()`。
 - [x] facade 继续只暴露稳定 SDK 用例入口；原 250 行内部 Run 阶段方法已移出 facade，新的 admission/settlement/delivery 阶段均为包内对象。
+- [x] 九个 Conversation use-case 分组删除 `*ConversationService` 反向嵌入，改为共享一份 `conversationUseCaseState`；facade 与 use-case 不存在双份字段或调用前后同步，架构测试同时固定“不得持有 facade”和“全部引用同一 state 指针”。
+- [x] `NewConversationService` 只编排 foundation、configuration、model、runtime 四个启动阶段；Repository 使用显式 `ConversationRepositorySet` 一次编译端口，构造路径不再从已注入对象做运行时能力发现。
+- [x] 通用 Agent 步骤循环下沉到 `internal/execution.StepLoop`，统一负责零基顺序、Context 取消和最大步骤预算；Conversation 继续拥有授权、持久化、模型、Tool、Plan 与终态等单步业务策略，Execution 不反向依赖这些业务协议。
 - [x] 没有新增一行转发对象：每个对象都持有明确协作者并执行自己的状态/顺序不变量；对象注释和测试固定该边界。
 - [x] `TestApplicationArchitectureBoundaries` 解析全部 Application 生产 Go 文件，禁止依赖 `database/sql`、infrastructure 或 adapters，并检查业务代码不创建根 Context；`TestConversationRunObjectsDoNotRetainFacade` 禁止四个 Run 对象重新持有 `*ConversationService`。
 - [x] 补充 Effect settlement、Plan finalization、terminal commit 后 cleanup 的错误归属测试：Provider cause、Plan finalize cause、Coding scope close cause 均可由 `errors.Is` 识别。修复了 Plan finalize 过去只转错误码却丢失原始错误、Coding scope close 只记录不返回的问题；非关键 Memory 更新在 Run 请求边界记录一次，需上游处理的终态/cleanup 错误使用 `%w` 与 `errors.Join` 返回。

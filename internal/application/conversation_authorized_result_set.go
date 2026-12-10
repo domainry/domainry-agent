@@ -18,7 +18,7 @@ type conversationAuthorizedResultEntry struct {
 // execution-call collection port, authorized as one collection, and cached so
 // repeated compaction passes never repeat storage or policy I/O.
 type conversationAuthorizedResultSet struct {
-	service   *ConversationService
+	service   *conversationUseCaseRoles
 	authority agentsdk.ConversationAuthority
 	recipient string
 	current   map[string]conversationCompiledTool
@@ -26,7 +26,7 @@ type conversationAuthorizedResultSet struct {
 	audit     *conversationSourceAudit
 }
 
-func newConversationAuthorizedResultSet(service *ConversationService, authority agentsdk.ConversationAuthority, recipient string, current map[string]conversationCompiledTool) *conversationAuthorizedResultSet {
+func newConversationAuthorizedResultSet(service *conversationUseCaseRoles, authority agentsdk.ConversationAuthority, recipient string, current map[string]conversationCompiledTool) *conversationAuthorizedResultSet {
 	var audit *conversationSourceAudit
 	if service != nil {
 		audit = service.sourceAudit(authority, recipient)
@@ -34,7 +34,7 @@ func newConversationAuthorizedResultSet(service *ConversationService, authority 
 	return newConversationAuthorizedResultSetWithAudit(service, authority, recipient, current, audit)
 }
 
-func newConversationAuthorizedResultSetWithAudit(service *ConversationService, authority agentsdk.ConversationAuthority, recipient string, current map[string]conversationCompiledTool, audit *conversationSourceAudit) *conversationAuthorizedResultSet {
+func newConversationAuthorizedResultSetWithAudit(service *conversationUseCaseRoles, authority agentsdk.ConversationAuthority, recipient string, current map[string]conversationCompiledTool, audit *conversationSourceAudit) *conversationAuthorizedResultSet {
 	return &conversationAuthorizedResultSet{
 		service: service, authority: authority, recipient: recipient, current: current,
 		entries: make(map[string]conversationAuthorizedResultEntry), audit: audit,

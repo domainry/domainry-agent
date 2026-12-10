@@ -176,7 +176,7 @@ func TestConversationCancellationPreservesLateEffectsAndReconcilesUnknown(t *tes
 				}
 				return agentsdk.ConversationStepResult{Message: agentsdk.ConversationStepMessage{Role: "assistant", ToolCalls: calls}, FinishReason: "tool_calls"}, nil
 			}}
-			options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Poll: 5 * time.Millisecond, Lease: 300 * time.Millisecond}
+			options := application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Poll: 5 * time.Millisecond, Lease: 300 * time.Millisecond}
 			service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 			if err != nil {
 				t.Fatal(err)

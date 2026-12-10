@@ -126,7 +126,7 @@ func modelHistorySourceFixture(count int) (*ConversationService, *modelHistorySo
 	definition := sdk.ConversationToolDefinition{Key: "crm_fixture_read", Version: "1", Effect: "read"}
 	host := &productSourceReadProbe{}
 	repo := &modelHistorySourceGraph{snapshots: map[string]persistence.ConversationSourceSnapshot{}}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, sourceSnapshots: repo, options: ConversationOptions{ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, SourceAuthorizationBatcher: host, BeginSourceAuthorizationScope: func(ctx context.Context) (context.Context, func() error) { return ctx, func() error { return nil } }}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, repo: repo, sourceSnapshots: repo, options: ConversationOptions{ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, SourceAuthorizationBatcher: host, BeginSourceAuthorizationScope: func(ctx context.Context) (context.Context, func() error) { return ctx, func() error { return nil } }}}})
 	history := []sdk.ConversationMessage{}
 	sources := []sdk.ConversationRunReference{}
 	for i := 0; i < count; i++ {
@@ -190,7 +190,7 @@ func TestSourceFrontierPreloadsForeignPublicationMetadataAsCollections(t *testin
 				refs[index] = sdk.ConversationRunReference{ConversationID: fmt.Sprintf("conversation-%03d", index), RunID: fmt.Sprintf("run-%03d", index)}
 				repo.snapshots[refs[index].RunID] = persistence.ConversationSourceSnapshot{Authority: producer}
 			}
-			service := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, repo: repo, sourceAuthorities: repo})
+			service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: reader.RuntimeID, repo: repo, sourceAuthorities: repo}})
 			if _, err := service.sourceAudit(reader).preloadPublicationMetadata(t.Context(), refs); err != nil || repo.authorityBatches != 1 || repo.authorityItems != count || repo.authorityReads != 0 || repo.releaseBatches != 1 || repo.releaseItems != count || repo.releaseReads != 0 {
 				t.Fatalf("count=%d authority=%d/%d authority_single=%d release=%d/%d release_single=%d err=%v", count, repo.authorityBatches, repo.authorityItems, repo.authorityReads, repo.releaseBatches, repo.releaseItems, repo.releaseReads, err)
 			}
@@ -210,7 +210,7 @@ func TestSourceAuditBatchesNewlyDiscoveredStepFrontier(t *testing.T) {
 				repo.snapshots[children[index].RunID] = persistence.ConversationSourceSnapshot{Authority: authority, Run: sdk.ConversationRun{ID: children[index].RunID, ConversationID: children[index].ConversationID}}
 			}
 			repo.snapshots[root.RunID] = persistence.ConversationSourceSnapshot{Authority: authority, Run: sdk.ConversationRun{ID: root.RunID, ConversationID: root.ConversationID}, StepSources: []persistence.ConversationStepSources{{Step: 0, Sources: children}}}
-			service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repo, sourceSnapshots: repo})
+			service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repo, sourceSnapshots: repo}})
 			history := []sdk.ConversationMessage{{Role: "assistant", ConversationID: root.ConversationID, RunID: root.RunID, Content: "saved answer"}}
 			if _, err := service.modelHistorySources(t.Context(), history, authority, root.ConversationID); err != nil || repo.batchReads != 2 || repo.batchItems != count+1 || repo.reads != 0 {
 				t.Fatalf("count=%d err=%v batch_reads=%d batch_items=%d single_reads=%d", count, err, repo.batchReads, repo.batchItems, repo.reads)
@@ -237,7 +237,7 @@ func TestSourceAuditBatchesDynamicHistoryResultFrontier(t *testing.T) {
 				t.Fatal(err)
 			}
 			repo.snapshots[root.RunID] = persistence.ConversationSourceSnapshot{Authority: authority, Run: sdk.ConversationRun{ID: root.RunID, ConversationID: root.ConversationID}, Calls: []persistence.ConversationToolExecution{{State: "completed", Definition: definition, Call: sdk.ConversationToolCall{ID: "history", Name: definition.Key, Arguments: `{"query":"saved"}`}, Result: &sdk.ConversationToolResult{Status: "completed", Content: content}}}}
-			service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repo, sourceSnapshots: repo})
+			service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repo, sourceSnapshots: repo}})
 			history := []sdk.ConversationMessage{{Role: "assistant", ConversationID: root.ConversationID, RunID: root.RunID, Content: "saved answer"}}
 			if _, err = service.modelHistorySources(t.Context(), history, authority, root.ConversationID); err != nil || repo.batchReads != 2 || repo.batchItems != count+1 || repo.reads != 0 {
 				t.Fatalf("count=%d err=%v batch_reads=%d batch_items=%d single_reads=%d", count, err, repo.batchReads, repo.batchItems, repo.reads)
@@ -262,7 +262,7 @@ func TestSourceAuditBatchesDynamicDependencyContractsPerLayer(t *testing.T) {
 			}
 			repo.snapshots[root.RunID] = persistence.ConversationSourceSnapshot{Authority: authority, Run: sdk.ConversationRun{ID: root.RunID, ConversationID: root.ConversationID}, Calls: []persistence.ConversationToolExecution{{State: "completed", Call: sdk.ConversationToolCall{ID: "delegation", Name: "delegation_get"}, Result: &sdk.ConversationToolResult{Status: "completed", Content: content}}}}
 			probe := &dependencyContractBatchProbe{}
-			service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repo, sourceSnapshots: repo, contractSources: probe})
+			service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repo, sourceSnapshots: repo, contractSources: probe}})
 			if err = service.sourceAudit(authority, root.ConversationID).preloadGraph(t.Context(), []sdk.ConversationRunReference{root}); err != nil || probe.calls != 1 || len(probe.widths) != 1 || probe.widths[0] != count {
 				t.Fatalf("count=%d calls=%d widths=%v err=%v", count, probe.calls, probe.widths, err)
 			}
@@ -285,7 +285,7 @@ func TestSourceAuditPrefetchesBranchingGraphBreadthFirst(t *testing.T) {
 				repo.snapshots[grandchild.RunID] = persistence.ConversationSourceSnapshot{Authority: authority, Run: sdk.ConversationRun{ID: grandchild.RunID, ConversationID: grandchild.ConversationID}}
 			}
 			repo.snapshots[root.RunID] = persistence.ConversationSourceSnapshot{Authority: authority, Run: sdk.ConversationRun{ID: root.RunID, ConversationID: root.ConversationID}, StepSources: []persistence.ConversationStepSources{{Step: 0, Sources: children}}}
-			service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repo, sourceSnapshots: repo})
+			service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repo, sourceSnapshots: repo}})
 			history := []sdk.ConversationMessage{{Role: "assistant", ConversationID: root.ConversationID, RunID: root.RunID, Content: "saved answer"}}
 			if _, err := service.modelHistorySources(t.Context(), history, authority, root.ConversationID); err != nil || repo.batchReads != 3 || repo.batchItems != 1+2*width || repo.reads != 0 {
 				t.Fatalf("width=%d err=%v batch_reads=%d batch_items=%d single_reads=%d", width, err, repo.batchReads, repo.batchItems, repo.reads)

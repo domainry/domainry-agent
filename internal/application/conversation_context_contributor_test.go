@@ -46,7 +46,7 @@ func TestConversationContextContributorsUnifyHistoryAttachmentMemoryProductAndPe
 		{role: peer.Role, content: peer.Content},
 		{role: agentharness.ContextDataRole, content: productContent, contextSourceKey: definition.Key},
 	}
-	service := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ContextBytes: 64 * 1024}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ContextBytes: 64 * 1024}}})
 	build, err := service.buildConversationContextContributions(messages, manifest, 64*1024, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -84,7 +84,7 @@ func TestConversationContextContributorKeySeparatesDifferentPoliciesWithOneLocat
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ContextBytes: 64 * 1024}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ContextBytes: 64 * 1024}}})
 	build, err := service.buildConversationContextContributions([]conversationContextMessageView{
 		{role: tool.Role, content: tool.Content},
 		{role: derived.Role, content: derived.Content},

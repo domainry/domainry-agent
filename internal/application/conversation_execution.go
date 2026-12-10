@@ -634,19 +634,21 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 	}
 	usage := map[string]any{}
 	maxSteps, maxToolCalls, maxOutputBytes, _ := s.conversationRunLimits(claim)
-	terminalPolicy := newConversationExecutionTerminalPolicy(s.ConversationService, kernelSession, claim, maxSteps)
+	terminalPolicy := newConversationExecutionTerminalPolicy(s.conversationUseCaseRoles, kernelSession, claim, maxSteps)
 	toolAdmission, err := newConversationToolAdmissionPolicy(maxToolCalls)
 	if err != nil {
 		return agentsdk.ConversationModelResult{}, err
 	}
 	currentContext := base.Context
-	for number := 0; number < maxSteps; number++ {
-		if err := ctx.Err(); err != nil {
-			return agentsdk.ConversationModelResult{}, err
-		}
+	stepLoop, err := execution.NewStepLoop(maxSteps)
+	if err != nil {
+		return agentsdk.ConversationModelResult{}, err
+	}
+	var generated agentsdk.ConversationModelResult
+	completed, err := stepLoop.Run(ctx, func(ctx context.Context, number int) (bool, error) {
 		step, found, err := repo.ExecutionStep(ctx, claim, number, nil)
 		if err != nil {
-			return agentsdk.ConversationModelResult{}, err
+			return false, err
 		}
 		if !found {
 			correctionPhase := interactiveConversationOutputCorrectionUsed(messages)
@@ -655,36 +657,36 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 			if !correctionPhase {
 				definitions, _, err = s.executionCatalogForRun(ctx, claim)
 				if err != nil {
-					return agentsdk.ConversationModelResult{}, err
+					return false, err
 				}
 				if claim.Run.Plan != nil {
 					current, runErr := s.repo.Run(ctx, claim.Run.ConversationID, claim.Run.ID, claim.Authority)
 					if runErr != nil {
-						return agentsdk.ConversationModelResult{}, runErr
+						return false, runErr
 					}
 					planConstraint, _ = nextConversationRunPlanExecutionConstraint(current.Plan)
 				}
 			}
 			terminal, terminalErr := s.interactiveConversationTerminalContract(ctx, claim, agentsdk.ConversationStepRequest{Messages: messages, Context: currentContext}, number)
 			if terminalErr != nil {
-				return agentsdk.ConversationModelResult{}, conversationFailure("unavailable", "interactive_output_schema_invalid")
+				return false, conversationFailure("unavailable", "interactive_output_schema_invalid")
 			}
 			definitions, err = mergeInteractiveTerminalDefinitions(definitions, terminal)
 			if err != nil {
-				return agentsdk.ConversationModelResult{}, err
+				return false, err
 			}
 			exactToolChoice := conversationModelRequiredToolChoice(model)
 			definitions, err = planConstraint.executionTools(definitions, exactToolChoice)
 			if err != nil {
-				return agentsdk.ConversationModelResult{}, err
+				return false, err
 			}
 			directCompletion, constraintErr := newConversationTaskDirectCompletionConstraint(claim, definitions)
 			if constraintErr != nil {
-				return agentsdk.ConversationModelResult{}, constraintErr
+				return false, constraintErr
 			}
 			definitions, err = directCompletion.executionTools(definitions, exactToolChoice)
 			if err != nil {
-				return agentsdk.ConversationModelResult{}, err
+				return false, err
 			}
 			contextSources := []agentsdk.ConversationRunReference{}
 			if base.Sources != nil {
@@ -697,28 +699,28 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 			}
 			stepBudget, budgetErr := stepBudgetPolicy.forStep(in, descriptor.DefaultReasoningEffort, maxOutputBytes)
 			if budgetErr != nil {
-				return agentsdk.ConversationModelResult{}, conversationFailure("bad_request", "agent_model_step_budget_invalid")
+				return false, conversationFailure("bad_request", "agent_model_step_budget_invalid")
 			}
 			in.ReasoningEffort, in.MaxOutputTokens = stepBudget.reasoningEffort, stepBudget.maxOutputTokens
 			in, err = s.refreshConversationContextSources(ctx, claim, in, number)
 			if err != nil {
-				return agentsdk.ConversationModelResult{}, err
+				return false, err
 			}
 			in, err = s.appendConversationDisagreements(ctx, claim, in)
 			if err != nil {
-				return agentsdk.ConversationModelResult{}, err
+				return false, err
 			}
 			in, err = s.appendConversationPeerInbox(ctx, claim, in)
 			if err != nil {
-				return agentsdk.ConversationModelResult{}, err
+				return false, err
 			}
 			in, err = s.compactConversationExecutionStep(ctx, claim, in, number)
 			if err != nil {
-				return agentsdk.ConversationModelResult{}, err
+				return false, err
 			}
 			step, _, err = repo.ExecutionStep(ctx, claim, number, &in)
 			if err != nil {
-				return agentsdk.ConversationModelResult{}, err
+				return false, err
 			}
 		}
 		// The persisted step input is authoritative during both normal execution
@@ -728,10 +730,10 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 		currentContext = step.Input.Context
 		expectedStepBudget, budgetErr := stepBudgetPolicy.forStep(step.Input, descriptor.DefaultReasoningEffort, maxOutputBytes)
 		if budgetErr != nil {
-			return agentsdk.ConversationModelResult{}, conversationFailure("conflict", "model_changed")
+			return false, conversationFailure("conflict", "model_changed")
 		}
 		if step.Input.ModelIdentity != model.ConversationModelIdentity() || mustConversationDigest(step.Input.ModelCapabilities) != mustConversationDigest(descriptor.Capabilities) || step.Input.ReasoningEffort != expectedStepBudget.reasoningEffort || step.Input.MaxOutputTokens != expectedStepBudget.maxOutputTokens {
-			return agentsdk.ConversationModelResult{}, conversationFailure("conflict", "model_changed")
+			return false, conversationFailure("conflict", "model_changed")
 		}
 		if step.Result == nil {
 			for step.Result == nil {
@@ -739,29 +741,29 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 				// window. Wait before reserving shared work budget so recovery
 				// does not consume another Agent's capacity while it is idle.
 				if err = s.resumePendingConversationModelRetry(ctx); err != nil {
-					return agentsdk.ConversationModelResult{}, err
+					return false, err
 				}
 				recovering, recoveryErr := recoveringConversationModelEffect(ctx, claim, number)
 				if recoveryErr != nil {
-					return agentsdk.ConversationModelResult{}, recoveryErr
+					return false, recoveryErr
 				}
 				if !recovering {
 					if err = s.reauthorizeExecutionInputs(ctx, claim, step); err != nil {
-						return agentsdk.ConversationModelResult{}, err
+						return false, err
 					}
 				}
 				var workBudget *enterpriseconversation.ModelWorkBudgetReservation
 				if claim.Run.BackgroundTask != nil && claim.Run.BackgroundTask.DelegationID != "" {
 					estimate, _, sizeErr := s.conversationStepInputMeasurement(ctx, step.Input)
 					if sizeErr != nil {
-						return agentsdk.ConversationModelResult{}, sizeErr
+						return false, sizeErr
 					}
 					maxDuration := time.Minute
 					if deadline, ok := ctx.Deadline(); ok {
 						maxDuration = time.Until(deadline)
 					}
 					if maxDuration < time.Millisecond {
-						return agentsdk.ConversationModelResult{}, conversationFailure("conflict", "work_budget_exhausted")
+						return false, conversationFailure("conflict", "work_budget_exhausted")
 					}
 					workBudget = &enterpriseconversation.ModelWorkBudgetReservation{InputTokenUpperBound: int64(estimate.InputTokenUpperBound()), MaxOutputTokens: int64(step.Input.MaxOutputTokens), MaxDurationMilliseconds: maxDuration.Milliseconds()}
 					if price, exists := s.conversationModelPrice(descriptor.Key); exists {
@@ -770,22 +772,22 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 					}
 				}
 				if attemptErr := s.appendConversationRunProgress(ctx, claim, "model", "", "", "", agentsdk.ConversationRunProgressStarted, ""); attemptErr != nil {
-					return agentsdk.ConversationModelResult{}, attemptErr
+					return false, attemptErr
 				}
 				attempt, attemptErr := s.beginConversationModelAttempt(ctx, claim, number)
 				if attemptErr != nil {
-					return agentsdk.ConversationModelResult{}, attemptErr
+					return false, attemptErr
 				}
 				if attemptErr = s.dispatchConversationModelRequestLifecycle(ctx, claim, attempt, nil, &step.Input); attemptErr != nil {
 					recordErr := s.failConversationModelAttempt(ctx, claim, attempt, attemptErr)
 					if recordErr != nil {
-						return agentsdk.ConversationModelResult{}, recordErr
+						return false, recordErr
 					}
-					return agentsdk.ConversationModelResult{}, attemptErr
+					return false, attemptErr
 				}
 				traceCtx, traceErr := conversationModelTraceContext(ctx, step.Input.Compaction)
 				if traceErr != nil {
-					return agentsdk.ConversationModelResult{}, traceErr
+					return false, traceErr
 				}
 				modelCtx, modelTrace := observability.StartModel(traceCtx, "agent.conversation.model", claim.Run.ID, observability.ContentReference("model", claim.Run.ID, number, attempt.Number), step.Input.ModelIdentity.Provider, step.Input.ModelIdentity.Model, number, attempt.Number)
 				modelEffect, modelErr := s.runConversationModelEffect(modelCtx, conversationModelEffectCommand{
@@ -805,19 +807,19 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 					modelTrace.Finish(observability.ModelResult{ResponseModel: result.Model, ErrorCode: details.ErrorCode, Usage: details.Usage}, modelErr)
 					recordErr := s.failConversationModelAttempt(ctx, claim, attempt, modelErr)
 					if recordErr != nil {
-						return agentsdk.ConversationModelResult{}, recordErr
+						return false, recordErr
 					}
-					return agentsdk.ConversationModelResult{}, modelErr
+					return false, modelErr
 				}
 				modelTrace.Finish(observability.ModelResult{ResponseModel: result.Model, FinishReason: result.FinishReason, Usage: result.Usage}, nil)
 				if err = repo.CompleteExecutionStep(ctx, claim, number, result); err != nil {
-					return agentsdk.ConversationModelResult{}, err
+					return false, err
 				}
 				if err = s.appendConversationRunProgress(ctx, claim, "model", "", "", "", agentsdk.ConversationRunProgressCompleted, ""); err != nil {
-					return agentsdk.ConversationModelResult{}, err
+					return false, err
 				}
 				if err = s.completeConversationModelAttempt(ctx, claim, attempt, result.Usage); err != nil {
-					return agentsdk.ConversationModelResult{}, err
+					return false, err
 				}
 				s.dispatchConversationModelCompletedLifecycle(ctx, claim, attempt, result.Model, result.Usage)
 				step.Result = &result
@@ -825,91 +827,94 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 		}
 		result := step.Result
 		if err = executionUsageAdd(usage, result.Usage); err != nil {
-			return agentsdk.ConversationModelResult{}, fmt.Errorf("aggregate model usage for step %d: %w", number, err)
+			return false, fmt.Errorf("aggregate model usage for step %d: %w", number, err)
 		}
 		if result.FinishReason == "stop" {
 			decision, terminalErr := terminalPolicy.ModelStop(ctx, step, *result)
 			if terminalErr != nil {
-				return agentsdk.ConversationModelResult{}, terminalErr
+				return false, terminalErr
 			}
 			if decision.kind == conversationTerminalContinue {
 				messages = decision.messages
 				if decision.correction {
 					usage["interactive_output_recovery_attempts"] = 1
 				}
-				continue
+				return false, nil
 			}
 			// Each generation's deltas already own a stable durable message. The
 			// finish transaction reuses that identity only when the model text is
 			// the final response; host-resolved terminal output gets its own durable
 			// identity so it cannot rewrite text the user already observed.
 			if err = s.repo.AppendDelta(ctx, claim, 0, decision.content); err != nil {
-				return agentsdk.ConversationModelResult{}, err
+				return false, err
 			}
-			return agentsdk.ConversationModelResult{Content: decision.content, Model: result.Model, Usage: usage}, nil
+			generated = agentsdk.ConversationModelResult{Content: decision.content, Model: result.Model, Usage: usage}
+			return true, nil
 		}
 		messages = append(append([]agentsdk.ConversationStepMessage(nil), step.Input.Messages...), result.Message)
 		decision, terminalErr := terminalPolicy.ToolCalls(ctx, step, *result)
 		if terminalErr != nil {
-			return agentsdk.ConversationModelResult{}, terminalErr
+			return false, terminalErr
 		}
 		if decision.kind == conversationTerminalContinue {
 			messages = decision.messages
 			if decision.correction {
 				usage["interactive_output_recovery_attempts"] = 1
 			}
-			continue
+			return false, nil
 		}
 		if decision.kind == conversationTerminalComplete {
 			if err = s.repo.AppendEvent(ctx, claim, "interactive.terminal.selected", map[string]any{
 				"step": number, "attempt": claim.Run.Attempt, "tool": decision.tool, "route": decision.route,
 			}); err != nil {
-				return agentsdk.ConversationModelResult{}, err
+				return false, err
 			}
 			if err = s.repo.AppendDelta(ctx, claim, 0, decision.content); err != nil {
-				return agentsdk.ConversationModelResult{}, err
+				return false, err
 			}
-			return agentsdk.ConversationModelResult{Content: decision.content, Model: result.Model, Usage: usage}, nil
+			generated = agentsdk.ConversationModelResult{Content: decision.content, Model: result.Model, Usage: usage}
+			return true, nil
 		}
 		if admissionErr := toolAdmission.AdmitBatch(result.Message.ToolCalls); admissionErr != nil {
 			if !errors.Is(admissionErr, errConversationToolExecutionLimit) {
-				return agentsdk.ConversationModelResult{}, admissionErr
+				return false, admissionErr
 			}
 			limitErr := conversationFailure("rate_limited", "execution_limit")
 			if _, rejectErr := s.rejectConversationToolExecutionLimitBatch(ctx, claim, step, result.Message.ToolCalls); rejectErr != nil {
-				return agentsdk.ConversationModelResult{}, errors.Join(limitErr, fmt.Errorf("persist Conversation execution-limit Tool rejection: %w", rejectErr))
+				return false, errors.Join(limitErr, fmt.Errorf("persist Conversation execution-limit Tool rejection: %w", rejectErr))
 			}
-			return agentsdk.ConversationModelResult{}, limitErr
+			return false, limitErr
 		}
 		outputs, err := s.executeConversationTools(ctx, kernelSession, claim, step, result.Message.ToolCalls)
 		if err != nil {
-			return agentsdk.ConversationModelResult{}, err
+			return false, err
 		}
 		decision, terminalErr = terminalPolicy.ToolResults(ctx, step, result.Message.ToolCalls, outputs)
 		if terminalErr != nil {
-			return agentsdk.ConversationModelResult{}, terminalErr
+			return false, terminalErr
 		}
 		if decision.kind == conversationTerminalComplete {
 			if err = s.repo.AppendEvent(ctx, claim, "background.terminal.selected", map[string]any{
 				"step": number, "attempt": claim.Run.Attempt, "tool": decision.tool,
 			}); err != nil {
-				return agentsdk.ConversationModelResult{}, err
+				return false, err
 			}
 			if err = s.repo.AppendDelta(ctx, claim, 0, decision.content); err != nil {
-				return agentsdk.ConversationModelResult{}, err
+				return false, err
 			}
-			return agentsdk.ConversationModelResult{Content: decision.content, Model: result.Model, Usage: usage}, nil
+			generated = agentsdk.ConversationModelResult{Content: decision.content, Model: result.Model, Usage: usage}
+			return true, nil
 		}
 		if nestedRepository := s.repositoryCapabilities().execution.code; nestedRepository != nil {
 			nested, countErr := nestedRepository.ExecutionSubtoolCount(ctx, claim)
 			if countErr != nil {
-				return agentsdk.ConversationModelResult{}, countErr
+				return false, countErr
 			}
 			if admissionErr := toolAdmission.ObserveTotal(toolAdmission.TopLevelUsed() + nested); admissionErr != nil {
 				if errors.Is(admissionErr, errConversationToolExecutionLimit) {
-					return agentsdk.ConversationModelResult{}, conversationFailure("rate_limited", "execution_limit")
+					return false, conversationFailure("rate_limited", "execution_limit")
 				}
-				return agentsdk.ConversationModelResult{}, admissionErr
+				return false, admissionErr
 			}
 		}
 		for index, call := range result.Message.ToolCalls {
@@ -922,7 +927,7 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 			// bounded sanitized-error projection.
 			message, err := conversationToolStepMessage(claim, number, call, output, ref)
 			if err != nil {
-				return agentsdk.ConversationModelResult{}, err
+				return false, err
 			}
 			messages = append(messages, message)
 			if handler, isInteraction := s.interactionRegistry.ResolveTool(call.Name); isInteraction && output.Status == "completed" {
@@ -933,26 +938,33 @@ func (s *conversationExecutionUseCases) generateConversationExecution(ctx contex
 				// runs before the model sees this answer.
 				answer, answerErr := handler.PrincipalAnswer(output)
 				if answerErr != nil {
-					return agentsdk.ConversationModelResult{}, conversationFailure("conflict", "tool_result_invalid")
+					return false, conversationFailure("conflict", "tool_result_invalid")
 				}
 				answerMessage, answerErr := conversationInteractionAnswerMessage(claim, number, call.ID, answer)
 				if answerErr != nil {
-					return agentsdk.ConversationModelResult{}, answerErr
+					return false, answerErr
 				}
 				messages = append(messages, answerMessage)
 			}
 		}
 		currentRun, runErr := s.repo.Run(ctx, claim.Run.ConversationID, claim.Run.ID, claim.Authority)
 		if runErr != nil {
-			return agentsdk.ConversationModelResult{}, runErr
+			return false, runErr
 		}
 		view, viewErr := newConversationRunPlanModelView(claim, currentRun.Plan)
 		if viewErr != nil {
-			return agentsdk.ConversationModelResult{}, viewErr
+			return false, viewErr
 		}
 		messages = view.Apply(messages)
+		return false, nil
+	})
+	if err != nil {
+		return agentsdk.ConversationModelResult{}, err
 	}
-	return agentsdk.ConversationModelResult{}, conversationFailure("rate_limited", "execution_limit")
+	if !completed {
+		return agentsdk.ConversationModelResult{}, conversationFailure("rate_limited", "execution_limit")
+	}
+	return generated, nil
 }
 
 func (s *conversationExecutionUseCases) executeConversationTools(ctx context.Context, kernelSession *execution.RunSession, claim persistence.ConversationClaim, step persistence.ConversationExecutionStep, calls []agentsdk.ConversationToolCall) ([]agentsdk.ConversationToolResult, error) {

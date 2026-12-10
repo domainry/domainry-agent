@@ -23,7 +23,7 @@ import (
 
 const conversationMemoryCandidateModelStep = -256
 
-type conversationMemoryEffectHost struct{ service *ConversationService }
+type conversationMemoryEffectHost struct{ service *conversationUseCaseRoles }
 
 func (host conversationMemoryEffectHost) AuthorizeConversationMemoryEffect(ctx context.Context, request enterpriseconversation.MemoryEffectRequest) (enterpriseconversation.MemoryEffectAuthorization, error) {
 	service := host.service

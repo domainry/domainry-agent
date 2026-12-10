@@ -71,7 +71,7 @@ func executionSourceGraphFixture() (*ConversationService, *executionToolSourceGr
 	producer.UserID, producer.RoleKey = "producer", "producer-role"
 	repo := &executionToolSourceGraph{reader: reader, results: map[string]persistence.ConversationToolExecution{}}
 	repo.snapshots, repo.reads = map[string]persistence.ConversationSourceSnapshot{}, map[string][]sdk.ConversationAuthority{}
-	service := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: &executionBindingTestPolicy{}, ContextBytes: 65536}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: &executionBindingTestPolicy{}, ContextBytes: 65536}}})
 	return service, repo, reader, producer
 }
 

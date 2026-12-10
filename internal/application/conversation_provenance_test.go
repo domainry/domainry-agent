@@ -30,7 +30,7 @@ func (repository *provenancePublicationRepository) ImportCompletedConversationRu
 
 func TestPublishConversationProvenanceReturnsOnlyAgentOwnedIdentity(t *testing.T) {
 	repository := &provenancePublicationRepository{}
-	service := bindConversationServiceForTest(&ConversationService{runtimeID: "agent-runtime", repo: repository})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: "agent-runtime", repo: repository}})
 	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "agent-runtime", TenantID: "tenant-a", UserID: "pm-a", RoleKey: "pm"}
 	publication := agentsdk.ConversationProvenancePublication{
 		ClientID: "deck-turn:1", ConversationClientID: "deck-thread:1", ConversationTitle: "Cancellation",

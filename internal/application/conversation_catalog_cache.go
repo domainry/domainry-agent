@@ -40,7 +40,7 @@ func sameConversationToolDefinition(left, right agentsdk.ConversationToolDefinit
 type conversationCatalogCacheEntry struct {
 	compiled map[string]conversationCompiledTool
 }
-type conversationCatalogEvaluationKey struct{ service *ConversationService }
+type conversationCatalogEvaluationKey struct{ roles *conversationUseCaseRoles }
 type conversationCatalogEvaluation struct {
 	mu       sync.Mutex
 	closed   bool
@@ -59,7 +59,7 @@ func (s *conversationContextUseCases) compiledConversationTools(definitions []ag
 // Reuse applies only to a synchronous discovery/catalog operation, never a
 // model wait, tool execution, task lease or another HTTP request.
 func (s *conversationContextUseCases) beginCatalogEvaluation(ctx context.Context) (context.Context, func()) {
-	key := conversationCatalogEvaluationKey{s.ConversationService}
+	key := conversationCatalogEvaluationKey{s.conversationUseCaseRoles}
 	if current, _ := ctx.Value(key).(*conversationCatalogEvaluation); current != nil {
 		current.mu.Lock()
 		active := !current.closed
@@ -156,7 +156,7 @@ func conversationCatalogContractKey(protocols *conversationToolProtocolRegistry,
 }
 
 func (s *conversationContextUseCases) catalogEvaluationCache(ctx context.Context, a agentsdk.ConversationAuthority) (*conversationCatalogEvaluation, string) {
-	memo, _ := ctx.Value(conversationCatalogEvaluationKey{s.ConversationService}).(*conversationCatalogEvaluation)
+	memo, _ := ctx.Value(conversationCatalogEvaluationKey{s.conversationUseCaseRoles}).(*conversationCatalogEvaluation)
 	all, _ := ctx.Value(conversationAgentCatalogKey{}).(bool)
 	key := mustConversationDigest([]any{a, selectedConversationAgent(ctx), all})
 	return memo, key

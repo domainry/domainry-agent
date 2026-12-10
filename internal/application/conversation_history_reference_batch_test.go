@@ -84,7 +84,7 @@ func newConversationHistoryReferenceBatchFixture(count int) (*ConversationServic
 		probe.messages[query] = agentsdk.ConversationMessage{ID: messageID, ConversationID: conversationID, RunID: runID, Role: "assistant"}
 		references[index] = conversationHistoryReference{conversationID: conversationID, messageID: messageID}
 	}
-	service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: probe, sourceSnapshots: probe})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: probe, sourceSnapshots: probe}})
 	return service, probe, authority, references
 }
 

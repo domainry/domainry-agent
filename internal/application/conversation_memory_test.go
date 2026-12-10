@@ -69,7 +69,7 @@ func (r conversationMemoryPolicyFailureRepository) Get(context.Context, string, 
 
 func TestConversationMemoryCandidateUpdateReturnsPolicyReadFailure(t *testing.T) {
 	want := errors.New("policy store unavailable")
-	service := bindConversationServiceForTest(&ConversationService{repo: conversationMemoryPolicyFailureRepository{err: want}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: conversationMemoryPolicyFailureRepository{err: want}}})
 	claim := persistence.ConversationClaim{
 		Authority: sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"},
 		Run:       sdk.ConversationRun{ID: "run", ConversationID: "conversation"},
@@ -93,7 +93,7 @@ func TestConversationMemoryCandidateRecoveryOnlySettlesTerminalReceipts(t *testi
 		Memory: &sdk.AgentMemoryEvidence{Candidates: []sdk.AgentMemoryCandidate{candidate}},
 	}
 	repository := &conversationMemoryRecoveryRepository{delivery: persistence.ConversationMemoryCandidateDelivery{Run: run, Authority: authority}}
-	service := bindConversationServiceForTest(&ConversationService{repo: repository, runtimeID: authority.RuntimeID})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repository, runtimeID: authority.RuntimeID}})
 	worked, err := service.recoverConversationMemoryCandidates(t.Context())
 	if err == nil || worked || repository.sinkCalls != 0 || len(repository.recorded) != 0 {
 		t.Fatalf("worked=%v calls=%d receipts=%+v err=%v", worked, repository.sinkCalls, repository.recorded, err)

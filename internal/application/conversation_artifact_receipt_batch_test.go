@@ -22,8 +22,8 @@ func TestConversationArtifactReceiptBatchUsesConstantCollectionCalls(t *testing.
 				repository.artifactRecords[query] = persistence.ConversationArtifactRecord{Artifact: items[index], Sources: &agentsdk.ConversationSources{Version: 1}}
 			}
 			policy := &conversationTaskArtifactBatchPolicy{}
-			service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repository, options: ConversationOptions{PersonalAuthorizer: policy}})
-			if _, err := newConversationArtifactReceiptBatch(service, service.sourceAudit(authority), authority).Authorize(t.Context(), items); err != nil {
+			service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repository, options: ConversationOptions{PersonalAuthorizer: policy}}})
+			if _, err := newConversationArtifactReceiptBatch(conversationRolesForTest(service), service.sourceAudit(authority), authority).Authorize(t.Context(), items); err != nil {
 				t.Fatal(err)
 			}
 			if repository.artifactBatchCalls != 1 || repository.artifactBatchItems != count || repository.artifactSingleCalls != 0 {
@@ -47,7 +47,7 @@ func TestArtifactListReceiptUsesOneItemAuthorizationAndReadBatch(t *testing.T) {
 		repository.artifactRecords[query] = persistence.ConversationArtifactRecord{Artifact: items[index], Sources: &agentsdk.ConversationSources{Version: 1}}
 	}
 	policy := &deliveryArtifactPolicy{denied: map[string]bool{}, disabled: map[string]bool{}}
-	service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repository, options: ConversationOptions{PersonalAuthorizer: policy}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repository, options: ConversationOptions{PersonalAuthorizer: policy}}})
 	definition, _ := artifactTool("artifact_list")
 	content, err := json.Marshal(agentsdk.ConversationArtifactPage{Items: items, Complete: true})
 	if err != nil {

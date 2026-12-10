@@ -14,7 +14,7 @@ import (
 	harnessports "github.com/domainry/domainry-agent/internal/harness/ports"
 )
 
-type conversationMemorySnapshotEffectHost struct{ service *ConversationService }
+type conversationMemorySnapshotEffectHost struct{ service *conversationUseCaseRoles }
 
 func (host conversationMemorySnapshotEffectHost) AuthorizeConversationMemorySnapshotEffect(ctx context.Context, request enterpriseconversation.MemorySnapshotEffectRequest) (enterpriseconversation.MemorySnapshotEffectAuthorization, error) {
 	service := host.service

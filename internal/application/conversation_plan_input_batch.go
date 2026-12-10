@@ -11,14 +11,14 @@ import (
 // ports; per-record work is limited to current authorization and in-memory
 // identity checks.
 type conversationPlanInputBatch struct {
-	service        *ConversationService
+	service        *conversationUseCaseRoles
 	authority      agentsdk.ConversationAuthority
 	conversationID string
 	runID          string
 	step           int
 }
 
-func newConversationPlanInputBatch(service *ConversationService, authority agentsdk.ConversationAuthority, conversationID, runID string, step int) *conversationPlanInputBatch {
+func newConversationPlanInputBatch(service *conversationUseCaseRoles, authority agentsdk.ConversationAuthority, conversationID, runID string, step int) *conversationPlanInputBatch {
 	return &conversationPlanInputBatch{service: service, authority: authority, conversationID: conversationID, runID: runID, step: step}
 }
 

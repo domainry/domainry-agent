@@ -228,7 +228,7 @@ func TestConversationReferencesAreFrozenAndReachOnlySelectedContextSources(t *te
 		t.Fatal(err)
 	}
 	repo := &contextSourceTestRepository{input: "current request", references: frozen}
-	service := bindConversationServiceForTest(&ConversationService{repo: repo, options: options})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo, options: options}})
 	claim := persistence.ConversationClaim{Authority: sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}, Run: sdk.ConversationRun{ID: "run", ConversationID: "conversation", UserSeq: 7}}
 	request, err := service.conversationContextSourceRequest(t.Context(), claim, "reply", 0)
 	if err != nil || len(request.References) != 1 || string(request.References[0].Payload) != string(frozen[0].Payload) {
@@ -256,7 +256,7 @@ func TestConversationContextSourcesRefreshTrackChangesAndReauthorizeFrozenInput(
 	}
 	repo := &contextSourceTestRepository{input: "use the corrected quarter"}
 	batcher := &contextSourceTestBatcher{sources: map[string]*contextSourceTestValue{"project": stable, "record": dynamic}}
-	s := bindConversationServiceForTest(&ConversationService{repo: repo, options: ConversationOptions{ContextBytes: 8192, ContextSources: []sdk.ConversationContextSource{stable, dynamic}, ContextSourceBatcher: batcher}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo, options: ConversationOptions{ContextBytes: 8192, ContextSources: []sdk.ConversationContextSource{stable, dynamic}, ContextSourceBatcher: batcher}}})
 	if err := prepareConversationContextSources(&s.options); err != nil {
 		t.Fatal(err)
 	}
@@ -359,9 +359,8 @@ func TestConversationContextSourcesUseOneCollectionBoundaryAndPreserveAllErrors(
 		sources[index], values[key] = value, value
 	}
 	batcher := &contextSourceTestBatcher{sources: values}
-	service := bindConversationServiceForTest(&ConversationService{
-		repo:    &contextSourceTestRepository{input: "use the corrected quarter"},
-		options: ConversationOptions{ContextBytes: 8192, ContextSources: sources, ContextSourceBatcher: batcher},
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: &contextSourceTestRepository{input: "use the corrected quarter"},
+		options: ConversationOptions{ContextBytes: 8192, ContextSources: sources, ContextSourceBatcher: batcher}},
 	})
 	if err := prepareConversationContextSources(&service.options); err != nil {
 		t.Fatal(err)

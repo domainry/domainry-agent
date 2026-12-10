@@ -105,7 +105,7 @@ func TestConversationLifecycleSeparatesCompactionPolicyAndCommittedObservation(t
 		return model.answerResult(), nil
 	}
 	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{
-		ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host),
+		ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host),
 		LifecyclePolicies:  []application.ConversationLifecyclePolicyRegistration{lifecyclePolicy(compactor)},
 		LifecycleObservers: []application.ConversationLifecycleObserverRegistration{lifecycleObserver(observer)},
 	})
@@ -233,7 +233,7 @@ func TestConversationLifecycleRetryPolicyNarrowsEngineAndInputPolicyFailsClosed(
 				return agentsdk.ConversationLifecycleDecision{Retry: &agentsdk.ConversationLifecycleRetryDecision{Retry: false}}, nil
 			},
 		}
-		service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 200 * time.Millisecond, LifecyclePolicies: []application.ConversationLifecyclePolicyRegistration{lifecyclePolicy(policy)}})
+		service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 200 * time.Millisecond, LifecyclePolicies: []application.ConversationLifecyclePolicyRegistration{lifecyclePolicy(policy)}})
 		if err != nil {
 			t.Fatal(err)
 		}

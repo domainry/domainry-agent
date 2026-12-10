@@ -26,7 +26,7 @@ func (p userToolGrantPolicy) AuthorizeConversationTools(_ context.Context, reque
 func TestPermissionScopedCatalogDoesNotExposeOtherUsersToolDefinitions(t *testing.T) {
 	policy := userToolGrantPolicy{"alice": {"time_now": true}, "bob": {"calculate": true}}
 	h := &PersonalConversationHost{repo: privatePeerSources{}, authorizer: policy}
-	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: h, ToolDefinitions: append(agentPersonalConversationTools(), sdk.ArtifactConversationTools()...)}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: h, ToolDefinitions: append(agentPersonalConversationTools(), sdk.ArtifactConversationTools()...)}}})
 	ctx, finish := s.beginCatalogEvaluation(t.Context())
 	defer finish()
 	for _, user := range []string{"alice", "bob", "alice"} {
@@ -49,7 +49,7 @@ func TestPermissionScopedCatalogDoesNotExposeOtherUsersToolDefinitions(t *testin
 func TestPreviouslyLoadedToolIsStillRejectedAfterGrantRevocation(t *testing.T) {
 	policy := userToolGrantPolicy{"alice": {"time_now": true}}
 	h := &PersonalConversationHost{repo: privatePeerSources{}, authorizer: policy}
-	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: h, ToolDefinitions: append(agentPersonalConversationTools(), sdk.ArtifactConversationTools()...)}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: h, ToolDefinitions: append(agentPersonalConversationTools(), sdk.ArtifactConversationTools()...)}}})
 	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "alice"}
 	definitions, _, err := s.executionCatalog(t.Context(), a)
 	if err != nil || len(definitions) != 1 {

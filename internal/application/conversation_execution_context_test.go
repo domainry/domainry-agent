@@ -99,7 +99,7 @@ func (m *executionInputSizingModel) ConversationStepInputBytes(agentsdk.Conversa
 func TestModelContextAdmissionReservesOutputAndProtocolContinuationTokens(t *testing.T) {
 	base := &capabilityTestModel{capabilities: agentsdk.ConversationModelCapabilities{ContextTokenLimit: 4096, ProtocolContinuation: true}}
 	model := &boundedTokenModel{capabilityTestModel: base, bytes: 1024, tokens: 2049}
-	service := bindConversationServiceForTest(&ConversationService{model: model, options: ConversationOptions{ContextBytes: 8192}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{model: model, options: ConversationOptions{ContextBytes: 8192}}})
 	request := agentsdk.ConversationStepRequest{ModelCapabilities: base.capabilities, MaxOutputTokens: 1024}
 	window, _, err := service.conversationStepContextWindow(t.Context(), request, service.options.ContextBytes)
 	if err != nil || window.Fits() {
@@ -119,7 +119,7 @@ func TestModelContextAdmissionReservesOutputAndProtocolContinuationTokens(t *tes
 
 func TestExecutionInputSizerPreservesFrozenMetadataAndRetainsConservativeFallback(t *testing.T) {
 	meter := &executionInputSizingModel{inputBytes: 512}
-	s := bindConversationServiceForTest(&ConversationService{model: meter, options: ConversationOptions{ContextBytes: 4096}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{model: meter, options: ConversationOptions{ContextBytes: 4096}}})
 	in := agentsdk.ConversationStepRequest{Messages: []agentsdk.ConversationStepMessage{{Role: "user", Content: "Original request"}}, Tools: []agentsdk.ConversationToolDefinition{{Key: "clock", OutputSchema: json.RawMessage(`{"description":"` + strings.Repeat("unsent-policy", 6000) + `"}`)}}, ContextSources: []agentsdk.ConversationRunReference{{ConversationID: "original", RunID: "original-proof"}}}
 	out, err := s.compactConversationExecution(t.Context(), persistence.ConversationClaim{}, in)
 	if err != nil || !reflect.DeepEqual(in.Messages, out.Messages) || !reflect.DeepEqual(in.Tools, out.Tools) || !reflect.DeepEqual(in.ContextSources, out.ContextSources) || out.ContextWindow == nil || out.ContextWindow.InputBytes != 512 || !out.ContextWindow.ProviderSerialized {
@@ -224,7 +224,7 @@ func TestContextCompactionPersistsOnlyANetSmallerFrozenSnapshot(t *testing.T) {
 		call.ID: {Step: ref.Step, State: "completed", Definition: definition, Call: call, Result: &result},
 	}}
 	host := &executionIntervalHost{definitions: input.Tools, granted: true}
-	s := bindConversationServiceForTest(&ConversationService{repo: repo, model: &executionMessageSizingModel{}, options: ConversationOptions{ContextBytes: 8 * 1024, ToolHost: host}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo, model: &executionMessageSizingModel{}, options: ConversationOptions{ContextBytes: 8 * 1024, ToolHost: host}}})
 	claim := persistence.ConversationClaim{Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}, Run: agentsdk.ConversationRun{ID: "run", ConversationID: "conversation"}}
 	compacted, err := s.compactConversationExecution(t.Context(), claim, input)
 	if err != nil || compacted.Compaction == nil || compacted.Compaction.Results != 1 || compacted.Compaction.AfterBytes >= compacted.Compaction.BeforeBytes || compacted.ContextWindow == nil || compacted.ContextWindow.InputBytes > compacted.ContextWindow.LimitBytes {
@@ -281,12 +281,12 @@ func TestCompletedExecutionIntervalCompactionKeepsCorrectionsAndImmutableResults
 	host := &executionIntervalHost{definitions: input.Tools, granted: true}
 	meter := &executionMessageSizingModel{}
 	initialBytes, _ := meter.ConversationStepInputBytes(input)
-	s := bindConversationServiceForTest(&ConversationService{repo: repo, model: meter, options: ConversationOptions{ContextBytes: initialBytes - 5000, ToolHost: host}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo, model: meter, options: ConversationOptions{ContextBytes: initialBytes - 5000, ToolHost: host}}})
 	raw, _ := json.Marshal(input)
 	claim := persistence.ConversationClaim{Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}, Run: agentsdk.ConversationRun{ID: "run", ConversationID: "conversation"}}
 	progressOptions := s.options
 	progressOptions.ContextBytes = 1
-	progressService := bindConversationServiceForTest(&ConversationService{repo: repo, model: meter, options: progressOptions})
+	progressService := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo, model: meter, options: progressOptions}})
 	progress, progressed, err := progressService.compactConversationExecutionIntervals(t.Context(), claim, input, len(raw))
 	if err != nil || !progressed || progress.Compaction == nil || progress.Compaction.Intervals != 1 {
 		t.Fatal("net-smaller interval progress was discarded before the full budget could be reached", progress.Compaction, err)
@@ -359,7 +359,7 @@ func TestExecutionIntervalCompactionBatchesImmutableResultReads(t *testing.T) {
 			)
 			input := agentsdk.ConversationStepRequest{Messages: messages, Tools: []agentsdk.ConversationToolDefinition{definition, agentsdk.ConversationToolResultReadDefinition()}}
 			repo := &executionIntervalRepository{records: records}
-			service := bindConversationServiceForTest(&ConversationService{repo: repo})
+			service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo}})
 			claim := persistence.ConversationClaim{Authority: agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}, Run: agentsdk.ConversationRun{ID: "run", ConversationID: "conversation"}}
 			raw, err := json.Marshal(input)
 			if err != nil {

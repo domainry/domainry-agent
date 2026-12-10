@@ -106,9 +106,8 @@ func TestConversationImageHydratorBatchesSourcesAndReusesDownloads(t *testing.T)
 		},
 	}
 	policy := &conversationImageHydratorPolicy{}
-	service := bindConversationServiceForTest(&ConversationService{
-		runtimeID: authority.RuntimeID, repo: repository, sourceSnapshots: repository,
-		options: ConversationOptions{AttachmentAuthorizer: policy},
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repository, sourceSnapshots: repository,
+		options: ConversationOptions{AttachmentAuthorizer: policy}},
 	})
 	request := sdk.ConversationModelRequest{Messages: []sdk.ConversationModelMessage{
 		{Role: "user", ContentBlocks: []sdk.ConversationContentBlock{block, block}},

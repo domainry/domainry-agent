@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -580,5 +581,15 @@ func TestConversationDeltaDoesNotRewriteColdRunPayload(t *testing.T) {
 	snapshot, err := repo.Run(t.Context(), conversation.ID, run.ID, authority)
 	if err != nil || snapshot.DraftText != "durable delta" {
 		t.Fatalf("draft=%q err=%v", snapshot.DraftText, err)
+	}
+}
+
+func TestConversationRunProjectionOnlySaveDoesNotSerializeColdPayload(t *testing.T) {
+	row := conversationRunRow{Run: agentsdk.ConversationRun{ID: "run-projection-only", Usage: map[string]any{"invalid_json_number": math.Inf(1)}}}
+	if payload, changed, err := conversationRunPayloadUpdate(row, conversationRunRow{}, conversationRunPayloadProjectionOnly); err != nil || changed || payload != nil {
+		t.Fatalf("projection-only payload=%q changed=%t err=%v", payload, changed, err)
+	}
+	if _, _, err := conversationRunPayloadUpdate(row, conversationRunRow{}, conversationRunPayloadAuto); err == nil {
+		t.Fatal("automatic durable save unexpectedly accepted an unserializable payload")
 	}
 }

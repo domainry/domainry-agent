@@ -260,7 +260,7 @@ func (audit *conversationSourceAudit) reauthorizeSnapshotImages(ctx context.Cont
 }
 
 func (s *conversationContentUseCases) hydrateConversationBlocks(ctx context.Context, claim persistence.ConversationClaim, blocks []agentsdk.ConversationContentBlock) ([]agentsdk.ConversationContentBlock, error) {
-	hydrator := newConversationImageHydrator(s.ConversationService, claim)
+	hydrator := newConversationImageHydrator(s.conversationUseCaseRoles, claim)
 	if err := hydrator.Prepare(ctx, [][]agentsdk.ConversationContentBlock{blocks}); err != nil {
 		return nil, err
 	}
@@ -275,7 +275,7 @@ func (s *conversationContentUseCases) hydrateConversationModelRequest(ctx contex
 	for index := range in.Messages {
 		groups[index] = in.Messages[index].ContentBlocks
 	}
-	hydrator := newConversationImageHydrator(s.ConversationService, claim)
+	hydrator := newConversationImageHydrator(s.conversationUseCaseRoles, claim)
 	if err := hydrator.Prepare(ctx, groups); err != nil {
 		return in, err
 	}
@@ -297,7 +297,7 @@ func (s *conversationContentUseCases) hydrateConversationStepRequest(ctx context
 	for index := range in.Messages {
 		groups[index] = in.Messages[index].ContentBlocks
 	}
-	hydrator := newConversationImageHydrator(s.ConversationService, claim)
+	hydrator := newConversationImageHydrator(s.conversationUseCaseRoles, claim)
 	if err := hydrator.Prepare(ctx, groups); err != nil {
 		return in, err
 	}

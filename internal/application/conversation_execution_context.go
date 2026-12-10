@@ -243,7 +243,7 @@ func (s *conversationExecutionUseCases) compactConversationExecutionStep(ctx con
 	if err != nil {
 		return in, err
 	}
-	results := newConversationAuthorizedResultSet(s.ConversationService, claim.Authority, claim.Run.ConversationID, current)
+	results := newConversationAuthorizedResultSet(s.conversationUseCaseRoles, claim.Authority, claim.Run.ConversationID, current)
 	in.Messages = append([]agentsdk.ConversationStepMessage(nil), in.Messages...)
 	changed := map[string]bool{}
 	// Keep the newest response for the next decision while older results and
@@ -429,7 +429,7 @@ func (s *conversationExecutionUseCases) compactConversationExecutionIntervals(ct
 	if err != nil {
 		return in, false, err
 	}
-	results := newConversationAuthorizedResultSet(s.ConversationService, claim.Authority, claim.Run.ConversationID, current)
+	results := newConversationAuthorizedResultSet(s.conversationUseCaseRoles, claim.Authority, claim.Run.ConversationID, current)
 	return s.compactConversationExecutionIntervalsWithResults(ctx, claim, in, before, results)
 }
 

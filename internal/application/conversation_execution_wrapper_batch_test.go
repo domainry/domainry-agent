@@ -65,7 +65,7 @@ func executionWrapperBatchFixture(count int) (*executionWrapperBatchRepository, 
 
 func TestExecutionReadSourceWrapperLoadsExactCallsInOneBatch(t *testing.T) {
 	repo, authority, page := executionWrapperBatchFixture(5)
-	service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repo})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repo}})
 	definition, _ := historyResultReadDefinition("execution_read")
 	content, err := json.Marshal(page)
 	if err != nil {
@@ -88,7 +88,7 @@ func TestExecutionReadSourceWrapperLoadsExactCallsInOneBatch(t *testing.T) {
 
 func TestExecutionReadDependencyReauthorizationLoadsExactCallsInOneBatch(t *testing.T) {
 	repo, authority, page := executionWrapperBatchFixture(5)
-	service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repo})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repo}})
 	content, err := json.Marshal(page)
 	if err != nil {
 		t.Fatal(err)
@@ -112,13 +112,12 @@ func TestExecutionReadDependencyReauthorizationLoadsExactCallsInOneBatch(t *test
 
 func TestDeliveredExecutionReadLoadsExactCallsInOneBatch(t *testing.T) {
 	repo, authority, page := executionWrapperBatchFixture(5)
-	service := bindConversationServiceForTest(&ConversationService{
-		runtimeID: authority.RuntimeID,
-		repo:      repo,
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID,
+		repo: repo,
 		options: ConversationOptions{
 			CollaborationAuthorizer: fixedCollaborationTestPolicy{"execution_read"},
 			ToolHost:                catalogOnlyHost{definitions: agentPersonalConversationTools()},
-		},
+		}},
 	})
 	content, err := json.Marshal(page)
 	if err != nil {

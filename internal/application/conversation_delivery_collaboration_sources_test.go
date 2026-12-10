@@ -17,7 +17,7 @@ func TestDeliveryCollaborationProvenanceDoesNotReleaseRawWorkingContext(t *testi
 	result := sdk.ConversationToolResult{Status: "completed", ResourceID: d.ID, Content: raw}
 	record := persistence.ConversationToolExecution{State: "completed", Step: 1, Definition: definition, Call: sdk.ConversationToolCall{ID: "agreement", Name: definition.Key, Arguments: `{"id":"released"}`}, Result: &result}
 	host := &deliveryReadTestHost{}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: privatePeerSources{}, options: ConversationOptions{ToolHost: host, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, repo: privatePeerSources{}, options: ConversationOptions{ToolHost: host, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}}})
 	ctx := context.WithValue(t.Context(), conversationAgentContextKey{}, &sdk.ConversationAgentSnapshot{})
 	owner := sdk.ConversationRunReference{ConversationID: "producer", RunID: "run"}
 	if _, err := s.sourceAudit(a).record(deliverySourceContext(ctx, d.ID), owner, record); err != nil || host.executionChecks != 0 {
@@ -30,14 +30,14 @@ func TestDeliveryCollaborationProvenanceDoesNotReleaseRawWorkingContext(t *testi
 	// under the permission intended only to read its business result.
 	ref := sdk.ConversationResultReference{ConversationID: owner.ConversationID, RunID: owner.RunID, Step: record.Step, CallID: record.Call.ID, SHA256: mustConversationDigest(result)}
 	repo := &releasedResultRepository{current: sdk.ConversationDelegation{ID: d.ID, Delivery: &sdk.ConversationDelegationDelivery{Conditions: []sdk.ConversationConditionAssessment{{Receipts: []sdk.ConversationResultReference{ref}}}}}, record: record}
-	s.repo = repo
+	replaceConversationRepositoryForTest(s, repo)
 	in := sdk.ConversationDeliveryResultRead{ConversationResultRead: sdk.ConversationResultRead{Reference: ref, MaxBytes: 4096}}
 	if page, err := s.ReadConversationDeliveryResult(t.Context(), d.ID, in, a); err == nil || page.JSONText != "" {
 		t.Fatal("raw released collaboration record disclosed private working context", err)
 	}
 	// Same-delegation provenance continues to traverse and reject private file
 	// sources. Its exception cannot be used for another delegation either.
-	s.repo = privatePeerSources{}
+	replaceConversationRepositoryForTest(s, privatePeerSources{})
 	d.BriefSource = &sdk.ConversationRunReference{ConversationID: "private-source", RunID: "source-run"}
 	result.Content, _ = json.Marshal(d)
 	if _, err := s.sourceAudit(a).record(deliverySourceContext(ctx, d.ID), owner, record); err == nil {

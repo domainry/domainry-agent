@@ -103,7 +103,7 @@ func TestConversationModelRouterRejectsPolicyAndCapabilityBeforeInvocation(t *te
 }
 
 func TestConversationModelSelectionRequiresCompiledControlPlane(t *testing.T) {
-	service := bindConversationServiceForTest(&ConversationService{model: &routingBlockModel{identity: agentsdk.ConversationModelIdentity{Provider: "trusted", Protocol: "responses", Model: "default", Fingerprint: "v1"}}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{model: &routingBlockModel{identity: agentsdk.ConversationModelIdentity{Provider: "trusted", Protocol: "responses", Model: "default", Fingerprint: "v1"}}}})
 	if _, err := service.resolveConversationModelSelection(nil, "default", ""); conversationModelFailureCode(err, "") != "agent_model_router_unavailable" {
 		t.Fatalf("selection bypassed the compiled Model router: %v", err)
 	}
@@ -111,7 +111,7 @@ func TestConversationModelSelectionRequiresCompiledControlPlane(t *testing.T) {
 
 func TestConversationModelRoutingDecisionFreezesRetryWithoutSwitchingModel(t *testing.T) {
 	model := &routingBlockModel{identity: agentsdk.ConversationModelIdentity{Provider: "trusted", Protocol: "responses", Model: "default", Fingerprint: "v1"}}
-	service := bindConversationServiceForTest(&ConversationService{})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{}})
 	bindConversationModelControlPlaneForTest(t, service, model, nil)
 	registration, ok := service.models.registration("default")
 	if !ok {

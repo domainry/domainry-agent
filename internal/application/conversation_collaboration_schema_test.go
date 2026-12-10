@@ -60,7 +60,7 @@ func TestPeerDelegationSchemaUsesEffectiveConversationLimits(t *testing.T) {
 			t.Errorf("model-facing schema accepted %s outside the runtime contract", name)
 		}
 	}
-	service := bindConversationServiceForTest(&ConversationService{collaborationTools: definitions})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{collaborationTools: definitions}})
 	trusted, found := service.trustedCollaborationTool("agent_delegate")
 	static, _ := collaborationTool("agent_delegate")
 	if !found || mustConversationDigest(trusted) != mustConversationDigest(definition) || mustConversationDigest(trusted) == mustConversationDigest(static) {

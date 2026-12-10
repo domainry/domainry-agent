@@ -8,7 +8,6 @@ import (
 
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	"github.com/domainry/domainry-agent-sdk/modulehost"
-	"github.com/domainry/domainry-agent-sdk/persistence"
 	provider "github.com/domainry/domainry-agent/internal/adapters/model"
 	"github.com/domainry/domainry-agent/internal/application"
 	"github.com/domainry/domainry-agent/internal/capability"
@@ -40,7 +39,7 @@ var _ modulehost.ConversationApplicationHostBinder = (*binding)(nil)
 
 type conversationAssembly struct {
 	lifetime            context.Context
-	repository          persistence.ConversationRepository
+	repository          application.ConversationRepositorySet
 	model               agentsdk.ConversationModel
 	runtimeID, timezone string
 	options             ConversationOptions
@@ -144,10 +143,11 @@ func (b *binding) openConversations(a *conversationAssembly, host modulehost.Con
 			}
 			if options.ToolHost == nil {
 				var err error
-				options.ToolHost, err = application.NewPersonalConversationHost(a.repository, options.PersonalAuthorizer, a.timezone)
+				options.PersonalHost, err = application.NewPersonalConversationHost(a.repository, options.PersonalAuthorizer, a.timezone)
 				if err != nil {
 					return err
 				}
+				options.ToolHost = options.PersonalHost
 			}
 			// Runtime advertises optional execution worlds independently of this
 			// Agent's model. A management-only conversation surface must not

@@ -435,10 +435,11 @@ func (f *Factory) OpenModule(ctx context.Context, app agentsdk.ApplicationRef, h
 	if !deferConversations && conversationOptions.ToolHost == nil {
 		if authorizer, ok := host.(agentsdk.ConversationToolAuthorizer); ok {
 			if _, capable := conversationModel.(agentsdk.ConversationAgentModel); capable {
-				conversationOptions.ToolHost, err = agentapplication.NewPersonalConversationHost(conversationRepository, authorizer, f.options.ConversationTimezone)
+				conversationOptions.PersonalHost, err = agentapplication.NewPersonalConversationHost(conversationRepository, authorizer, f.options.ConversationTimezone)
 				if err != nil {
 					return nil, err
 				}
+				conversationOptions.ToolHost = conversationOptions.PersonalHost
 			}
 		}
 	}

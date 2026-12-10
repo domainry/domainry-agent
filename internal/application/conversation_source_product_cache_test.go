@@ -43,7 +43,7 @@ func TestProductSourceReadMemoReusesOverlappingPrefixesOnlyWithinOneAudit(t *tes
 	definition := sdk.ConversationToolDefinition{Key: "crm_fixture_read", Version: "1", Effect: "read"}
 	host := &productSourceReadProbe{}
 	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "reader"}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, options: ConversationOptions{ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, options: ConversationOptions{ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}}}})
 	record := persistence.ConversationToolExecution{Step: 0, State: "completed", Definition: definition, Call: sdk.ConversationToolCall{ID: "call", Name: definition.Key, Arguments: `{}`}, Result: &sdk.ConversationToolResult{Status: "completed", Content: []byte(`{"value":1}`)}}
 	owner := sdk.ConversationRunReference{ConversationID: "conversation", RunID: "run"}
 	audit := s.sourceAudit(a, owner.ConversationID)
@@ -98,7 +98,7 @@ func TestProductSourceReadMemoReusesOverlappingPrefixesOnlyWithinOneAudit(t *tes
 }
 
 func TestProductSourceReadMemoExcludesWritesAndCoreTools(t *testing.T) {
-	s := bindConversationServiceForTest(&ConversationService{})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{}})
 	audit := s.sourceAudit(sdk.ConversationAuthority{})
 	for _, definition := range append(agentPersonalConversationTools(), sdk.ConversationToolDefinition{Key: "crm_write", Effect: "write"}) {
 		s.options.ToolDefinitions = []sdk.ConversationToolDefinition{definition}

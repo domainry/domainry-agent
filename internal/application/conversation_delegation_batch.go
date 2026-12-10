@@ -56,12 +56,12 @@ func (batch *conversationDelegationBatch) Load(ctx context.Context, ids []string
 }
 
 type conversationDelegationAuthorizationBatch struct {
-	service   *ConversationService
+	service   *conversationUseCaseRoles
 	reader    dataaccess.ConversationDelegationBatchReader
 	authority sdk.ConversationAuthority
 }
 
-func newConversationDelegationAuthorizationBatch(service *ConversationService, reader dataaccess.ConversationDelegationBatchReader, authority sdk.ConversationAuthority) *conversationDelegationAuthorizationBatch {
+func newConversationDelegationAuthorizationBatch(service *conversationUseCaseRoles, reader dataaccess.ConversationDelegationBatchReader, authority sdk.ConversationAuthority) *conversationDelegationAuthorizationBatch {
 	return &conversationDelegationAuthorizationBatch{service: service, reader: reader, authority: authority}
 }
 

@@ -126,13 +126,12 @@ func TestConversationTaskListBatchesRunAndResultReads(t *testing.T) {
 		repository.runs[runID] = agentsdk.ConversationRun{ID: runID, ConversationID: conversationID, Status: "completed", BackgroundTask: &agentsdk.ConversationTaskExecution{TaskID: taskID}}
 		repository.messages[messageID] = agentsdk.ConversationMessage{ID: messageID, ConversationID: conversationID, RunID: runID, Role: "assistant", BackgroundTaskID: taskID, Content: "done"}
 	}
-	service := bindConversationServiceForTest(&ConversationService{
-		runtimeID: authority.RuntimeID,
-		repo:      repository,
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID,
+		repo: repository,
 		options: ConversationOptions{
 			CollaborationAuthorizer: policy,
 			PersonalAuthorizer:      conversationTaskListArtifactPolicy{},
-		},
+		}},
 	})
 	page, err := service.ConversationTasks(t.Context(), agentsdk.ConversationTaskQuery{}, authority)
 	if err != nil {

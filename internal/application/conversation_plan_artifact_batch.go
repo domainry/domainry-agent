@@ -12,12 +12,12 @@ import (
 // revision loading and source-graph validation for all Artifacts in one Plan.
 // Plan validation needs metadata and provenance, not Artifact body bytes.
 type conversationPlanArtifactBatch struct {
-	service   *ConversationService
+	service   *conversationUseCaseRoles
 	audit     *conversationSourceAudit
 	authority agentsdk.ConversationAuthority
 }
 
-func newConversationPlanArtifactBatch(service *ConversationService, audit *conversationSourceAudit, authority agentsdk.ConversationAuthority) *conversationPlanArtifactBatch {
+func newConversationPlanArtifactBatch(service *conversationUseCaseRoles, audit *conversationSourceAudit, authority agentsdk.ConversationAuthority) *conversationPlanArtifactBatch {
 	return &conversationPlanArtifactBatch{service: service, audit: audit, authority: authority}
 }
 

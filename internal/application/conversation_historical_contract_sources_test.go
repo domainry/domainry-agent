@@ -33,7 +33,7 @@ func TestHistoricalContractRunReadsItsOriginalRootsAfterRequirementsAndAssignmen
 	publisher.RoleKey = "explicit-original-publisher"
 	base.publicationAuthority = &publisher
 	r := &historicalContractSourceRepository{contractPublicationTestRepository: base, assignments: []sdk.ConversationDelegationAssignment{{Number: 1, ConversationID: old.ConversationID, TaskID: old.BackgroundTask.TaskID, AgreementRevision: 1}}}
-	s.repo = r
+	replaceConversationRepositoryForTest(s, r)
 	ref := sdk.ConversationRunReference{ConversationID: old.ConversationID, RunID: old.ID}
 	ctx, err := s.delegationRunSourceContext(t.Context(), old, reader)
 	if err != nil {
@@ -91,7 +91,7 @@ func TestHistoricalRunWithoutImmutableContractPortCannotUseCurrentContract(t *te
 	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	root := sdk.ConversationRunReference{ConversationID: "root", RunID: "root", BeforeStep: 1}
 	r := &delegationSourcesTestRepository{d: sdk.ConversationDelegation{ID: "delegation", ConversationID: "receiver", TaskID: "task", AgreementRevision: 2, Requirements: sdk.ConversationAgentRequirements{Sources: []sdk.ConversationRunReference{root}}}}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: r})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, repo: r}})
 	run := sdk.ConversationRun{ConversationID: "receiver", BackgroundTask: &sdk.ConversationTaskExecution{TaskID: "task", DelegationID: r.d.ID, AgreementRevision: 1, Requirements: r.d.Requirements}}
 	if _, err := s.delegationRunSourceContext(t.Context(), run, a); !collaborationDenied(err) {
 		t.Fatal("historical run without original version evidence used current requirements", err)
@@ -113,7 +113,7 @@ func TestDelegationResumeChecksOriginalExecutorAndSourcesWithoutBoundSnapshot(t 
 	base.d.AgreementRevision = 1
 	base.d.Requirements = base.original.Requirements
 	base.executor.RoleKey = "original-execution-role"
-	s.repo = &resumeContractSourceRepository{contractPublicationTestRepository: base}
+	replaceConversationRepositoryForTest(s, &resumeContractSourceRepository{contractPublicationTestRepository: base})
 	policy.deniedRole = base.executor.RoleKey
 	if err := s.authorizeDelegationResume(t.Context(), base.d, actor); !collaborationDenied(err) {
 		t.Fatal("legacy/unbound task used the manager's current role after executor withdrawal", err)

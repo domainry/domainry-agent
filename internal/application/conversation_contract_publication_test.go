@@ -103,15 +103,15 @@ func contractPublicationServiceFixture() (*ConversationService, *contractPublica
 	record := persistence.ConversationContractPublicationRecord{Agreement: sdk.ConversationAgreementRevision{Revision: 1, Brief: sdk.ConversationTaskBrief{Version: 1, Goal: "Protected original goal", Deliverable: "Protected original output"}, Requirements: &requirements}, Requirements: requirements}
 	r := &contractPublicationTestRepository{publicationTestRepository: &publicationTestRepository{sameUserRoleSourceGraph: sameUserRoleSourceGraph{snapshots: map[string]persistence.ConversationSourceSnapshot{root.RunID: {Authority: original}}, reads: map[string][]sdk.ConversationAuthority{}}, issuer: a, executor: executor, d: sdk.ConversationDelegation{ID: "delegation", OwnerUserID: a.UserID, ExecutionSubject: executionSubject(executor), Status: "accepted_delivery", Revision: 7, AgreementRevision: 2, Brief: record.Agreement.Brief}}, original: record, audits: []sdk.ConversationContractPublicationReceipt{}}
 	policy := &executionBindingTestPolicy{deniedRole: "revoked"}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: r, options: ConversationOptions{CollaborationAuthorizer: policy}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, repo: r, options: ConversationOptions{CollaborationAuthorizer: policy}}})
 	s.contractSources = &contractPublicationBatchTestAdapter{service: s}
 	return s, r, policy, a, original
 }
 
 func TestContractPublicationIndexPreviewAndCommitUseOriginalAndRecheckCurrentPermission(t *testing.T) {
 	s, r, policy, a, original := contractPublicationServiceFixture()
-	without := bindConversationServiceForTest(&ConversationService{runtimeID: s.runtimeID, options: s.options,
-		repo: contractPublicationWithoutProvenance{ConversationRepository: r, ConversationCollaborationRepository: r, ConversationDelegationExecutionRepository: r, ConversationContractPublicationRepository: r}})
+	without := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: s.runtimeID, options: s.options,
+		repo: contractPublicationWithoutProvenance{ConversationRepository: r, ConversationCollaborationRepository: r, ConversationDelegationExecutionRepository: r, ConversationContractPublicationRepository: r}}})
 	if out, err := without.PreviewConversationContractPublication(t.Context(), r.d.ID, sdk.ConversationContractPublicationRequest{AgreementRevision: 1}, a); err == nil || out.Agreement.Brief.Goal != "" {
 		t.Fatal("missing original source ports exposed unverified content", out, err)
 	}

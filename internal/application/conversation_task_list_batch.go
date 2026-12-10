@@ -217,7 +217,7 @@ func (s *conversationTaskUseCases) loadConversationTaskListArtifacts(ctx context
 	if len(queries) == 0 {
 		return loads, nil
 	}
-	authorizer := newConversationTaskArtifactBatch(s.ConversationService, a)
+	authorizer := newConversationTaskArtifactBatch(s.conversationUseCaseRoles, a)
 	for start := 0; start < len(requests); start += conversationTaskArtifactRecordChunk {
 		end := min(start+conversationTaskArtifactRecordChunk, len(requests))
 		if err := authorizer.authorize(ctx, requests[start:end]); err != nil {

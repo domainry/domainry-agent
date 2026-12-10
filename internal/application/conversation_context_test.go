@@ -156,7 +156,7 @@ func TestConversationSummaryPairRunsConcurrentlyAndCompletesBothAttempts(t *test
 	release := make(chan struct{})
 	repo := newSummaryPairTestRepository()
 	model := &summaryPairTestModel{started: make(chan string, 2), release: release, failures: map[string]error{}}
-	service := bindConversationServiceForTest(&ConversationService{repo: repo, model: model, runtimeID: "runtime", options: ConversationOptions{ContextBytes: 64 * 1024, ExternalCallTimeout: time.Second, MaxModelAttempts: 1}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo, model: model, runtimeID: "runtime", options: ConversationOptions{ContextBytes: 64 * 1024, ExternalCallTimeout: time.Second, MaxModelAttempts: 1}}})
 	claim := summaryPairTestClaim()
 	ctx := summaryPairEffectContext(t, service, repo, claim)
 	memoryRequest, stateRequest := summaryPairTestRequests()
@@ -194,7 +194,7 @@ func TestConversationSummaryPairWaitsForSiblingTerminalStateOnFailure(t *testing
 	repo := newSummaryPairTestRepository()
 	memoryFailure := errors.New("memory failed")
 	model := &summaryPairTestModel{started: make(chan string, 2), release: release, failures: map[string]error{"memory": memoryFailure}}
-	service := bindConversationServiceForTest(&ConversationService{repo: repo, model: model, runtimeID: "runtime", options: ConversationOptions{ContextBytes: 64 * 1024, ExternalCallTimeout: time.Second, MaxModelAttempts: 1}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: repo, model: model, runtimeID: "runtime", options: ConversationOptions{ContextBytes: 64 * 1024, ExternalCallTimeout: time.Second, MaxModelAttempts: 1}}})
 	claim := summaryPairTestClaim()
 	ctx := summaryPairEffectContext(t, service, repo, claim)
 	memoryRequest, stateRequest := summaryPairTestRequests()

@@ -12,12 +12,12 @@ import (
 // one merged source-graph traversal. It is deliberately separate from the
 // single-resource body validation used by artifact_read.
 type conversationArtifactReceiptBatch struct {
-	service   *ConversationService
+	service   *conversationUseCaseRoles
 	audit     *conversationSourceAudit
 	authority agentsdk.ConversationAuthority
 }
 
-func newConversationArtifactReceiptBatch(service *ConversationService, audit *conversationSourceAudit, authority agentsdk.ConversationAuthority) *conversationArtifactReceiptBatch {
+func newConversationArtifactReceiptBatch(service *conversationUseCaseRoles, audit *conversationSourceAudit, authority agentsdk.ConversationAuthority) *conversationArtifactReceiptBatch {
 	return &conversationArtifactReceiptBatch{service: service, audit: audit, authority: authority}
 }
 

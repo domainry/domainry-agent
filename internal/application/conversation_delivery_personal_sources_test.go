@@ -71,7 +71,7 @@ func TestPersonalDeliveryReceiptsUseOriginalOwnerAndCurrentDataWithoutWriteTools
 				policy.denied[d.Key] = true
 			}
 			executor := &deliveryReadTestHost{}
-			s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolHost: &profileToolHost{base: executor, allowed: map[string]bool{}}, PersonalAuthorizer: policy, ToolAvailability: policy, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}})
+			s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolHost: &profileToolHost{base: executor, allowed: map[string]bool{}}, PersonalAuthorizer: policy, ToolAvailability: policy, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}}})
 			owner := sdk.ConversationRunReference{ConversationID: "producer", RunID: "run"}
 			base := context.WithValue(t.Context(), conversationAgentContextKey{}, &sdk.ConversationAgentSnapshot{})
 			ctx := deliverySourceContext(base, "released")

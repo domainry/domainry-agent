@@ -39,7 +39,7 @@ func TestExitedSubjectDelegationRemainsMetadataWithoutReadingDeletedRecords(t *t
 	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "owner"}
 	d := sdk.ConversationDelegation{ID: "exited", SubjectExited: true, OwnerUserID: a.UserID, Status: "cancelled", Revision: 5, Brief: sdk.ConversationTaskBrief{Goal: "ERASED-CONTENT"}, TaskID: "erased-task", ConversationID: "erased-execution", Delivery: &sdk.ConversationDelegationDelivery{Summary: "ERASED-DELIVERY"}}
 	repo := &participantReceiptTestRepository{delegation: d}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: sharingSubjectTestPolicy{}}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{CollaborationAuthorizer: sharingSubjectTestPolicy{}}}})
 	out, err := s.projectConversationDelegation(t.Context(), d, a)
 	if err != nil || !out.SubjectExited || !out.ContractOmitted || out.Status != "cancelled" || out.Access == nil || !out.Access.View || out.Access.Receive || out.Access.ExecutionRead || out.Access.DeliveryRead || out.TaskID != "" || out.Task != nil || out.Delivery != nil || len(out.Messages) != 0 {
 		t.Fatal("erased subject broke safe current metadata", out, err)
@@ -58,7 +58,7 @@ func TestDelegationParticipantRevocationReturnsReceiptWithoutReadingWithdrawnSou
 		BriefSource:  &sdk.ConversationRunReference{ConversationID: "private", RunID: "withdrawn"},
 		Participants: []sdk.ConversationDelegationParticipant{{UserID: "participant", Operations: []string{"view", "communicate"}, Revision: 1}},
 	}}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", repo: repo, options: ConversationOptions{CollaborationAuthorizer: sharingSubjectTestPolicy{}}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: "runtime", repo: repo, options: ConversationOptions{CollaborationAuthorizer: sharingSubjectTestPolicy{}}}})
 	empty := []sdk.ConversationDelegationParticipantInput{}
 	in := sdk.ConversationDelegationUpdate{ClientID: "remove-members", ExpectedRevision: 4, Action: "set_participants", Reason: "End participation", Participants: &empty}
 	out, err := s.UpdateConversationDelegation(t.Context(), "work", in, a)
@@ -89,7 +89,7 @@ func TestDelegationParticipantIntakeKeepsTheSendersSelectedRole(t *testing.T) {
 	receiver := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "owner", RoleKey: "executor-role"}
 	repo := &participantReceiptTestRepository{delegation: sdk.ConversationDelegation{ID: "work", OwnerUserID: "owner", Participants: []sdk.ConversationDelegationParticipant{{UserID: "participant", Operations: []string{"view", "communicate"}, Revision: 3, Publisher: &receiver}}}}
 	policy := &participantRoleTestPolicy{allow: true}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", repo: repo, options: ConversationOptions{CollaborationAuthorizer: policy}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: "runtime", repo: repo, options: ConversationOptions{CollaborationAuthorizer: policy}}})
 	m := sdk.ConversationAgentMessage{DelegationID: "work", FromUserID: "participant", ParticipantUserID: "participant", ParticipantRoleKey: "reviewer-role", ParticipantRevision: 3}
 	if err := s.authorizePendingParticipantMessage(t.Context(), m, receiver); err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestDelegationBoundSenderIntakeRechecksItsOwnRole(t *testing.T) {
 	receiver := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "receiver", RoleKey: "professional-role"}
 	repo := &participantReceiptTestRepository{delegation: sdk.ConversationDelegation{ID: "work", OwnerUserID: "issuer", ExecutionSubject: executionSubject(receiver)}}
 	policy := &participantRoleTestPolicy{allow: true}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", repo: repo, options: ConversationOptions{CollaborationAuthorizer: policy}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: "runtime", repo: repo, options: ConversationOptions{CollaborationAuthorizer: policy}}})
 	m := sdk.ConversationAgentMessage{DelegationID: "work", FromUserID: "issuer", SenderUserID: "issuer", SenderRoleKey: "issuer-role"}
 	if err := s.authorizePendingParticipantMessage(t.Context(), m, receiver); err != nil {
 		t.Fatal(err)

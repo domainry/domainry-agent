@@ -262,7 +262,7 @@ func TestConversationExecutionRejectsACompletedResultWithAnIncompletePlan(t *tes
 	model.step = func(_ int, _ agentsdk.ConversationStepRequest) (agentsdk.ConversationStepResult, error) {
 		return model.callResult(`{"title":"one"}`), nil
 	}
-	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), RunPlanningEnabled: true})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), RunPlanningEnabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -294,7 +294,7 @@ func TestConversationExecutionKeepsEveryPublicModelResponseAcrossTools(t *testin
 		}
 		return model.answerResult(in), nil
 	}
-	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), RunPlanningEnabled: true})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), RunPlanningEnabled: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -341,7 +341,7 @@ func TestConversationExecutionPersistsToolProgressBeforeCompletion(t *testing.T)
 		}
 		return model.answerResult(in), nil
 	}
-	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -406,7 +406,7 @@ func TestConversationExecutionRemovesRevokedToolsWithoutLosingCommittedReceipt(t
 		}
 		return model.callResult(`{"title":"one"}`), nil
 	}
-	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
+	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -446,7 +446,7 @@ func TestConversationExecutionRetriesModelWithoutReplayingMessageStreamOrTool(t 
 	repo := conversationRepository(t)
 	host := &executionHost{allowed: true}
 	model := &retryingExecutionModel{}
-	options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 200 * time.Millisecond}
+	options := application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), MaxModelAttempts: 3, ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 200 * time.Millisecond}
 	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
@@ -620,7 +620,7 @@ func TestConversationExecutionProjectsRequiredToolProtocolCorrectionThroughEffec
 		}
 	}
 	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{
-		ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), MaxModelAttempts: 3,
+		ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), MaxModelAttempts: 3,
 		ModelRetryBaseDelay: time.Millisecond, ModelRetryMaxDelay: 10 * time.Millisecond, RunPlanningEnabled: true,
 	})
 	if err != nil {
@@ -723,7 +723,7 @@ func TestConversationExecutionResumesAfterModelFailureWithoutRepeatingWrite(t *t
 		}
 		return model.answerResult(), nil
 	}
-	options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)}
+	options := application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)}
 	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
@@ -781,7 +781,7 @@ func TestConversationExecutionReconcilesUnknownWritesAndReauthorizesResume(t *te
 				}
 				return model.answerResult(), nil
 			}
-			service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
+			service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -877,6 +877,7 @@ func TestConversationWriteTimeoutReconcilesAfterRestartWithoutRepeatingEffect(t 
 	}
 	options := conversationOptions()
 	options.ToolHost = host
+	options.SourceAuthorizationBatcher = host
 	options.ToolDefinitions = registeredConversationToolDefinitions(t, host)
 	options.ExternalCallTimeout = 50 * time.Millisecond
 	service, err := conversationassembly.NewService(t.Context(), repo, model, conversationAuthority().RuntimeID, options)
@@ -939,7 +940,7 @@ func TestConversationExecutionValidatesSchemaBeforeHostEffects(t *testing.T) {
 		}
 		return model.answerResult(), nil
 	}
-	service, err := conversationassembly.NewService(t.Context(), conversationRepository(t), model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
+	service, err := conversationassembly.NewService(t.Context(), conversationRepository(t), model, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -983,7 +984,7 @@ func TestConversationExecutionRejectsForgedBusinessIDBeforeAuthorizationAndEffec
 		return model.answerResult(), nil
 	}
 	service, err := conversationassembly.NewService(t.Context(), conversationRepository(t), model, conversationAuthority().RuntimeID, application.ConversationOptions{
-		ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), ToolArgumentValidator: validator,
+		ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), ToolArgumentValidator: validator,
 	})
 	if err != nil {
 		t.Fatal(err)

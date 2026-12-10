@@ -19,14 +19,22 @@ type conversationPreparedImage struct {
 // reuse the exact authorized attachment download. Unique attachment downloads
 // remain singular because the storage contract has no batch-content port.
 type conversationImageHydrator struct {
-	service   *ConversationService
+	service   conversationImageHydrationService
 	claim     persistence.ConversationClaim
 	sourceCtx context.Context
 	prepared  map[string]conversationPreparedImage
 	downloads map[string][]byte
 }
 
-func newConversationImageHydrator(service *ConversationService, claim persistence.ConversationClaim) *conversationImageHydrator {
+type conversationImageHydrationService interface {
+	delegationRunSourceContext(context.Context, agentsdk.ConversationRun, agentsdk.ConversationAuthority) (context.Context, error)
+	sourceAudit(agentsdk.ConversationAuthority, ...string) *conversationSourceAudit
+	sharedEvidenceAuthority(context.Context, agentsdk.ConversationRunReference, agentsdk.ConversationAuthority) (agentsdk.ConversationAuthority, error)
+	repositoryCapabilities() *conversationRepositoryPorts
+	readConversationImage(context.Context, agentsdk.ConversationImageReference, agentsdk.ConversationAuthority) ([]byte, error)
+}
+
+func newConversationImageHydrator(service conversationImageHydrationService, claim persistence.ConversationClaim) *conversationImageHydrator {
 	return &conversationImageHydrator{
 		service: service, claim: claim,
 		prepared: make(map[string]conversationPreparedImage), downloads: make(map[string][]byte),

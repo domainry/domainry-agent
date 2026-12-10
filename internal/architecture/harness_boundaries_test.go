@@ -1493,21 +1493,31 @@ func TestExecutionServicesOnlyUseStartupCompiledCapabilities(t *testing.T) {
 }
 
 func TestConversationHarnessConfigurationIsCompiledBeforeRuntimePublication(t *testing.T) {
-	path := filepath.Join("..", "application", "conversation_service.go")
-	raw, err := os.ReadFile(path)
+	assemblyPath := filepath.Join("..", "application", "conversation_service_assembly.go")
+	assemblyRaw, err := os.ReadFile(assemblyPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := string(raw)
-	loader := strings.Index(source, "newConversationHarnessConfigLoader().Load(options)")
-	configCompiler := strings.Index(source, "newConversationHarnessConfigCompiler().Compile(rawConfig")
-	specCompiler := strings.Index(source, "newConversationHarnessSpecCompiler().Compile(s)")
-	maintenance := strings.Index(source, "newConversationMaintenanceRuntime(ctx, s)")
-	if loader < 0 || configCompiler < 0 || specCompiler < 0 || maintenance < 0 || loader > configCompiler || configCompiler > specCompiler || specCompiler > maintenance {
-		t.Fatalf("Conversation startup order does not preserve Loader -> Config Compiler -> HarnessSpec Compiler -> Runtime publication: loader=%d config=%d spec=%d runtime=%d", loader, configCompiler, specCompiler, maintenance)
+	assemblySource := string(assemblyRaw)
+	loader := strings.Index(assemblySource, "newConversationHarnessConfigLoader().Load(options)")
+	configCompiler := strings.Index(assemblySource, "newConversationHarnessConfigCompiler().Compile(rawConfig")
+	if loader < 0 || configCompiler < 0 || loader > configCompiler {
+		t.Fatalf("Conversation configuration assembly does not preserve Loader -> Config Compiler: loader=%d config=%d", loader, configCompiler)
 	}
-	if strings.Count(source, "s.harnessSpec =") != 1 {
-		t.Fatalf("Conversation HarnessSpec has %d mutation sites; want exactly startup publication", strings.Count(source, "s.harnessSpec ="))
+	servicePath := filepath.Join("..", "application", "conversation_service.go")
+	serviceRaw, err := os.ReadFile(servicePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serviceSource := string(serviceRaw)
+	configuration := strings.Index(serviceSource, "compileConversationServiceConfiguration(")
+	specCompiler := strings.Index(serviceSource, "newConversationHarnessSpecCompiler().Compile(service)")
+	maintenance := strings.Index(serviceSource, "newConversationMaintenanceRuntime(ctx, service)")
+	if configuration < 0 || specCompiler < 0 || maintenance < 0 || configuration > specCompiler || specCompiler > maintenance {
+		t.Fatalf("Conversation startup order does not preserve Config Compiler -> HarnessSpec Compiler -> Runtime publication: config=%d spec=%d runtime=%d", configuration, specCompiler, maintenance)
+	}
+	if strings.Count(serviceSource, "service.harnessSpec =") != 1 {
+		t.Fatalf("Conversation HarnessSpec has %d mutation sites; want exactly startup publication", strings.Count(serviceSource, "service.harnessSpec ="))
 	}
 }
 
@@ -2499,9 +2509,8 @@ func TestConversationServiceIsFacadeOverBoundDomainUseCases(t *testing.T) {
 	}
 	methodCounts := make(map[string]int, len(componentLimits)+1)
 	totalMethods := 0
+	foundBinding := false
 	walkArchitectureGoFiles(t, applicationRoot, false, func(path string, file *ast.File) {
-		conversationLiterals := make(map[token.Pos]bool)
-		boundLiterals := make(map[token.Pos]bool)
 		ast.Inspect(file, func(node ast.Node) bool {
 			switch typed := node.(type) {
 			case *ast.FuncDecl:
@@ -2522,32 +2531,34 @@ func TestConversationServiceIsFacadeOverBoundDomainUseCases(t *testing.T) {
 				}
 			case *ast.CompositeLit:
 				if identifier, ok := typed.Type.(*ast.Ident); ok && identifier.Name == "ConversationService" {
-					conversationLiterals[typed.Pos()] = true
+					hasState := false
+					for _, element := range typed.Elts {
+						field, ok := element.(*ast.KeyValueExpr)
+						if !ok {
+							continue
+						}
+						key, ok := field.Key.(*ast.Ident)
+						if ok && key.Name == "conversationUseCaseState" {
+							hasState = true
+						}
+					}
+					if !hasState {
+						t.Errorf("%s constructs ConversationService without its compiled shared use-case state", path)
+					}
 				}
 			case *ast.CallExpr:
 				selector, ok := typed.Fun.(*ast.SelectorExpr)
 				if !ok || selector.Sel.Name != "bindConversationUseCases" {
 					return true
 				}
-				ast.Inspect(selector.X, func(candidate ast.Node) bool {
-					literal, literalOK := candidate.(*ast.CompositeLit)
-					if !literalOK {
-						return true
-					}
-					if identifier, identifierOK := literal.Type.(*ast.Ident); identifierOK && identifier.Name == "ConversationService" {
-						boundLiterals[literal.Pos()] = true
-					}
-					return true
-				})
+				foundBinding = true
 			}
 			return true
 		})
-		for position := range conversationLiterals {
-			if !boundLiterals[position] {
-				t.Errorf("%s constructs ConversationService without binding its domain use cases", path)
-			}
-		}
 	})
+	if !foundBinding {
+		t.Error("ConversationService never binds its domain use cases")
+	}
 
 	if count := methodCounts["ConversationService"]; count > 48 {
 		t.Errorf("ConversationService owns %d methods; facade limit is 48", count)

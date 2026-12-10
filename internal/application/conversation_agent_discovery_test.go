@@ -89,7 +89,7 @@ func discoveryFixture() (*ConversationService, *discoveryRepo, discoveryHost, sd
 	}
 	host := discoveryHost{denied: map[string]bool{}}
 	definitions, _ := host.ConversationTools(context.Background(), a)
-	s := bindConversationServiceForTest(&ConversationService{repo: r, model: discoveryModel{}, runtimeID: a.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}, PersonalAuthorizer: host, ToolHost: host, ToolDefinitions: definitions, Workers: 2}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: r, model: discoveryModel{}, runtimeID: a.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}, PersonalAuthorizer: host, ToolHost: host, ToolDefinitions: definitions, Workers: 2}}})
 	return s, r, host, a
 }
 

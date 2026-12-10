@@ -99,12 +99,11 @@ func TestConversationTaskArtifactBatchAuthorizesAndReadsOneHundredOnce(t *testin
 		repository.records[query] = persistence.ConversationArtifactRecord{Artifact: items[index], Sources: &agentsdk.ConversationSources{Version: 1}}
 	}
 	policy := &conversationTaskArtifactBatchPolicy{}
-	service := bindConversationServiceForTest(&ConversationService{
-		runtimeID: authority.RuntimeID,
-		repo:      repository,
-		options:   ConversationOptions{PersonalAuthorizer: policy},
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID,
+		repo:    repository,
+		options: ConversationOptions{PersonalAuthorizer: policy}},
 	})
-	records, err := newConversationTaskArtifactBatch(service, authority).Load(t.Context(), items)
+	records, err := newConversationTaskArtifactBatch(conversationRolesForTest(service), authority).Load(t.Context(), items)
 	if err != nil || len(records) != len(items) {
 		t.Fatalf("records=%d err=%v", len(records), err)
 	}

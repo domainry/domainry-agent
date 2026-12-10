@@ -96,6 +96,6 @@ func benchmarkConversationContextFixture(testingContext testing.TB, size int) (*
 		messages[index] = conversationContextMessageView{role: message.Role, content: message.Content, contextSourceKey: key}
 		manifest.Sources[index] = agentsdk.ConversationContextSourceReference{Key: key, Refresh: agentsdk.ConversationContextRefreshStep, Order: index}
 	}
-	service := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ContextBytes: 8 << 20}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ContextBytes: 8 << 20}}})
 	return service, messages, manifest
 }

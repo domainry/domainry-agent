@@ -869,7 +869,7 @@ func (s *conversationTaskUseCases) ConversationTasks(ctx context.Context, in age
 	for index, task := range page.Items {
 		delegationIDs[index] = task.DelegationID
 	}
-	delegations, authorizationErrors, err := newConversationDelegationAuthorizationBatch(s.ConversationService, s.repositoryCapabilities().collaboration.delegations, a).LoadAndAuthorize(ctx, delegationIDs, "execution_read")
+	delegations, authorizationErrors, err := newConversationDelegationAuthorizationBatch(s.conversationUseCaseRoles, s.repositoryCapabilities().collaboration.delegations, a).LoadAndAuthorize(ctx, delegationIDs, "execution_read")
 	if err != nil {
 		return out, err
 	}

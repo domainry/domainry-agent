@@ -6,7 +6,7 @@ import (
 )
 
 func TestConversationRunSignalWakesEverySubscriberAndCleansRegistration(t *testing.T) {
-	service := bindConversationServiceForTest(&ConversationService{runControl: newConversationRunControl()})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runControl: newConversationRunControl()}})
 	first, unsubscribeFirst := service.subscribeConversationRun("run-one")
 	second, unsubscribeSecond := service.subscribeConversationRun("run-one")
 
@@ -29,7 +29,7 @@ func TestConversationRunSignalWakesEverySubscriberAndCleansRegistration(t *testi
 }
 
 func TestConversationRunUnsubscribeDoesNotWakeOrRemovePeer(t *testing.T) {
-	service := bindConversationServiceForTest(&ConversationService{runControl: newConversationRunControl()})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runControl: newConversationRunControl()}})
 	removed, unsubscribeRemoved := service.subscribeConversationRun("run-one")
 	peer, unsubscribePeer := service.subscribeConversationRun("run-one")
 	unsubscribeRemoved()

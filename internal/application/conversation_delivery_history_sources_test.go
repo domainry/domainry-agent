@@ -40,13 +40,12 @@ func TestDeliveredHistorySearchUsesConstantCollectionReads(t *testing.T) {
 					Run:       sdk.ConversationRun{ID: "source-run", ConversationID: "source"},
 				},
 			}
-			service := bindConversationServiceForTest(&ConversationService{
-				runtimeID:       a.RuntimeID,
+			service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID,
 				repo:            repo,
 				sourceSnapshots: repo,
 				options: ConversationOptions{
 					CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"},
-				},
+				}},
 			})
 			record := persistence.ConversationToolExecution{
 				Call:   sdk.ConversationToolCall{Name: "history_search", Arguments: conversationJSONText(sdk.ConversationHistorySearch{Query: "verified", Limit: count})},
@@ -217,7 +216,7 @@ func TestDeliveredHistoryAndExecutionReadOriginalSourcesWithoutReaderTools(t *te
 			repo := &historyReceiptRepository{personalReceiptRepository: &personalReceiptRepository{a: a}, original: original, message: message, snapshot: persistence.ConversationSourceSnapshot{Run: sdk.ConversationRun{ID: "source-run", ConversationID: "source"}, Calls: []persistence.ConversationToolExecution{original}}}
 			policy := &deliveryArtifactPolicy{denied: map[string]bool{}, disabled: map[string]bool{}}
 			host := &deliveryReadTestHost{}
-			s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolHost: &profileToolHost{base: host, allowed: map[string]bool{}}, ToolAvailability: policy, PersonalAuthorizer: policy, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}})
+			s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolHost: &profileToolHost{base: host, allowed: map[string]bool{}}, ToolAvailability: policy, PersonalAuthorizer: policy, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}}})
 			def, _ := historyResultReadDefinition(key)
 			var args, value any
 			switch key {

@@ -17,7 +17,7 @@ func (testToolArgumentValidator) ValidateConversationToolArguments(context.Conte
 func TestCatalogEvaluationCachesOnlyWithinItsAuthorityAndLifetime(t *testing.T) {
 	calls, starts, ends := 0, 0, 0
 	host := catalogOnlyHost{definitions: []agentsdk.ConversationToolDefinition{agentsdk.PersonalConversationTools()[1]}, inspectContext: func(context.Context) { calls++ }}
-	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions, BeginToolCatalogScope: func(ctx context.Context) (context.Context, func()) { starts++; return ctx, func() { ends++ } }}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions, BeginToolCatalogScope: func(ctx context.Context) (context.Context, func()) { starts++; return ctx, func() { ends++ } }}}})
 	ctx, end := s.beginCatalogEvaluation(t.Context())
 	a := agentsdk.ConversationAuthority{UserID: "one"}
 	first, compiled, err := s.registeredExecutionCatalog(ctx, a)
@@ -50,7 +50,7 @@ func TestCatalogEvaluationCachesOnlyWithinItsAuthorityAndLifetime(t *testing.T) 
 func TestCatalogSchemaCacheIsolatesChangedRegisteredContracts(t *testing.T) {
 	definition := agentsdk.PersonalConversationTools()[1]
 	host := catalogOnlyHost{definitions: []agentsdk.ConversationToolDefinition{definition}}
-	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions}}})
 	_, first, err := s.executionCatalog(t.Context(), agentsdk.ConversationAuthority{})
 	if err != nil {
 		t.Fatal(err)
@@ -74,7 +74,7 @@ func TestCatalogSchemaCacheIsolatesChangedRegisteredContracts(t *testing.T) {
 func TestCatalogSchemaCacheUsesCanonicalContractIdentity(t *testing.T) {
 	definition := agentsdk.PersonalConversationTools()[1]
 	host := catalogOnlyHost{definitions: []agentsdk.ConversationToolDefinition{definition}}
-	s := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: host, ToolDefinitions: host.definitions}}})
 	_, first, err := s.executionCatalog(t.Context(), agentsdk.ConversationAuthority{})
 	if err != nil {
 		t.Fatal(err)
@@ -108,11 +108,11 @@ func TestCatalogOpaqueInputRequiresSemanticValidator(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	without := bindConversationServiceForTest(&ConversationService{})
+	without := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{}})
 	if _, _, err = without.compileCatalogSnapshot(raw); err == nil {
 		t.Fatal("opaque input catalog was published without semantic validation")
 	}
-	with := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolArgumentValidator: testToolArgumentValidator{}}})
+	with := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolArgumentValidator: testToolArgumentValidator{}}}})
 	if _, compiled, err := with.compileCatalogSnapshot(raw); err != nil || !compiled[definition.Key].input.HasOpaqueValues() {
 		t.Fatalf("bounded opaque contract with semantic validator was rejected: %v", err)
 	}

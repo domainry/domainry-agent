@@ -154,6 +154,7 @@ func TestConversationExternalToolTimeoutOverridesLongToolDefinition(t *testing.T
 	host := &slowToolHost{}
 	options := conversationOptions()
 	options.ToolHost = host
+	options.SourceAuthorizationBatcher = host
 	options.ToolDefinitions = registeredConversationToolDefinitions(t, host)
 	options.ExternalCallTimeout = 250 * time.Millisecond
 	options.RunTimeout = 2 * time.Second

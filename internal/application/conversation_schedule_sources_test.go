@@ -19,7 +19,7 @@ func TestDeliveredScheduleCannotReuseProvenanceForPrivateOrigin(t *testing.T) {
 	// This host represents a successful owner read; actual closed plan validation
 	// is covered by Tools and the real HTTP composition acceptance.
 	host := &deliveryReadTestHost{}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolDefinitions: []sdk.ConversationToolDefinition{def}, ToolHost: &profileToolHost{base: host, allowed: map[string]bool{}}, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ToolDefinitions: []sdk.ConversationToolDefinition{def}, ToolHost: &profileToolHost{base: host, allowed: map[string]bool{}}, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read", "execution_read"}}}})
 	ctx := deliverySourceContext(t.Context(), "released")
 	audit := s.sourceAudit(a)
 	for _, prefix := range []int{0, 2} {

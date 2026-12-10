@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"sort"
 	"strings"
 
@@ -19,14 +18,99 @@ import (
 
 var errConversationRepositoryPortsInvalid = errors.New("Conversation repository ports invalid")
 
+// ConversationRepositorySet is the complete production persistence contract.
+// Composition must provide one implementation that satisfies this method set
+// at compile time; the application does not discover optional capabilities by
+// type assertion during startup or on a request path.
+type ConversationRepositorySet interface {
+	persistence.ConversationRepository
+	dataaccess.ConversationRecordBatchReader
+	enterpriseconversation.RunRepository
+	harnessports.CommitDecisionStore
+	harnessports.PreparedEffectStore
+	enterprisememory.ManagementRepository
+	persistence.ConversationCapacityRepository
+	persistence.ConversationDeletionRepository
+	persistence.ConversationHistoryRepository
+	dataaccess.ConversationHistoryMessageBatchReader
+	persistence.ConversationFollowUpEventRepository
+	activeHarnessRuntimeValidator
+	conversationRunInterruptionRepository
+	agentMonitoringPersistence
+	persistence.ConversationExecutionRepository
+	dataaccess.ConversationRunProgressBatchAppender
+	persistence.ConversationCodeExecutionRepository
+	persistence.ConversationExecutionReadRepository
+	dataaccess.ConversationExecutionCallBatchReader
+	persistence.ConversationExecutionSharingRepository
+	persistence.ConversationExecutionPublicationOwnerRepository
+	persistence.ConversationInteractionRepository
+	persistence.ConversationOutcomeInspectionRepository
+	conversationConfirmationBatchVerifier
+	conversationToolConfirmationBatchReader
+	conversationToolRejectionRepository
+	conversationExecutionHistoryRepository
+	conversationExecutionSnapshotRepository
+	conversationInputAdmissionRepository
+	conversationInputInvalidationRepository
+	persistence.ConversationSourceRepository
+	persistence.ConversationSourceAuthorityRepository
+	persistence.ConversationSourceReleaseRepository
+	dataaccess.ConversationSourceReleaseBatchReader
+	persistence.ConversationResultRepository
+	persistence.ConversationContractPublicationRepository
+	persistence.ConversationProvenanceRepository
+	dataaccess.ConversationSourceSnapshotBatchReader
+	dataaccess.ConversationSourceAuthorityBatchReader
+	dataaccess.ConversationContractPublicationBatchReader
+	persistence.ConversationCollaborationRepository
+	dataaccess.ConversationDelegationBatchReader
+	persistence.ConversationDelegationExecutionRepository
+	persistence.ConversationDelegationParticipantRepository
+	persistence.ConversationDelegationTransferRepository
+	persistence.ConversationAgentDiscoveryRepository
+	persistence.ConversationAgentAncestryRepository
+	persistence.ConversationDeliveryVerificationRepository
+	persistence.ConversationDeliveryPublicationRepository
+	persistence.ConversationDisagreementRepository
+	persistence.ConversationExternalAgentRepository
+	conversationPeerHarnessRepository
+	persistence.ConversationTaskMutationRepository
+	persistence.ConversationTaskWorkerRepository
+	persistence.ConversationTaskReadRepository
+	dataaccess.ConversationTaskBatchReader
+	persistence.ConversationTaskControlRepository
+	persistence.ConversationTaskCompletionRepository
+	dataaccess.ConversationTaskCompletionBatchReader
+	persistence.ConversationTaskAgreementRepository
+	persistence.ConversationTaskPlanRepository
+	persistence.ScheduledConversationTaskMutationRepository
+	persistence.BusinessEventConversationTaskMutationRepository
+	conversationWorkBudgetReader
+	conversationWorkAccountingReader
+	dataaccess.ConversationTaskWorkBatchReader
+	conversationTaskHarnessRepository
+	persistence.ConversationArtifactRepository
+	dataaccess.ConversationTaskArtifactBatchReader
+	dataaccess.ConversationArtifactRecordBatchReader
+	persistence.ConversationArtifactMutationRepository
+	persistence.ConversationAttachmentRepository
+	persistence.ConversationForkRepository
+	persistence.ConversationImprovementRepository
+	persistence.ConversationPersonalMutationRepository
+	enterprisememory.PersonalRepository
+	enterprisememory.SourceBatchReader
+	persistence.ConversationMemoryCandidateRecoveryRepository
+	persistence.ConversationMemoryEvidenceRepository
+}
+
 // conversationRepositoryPorts is the immutable, startup-compiled persistence
 // boundary used by Conversation application objects. The groups follow
 // consistency/ownership boundaries; this is deliberately not another
 // repository interface that forces unrelated tables into one implementation.
 //
-// Type discovery is confined to compileConversationRepositoryPorts. Runtime
-// paths read a fixed interface field and a fixed availability bit instead of
-// repeatedly asserting optional interfaces on the base repository.
+// Production composition supplies a compile-time ConversationRepositorySet.
+// Runtime paths read fixed interface fields and never assert capabilities.
 type conversationRepositoryPorts struct {
 	base          persistence.ConversationRepository
 	core          conversationCoreRepositoryPorts
@@ -155,168 +239,40 @@ func (d conversationRepositoryCapabilityDescriptor) Names() []string {
 	return append([]string(nil), d.names...)
 }
 
-func compileConversationRepositoryPorts(repo persistence.ConversationRepository, requireCore bool) (*conversationRepositoryPorts, error) {
-	if !conversationRepositoryPortPresent(repo) {
+func compileConversationRepositoryPorts(repo ConversationRepositorySet) (*conversationRepositoryPorts, error) {
+	if repo == nil {
 		return nil, errors.Join(errConversationRepositoryPortsInvalid, fmt.Errorf("base Conversation repository is required"))
 	}
 	ports := &conversationRepositoryPorts{base: repo}
 	ports.core = conversationCoreRepositoryPorts{
-		conversations:    conversationRepositoryPort[dataaccess.ConversationRecordBatchReader](repo),
-		runs:             conversationRepositoryPort[enterpriseconversation.RunRepository](repo),
-		commits:          conversationRepositoryPort[harnessports.CommitDecisionStore](repo),
-		preparedEffects:  conversationRepositoryPort[harnessports.PreparedEffectStore](repo),
-		memoryManagement: conversationRepositoryPort[enterprisememory.ManagementRepository](repo),
-		capacity:         conversationRepositoryPort[persistence.ConversationCapacityRepository](repo),
-		deletion:         conversationRepositoryPort[persistence.ConversationDeletionRepository](repo),
-		history:          conversationRepositoryPort[persistence.ConversationHistoryRepository](repo),
-		historyMessages:  conversationRepositoryPort[dataaccess.ConversationHistoryMessageBatchReader](repo),
-		followUps:        conversationRepositoryPort[persistence.ConversationFollowUpEventRepository](repo),
-		runtimeValidator: conversationRepositoryPort[activeHarnessRuntimeValidator](repo),
-		interruptions:    conversationRepositoryPort[conversationRunInterruptionRepository](repo),
-		monitoring:       conversationRepositoryPort[agentMonitoringPersistence](repo),
+		conversations: repo, runs: repo, commits: repo, preparedEffects: repo, memoryManagement: repo,
+		capacity: repo, deletion: repo, history: repo, historyMessages: repo, followUps: repo,
+		runtimeValidator: repo, interruptions: repo, monitoring: repo,
 	}
 	ports.execution = conversationExecutionRepositoryPorts{
-		execution:         conversationRepositoryPort[persistence.ConversationExecutionRepository](repo),
-		runProgressBatch:  conversationRepositoryPort[dataaccess.ConversationRunProgressBatchAppender](repo),
-		code:              conversationRepositoryPort[persistence.ConversationCodeExecutionRepository](repo),
-		read:              conversationRepositoryPort[persistence.ConversationExecutionReadRepository](repo),
-		callBatch:         conversationRepositoryPort[dataaccess.ConversationExecutionCallBatchReader](repo),
-		sharing:           conversationRepositoryPort[persistence.ConversationExecutionSharingRepository](repo),
-		publicationOwner:  conversationRepositoryPort[persistence.ConversationExecutionPublicationOwnerRepository](repo),
-		interactions:      conversationRepositoryPort[persistence.ConversationInteractionRepository](repo),
-		outcomes:          conversationRepositoryPort[persistence.ConversationOutcomeInspectionRepository](repo),
-		confirmationBatch: conversationRepositoryPort[conversationConfirmationBatchVerifier](repo),
-		toolConfirmations: conversationRepositoryPort[conversationToolConfirmationBatchReader](repo),
-		toolRejections:    conversationRepositoryPort[conversationToolRejectionRepository](repo),
-		history:           conversationRepositoryPort[conversationExecutionHistoryRepository](repo),
-		snapshot:          conversationRepositoryPort[conversationExecutionSnapshotRepository](repo),
-		inputAdmission:    conversationRepositoryPort[conversationInputAdmissionRepository](repo),
-		inputInvalidation: conversationRepositoryPort[conversationInputInvalidationRepository](repo),
+		execution: repo, runProgressBatch: repo, code: repo, read: repo, callBatch: repo, sharing: repo,
+		publicationOwner: repo, interactions: repo, outcomes: repo, confirmationBatch: repo,
+		toolConfirmations: repo, toolRejections: repo, history: repo, snapshot: repo,
+		inputAdmission: repo, inputInvalidation: repo,
 	}
 	ports.sources = conversationSourceRepositoryPorts{
-		sources:        conversationRepositoryPort[persistence.ConversationSourceRepository](repo),
-		authorities:    conversationRepositoryPort[persistence.ConversationSourceAuthorityRepository](repo),
-		releases:       conversationRepositoryPort[persistence.ConversationSourceReleaseRepository](repo),
-		releaseBatch:   conversationRepositoryPort[dataaccess.ConversationSourceReleaseBatchReader](repo),
-		results:        conversationRepositoryPort[persistence.ConversationResultRepository](repo),
-		contracts:      conversationRepositoryPort[persistence.ConversationContractPublicationRepository](repo),
-		provenance:     conversationRepositoryPort[persistence.ConversationProvenanceRepository](repo),
-		snapshotBatch:  conversationRepositoryPort[dataaccess.ConversationSourceSnapshotBatchReader](repo),
-		authorityBatch: conversationRepositoryPort[dataaccess.ConversationSourceAuthorityBatchReader](repo),
-		contractBatch:  conversationRepositoryPort[dataaccess.ConversationContractPublicationBatchReader](repo),
+		sources: repo, authorities: repo, releases: repo, releaseBatch: repo, results: repo,
+		contracts: repo, provenance: repo, snapshotBatch: repo, authorityBatch: repo, contractBatch: repo,
 	}
 	ports.collaboration = conversationCollaborationRepositoryPorts{
-		collaboration:          conversationRepositoryPort[persistence.ConversationCollaborationRepository](repo),
-		delegations:            conversationRepositoryPort[dataaccess.ConversationDelegationBatchReader](repo),
-		delegationExecution:    conversationRepositoryPort[persistence.ConversationDelegationExecutionRepository](repo),
-		delegationParticipants: conversationRepositoryPort[persistence.ConversationDelegationParticipantRepository](repo),
-		delegationTransfers:    conversationRepositoryPort[persistence.ConversationDelegationTransferRepository](repo),
-		agentDiscovery:         conversationRepositoryPort[persistence.ConversationAgentDiscoveryRepository](repo),
-		agentAncestry:          conversationRepositoryPort[persistence.ConversationAgentAncestryRepository](repo),
-		deliveryVerification:   conversationRepositoryPort[persistence.ConversationDeliveryVerificationRepository](repo),
-		deliveryPublication:    conversationRepositoryPort[persistence.ConversationDeliveryPublicationRepository](repo),
-		disagreements:          conversationRepositoryPort[persistence.ConversationDisagreementRepository](repo),
-		externalAgents:         conversationRepositoryPort[persistence.ConversationExternalAgentRepository](repo),
-		peerHarness:            conversationRepositoryPort[conversationPeerHarnessRepository](repo),
+		collaboration: repo, delegations: repo, delegationExecution: repo, delegationParticipants: repo,
+		delegationTransfers: repo, agentDiscovery: repo, agentAncestry: repo, deliveryVerification: repo,
+		deliveryPublication: repo, disagreements: repo, externalAgents: repo, peerHarness: repo,
 	}
 	ports.tasks = conversationTaskRepositoryPorts{
-		mutations:       conversationRepositoryPort[persistence.ConversationTaskMutationRepository](repo),
-		workers:         conversationRepositoryPort[persistence.ConversationTaskWorkerRepository](repo),
-		reads:           conversationRepositoryPort[persistence.ConversationTaskReadRepository](repo),
-		readBatch:       conversationRepositoryPort[dataaccess.ConversationTaskBatchReader](repo),
-		controls:        conversationRepositoryPort[persistence.ConversationTaskControlRepository](repo),
-		completions:     conversationRepositoryPort[persistence.ConversationTaskCompletionRepository](repo),
-		completionReads: conversationRepositoryPort[dataaccess.ConversationTaskCompletionBatchReader](repo),
-		agreements:      conversationRepositoryPort[persistence.ConversationTaskAgreementRepository](repo),
-		plans:           conversationRepositoryPort[persistence.ConversationTaskPlanRepository](repo),
-		scheduled:       conversationRepositoryPort[persistence.ScheduledConversationTaskMutationRepository](repo),
-		businessEvents:  conversationRepositoryPort[persistence.BusinessEventConversationTaskMutationRepository](repo),
-		workBudget:      conversationRepositoryPort[conversationWorkBudgetReader](repo),
-		workAccounting:  conversationRepositoryPort[conversationWorkAccountingReader](repo),
-		workBatch:       conversationRepositoryPort[dataaccess.ConversationTaskWorkBatchReader](repo),
-		harness:         conversationRepositoryPort[conversationTaskHarnessRepository](repo),
+		mutations: repo, workers: repo, reads: repo, readBatch: repo, controls: repo, completions: repo,
+		completionReads: repo, agreements: repo, plans: repo, scheduled: repo, businessEvents: repo,
+		workBudget: repo, workAccounting: repo, workBatch: repo, harness: repo,
 	}
 	ports.content = conversationContentRepositoryPorts{
-		artifacts:               conversationRepositoryPort[persistence.ConversationArtifactRepository](repo),
-		taskArtifacts:           conversationRepositoryPort[dataaccess.ConversationTaskArtifactBatchReader](repo),
-		artifactRecords:         conversationRepositoryPort[dataaccess.ConversationArtifactRecordBatchReader](repo),
-		artifactMutations:       conversationRepositoryPort[persistence.ConversationArtifactMutationRepository](repo),
-		attachments:             conversationRepositoryPort[persistence.ConversationAttachmentRepository](repo),
-		forks:                   conversationRepositoryPort[persistence.ConversationForkRepository](repo),
-		improvements:            conversationRepositoryPort[persistence.ConversationImprovementRepository](repo),
-		personalMutations:       conversationRepositoryPort[persistence.ConversationPersonalMutationRepository](repo),
-		memory:                  conversationRepositoryPort[enterprisememory.PersonalRepository](repo),
-		memorySources:           conversationRepositoryPort[enterprisememory.SourceBatchReader](repo),
-		memoryCandidateRecovery: conversationRepositoryPort[persistence.ConversationMemoryCandidateRecoveryRepository](repo),
-		memoryEvidence:          conversationRepositoryPort[persistence.ConversationMemoryEvidenceRepository](repo),
-	}
-
-	diagnostics := make([]error, 0, 6)
-	if requireCore {
-		for _, required := range []struct {
-			name  string
-			value any
-		}{
-			{"run:v1", ports.core.runs},
-			{"commit-decision:v1", ports.core.commits},
-			{"prepared-effect-batch:v1", ports.core.preparedEffects},
-			{"memory-management:v1", ports.core.memoryManagement},
-		} {
-			if !conversationRepositoryPortPresent(required.value) {
-				diagnostics = append(diagnostics, fmt.Errorf("required capability %s is missing", required.name))
-			}
-		}
-		if ports.sources.sources != nil && (ports.sources.snapshotBatch == nil || ports.sources.authorityBatch == nil) {
-			diagnostics = append(diagnostics, fmt.Errorf("source:v1 requires source-snapshot-batch:v1 and source-authority-batch:v1"))
-		}
-		if ports.core.conversations == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("conversation-base:v1 requires conversation-record-batch:v1"))
-		}
-		if ports.execution.runProgressBatch == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("required capability run-progress-batch:v1 is missing"))
-		}
-		if ports.core.history != nil && ports.core.historyMessages == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("history:v1 requires history-message-batch:v1"))
-		}
-		if ports.sources.releases != nil && ports.sources.releaseBatch == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("source-release:v1 requires source-release-batch:v1"))
-		}
-		if ports.sources.contracts != nil && ports.sources.contractBatch == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("contract-publication:v1 requires contract-publication-batch:v1"))
-		}
-		if ports.execution.execution != nil && ports.execution.history == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("execution:v1 requires execution-history:v1"))
-		}
-		if ports.execution.read != nil && ports.execution.callBatch == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("execution-read:v1 requires execution-call-batch:v1"))
-		}
-		if ports.content.artifacts != nil && ports.content.artifactRecords == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("artifact:v1 requires artifact-record-batch:v1"))
-		}
-		if ports.content.artifacts != nil && ports.tasks.reads != nil && ports.content.taskArtifacts == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("artifact:v1 plus task-read:v1 requires task-artifact-batch:v1"))
-		}
-		if ports.tasks.workers != nil && ports.tasks.harness == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("task-worker:v1 requires task-harness-admission:v1"))
-		}
-		if ports.tasks.reads != nil && ports.tasks.readBatch == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("task-read:v1 requires task-read-batch:v1"))
-		}
-		if ports.tasks.completions != nil && ports.tasks.completionReads == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("task-completion:v1 requires task-completion-read-batch:v1"))
-		}
-		if ports.tasks.workAccounting != nil && ports.tasks.workBatch == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("work-accounting:v1 requires task-work-batch:v1"))
-		}
-		if ports.collaboration.collaboration != nil && ports.collaboration.peerHarness == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("collaboration:v1 requires peer-harness-admission:v1"))
-		}
-		if ports.collaboration.collaboration != nil && ports.collaboration.delegations == nil {
-			diagnostics = append(diagnostics, fmt.Errorf("collaboration:v1 requires delegation-read-batch:v1"))
-		}
-	}
-	if len(diagnostics) != 0 {
-		return nil, errors.Join(append([]error{errConversationRepositoryPortsInvalid}, diagnostics...)...)
+		artifacts: repo, taskArtifacts: repo, artifactRecords: repo, artifactMutations: repo,
+		attachments: repo, forks: repo, improvements: repo, personalMutations: repo, memory: repo,
+		memorySources: repo, memoryCandidateRecovery: repo, memoryEvidence: repo,
 	}
 	ports.capabilities = compileConversationRepositoryCapabilityDescriptor(ports)
 	return ports, nil
@@ -358,48 +314,15 @@ func compileConversationRepositoryCapabilityDescriptor(ports *conversationReposi
 	return conversationRepositoryCapabilityDescriptor{names: names, digest: agentharness.NewDigest([]byte(strings.Join(names, "\n")))}
 }
 
-func conversationRepositoryPort[T any](repo any) T {
-	value, _ := repo.(T)
-	if !conversationRepositoryPortPresent(value) {
-		var zero T
-		return zero
-	}
-	return value
-}
+func conversationRepositoryPortPresent(value any) bool { return value != nil }
 
-func conversationRepositoryPortPresent(value any) bool {
-	if value == nil {
-		return false
-	}
-	ref := reflect.ValueOf(value)
-	switch ref.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
-		return !ref.IsNil()
-	default:
-		return true
-	}
-}
-
-// repositoryCapabilities is a test-construction safety net for package-local
-// focused tests that instantiate a facade directly and sometimes replace its
-// fake repository between assertions. Production composition freezes the
-// compiled object in NewConversationService before any worker can start, so
-// deployed paths take the first branch and perform no capability discovery.
+// repositoryCapabilities returns the immutable compile-time repository set.
+// Production and request paths never discover capabilities dynamically.
 func (s *ConversationService) repositoryCapabilities() *conversationRepositoryPorts {
-	if s == nil {
+	if s == nil || s.repositoryPorts == nil {
 		return &conversationRepositoryPorts{}
 	}
-	if s.repositoryPortsFrozen && s.repositoryPorts != nil {
-		return s.repositoryPorts
-	}
-	if s.repo == nil {
-		return &conversationRepositoryPorts{}
-	}
-	ports, err := compileConversationRepositoryPorts(s.repo, false)
-	if err != nil {
-		return &conversationRepositoryPorts{}
-	}
-	return ports
+	return s.repositoryPorts
 }
 
 func (s *ConversationService) ConversationRepositoryCapabilityDigest() agentharness.Digest {

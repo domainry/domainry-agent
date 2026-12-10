@@ -36,7 +36,7 @@ func TestStoredProductSourceAuthorizationUsesOneBatchForOneTenAndOneHundredRecor
 		t.Run(fmt.Sprintf("width_%d", width), func(t *testing.T) {
 			probe := &sourceAuthorizationBatchProbe{}
 			authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user", RoleKey: "role"}
-			service := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{SourceAuthorizationBatcher: probe, ExternalCallTimeout: 5_000_000_000}})
+			service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{SourceAuthorizationBatcher: probe, ExternalCallTimeout: 5_000_000_000}}})
 			audit := service.sourceAudit(authority, "consumer")
 			owner := agentsdk.ConversationRunReference{ConversationID: "source", RunID: "source-run"}
 			definition := agentsdk.ConversationToolDefinition{Key: "crm_read", Version: "1", ActionKey: "crm.read", Effect: "read", TimeoutMillis: 1000}

@@ -89,3 +89,125 @@ func TestConversationRunObjectsDoNotRetainFacade(t *testing.T) {
 		}
 	}
 }
+
+func TestConversationUseCasesDoNotRetainFacadeAndShareOneState(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "conversation_use_cases.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	objectNames := map[string]bool{
+		"conversationAgentUseCases":         true,
+		"conversationArtifactUseCases":      true,
+		"conversationCollaborationUseCases": true,
+		"conversationContentUseCases":       true,
+		"conversationContextUseCases":       true,
+		"conversationExecutionUseCases":     true,
+		"conversationModelUseCases":         true,
+		"conversationTaskUseCases":          true,
+		"conversationToolUseCases":          true,
+		"conversationUseCaseRoles":          true,
+	}
+	found := map[string]bool{}
+	for _, declaration := range file.Decls {
+		general, ok := declaration.(*ast.GenDecl)
+		if !ok || general.Tok != token.TYPE {
+			continue
+		}
+		for _, specification := range general.Specs {
+			typeSpec, ok := specification.(*ast.TypeSpec)
+			if !ok || !objectNames[typeSpec.Name.Name] {
+				continue
+			}
+			found[typeSpec.Name.Name] = true
+			ast.Inspect(typeSpec.Type, func(node ast.Node) bool {
+				identifier, ok := node.(*ast.Ident)
+				if ok && identifier.Name == "ConversationService" {
+					t.Errorf("%s retains ConversationService instead of compiled state and explicit roles", typeSpec.Name.Name)
+				}
+				return true
+			})
+		}
+	}
+	for name := range objectNames {
+		if !found[name] {
+			t.Errorf("missing architecture object %s", name)
+		}
+	}
+
+	state := &conversationUseCaseState{}
+	service := (&ConversationService{conversationUseCaseState: state}).bindConversationUseCases()
+	shared := []*conversationUseCaseState{
+		service.conversationUseCaseState,
+		service.conversationAgentUseCases.conversationUseCaseState,
+		service.conversationArtifactUseCases.conversationUseCaseState,
+		service.conversationCollaborationUseCases.conversationUseCaseState,
+		service.conversationContentUseCases.conversationUseCaseState,
+		service.conversationContextUseCases.conversationUseCaseState,
+		service.conversationExecutionUseCases.conversationUseCaseState,
+		service.conversationModelUseCases.conversationUseCaseState,
+		service.conversationTaskUseCases.conversationUseCaseState,
+		service.conversationToolUseCases.conversationUseCaseState,
+		service.conversationAgentUseCases.conversationUseCaseRoles.conversationUseCaseState,
+	}
+	for index, candidate := range shared {
+		if candidate != state {
+			t.Errorf("Conversation use-case state %d is a copy instead of the shared compiled state", index)
+		}
+	}
+}
+
+func TestConversationConstructionDoesNotInferDependenciesAtRuntime(t *testing.T) {
+	for _, path := range []string{"conversation_service.go", "conversation_repository_ports.go"} {
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, declaration := range file.Decls {
+			function, ok := declaration.(*ast.FuncDecl)
+			if !ok || function.Body == nil {
+				continue
+			}
+			if path == "conversation_service.go" && function.Name.Name != "NewConversationService" {
+				continue
+			}
+			ast.Inspect(function.Body, func(node ast.Node) bool {
+				if _, ok := node.(*ast.TypeAssertExpr); ok {
+					t.Errorf("%s in %s discovers a dependency through a runtime type assertion", function.Name.Name, path)
+				}
+				return true
+			})
+		}
+	}
+}
+
+func TestConversationGenerationUsesExecutionStepLoop(t *testing.T) {
+	file, err := parser.ParseFile(token.NewFileSet(), "conversation_execution.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, declaration := range file.Decls {
+		function, ok := declaration.(*ast.FuncDecl)
+		if !ok || function.Name.Name != "generateConversationExecution" {
+			continue
+		}
+		ast.Inspect(function.Body, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			selector, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok || selector.Sel.Name != "NewStepLoop" {
+				return true
+			}
+			identifier, ok := selector.X.(*ast.Ident)
+			if ok && identifier.Name == "execution" {
+				found = true
+			}
+			return true
+		})
+	}
+	if !found {
+		t.Fatal("Conversation generation owns its iteration instead of delegating it to execution.StepLoop")
+	}
+}

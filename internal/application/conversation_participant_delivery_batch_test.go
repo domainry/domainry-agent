@@ -84,12 +84,11 @@ func TestParticipantDeliveryAuthorizesOneHundredRootsWithCollectionReads(t *test
 			Delivery: sdk.ConversationDelegationDelivery{Evidence: roots},
 		}}},
 	}
-	service := bindConversationServiceForTest(&ConversationService{
-		runtimeID:         authority.RuntimeID,
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID,
 		repo:              probe,
 		sourceAuthorities: probe,
 		sourceSnapshots:   probe,
-		options:           ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}},
+		options:           ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}},
 	})
 	if err := service.authorizeParticipantDeliverySharing(t.Context(), delegation, authority); err != nil {
 		t.Fatal(err)

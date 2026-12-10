@@ -88,7 +88,7 @@ func (probe *collaborationAuthorizationBatchProbe) AuthorizeConversationCollabor
 func TestCollaborationAuthorizationCollectionUsesOneBatchAndNoSingularCalls(t *testing.T) {
 	authority := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
 	probe := &collaborationAuthorizationBatchProbe{itemErrorAt: -1}
-	service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: probe}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: probe}}})
 	delegations := make([]sdk.ConversationDelegation, 10)
 	items := make([]conversationCollaborationAuthorizationItem, len(delegations))
 	for index := range delegations {
@@ -111,7 +111,7 @@ func TestCollaborationAuthorizationCollectionUsesOneBatchAndNoSingularCalls(t *t
 
 func TestCollaborationAuthorizationCollectionRequiresRealBatch(t *testing.T) {
 	authority := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "reader"}
-	service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: singularOnlyCollaborationPolicy{}}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: singularOnlyCollaborationPolicy{}}}})
 	items := []conversationCollaborationAuthorizationItem{{operations: []string{"view"}}, {operations: []string{"view"}}}
 	if _, _, err := service.collaborationAuthorizationCollection(t.Context(), items, authority); err == nil {
 		t.Fatal("multi-resource authorization used a singular fallback")
@@ -123,7 +123,7 @@ func TestCollaborationAuthorizationCollectionPreservesItemCauseAndRejectsMalform
 	want := errors.New("policy item failed")
 	items := []conversationCollaborationAuthorizationItem{{operations: []string{"view"}}, {operations: []string{"view"}}}
 	probe := &collaborationAuthorizationBatchProbe{itemErrorAt: 1, itemCause: want}
-	service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: probe}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, options: ConversationOptions{CollaborationAuthorizer: probe}}})
 	_, itemErrors, err := service.collaborationAuthorizationCollection(t.Context(), items, authority)
 	if err != nil || len(itemErrors) != len(items) || !errors.Is(itemErrors[1], want) {
 		t.Fatalf("item errors=%v err=%v", itemErrors, err)
@@ -143,7 +143,7 @@ func TestConversationDelegationListUsesOneResourceAuthorizationBatch(t *testing.
 			ID: fmt.Sprintf("delegation-%02d", index), OwnerUserID: authority.UserID, SubjectExited: true, Revision: 1, AgreementRevision: 1,
 		}
 	}
-	service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repository, options: ConversationOptions{CollaborationAuthorizer: probe}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repository, options: ConversationOptions{CollaborationAuthorizer: probe}}})
 	page, err := service.ConversationDelegations(t.Context(), "", authority)
 	if err != nil {
 		t.Fatal(err)
@@ -162,7 +162,7 @@ func TestConversationListUsesOneDelegationReadAndAuthorizationBatch(t *testing.T
 		repository.items[index] = sdk.ConversationDelegation{ID: id, OwnerUserID: authority.UserID, Revision: 1}
 		repository.conversations[index] = sdk.Conversation{ID: fmt.Sprintf("conversation-%02d", index), DelegationID: id, RuntimeID: authority.RuntimeID, TenantID: authority.TenantID, UserID: authority.UserID}
 	}
-	service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repository, options: ConversationOptions{CollaborationAuthorizer: probe}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repository, options: ConversationOptions{CollaborationAuthorizer: probe}}})
 	page, err := service.List(t.Context(), sdk.ConversationQuery{}, authority)
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +187,7 @@ func TestConversationTaskListReusesOneDelegationReadAndAuthorizationBatch(t *tes
 			ID: taskID, DelegationID: delegationID, ExecutionConversationID: conversationID, Status: sdk.ConversationTaskStatusQueued, Goal: "task", AgreementRevision: 1,
 		}
 	}
-	service := bindConversationServiceForTest(&ConversationService{runtimeID: authority.RuntimeID, repo: repository, options: ConversationOptions{CollaborationAuthorizer: probe}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: authority.RuntimeID, repo: repository, options: ConversationOptions{CollaborationAuthorizer: probe}}})
 	page, err := service.ConversationTasks(t.Context(), sdk.ConversationTaskQuery{}, authority)
 	if err != nil {
 		t.Fatal(err)

@@ -70,7 +70,7 @@ func TestPeerInjectionCannotMutateCapabilityBudgetOrTerminalContract(t *testing.
 		IdempotencyKey:   "frozen-step",
 	}
 	frozenTools := append([]sdk.ConversationToolDefinition(nil), input.Tools...)
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", repo: injectedPeerInboxRepository{}, options: ConversationOptions{ContextBytes: 64 << 10}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: "runtime", repo: injectedPeerInboxRepository{}, options: ConversationOptions{ContextBytes: 64 << 10}}})
 	claim := persistence.ConversationClaim{Authority: sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}, Run: sdk.ConversationRun{ID: "run", ConversationID: "conversation"}}
 	out, err := s.appendConversationPeerInbox(t.Context(), claim, input)
 	if err != nil {
@@ -110,7 +110,7 @@ func (privatePeerSources) ConversationSourceSnapshot(context.Context, sdk.Conver
 	return persistence.ConversationSourceSnapshot{Run: sdk.ConversationRun{ID: "source-run", ConversationID: "private-source"}, Calls: []persistence.ConversationToolExecution{{Step: 0, Call: sdk.ConversationToolCall{ID: "private-read", Name: d.Key, Arguments: `{}`}, Definition: d, State: "completed", Result: &sdk.ConversationToolResult{Status: "completed", Content: json.RawMessage(`{"text":"private contents"}`)}}}}, nil
 }
 func TestPeerMessagesAndDeliveriesDoNotSharePrivateAttachmentsImplicitly(t *testing.T) {
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", repo: privatePeerSources{}, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}, ContextBytes: 65536}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: "runtime", repo: privatePeerSources{}, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}, ContextBytes: 65536}}})
 	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	claim := persistence.ConversationClaim{Authority: a, Run: sdk.ConversationRun{ID: "receiver-run", ConversationID: "receiver"}}
 	input, err := s.appendConversationPeerInbox(t.Context(), claim, sdk.ConversationStepRequest{})
@@ -144,7 +144,7 @@ func (p privateDependencySources) ConversationSourceSnapshot(ctx context.Context
 	return p.privatePeerSources.ConversationSourceSnapshot(ctx, ref, a)
 }
 func TestPeerDependencySnapshotsRecheckSourceBeforeModelAndSharing(t *testing.T) {
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", repo: privateDependencySources{}, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: "runtime", repo: privateDependencySources{}, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}}})
 	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	for _, err := range []error{
 		s.validateDependencySources(t.Context(), []sdk.ConversationDependencyInput{{DelegationID: "upstream", BriefVersion: 1}}, "receiver", a),
@@ -180,7 +180,7 @@ func (p privateStructuredSources) ConversationSourceSnapshot(ctx context.Context
 	return p.privateDependencySources.ConversationSourceSnapshot(ctx, ref, a)
 }
 func TestPeerStructuredInputSourceCannotBeSharedImplicitly(t *testing.T) {
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", repo: privateStructuredSources{}, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: "runtime", repo: privateStructuredSources{}, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}}})
 	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	for _, err := range []error{
 		s.validateDependencySources(t.Context(), []sdk.ConversationDependencyInput{{DelegationID: "upstream", BriefVersion: 1, Fields: []string{"input"}}}, "receiver", a),
@@ -225,7 +225,7 @@ func TestPeerTransferRechecksOriginalEffectsAndDecisionSources(t *testing.T) {
 	source := sdk.ConversationRunReference{ConversationID: "private-source", RunID: "source-run"}
 	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	for _, handoff := range []*sdk.ConversationDelegationHandoff{{Runs: []sdk.ConversationRunReference{source}}, {Source: &source}} {
-		s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", repo: privateTransferSources{handoff: handoff}, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}})
+		s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: "runtime", repo: privateTransferSources{handoff: handoff}, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}}})
 		for _, err := range []error{
 			s.checkHandoffSources(t.Context(), handoff, a, "receiver"),
 			s.checkRunSources(t.Context(), sdk.ConversationRunReference{ConversationID: "receiver", RunID: "receiver-run"}, a),
@@ -266,7 +266,7 @@ func (revokedTransferHistorySources) ConversationSourceSnapshot(_ context.Contex
 	return persistence.ConversationSourceSnapshot{Run: sdk.ConversationRun{ID: ref.RunID, ConversationID: ref.ConversationID}}, nil
 }
 func TestPeerTransferDecisionHistoryRechecksCurrentAccess(t *testing.T) {
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", repo: revokedTransferHistorySources{}, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: "runtime", repo: revokedTransferHistorySources{}, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}}})
 	a := sdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	out, err := s.ConversationAgreementHistory(t.Context(), "delegation", 0, a)
 	if err == nil || !strings.Contains(err.Error(), "source_access_denied") || len(out.Items) != 0 {
@@ -298,13 +298,13 @@ func TestPeerVerificationHistoryRechecksReviewAndEveryReceiptSource(t *testing.T
 		{Verification: sdk.ConversationDeliveryVerification{Checks: []sdk.ConversationCompletionCheck{{Condition: 0, Receipts: []sdk.ConversationResultReference{ref}}}}},
 		{Delivery: sdk.ConversationDelegationDelivery{Conditions: []sdk.ConversationConditionAssessment{{Condition: 0, Receipts: []sdk.ConversationResultReference{ref}}}}},
 	} {
-		s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", repo: verificationPeerSources{history: sdk.ConversationDeliveryHistory{Items: []sdk.ConversationDeliveryRecord{record}}}, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}})
+		s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: "runtime", repo: verificationPeerSources{history: sdk.ConversationDeliveryHistory{Items: []sdk.ConversationDeliveryRecord{record}}}, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}}})
 		out, err := s.ConversationDeliveryHistory(t.Context(), "delegation", 0, a)
 		if err == nil || !strings.Contains(err.Error(), "source_access_denied") || len(out.Items) != 0 {
 			t.Fatalf("revoked receipt/review disclosed %+v %v", out, err)
 		}
 	}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: "runtime", repo: verificationPeerSources{}, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: "runtime", repo: verificationPeerSources{}, options: ConversationOptions{CollaborationAuthorizer: allowCollaborationTestPolicy{}}}})
 	for _, report := range []*sdk.ConversationDeliveryVerification{{Source: source}, {Checks: []sdk.ConversationCompletionCheck{{Condition: 0, Receipts: []sdk.ConversationResultReference{ref}}}}} {
 		if err := s.checkVerificationSources(t.Context(), report, a, "receiver"); err == nil {
 			t.Fatal("recipient received revoked evidence")

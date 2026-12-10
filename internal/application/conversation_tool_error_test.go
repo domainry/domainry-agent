@@ -174,7 +174,7 @@ func TestToolResultReadCannotRecoverRawFailureBody(t *testing.T) {
 		Content:    json.RawMessage(`{"stack":"` + secret + `"}`),
 	}
 	reference := agentsdk.ConversationResultReference{ConversationID: "conversation", RunID: "run", Step: 1, CallID: "call", SHA256: mustConversationDigest(result)}
-	service := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ContextBytes: 32768}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ContextBytes: 32768}}})
 	page, err := service.conversationResultSlice(agentsdk.ConversationResultRead{Reference: reference, MaxBytes: 4096}, result)
 	if err != nil {
 		t.Fatal(err)

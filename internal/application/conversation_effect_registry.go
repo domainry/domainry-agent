@@ -24,7 +24,7 @@ type conversationToolRegistrationCatalog struct {
 	protocols   *conversationToolProtocolRegistry
 }
 
-type conversationToolEffectAuthorizer struct{ service *ConversationService }
+type conversationToolEffectAuthorizer struct{ service *conversationUseCaseRoles }
 
 func (authorizer conversationToolEffectAuthorizer) AuthorizeConversationTool(ctx context.Context, request agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error) {
 	if authorizer.service == nil || authorizer.service.options.ToolHost == nil {
@@ -79,7 +79,7 @@ func (authorizer conversationToolEffectBatchAuthorizer) AuthorizeConversationToo
 }
 
 func (s *conversationToolUseCases) conversationToolEffectAuthorizer() agentsdk.ConversationToolAuthorizer {
-	base := conversationToolEffectAuthorizer{service: s.ConversationService}
+	base := conversationToolEffectAuthorizer{service: s.conversationUseCaseRoles}
 	if batch, ok := s.options.ToolHost.(enterpriseconversation.ToolBatchAuthorizer); ok {
 		return conversationToolEffectBatchAuthorizer{conversationToolEffectAuthorizer: base, batch: batch}
 	}
@@ -116,7 +116,7 @@ func (s *conversationToolUseCases) bindConversationToolEffectClaims(ctx context.
 	return bound, nil
 }
 
-type conversationClaimBoundToolHost struct{ service *ConversationService }
+type conversationClaimBoundToolHost struct{ service *conversationUseCaseRoles }
 
 func (host conversationClaimBoundToolHost) ConversationTools(ctx context.Context, authority agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
 	return host.service.options.ToolHost.ConversationTools(ctx, authority)
@@ -270,7 +270,7 @@ func (host conversationClaimBoundFullBatchToolHost) ReconcileConversationTools(c
 }
 
 func (s *conversationToolUseCases) conversationToolEffectHost() agentsdk.ConversationToolHost {
-	base := conversationClaimBoundToolHost{service: s.ConversationService}
+	base := conversationClaimBoundToolHost{service: s.conversationUseCaseRoles}
 	invoker, batch := s.options.ToolHost.(enterpriseconversation.ToolBatchInvoker)
 	if !batch {
 		return base
@@ -492,11 +492,11 @@ func (s *conversationToolUseCases) assembleConversationEffectRuntime() error {
 	}
 	toolAuthorizer := s.conversationToolEffectAuthorizer()
 	toolHost := s.conversationToolEffectHost()
-	memoryHandler, err := enterpriseconversation.NewMemoryEffectHandler(conversationMemoryEffectHost{service: s.ConversationService})
+	memoryHandler, err := enterpriseconversation.NewMemoryEffectHandler(conversationMemoryEffectHost{service: s.conversationUseCaseRoles})
 	appendHandler("handlers.memory", memoryHandler, err)
-	memorySnapshotHandler, err := enterpriseconversation.NewMemorySnapshotEffectHandler(conversationMemorySnapshotEffectHost{service: s.ConversationService})
+	memorySnapshotHandler, err := enterpriseconversation.NewMemorySnapshotEffectHandler(conversationMemorySnapshotEffectHost{service: s.conversationUseCaseRoles})
 	appendHandler("handlers.memory_snapshot", memorySnapshotHandler, err)
-	modelHost := conversationModelEffectHost{service: s.ConversationService}
+	modelHost := conversationModelEffectHost{service: s.conversationUseCaseRoles}
 	modelControls := make([]enterpriseconversation.ModelControlDescriptor, 0, len(modelKeys))
 	for _, control := range s.models.controls() {
 		if s.modelRouter != nil && !s.modelRouter.policy.Allows(control.Model.Key) {
@@ -518,8 +518,8 @@ func (s *conversationToolUseCases) assembleConversationEffectRuntime() error {
 		handlers = append(handlers, toolHandlers...)
 	}
 	if s.options.CodingRuntime != nil {
-		baseAuthorizer := conversationCodingAuthorizer{s: s.ConversationService}
-		authorizer := conversationCodingEffectAuthorizer{service: s.ConversationService, base: baseAuthorizer}
+		baseAuthorizer := conversationCodingAuthorizer{s: s.conversationUseCaseRoles}
+		authorizer := conversationCodingEffectAuthorizer{service: s.conversationUseCaseRoles, base: baseAuthorizer}
 		codingHandlers, codingErr := enterpriseconversation.NewCodingEffectHandlers(agentsdk.ConversationCodingTools(), authorizer, s.options.CodingRuntime)
 		if codingErr != nil {
 			handlerDiagnostics = append(handlerDiagnostics, fmt.Errorf("coding_tools.handlers: %w", codingErr))
@@ -528,7 +528,7 @@ func (s *conversationToolUseCases) assembleConversationEffectRuntime() error {
 		}
 	}
 	if s.options.CodeRuntime != nil {
-		host := conversationCodeEffectHost{service: s.ConversationService}
+		host := conversationCodeEffectHost{service: s.conversationUseCaseRoles}
 		handler, err := enterpriseconversation.NewCodeEffectHandler(host, host)
 		appendHandler("tools.domainry_code.handler", handler, err)
 	}

@@ -17,15 +17,14 @@ func TestCompileBackgroundConversationRunFreezesTaskWithoutDuplicatingBody(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := bindConversationServiceForTest(&ConversationService{
-		runCompiler:   enterpriseconversation.NewRunCompiler(),
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runCompiler: enterpriseconversation.NewRunCompiler(),
 		models:        registry,
 		handlerDigest: harness.NewDigest([]byte("test-conversation-handlers")),
 		options: ConversationOptions{
 			MaxSteps: 12, MaxToolCalls: 8, MaxArgumentBytes: 4096, MaxParallelTools: 2,
 			ContextBytes: 65536, MaxInputBytes: 32768, MaxOutputBytes: 8192, SummaryBytes: 4096,
 			MaxModelAttempts: 3, RunTimeout: time.Minute, ExternalCallTimeout: 10 * time.Second, InteractionTTL: time.Hour,
-		},
+		}},
 	})
 	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	task := agentsdk.ConversationTask{
@@ -77,11 +76,10 @@ func TestCompilePeerConversationRunFreezesDelegationAndParent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	service := bindConversationServiceForTest(&ConversationService{
-		runCompiler:   enterpriseconversation.NewRunCompiler(),
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runCompiler: enterpriseconversation.NewRunCompiler(),
 		models:        registry,
 		handlerDigest: harness.NewDigest([]byte("test-conversation-handlers")),
-		options:       ConversationOptions{MaxSteps: 8, MaxToolCalls: 4, MaxArgumentBytes: 4096, MaxParallelTools: 2, ContextBytes: 32768, MaxInputBytes: 16384, MaxOutputBytes: 4096, SummaryBytes: 2048, MaxModelAttempts: 2, RunTimeout: time.Minute, ExternalCallTimeout: 10 * time.Second, InteractionTTL: time.Hour},
+		options:       ConversationOptions{MaxSteps: 8, MaxToolCalls: 4, MaxArgumentBytes: 4096, MaxParallelTools: 2, ContextBytes: 32768, MaxInputBytes: 16384, MaxOutputBytes: 4096, SummaryBytes: 2048, MaxModelAttempts: 2, RunTimeout: time.Minute, ExternalCallTimeout: 10 * time.Second, InteractionTTL: time.Hour}},
 	})
 	authority := agentsdk.ConversationAuthority{Known: true, RuntimeID: "runtime", TenantID: "tenant", UserID: "user"}
 	agent := &agentsdk.ConversationAgentSnapshot{

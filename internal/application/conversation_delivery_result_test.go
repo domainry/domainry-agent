@@ -51,7 +51,7 @@ func TestDeliveryResultEndpointRequiresExactDeliveryPublication(t *testing.T) {
 	base := &releasedResultRepository{current: sdk.ConversationDelegation{ID: "released", OwnerUserID: reader.UserID, Delivery: &delivery}, record: persistence.ConversationToolExecution{State: "completed", Step: ref.Step, Definition: definition, Call: sdk.ConversationToolCall{ID: ref.CallID, Name: definition.Key}, Result: &result}}
 	repo := &scopedReleasedResultRepository{releasedResultRepository: base, original: original}
 	host := &deliveryReadTestHost{}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{ContextBytes: 32768, ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, CollaborationAuthorizer: &executionBindingTestPolicy{deniedRole: "revoked"}}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: reader.RuntimeID, repo: repo, options: ConversationOptions{ContextBytes: 32768, ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, CollaborationAuthorizer: &executionBindingTestPolicy{deniedRole: "revoked"}}}})
 	in := sdk.ConversationDeliveryResultRead{ConversationResultRead: sdk.ConversationResultRead{Reference: ref, MaxBytes: 8192}}
 	for _, purpose := range []string{"contract", "message", "other-delegation", "unknown-publisher"} {
 		release := persistence.ConversationSourceRelease{DelegationID: base.current.ID, Purpose: purpose, Reference: root, Producer: original, Publisher: &publisher}
@@ -97,7 +97,7 @@ func TestReleasedResultRestrictsMembershipAndRechecksEveryPage(t *testing.T) {
 	delivery := sdk.ConversationDelegationDelivery{Conditions: []sdk.ConversationConditionAssessment{{Condition: 0, Receipts: []sdk.ConversationResultReference{ref}}}}
 	repo := &releasedResultRepository{current: sdk.ConversationDelegation{ID: "released", Delivery: &delivery}, history: sdk.ConversationDeliveryHistory{Items: []sdk.ConversationDeliveryRecord{{Revision: 3, Delivery: delivery}}}, record: persistence.ConversationToolExecution{State: "completed", Step: ref.Step, Definition: definition, Call: sdk.ConversationToolCall{ID: ref.CallID, Name: definition.Key}, Result: &result}}
 	host := &deliveryReadTestHost{}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ContextBytes: 32768, ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: a.RuntimeID, repo: repo, options: ConversationOptions{ContextBytes: 32768, ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, CollaborationAuthorizer: fixedCollaborationTestPolicy{"view", "delivery_read"}}}})
 	in := sdk.ConversationDeliveryResultRead{ConversationResultRead: sdk.ConversationResultRead{Reference: ref, MaxBytes: 256}}
 	first, err := s.ReadConversationDeliveryResult(t.Context(), "released", in, a)
 	if err != nil || first.Complete || first.NextOffset < 1 || host.reads != 1 || host.executionChecks != 0 {

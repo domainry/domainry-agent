@@ -251,7 +251,7 @@ func TestConversationConfirmationPersistsCurrentRoleForWorker(t *testing.T) {
 		return model.answerResult(), nil
 	}
 	var currentRoleRequired atomic.Bool
-	options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Workers: 1, Poll: 5 * time.Millisecond}
+	options := application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Workers: 1, Poll: 5 * time.Millisecond}
 	options.ExecutionAuthorizer = conversationExecutionPolicyFunc(func(_ context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
 		return agentsdk.ConversationExecutionAuthorization{Granted: !currentRoleRequired.Load() || in.Authority.RoleKey == "current-role", Revision: "role-policy-v1"}, nil
 	})
@@ -311,7 +311,7 @@ func TestConversationExecutionAuthorizationRechecksAfterConfirmation(t *testing.
 				return model.answerResult(), nil
 			}
 			var revoke atomic.Bool
-			options := application.ConversationOptions{ToolHost: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Workers: 1, Poll: 5 * time.Millisecond}
+			options := application.ConversationOptions{ToolHost: host, SourceAuthorizationBatcher: host, ToolDefinitions: registeredConversationToolDefinitions(t, host), Workers: 1, Poll: 5 * time.Millisecond}
 			options.ExecutionAuthorizer = conversationExecutionPolicyFunc(func(_ context.Context, in agentsdk.ConversationExecutionAuthorizationRequest) (agentsdk.ConversationExecutionAuthorization, error) {
 				return agentsdk.ConversationExecutionAuthorization{Granted: !(revoke.Load() && in.Stage == stage), Revision: "effect-policy-v1"}, nil
 			})

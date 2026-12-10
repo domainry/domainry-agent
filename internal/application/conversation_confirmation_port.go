@@ -16,7 +16,7 @@ type conversationConfirmationBatchVerifier interface {
 // public verification port, never Agent persistence or application objects.
 type assemblyConfirmationHost struct {
 	sdk.ConversationToolHost
-	service *ConversationService
+	service *conversationUseCaseRoles
 }
 
 func (h *assemblyConfirmationHost) VerifyConversationToolConfirmation(ctx context.Context, r sdk.ConversationToolRequest) (bool, error) {
@@ -87,7 +87,7 @@ func (h *assemblyConfirmationFullBatchHost) ReconcileConversationTools(ctx conte
 	return h.reconciler.ReconcileConversationTools(ctx, requests)
 }
 
-func newAssemblyConfirmationHost(host sdk.ConversationToolHost, service *ConversationService) sdk.ConversationToolHost {
+func newAssemblyConfirmationHost(host sdk.ConversationToolHost, service *conversationUseCaseRoles) sdk.ConversationToolHost {
 	base := &assemblyConfirmationHost{ConversationToolHost: host, service: service}
 	authorizer, authorizesBatch := host.(enterpriseconversation.ToolBatchAuthorizer)
 	if !authorizesBatch {

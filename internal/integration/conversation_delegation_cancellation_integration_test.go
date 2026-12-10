@@ -135,8 +135,10 @@ func TestDelegationCancellationImmediatelyCancelsActiveDescendantsOnly(t *testin
 	options.CancellationPoll = 15 * time.Second
 	options.RunTimeout = 15 * time.Second
 	options.CollaborationAuthorizer = allowAllConversationCollaboration{}
-	options.ToolHost = &executionHost{allowed: true}
-	options.ToolDefinitions = registeredConversationToolDefinitions(t, options.ToolHost)
+	toolHost := &executionHost{allowed: true}
+	options.ToolHost = toolHost
+	options.SourceAuthorizationBatcher = toolHost
+	options.ToolDefinitions = registeredConversationToolDefinitions(t, toolHost)
 	service, err := conversationassembly.NewService(t.Context(), conversationRepository(t), model, conversationAuthority().RuntimeID, options)
 	if err != nil {
 		t.Fatal(err)
@@ -217,8 +219,10 @@ func TestDelegationCancellationWatcherInterruptsRemoteServiceDescendants(t *test
 	workerOptions.CancellationPoll = 50 * time.Millisecond
 	workerOptions.RunTimeout = 15 * time.Second
 	workerOptions.CollaborationAuthorizer = allowAllConversationCollaboration{}
-	workerOptions.ToolHost = &executionHost{allowed: true}
-	workerOptions.ToolDefinitions = registeredConversationToolDefinitions(t, workerOptions.ToolHost)
+	workerToolHost := &executionHost{allowed: true}
+	workerOptions.ToolHost = workerToolHost
+	workerOptions.SourceAuthorizationBatcher = workerToolHost
+	workerOptions.ToolDefinitions = registeredConversationToolDefinitions(t, workerToolHost)
 	worker, err := conversationassembly.NewService(t.Context(), repository, model, conversationAuthority().RuntimeID, workerOptions)
 	if err != nil {
 		t.Fatal(err)

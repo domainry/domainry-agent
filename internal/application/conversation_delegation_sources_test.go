@@ -68,7 +68,7 @@ func TestDelegationSourceReadsAdmittedOriginalWithoutExecutionAndRechecksNestedP
 	r.reads = map[string][]sdk.ConversationAuthority{}
 	host := &deliveryReadTestHost{}
 	policy := &executionBindingTestPolicy{deniedRole: "revoked"}
-	s := bindConversationServiceForTest(&ConversationService{runtimeID: reader.RuntimeID, repo: r, options: ConversationOptions{ContextBytes: 32768, ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, CollaborationAuthorizer: policy}})
+	s := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: reader.RuntimeID, repo: r, options: ConversationOptions{ContextBytes: 32768, ToolHost: host, ToolDefinitions: []sdk.ConversationToolDefinition{definition}, CollaborationAuthorizer: policy}}})
 	args := sdk.ConversationDelegationSourceRead{ID: r.d.ID, ConversationResultRead: sdk.ConversationResultRead{Reference: ref, MaxBytes: 8192}}
 	request := sdk.ConversationToolRequest{Authority: reader, ConversationID: r.run.ConversationID, RunID: r.run.ID}
 	page, err := s.readDelegationSource(t.Context(), request, args)
@@ -94,7 +94,7 @@ func TestDelegationSourceReadsAdmittedOriginalWithoutExecutionAndRechecksNestedP
 	r.d.ConversationID, r.d.TaskID = "new-receiver", "new-task"
 	r.executor.RoleKey = "new-binding-role"
 	historical := &historicalDelegationSourcesTestRepository{delegationSourcesTestRepository: r, assignments: []sdk.ConversationDelegationAssignment{{Number: 1, ConversationID: r.run.ConversationID, TaskID: r.run.BackgroundTask.TaskID}}}
-	s.repo = historical
+	replaceConversationRepositoryForTest(s, historical)
 	currentReader := r.executor
 	if _, err := s.sourceAudit(currentReader).record(t.Context(), owner, wrapper); err != nil || host.lastRequest.Authority != currentReader || host.executionChecks != 0 {
 		t.Fatal("current assignment role replaced immutable historical proof", err, host.lastRequest)
@@ -113,7 +113,8 @@ func TestDelegationSourceReadsAdmittedOriginalWithoutExecutionAndRechecksNestedP
 		t.Fatal("historical snapshot role contradicted immutable authority", err)
 	}
 	r.run.Agent = originalSnapshot
-	r.d, r.executor, s.repo = originalDelegation, originalExecutor, r
+	r.d, r.executor = originalDelegation, originalExecutor
+	replaceConversationRepositoryForTest(s, r)
 	page.JSONText = "forged original value"
 	wrapper.Result.Content, _ = json.Marshal(page)
 	if _, err := s.sourceAudit(reader).record(t.Context(), owner, wrapper); err == nil {

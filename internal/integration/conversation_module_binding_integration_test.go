@@ -130,7 +130,7 @@ func TestConversationOnlyBindingRecoversWithAuthorizationAndSharedBudget(t *test
 				}
 				return resultToolCall("create_item", fmt.Sprintf("call-%d", n), map[string]any{"title": fmt.Sprintf("item-%d", n)}), nil
 			}}
-			options := agentmodule.Options{ConversationProvider: model, ConversationOptions: agentmodule.ConversationOptions{ToolHost: toolHost, ToolDefinitions: registeredConversationToolDefinitions(t, toolHost), MaxToolCalls: 2, Poll: 5 * time.Millisecond}}
+			options := agentmodule.Options{ConversationProvider: model, ConversationOptions: agentmodule.ConversationOptions{ToolHost: toolHost, SourceAuthorizationBatcher: toolHost, ToolDefinitions: registeredConversationToolDefinitions(t, toolHost), MaxToolCalls: 2, Poll: 5 * time.Millisecond}}
 			open := func() agentsdk.Binding {
 				b, err := newAgentModuleFactory(options).OpenModule(t.Context(), agentsdk.ApplicationRef{RuntimeID: a.RuntimeID}, deferredModuleHost{database})
 				if err != nil {

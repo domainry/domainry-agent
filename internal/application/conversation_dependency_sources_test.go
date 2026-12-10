@@ -230,7 +230,7 @@ func TestAdmittedDependencyGraphUsesOriginalVersionsAndExactDuplicateEvidence(t 
 		a.DelegationID: {ID: a.DelegationID, AgreementRevision: 1},
 		b.DelegationID: {ID: b.DelegationID, AgreementRevision: 2, Dependencies: []sdk.ConversationTaskDependency{{ConversationDependencyInput: sdk.ConversationDependencyInput{DelegationID: "unadopted-later-dependency"}}}},
 	}}
-	s.repo = r
+	replaceConversationRepositoryForTest(s, r)
 	expected, err := s.admittedContractDependencies(t.Context(), []sdk.ConversationTaskDependency{b}, reader)
 	if err != nil || mustConversationDigest(expected) != mustConversationDigest([]sdk.ConversationTaskDependency{b, a}) {
 		t.Fatal("frozen graph followed today's upstream instead of its adopted version", expected, err)
@@ -270,7 +270,7 @@ func TestMultipleDependencyOwnersKeepIndependentOriginalPublishersAndRecipientSc
 		contracts: map[string]persistence.ConversationContractPublicationRecord{},
 		releases:  map[string]persistence.ConversationSourceRelease{},
 	}
-	s.repo = r
+	replaceConversationRepositoryForTest(s, r)
 	reader := base.executor
 	var edges []sdk.ConversationTaskDependency
 	for _, id := range []string{"owner-a", "owner-b"} {
@@ -319,7 +319,8 @@ func TestMultipleDependencyOwnersKeepIndependentOriginalPublishersAndRecipientSc
 	definition := sdk.ConversationToolDefinition{Key: "specialist_read", Version: "1", ActionKey: "specialist.execute", TimeoutMillis: 1000}
 	host := &deliveryReadTestHost{}
 	s.options.ContextBytes = 32768
-	s.options.ToolHost, s.options.ToolDefinitions, s.repo = host, []sdk.ConversationToolDefinition{definition}, readRepo
+	s.options.ToolHost, s.options.ToolDefinitions = host, []sdk.ConversationToolDefinition{definition}
+	replaceConversationRepositoryForTest(s, readRepo)
 	var requests []sdk.ConversationDelegationSourceRead
 	request := sdk.ConversationToolRequest{Authority: reader, ConversationID: readRepo.run.ConversationID, RunID: readRepo.run.ID}
 	for _, edge := range edges {
@@ -438,7 +439,7 @@ func TestDependencySourceUsesOriginalAgreementPublisherAndCurrentAudience(t *tes
 		r.upstream.Participants = append(r.upstream.Participants, sdk.ConversationDelegationParticipant{UserID: user, Publisher: &publisher, Revision: 1, Operations: []string{"view"}})
 	}
 	r.snapshots[root.RunID] = persistence.ConversationSourceSnapshot{Authority: producer}
-	s.repo = r
+	replaceConversationRepositoryForTest(s, r)
 	values, err := execution.DependencyProjection(old, nil, []string{"goal"})
 	if err != nil {
 		t.Fatal(err)

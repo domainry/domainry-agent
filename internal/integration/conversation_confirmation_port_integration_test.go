@@ -181,7 +181,7 @@ func TestConversationConfirmationPortUsesDurableExactApproval(t *testing.T) {
 			gate := &executionPauseGate{}
 			var current *verifiedConfirmationHost
 			var all []*verifiedConfirmationHost
-			options := application.ConversationOptions{ToolHost: base, ToolDefinitions: registeredConversationToolDefinitions(t, base), ExecutionAuthorizer: gate, Lease: 2 * time.Second, Poll: 10 * time.Millisecond, AssembleTools: func(host sdk.ConversationToolHost) (sdk.ConversationToolHost, error) {
+			options := application.ConversationOptions{ToolHost: base, SourceAuthorizationBatcher: base, ToolDefinitions: registeredConversationToolDefinitions(t, base), ExecutionAuthorizer: gate, Lease: 2 * time.Second, Poll: 10 * time.Millisecond, AssembleTools: func(host sdk.ConversationToolHost) (sdk.ConversationToolHost, error) {
 				verifier, ok := host.(sdk.ConversationConfirmationVerifier)
 				if !ok {
 					return nil, fmt.Errorf("missing confirmation port")
@@ -315,7 +315,7 @@ func (h *originalResultPolicyHost) AuthorizeConversationToolResult(context.Conte
 func TestConversationConfirmationAssemblyPreservesOriginalOptionalPolicies(t *testing.T) {
 	base := &originalResultPolicyHost{interactionHost: &interactionHost{executionHost: executionHost{allowed: true}, respondAllowed: true}}
 	var wrapped sdk.ConversationToolHost
-	s, err := conversationassembly.NewService(t.Context(), conversationRepository(t), &executionModel{}, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: base, ToolDefinitions: registeredConversationToolDefinitions(t, base), AssembleTools: func(h sdk.ConversationToolHost) (sdk.ConversationToolHost, error) { wrapped = h; return h, nil }})
+	s, err := conversationassembly.NewService(t.Context(), conversationRepository(t), &executionModel{}, conversationAuthority().RuntimeID, application.ConversationOptions{ToolHost: base, SourceAuthorizationBatcher: base, ToolDefinitions: registeredConversationToolDefinitions(t, base), AssembleTools: func(h sdk.ConversationToolHost) (sdk.ConversationToolHost, error) { wrapped = h; return h, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}

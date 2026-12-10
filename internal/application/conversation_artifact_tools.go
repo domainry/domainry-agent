@@ -20,7 +20,7 @@ func (h *PersonalConversationHost) sourceService() *ConversationService {
 		return h.artifacts
 	}
 	policy, _ := h.authorizer.(agentsdk.ConversationCollaborationAuthorizer)
-	return (&ConversationService{repo: h.repo, options: ConversationOptions{PersonalAuthorizer: h.authorizer, CollaborationAuthorizer: policy}}).bindConversationUseCases()
+	return (&ConversationService{conversationUseCaseState: &conversationUseCaseState{repo: h.repo, options: ConversationOptions{PersonalAuthorizer: h.authorizer, CollaborationAuthorizer: policy}}}).bindConversationUseCases()
 }
 
 func artifactReadAuthorizationRequest(in agentsdk.ConversationToolRequest) (agentsdk.ConversationToolRequest, error) {

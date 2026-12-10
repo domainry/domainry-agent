@@ -60,10 +60,9 @@ func TestConversationAgreementHistoryLoadsPublicationPageAsOneBatch(t *testing.T
 				repo.items[index].Revision = int64(index + 1)
 			}
 			probe := &agreementHistoryPublicationBatchProbe{}
-			service := bindConversationServiceForTest(&ConversationService{
-				runtimeID: base.runtimeID,
-				repo:      repo,
-				options:   ConversationOptions{CollaborationAuthorizer: policy},
+			service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: base.runtimeID,
+				repo:    repo,
+				options: ConversationOptions{CollaborationAuthorizer: policy}},
 			})
 			service.contractSources = probe
 
@@ -79,10 +78,9 @@ func TestConversationAgreementHistoryPreservesBatchItemCause(t *testing.T) {
 	base, fixture, policy, authority, _ := contractPublicationServiceFixture()
 	repo := &agreementHistoryBatchRepository{contractPublicationTestRepository: fixture, items: []sdk.ConversationAgreementRevision{{Revision: 1}}}
 	cause := errors.New("publication storage unavailable")
-	service := bindConversationServiceForTest(&ConversationService{
-		runtimeID: base.runtimeID,
-		repo:      repo,
-		options:   ConversationOptions{CollaborationAuthorizer: policy},
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{runtimeID: base.runtimeID,
+		repo:    repo,
+		options: ConversationOptions{CollaborationAuthorizer: policy}},
 	})
 	service.contractSources = &agreementHistoryPublicationBatchProbe{itemError: cause}
 

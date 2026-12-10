@@ -9,10 +9,10 @@ import (
 	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 )
 
-type conversationCodingAuthorizer struct{ s *ConversationService }
+type conversationCodingAuthorizer struct{ s *conversationUseCaseRoles }
 
 type conversationCodingEffectAuthorizer struct {
-	service *ConversationService
+	service *conversationUseCaseRoles
 	base    conversationCodingAuthorizer
 }
 

@@ -18,11 +18,11 @@ const conversationTaskArtifactRecordChunk = 256
 // an Enterprise host once, while persistence uses bounded collection reads;
 // neither path loops over a single-item I/O method.
 type conversationTaskArtifactBatch struct {
-	service   *ConversationService
+	service   *conversationUseCaseRoles
 	authority agentsdk.ConversationAuthority
 }
 
-func newConversationTaskArtifactBatch(service *ConversationService, authority agentsdk.ConversationAuthority) *conversationTaskArtifactBatch {
+func newConversationTaskArtifactBatch(service *conversationUseCaseRoles, authority agentsdk.ConversationAuthority) *conversationTaskArtifactBatch {
 	return &conversationTaskArtifactBatch{service: service, authority: authority}
 }
 

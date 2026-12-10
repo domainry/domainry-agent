@@ -22,7 +22,7 @@ func conversationEffectRegistryDefinition(key string) agentsdk.ConversationToolD
 func TestConversationEffectRegistryCompilesOnceAtStartup(t *testing.T) {
 	first, second := conversationEffectRegistryDefinition("first_read"), conversationEffectRegistryDefinition("second_read")
 	host := runPlannerToolHost{definition: first}
-	service := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{second, first}, ExternalCallTimeout: 10 * time.Second}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{second, first}, ExternalCallTimeout: 10 * time.Second}}})
 	if err := service.assembleConversationEffectRuntime(); err != nil {
 		t.Fatal(err)
 	}
@@ -42,13 +42,13 @@ func TestConversationEffectRegistryCompilesOnceAtStartup(t *testing.T) {
 func TestConversationEffectRegistryRejectsDuplicateAndInvalidRegistrations(t *testing.T) {
 	definition := conversationEffectRegistryDefinition("duplicate_read")
 	host := runPlannerToolHost{definition: definition}
-	service := bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{definition, definition}, ExternalCallTimeout: time.Second}})
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{definition, definition}, ExternalCallTimeout: time.Second}}})
 	if err := service.assembleConversationEffectRuntime(); !errors.Is(err, harnessports.ErrEffectRegistryInvalid) {
 		t.Fatalf("duplicate registration error=%v", err)
 	}
 	invalid := definition
 	invalid.Effect, invalid.Idempotency = "write", "natural"
-	service = bindConversationServiceForTest(&ConversationService{options: ConversationOptions{ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{invalid}, ExternalCallTimeout: time.Second}})
+	service = bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{options: ConversationOptions{ToolHost: host, ToolDefinitions: []agentsdk.ConversationToolDefinition{invalid}, ExternalCallTimeout: time.Second}}})
 	if err := service.assembleConversationEffectRuntime(); err == nil {
 		t.Fatal("invalid write Handler registration was accepted")
 	}
@@ -127,9 +127,8 @@ func TestConversationEffectRegistryCoversPublishedExecutableRegistrations(t *tes
 			break
 		}
 	}
-	service := bindConversationServiceForTest(&ConversationService{
-		interactionRegistry: interactionRegistry,
-		options:             ConversationOptions{ToolHost: runPlannerToolHost{definition: first}, ToolDefinitions: definitions, ExternalCallTimeout: time.Second},
+	service := bindConversationServiceForTest(&ConversationService{conversationUseCaseState: &conversationUseCaseState{interactionRegistry: interactionRegistry,
+		options: ConversationOptions{ToolHost: runPlannerToolHost{definition: first}, ToolDefinitions: definitions, ExternalCallTimeout: time.Second}},
 	})
 	if err = service.assembleConversationEffectRuntime(); err != nil {
 		t.Fatal(err)

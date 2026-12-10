@@ -9,11 +9,10 @@ import (
 	"time"
 
 	sdk "github.com/domainry/domainry-agent-sdk"
-	"github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/application"
 )
 
-func NewService(ctx context.Context, repo persistence.ConversationRepository, model sdk.ConversationModel, runtime string, options application.ConversationOptions) (*application.ConversationService, error) {
+func NewService(ctx context.Context, repo application.ConversationRepositorySet, model sdk.ConversationModel, runtime string, options application.ConversationOptions) (*application.ConversationService, error) {
 	service, err := NewServiceWithoutExecutionRuntime(ctx, repo, model, runtime, options)
 	if err != nil {
 		return nil, err
@@ -43,7 +42,7 @@ func NewService(ctx context.Context, repo persistence.ConversationRepository, mo
 
 // NewServiceWithoutExecutionRuntime is used only by full Agent Assembly, which
 // binds Conversation into the process-wide RunExecutionRuntime.
-func NewServiceWithoutExecutionRuntime(ctx context.Context, repo persistence.ConversationRepository, model sdk.ConversationModel, runtime string, options application.ConversationOptions) (*application.ConversationService, error) {
+func NewServiceWithoutExecutionRuntime(ctx context.Context, repo application.ConversationRepositorySet, model sdk.ConversationModel, runtime string, options application.ConversationOptions) (*application.ConversationService, error) {
 	service, err := application.NewConversationService(ctx, repo, model, runtime, options)
 	if err != nil {
 		return nil, err

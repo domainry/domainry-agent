@@ -132,7 +132,7 @@ func TestDynamicSkillLoadsOnDemandAndPublishedUpdateInvalidatesActiveRun(t *test
 	model := &skillIntegrationModel{changing: make(chan struct{}), resume: make(chan struct{}), t: t}
 	options := conversationOptions()
 	options.ContextBytes = 32 * 1024
-	options.ToolHost, options.PersonalAuthorizer = host, authorizer
+	options.ToolHost, options.PersonalHost, options.PersonalAuthorizer = host, host, authorizer
 	options.Agent = &agentsdk.AgentSchema{Key: "default", Version: "1", Name: "Default", Instructions: "Complete the request", SkillKeys: []string{"report"}}
 	skillV1 := integrationSkill("1", "BODY ONE", "RESOURCE ONE")
 	options.Skills = []agentsdk.SkillSchema{skillV1}

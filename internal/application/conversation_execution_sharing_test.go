@@ -18,7 +18,7 @@ func (r *executionPublicationMetadataRepo) ConversationDelegationExecutionPublic
 func TestExecutionPublicationOwnerMetadataRequiresOnlyViewAndRejectsForeignProofs(t *testing.T) {
 	s, graph, owner, _ := executionSourceGraphFixture()
 	repo := &executionPublicationMetadataRepo{executionToolSourceGraph: *graph}
-	s.repo = repo
+	replaceConversationRepositoryForTest(s, repo)
 	policy := &executionBindingTestPolicy{}
 	s.options.CollaborationAuthorizer = policy
 	proof := persistence.ConversationSourceRelease{DelegationID: "delegation", Purpose: "execution", Reference: sdk.ConversationRunReference{ConversationID: "original", RunID: "run"}, Producer: owner, Publisher: &owner}

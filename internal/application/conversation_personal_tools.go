@@ -17,19 +17,18 @@ import (
 )
 
 type PersonalConversationHost struct {
-	artifacts             *ConversationService
-	tasks                 *ConversationService
-	repo                  persistence.ConversationRepository
-	repositoryPorts       *conversationRepositoryPorts
-	repositoryPortsFrozen bool
-	history               persistence.ConversationHistoryRepository
-	authorizer            agentsdk.ConversationToolAuthorizer
-	timezone              *time.Location
-	now                   func() time.Time
+	artifacts       *ConversationService
+	tasks           *ConversationService
+	repo            persistence.ConversationRepository
+	repositoryPorts *conversationRepositoryPorts
+	history         persistence.ConversationHistoryRepository
+	authorizer      agentsdk.ConversationToolAuthorizer
+	timezone        *time.Location
+	now             func() time.Time
 }
 
-func NewPersonalConversationHost(repo persistence.ConversationRepository, authorizer agentsdk.ConversationToolAuthorizer, timezone string) (*PersonalConversationHost, error) {
-	ports, err := compileConversationRepositoryPorts(repo, false)
+func NewPersonalConversationHost(repo ConversationRepositorySet, authorizer agentsdk.ConversationToolAuthorizer, timezone string) (*PersonalConversationHost, error) {
+	ports, err := compileConversationRepositoryPorts(repo)
 	if err != nil {
 		return nil, fmt.Errorf("compile Personal Conversation repository capabilities: %w", err)
 	}
@@ -44,24 +43,14 @@ func NewPersonalConversationHost(repo persistence.ConversationRepository, author
 	if err != nil {
 		return nil, fmt.Errorf("invalid personal tool timezone")
 	}
-	return &PersonalConversationHost{repo: repo, repositoryPorts: ports, repositoryPortsFrozen: true, history: history, authorizer: authorizer, timezone: location, now: time.Now}, nil
+	return &PersonalConversationHost{repo: repo, repositoryPorts: ports, history: history, authorizer: authorizer, timezone: location, now: time.Now}, nil
 }
 
 func (h *PersonalConversationHost) repositoryCapabilities() *conversationRepositoryPorts {
-	if h == nil {
+	if h == nil || h.repositoryPorts == nil {
 		return &conversationRepositoryPorts{}
 	}
-	if h.repositoryPortsFrozen && h.repositoryPorts != nil {
-		return h.repositoryPorts
-	}
-	if h.repo == nil {
-		return &conversationRepositoryPorts{}
-	}
-	ports, err := compileConversationRepositoryPorts(h.repo, false)
-	if err != nil {
-		return &conversationRepositoryPorts{}
-	}
-	return ports
+	return h.repositoryPorts
 }
 
 func (h *PersonalConversationHost) ConversationTools(ctx context.Context, a agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, error) {
