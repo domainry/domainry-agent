@@ -78,17 +78,13 @@ func conversationMigration(d modulehost.Dialect) (modulehost.SchemaMigration, er
 		}
 		m.Statements = append(m.Statements, sql)
 	}
-	// Ready Queue selection has equality on run_kind/runtime_id and a mixed
-	// priority DESC + fairness ASC order. Putting status before that order made
-	// PostgreSQL bitmap-scan every queued/running row and sort wide heap tuples;
-	// the previous all-ASC index could not satisfy the mixed direction either.
-	// Keep eligibility columns as trailing filters so an ordered scan can stop
-	// at the first eligible row. This is final-schema DDL: the project has not
-	// shipped, so there is no compatibility migration or duplicate index.
+	// Ready Queue fairness is ordered by scheduler-scope rows, so a Run-only
+	// ordering index cannot satisfy the final order. The existing Conversation
+	// physical indexes bound the eligible candidate bitmap; do not add an unused
+	// duplicate index that amplifies every Run write. This is final-schema DDL:
+	// the project has not shipped, so there is no compatibility migration.
 	var err error
-	sql := conversationReadyQueueIndexSQL(d)
-	m.Statements = append(m.Statements, sql)
-	sql, _, err = ormschema.NewIndex(d, "idx_agent_run_conversation_scope_v2", agentRunTable).Columns("run_kind", "owner_key", "conversation_id", "run_id").Build()
+	sql, _, err := ormschema.NewIndex(d, "idx_agent_run_conversation_scope_v2", agentRunTable).Columns("run_kind", "owner_key", "conversation_id", "run_id").Build()
 	if err != nil {
 		return m, err
 	}
@@ -149,11 +145,4 @@ func conversationMigration(d modulehost.Dialect) (modulehost.SchemaMigration, er
 	}
 	m.Statements = append(m.Statements, sql)
 	return m, nil
-}
-
-func conversationReadyQueueIndexSQL(d modulehost.Dialect) string {
-	return "CREATE INDEX " + d.Identifier("idx_agent_run_conversation_claim_v2") + " ON " + d.Table(agentRunTable) + " (" +
-		d.Identifier("run_kind") + ", " + d.Identifier("runtime_id") + ", " + d.Identifier("priority") + " DESC, " +
-		d.Identifier("ready_at") + " ASC, " +
-		d.Identifier("created_at") + " ASC, " + d.Identifier("run_id") + " ASC, " + d.Identifier("status") + ", " + d.Identifier("lease_expires_at") + ")"
 }

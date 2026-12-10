@@ -42,6 +42,8 @@ Runner 在 General Worker 被受控长 Task 占满时注入 Interactive 请求�
 
 Ready Queue 固定单次 Claim 语句预算由 PostgreSQL acceptance test 的 `statementsPerClaim` 断言负责；容量 JSON 记录所有候选 Claim 尝试、成功候选行和空轮询造成的尝试/成功比。两者含义不同，不能用轮询比值冒充单次事务 SQL 预算。
 
+2026-12-10 的首轮 `16 Worker / 10,000 Run / 100ms` 失败样本定位出真实写放大：旧 Ready Queue 在持有 queue clock 行锁后，每 30 秒批量更新所有老 Run 的 `priority/priority_aged_at`。隔离诊断中，同租户 10,000 条 Task 的一次 aging 改写耗时约 `985ms`、产生约 `29.8MB WAL`；这段时间所有同队列 Claim 都只能等待。当前生产模型没有任何业务入口写入 Run priority，三类 Run 都从 `0` 开始，所谓 priority 只由 aging 自己制造；跨 Tenant/User 公平已经由 scheduler scope 轮转负责，同一 scope 内由 `ready_at/created_at/run_id` 提供稳定 FIFO。因此最终 schema 和 Claim 路径已删除 `priority`、`priority_aged_at`、批量 aging 及两个无效索引，不增加 Redis、后台维护线程或另一份调度事实。Conversation Claim 固定预算由 13 降为 12 statements，Task System Claim 由 14 降为 13 statements。
+
 每次测试创建独立临时 schema，并由测试清理函数删除。失败证据也会先写 JSON；不得删除失败样本后只保留重跑成功结果。
 
 成功、超时和中途失败共用同一个 evidence finalizer：停止 Runtime 后统一采集 Run 状态、Provider 启动数、SQL/`40001`、连接池、锁等待、WAL、Goroutine、Heap 和完整性结果。失败报告不得以提前返回为由留下全零指标。

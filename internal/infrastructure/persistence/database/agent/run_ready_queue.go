@@ -67,7 +67,6 @@ func applyRunReadyQueueFairness(builder *query.SelectBuilder, queueKey, subjectC
 
 func runReadyQueueOrder(includeSubject bool) []query.Order {
 	orders := []query.Order{
-		query.DescendingExpression(query.QualifiedColumn(runReadyQueueCandidateAlias, "priority")),
 		query.AscendingExpression(query.Coalesce(query.QualifiedColumn(runReadyQueueTenantAlias, "last_sequence"), query.Value(int64(0)))),
 	}
 	if includeSubject {
@@ -80,42 +79,14 @@ func runReadyQueueOrder(includeSubject bool) []query.Order {
 	)
 }
 
-const (
-	runPriorityAgingInterval = 30 * time.Second
-	runMaximumAgedPriority   = int64(100)
-)
-
-// runReadyQueueScheduler owns the mutable scheduling projection. It never
-// loads or rewrites a Run payload: aging and fairness are one set-based SQL
-// statement each, inside the same transaction as candidate selection/claim.
+// runReadyQueueScheduler owns the mutable fairness projection. It never loads
+// or rewrites a Run payload: one or two scope rows advance inside the same
+// transaction as candidate selection and claim.
 type runReadyQueueScheduler struct{ store *Store }
 
 type runReadyQueueTurn struct {
 	queueKey string
 	current  int64
-}
-
-func (scheduler *runReadyQueueScheduler) age(ctx context.Context, tx *sql.Tx, eligible query.Predicate, now time.Time) error {
-	if scheduler == nil || scheduler.store == nil || tx == nil || eligible == nil || now.IsZero() {
-		return fmt.Errorf("Ready Queue aging request is invalid")
-	}
-	cutoff := now.UTC().Add(-runPriorityAgingInterval).UnixMilli()
-	statement, args, err := query.NewUpdateBuilder(scheduler.store.Renderer(), agentRunTable).
-		SetExpression("priority", query.Add(query.Column("priority"), query.Value(int64(1)))).
-		Set("priority_aged_at", now.UTC().UnixMilli()).
-		Where(query.And(
-			eligible,
-			query.LessThan("priority", runMaximumAgedPriority),
-			query.LessThanOrEqual("created_at", cutoff),
-			query.LessThanOrEqual("priority_aged_at", cutoff),
-		)).Build()
-	if err != nil {
-		return fmt.Errorf("build Ready Queue priority aging: %w", err)
-	}
-	if _, err = tx.ExecContext(ctx, statement, args...); err != nil {
-		return fmt.Errorf("age Ready Queue priorities: %w", err)
-	}
-	return nil
 }
 
 func (scheduler *runReadyQueueScheduler) advanceTurns(ctx context.Context, tx *sql.Tx, turn runReadyQueueTurn, kind, runtimeID, tenantID, subjectID string, now time.Time) error {

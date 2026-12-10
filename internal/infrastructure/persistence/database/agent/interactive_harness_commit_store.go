@@ -62,7 +62,7 @@ func (handler interactiveTaskHandoffProjectionHandler) ApplyHarnessProjections(c
 	}
 	values := []any{
 		agentRunKindTask, task.TenantID, task.ID, task.IdempotencyKey, task.TaskKey, task.ProcessID,
-		string(task.Status), int64(0), timeMillis(task.NextAttemptAt), timeMillis(task.NextAttemptAt), task.Lease.Owner, task.Lease.FencingToken, timeMillisValue(task.Lease.ExpiresAt), task.Lease.Owner, task.Lease.FencingToken,
+		string(task.Status), timeMillis(task.NextAttemptAt), timeMillis(task.NextAttemptAt), task.Lease.Owner, task.Lease.FencingToken, timeMillisValue(task.Lease.ExpiresAt), task.Lease.Owner, task.Lease.FencingToken,
 	}
 	values = append(values, agentTaskRuntimeProjectionValues(task)...)
 	values = appendHarnessAdmissionValues(values, harnessAdmission, taskPayload, task.CreatedAt.UnixMilli(), task.UpdatedAt.UnixMilli())

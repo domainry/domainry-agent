@@ -76,11 +76,10 @@ func SchemaMigrations(driver, schema string) ([]modulehost.SchemaMigration, erro
 		name    string
 		columns []string
 	}{
-		{name: "idx_agent_run_harness_claim_v1", columns: []string{"harness_mode", "kernel_status", "priority", "ready_at", "lease_expires_at", "created_at", "run_id"}},
-		{name: "idx_agent_run_task_claim_v1", columns: []string{"run_kind", "tenant_id", "status", "priority", "ready_at", "lease_expires_at", "created_at", "run_id"}},
-		{name: "idx_agent_run_task_global_claim_v1", columns: []string{"run_kind", "status", "priority", "ready_at", "lease_expires_at", "created_at", "run_id"}},
-		{name: "idx_agent_run_interactive_claim_v1", columns: []string{"run_kind", "status", "priority", "ready_at", "lease_expires_at", "created_at", "run_id"}},
-		{name: "idx_agent_run_priority_aging_v1", columns: []string{"run_kind", "status", "ready_at", "priority_aged_at", "created_at", "priority"}},
+		{name: "idx_agent_run_harness_claim_v1", columns: []string{"harness_mode", "kernel_status", "ready_at", "lease_expires_at", "created_at", "run_id"}},
+		{name: "idx_agent_run_task_claim_v1", columns: []string{"run_kind", "tenant_id", "status", "ready_at", "lease_expires_at", "created_at", "run_id"}},
+		{name: "idx_agent_run_task_global_claim_v1", columns: []string{"run_kind", "status", "ready_at", "lease_expires_at", "created_at", "run_id"}},
+		{name: "idx_agent_run_interactive_claim_v1", columns: []string{"run_kind", "status", "ready_at", "lease_expires_at", "created_at", "run_id"}},
 		{name: "idx_agent_run_task_process_v1", columns: []string{"run_kind", "tenant_id", "process_id", "status"}},
 		{name: "idx_agent_run_task_key_v1", columns: []string{"run_kind", "tenant_id", "task_key", "status"}},
 		{name: "idx_agent_run_task_memory_sli_v1", columns: []string{"run_kind", "task_memory_present", "task_memory_frozen_at"}},
@@ -496,8 +495,6 @@ func agentRunTableBuilder(renderer modulehost.Dialect) *ormschema.TableBuilder {
 		optional("interactive_error_code", ormschema.TextKey(128)),
 		required("interactive_completed_at", ormschema.BigInt()).DefaultValue(0),
 		required("status", ormschema.TextKey(64)),
-		required("priority", ormschema.BigInt()).DefaultValue(0),
-		required("priority_aged_at", ormschema.BigInt()).DefaultValue(0),
 		required("ready_at", ormschema.BigInt()).DefaultValue(0),
 		required("kernel_retry_at", ormschema.BigInt()).DefaultValue(0),
 		required("lease_owner", ormschema.TextKey(255)).DefaultValue(""),

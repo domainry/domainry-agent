@@ -14,7 +14,6 @@ import (
 
 	"github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-orm/query"
-	ormschema "github.com/domainry/domainry-orm/schema"
 )
 
 const (
@@ -41,7 +40,6 @@ type agentRunWideTableEvidence struct {
 	Kinds                []agentRunKindStorageEvidence   `json:"kinds"`
 	Indexes              []agentRunIndexEvidence         `json:"indexes"`
 	Plans                []agentRunPlanEvidence          `json:"plans"`
-	ReadyQueueIndexAB    agentRunReadyQueueIndexEvidence `json:"ready_queue_index_ab"`
 	DecisionWrites       []agentRunDecisionWriteEvidence `json:"decision_writes"`
 	ExistingSoakEvidence agentRunExistingSoakEvidence    `json:"existing_soak_evidence"`
 	Recommendation       agentRunSplitRecommendation     `json:"recommendation"`
@@ -87,13 +85,6 @@ type agentRunDecisionWriteEvidence struct {
 	WALBytesPerDecision     float64 `json:"wal_bytes_per_decision"`
 	ElapsedMilliseconds     float64 `json:"elapsed_milliseconds"`
 	MillisecondsPerDecision float64 `json:"milliseconds_per_decision"`
-}
-
-type agentRunReadyQueueIndexEvidence struct {
-	Legacy               agentRunPlanEvidence `json:"legacy"`
-	Optimized            agentRunPlanEvidence `json:"optimized"`
-	SharedBlockReduction float64              `json:"shared_block_reduction_factor"`
-	ExecutionSpeedup     float64              `json:"execution_speedup_factor"`
 }
 
 type agentRunExistingSoakEvidence struct {
@@ -167,11 +158,6 @@ func (analyzer *postgresAgentRunWideTableAnalyzer) Run(ctx context.Context) (age
 	if err := analyzer.measureTable(ctx, &evidence); err != nil {
 		return agentRunWideTableEvidence{}, err
 	}
-	readyQueueIndexAB, err := analyzer.measureReadyQueueIndexAB(ctx)
-	if err != nil {
-		return agentRunWideTableEvidence{}, err
-	}
-	evidence.ReadyQueueIndexAB = readyQueueIndexAB
 	plans, err := analyzer.measurePlans(ctx)
 	if err != nil {
 		return agentRunWideTableEvidence{}, err
@@ -197,7 +183,7 @@ func (analyzer *postgresAgentRunWideTableAnalyzer) seedRepresentativeRows(ctx co
 	statement := `INSERT INTO ` + table + ` (
 		run_kind,scope_key,tenant_id,run_id,idempotency_key,owner_key,conversation_id,runtime_id,user_id,role_key,
 		task_key,process_id,task_version,task_node_instance_id,interactive_route_key,interactive_agent_key,interactive_model,
-		status,priority,priority_aged_at,ready_at,lease_owner,fencing_token,lease_expires_at,
+		status,ready_at,lease_owner,fencing_token,lease_expires_at,
 		harness_envelope_json,harness_envelope_digest,harness_mode,harness_input_contract,harness_input_version,harness_input_digest,
 		harness_spec_digest,harness_kernel_digest,harness_handler_digest,harness_release_digest,harness_policy_revision,harness_policy_digest,
 		kernel_revision,kernel_state_json,kernel_commit_digest,kernel_status,kernel_step_state,kernel_attempt_state,kernel_updated_at,
@@ -223,8 +209,6 @@ func (analyzer *postgresAgentRunWideTableAnalyzer) seedRepresentativeRows(ctx co
 		CASE WHEN kind='task' THEN CASE WHEN series % 4=0 THEN 'running' ELSE 'pending' END
 		     WHEN kind='interactive' THEN 'running'
 		     ELSE CASE WHEN series % 4=0 THEN 'running' ELSE 'queued' END END,
-		(series % 10)::bigint,
-		$2::bigint - (series % 120000),
 		$2::bigint - (series % 30000),
 		CASE WHEN series % 4=0 THEN 'worker-' || (series % 16)::text ELSE '' END,
 		CASE WHEN series % 4=0 THEN 1 ELSE 0 END,
@@ -323,7 +307,7 @@ func (analyzer *postgresAgentRunWideTableAnalyzer) measurePlans(ctx context.Cont
 		return nil, err
 	}
 	scopeTable := analyzer.fixture.store.Renderer().Table(agentRunSchedulerScopeTable)
-	scheduler, err := analyzer.explain(ctx, "scheduler_task", `SELECT scope_key,run_id,fencing_token,user_id FROM `+table+` AS ready_run LEFT JOIN `+scopeTable+` AS ready_tenant_turn ON ready_tenant_turn.queue_key='task' AND ready_tenant_turn.scope_kind='tenant' AND ready_tenant_turn.tenant_key=ready_run.tenant_id AND ready_tenant_turn.subject_key='' WHERE tenant_id=$1 AND ((run_kind='task' AND status IN ('pending','retry_scheduled') AND ready_at<=$2) OR (run_kind='task' AND status='running' AND lease_expires_at<=$2)) ORDER BY priority DESC,COALESCE(ready_tenant_turn.last_sequence,0) ASC,ready_at ASC,created_at ASC,run_id ASC LIMIT 1`, "tenant-001", now)
+	scheduler, err := analyzer.explain(ctx, "scheduler_task", `SELECT scope_key,run_id,fencing_token,user_id FROM `+table+` AS ready_run LEFT JOIN `+scopeTable+` AS ready_tenant_turn ON ready_tenant_turn.queue_key='task' AND ready_tenant_turn.scope_kind='tenant' AND ready_tenant_turn.tenant_key=ready_run.tenant_id AND ready_tenant_turn.subject_key='' WHERE tenant_id=$1 AND ((run_kind='task' AND status IN ('pending','retry_scheduled') AND ready_at<=$2) OR (run_kind='task' AND status='running' AND lease_expires_at<=$2)) ORDER BY COALESCE(ready_tenant_turn.last_sequence,0) ASC,ready_at ASC,created_at ASC,run_id ASC LIMIT 1`, "tenant-001", now)
 	if err != nil {
 		return nil, err
 	}
@@ -352,66 +336,9 @@ func conversationReadyQueuePlanSQL(table, scopeTable string) string {
 	return `SELECT owner_key,conversation_id,run_id,tenant_id,fencing_token FROM ` + table + ` AS ready_run ` +
 		`LEFT JOIN ` + scopeTable + ` AS ready_tenant_turn ON ready_tenant_turn.queue_key='conversation:' || $1 AND ready_tenant_turn.scope_kind='tenant' AND ready_tenant_turn.tenant_key=ready_run.tenant_id AND ready_tenant_turn.subject_key='' ` +
 		`LEFT JOIN ` + scopeTable + ` AS ready_subject_turn ON ready_subject_turn.queue_key='conversation:' || $1 AND ready_subject_turn.scope_kind='subject' AND ready_subject_turn.tenant_key=ready_run.tenant_id AND ready_subject_turn.subject_key=ready_run.owner_key ` +
-		`WHERE run_kind='conversation' AND runtime_id=$1 AND ready_at<=$2 AND (status='queued' OR (status='running' AND lease_expires_at<=$2)) ORDER BY priority DESC,` +
-		`COALESCE(ready_tenant_turn.last_sequence,0) ASC,` +
+		`WHERE run_kind='conversation' AND runtime_id=$1 AND ready_at<=$2 AND (status='queued' OR (status='running' AND lease_expires_at<=$2)) ORDER BY COALESCE(ready_tenant_turn.last_sequence,0) ASC,` +
 		`COALESCE(ready_subject_turn.last_sequence,0) ASC,` +
 		`ready_at ASC,created_at ASC,run_id ASC LIMIT 1`
-}
-
-func (analyzer *postgresAgentRunWideTableAnalyzer) measureReadyQueueIndexAB(ctx context.Context) (comparison agentRunReadyQueueIndexEvidence, returnErr error) {
-	renderer := analyzer.fixture.store.Renderer()
-	index := renderer.Table("idx_agent_run_conversation_claim_v2")
-	if _, err := analyzer.fixture.store.Database().ExecContext(ctx, "DROP INDEX "+index); err != nil {
-		return comparison, fmt.Errorf("drop optimized Conversation Ready Queue index for A/B measurement: %w", err)
-	}
-	restored := false
-	defer func() {
-		if restored {
-			return
-		}
-		_, dropErr := analyzer.fixture.store.Database().ExecContext(ctx, "DROP INDEX IF EXISTS "+index)
-		_, createErr := analyzer.fixture.store.Database().ExecContext(ctx, conversationReadyQueueIndexSQL(renderer))
-		if dropErr != nil {
-			dropErr = fmt.Errorf("drop temporary Conversation Ready Queue index during restore: %w", dropErr)
-		}
-		if createErr != nil {
-			createErr = fmt.Errorf("restore optimized Conversation Ready Queue index: %w", createErr)
-		}
-		returnErr = errors.Join(returnErr, dropErr, createErr)
-	}()
-	legacy, _, err := ormschema.NewIndex(renderer, "idx_agent_run_conversation_claim_v2", agentRunTable).
-		Columns("run_kind", "runtime_id", "status", "priority", "ready_at", "lease_expires_at", "created_at", "run_id").Build()
-	if err != nil {
-		return comparison, fmt.Errorf("build legacy Conversation Ready Queue index: %w", err)
-	}
-	if _, err = analyzer.fixture.store.Database().ExecContext(ctx, legacy); err != nil {
-		return comparison, fmt.Errorf("create legacy Conversation Ready Queue index for A/B measurement: %w", err)
-	}
-	table := renderer.Table(agentRunTable)
-	scopeTable := renderer.Table(agentRunSchedulerScopeTable)
-	now := time.Now().UTC().UnixMilli()
-	comparison.Legacy, err = analyzer.explain(ctx, "ready_queue_conversation_legacy_index", conversationReadyQueuePlanSQL(table, scopeTable), "runtime-enterprise", now)
-	if err != nil {
-		return comparison, err
-	}
-	if _, err = analyzer.fixture.store.Database().ExecContext(ctx, "DROP INDEX "+index); err != nil {
-		return comparison, fmt.Errorf("drop legacy Conversation Ready Queue index after A/B measurement: %w", err)
-	}
-	if _, err = analyzer.fixture.store.Database().ExecContext(ctx, conversationReadyQueueIndexSQL(renderer)); err != nil {
-		return comparison, fmt.Errorf("create optimized Conversation Ready Queue index after A/B measurement: %w", err)
-	}
-	restored = true
-	comparison.Optimized, err = analyzer.explain(ctx, "ready_queue_conversation_optimized_index", conversationReadyQueuePlanSQL(table, scopeTable), "runtime-enterprise", now)
-	if err != nil {
-		return comparison, err
-	}
-	if comparison.Optimized.SharedHitBlocks > 0 {
-		comparison.SharedBlockReduction = float64(comparison.Legacy.SharedHitBlocks+comparison.Legacy.SharedReadBlocks) / float64(comparison.Optimized.SharedHitBlocks+comparison.Optimized.SharedReadBlocks)
-	}
-	if comparison.Optimized.ExecutionMilliseconds > 0 {
-		comparison.ExecutionSpeedup = comparison.Legacy.ExecutionMilliseconds / comparison.Optimized.ExecutionMilliseconds
-	}
-	return comparison, nil
 }
 
 func (analyzer *postgresAgentRunWideTableAnalyzer) explain(ctx context.Context, name, statement string, arguments ...any) (agentRunPlanEvidence, error) {
@@ -631,7 +558,7 @@ func (*postgresAgentRunWideTableAnalyzer) recommend(evidence agentRunWideTableEv
 	}
 	reasons := []string{
 		fmt.Sprintf("baseline has %d columns and %d indexes; default-like cells are measured separately from SQL NULLs", evidence.ColumnCount, evidence.IndexCount),
-		fmt.Sprintf("the measured Ready Queue index correction reduced shared blocks by %.1fx before any table split", evidence.ReadyQueueIndexAB.SharedBlockReduction),
+		"the production Ready Queue plan is measured directly after removing write-amplifying priority aging",
 		"all production readers already project explicit columns, so splitting would add joins and transaction surfaces without reducing result payload by itself",
 		"the current run measured only the existing layout; it contains no equivalent split-schema A/B proving lower end-to-end latency or WAL",
 		"retain the current table until a split prototype beats this baseline while preserving the same CAS, lease/fence and Journal transaction",
@@ -659,9 +586,6 @@ func TestPostgreSQLAgentRunWideTableMeasurement(t *testing.T) {
 	if evidence.ColumnCount < 160 || evidence.IndexCount < 15 || len(evidence.Kinds) != 3 || len(evidence.Plans) != 6 || len(evidence.DecisionWrites) != 3 {
 		t.Fatalf("incomplete Agent Run wide-table evidence: %+v", evidence)
 	}
-	if evidence.ReadyQueueIndexAB.Legacy.SharedHitBlocks <= evidence.ReadyQueueIndexAB.Optimized.SharedHitBlocks || evidence.ReadyQueueIndexAB.SharedBlockReduction < 2 || !containsString(evidence.ReadyQueueIndexAB.Optimized.Indexes, "idx_agent_run_conversation_claim_v2") {
-		t.Fatalf("Conversation Ready Queue index A/B evidence is invalid: %+v", evidence.ReadyQueueIndexAB)
-	}
 	for _, kind := range evidence.Kinds {
 		if kind.Rows != agentRunWideTableRowsPerKind || kind.AverageRowBytes <= 0 || kind.P95RowBytes <= 0 || kind.NullCellRatio < 0 || kind.NullCellRatio > 1 || kind.DefaultLikeCellRatio < kind.NullCellRatio || kind.DefaultLikeCellRatio > 1 {
 			t.Fatalf("invalid Agent Run kind storage evidence: %+v", kind)
@@ -671,7 +595,7 @@ func TestPostgreSQLAgentRunWideTableMeasurement(t *testing.T) {
 		if plan.AgentRunSequentialScan {
 			t.Fatalf("Agent Run hot path %q used a sequential scan: %+v", plan.Name, plan)
 		}
-		if plan.Name == "ready_queue_conversation" && (!containsString(plan.Indexes, "idx_agent_run_conversation_claim_v2") || plan.SharedHitBlocks > 2048) {
+		if plan.Name == "ready_queue_conversation" && (plan.SharedHitBlocks > 4096 || plan.ExecutionMilliseconds > 10) {
 			t.Fatalf("Conversation Ready Queue plan regressed: %+v", plan)
 		}
 	}

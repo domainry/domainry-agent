@@ -1953,7 +1953,7 @@ func TestReadyQueueClaimsUseHotPhysicalRowsBeforeColdPayloads(t *testing.T) {
 	}
 }
 
-func TestReadyQueueFairnessAndAgingStayPhysicalAndSetBased(t *testing.T) {
+func TestReadyQueueFairnessStaysPhysicalAndBounded(t *testing.T) {
 	base := filepath.Join("..", "infrastructure", "persistence", "database", "agent")
 	readyRaw, err := os.ReadFile(filepath.Join(base, "run_ready_queue.go"))
 	if err != nil {
@@ -1961,16 +1961,18 @@ func TestReadyQueueFairnessAndAgingStayPhysicalAndSetBased(t *testing.T) {
 	}
 	ready := string(readyRaw)
 	for _, required := range []string{
-		`query.QualifiedColumn(runReadyQueueCandidateAlias, "priority")`,
 		`query.QualifiedColumn(runReadyQueueTenantAlias, "last_sequence")`, `query.QualifiedColumn(runReadyQueueSubjectAlias, "last_sequence")`,
-		`SetExpression("priority", query.Add`, `Set("priority_aged_at"`, `agentRunSchedulerClockTable`, `agentRunSchedulerScopeTable`, `OnConflictDoUpdate`,
+		`query.QualifiedColumn(runReadyQueueCandidateAlias, "ready_at")`, `query.QualifiedColumn(runReadyQueueCandidateAlias, "created_at")`,
+		`agentRunSchedulerClockTable`, `agentRunSchedulerScopeTable`, `OnConflictDoUpdate`,
 	} {
 		if !strings.Contains(ready, required) {
-			t.Errorf("Ready Queue Scheduler is missing physical/set-based fairness path %q", required)
+			t.Errorf("Ready Queue Scheduler is missing bounded physical fairness path %q", required)
 		}
 	}
-	if strings.Contains(ready, "payload_json") {
-		t.Fatal("Ready Queue fairness regressed to cold payload access")
+	for _, forbidden := range []string{"payload_json", `SetExpression("priority"`, `Set("priority_aged_at"`} {
+		if strings.Contains(ready, forbidden) {
+			t.Errorf("Ready Queue fairness regressed to queue-wide Run rewrite %q", forbidden)
+		}
 	}
 
 	taskRaw, err := os.ReadFile(filepath.Join(base, "agent_task_run_system_store.go"))

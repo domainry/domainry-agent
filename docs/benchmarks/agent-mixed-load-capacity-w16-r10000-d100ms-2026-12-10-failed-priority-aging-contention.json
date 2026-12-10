@@ -1,0 +1,133 @@
+{
+  "contract_version": "domainry-agent-mixed-load-capacity-v1",
+  "started_at": "2026-12-10T09:48:48.281495Z",
+  "completed_at": "2026-12-10T09:51:51.791067Z",
+  "success": false,
+  "phase": "completion",
+  "error": "timeout: context deadline exceeded",
+  "environment": {
+    "source_commit": "7f529380323931adc18a519c18b1dcba40576669",
+    "source_modified": false,
+    "go_version": "go1.27.1",
+    "postgresql_version": "16.16 (Debian 16.16-1.pgdg13+1)",
+    "os": "darwin",
+    "architecture": "arm64",
+    "logical_cpu": 10,
+    "schema": "domainry_test_623de69ec46fe4e18ee914fd"
+  },
+  "config": {
+    "workers": 16,
+    "runs": 10000,
+    "task_percent": 70,
+    "conversation_percent": 29,
+    "interactive_percent": 1,
+    "conversation_users": 3,
+    "provider_delay": 100000000,
+    "timeout": 182000000000,
+    "evidence_path": "/Users/tiger/Projects/domainry-agent/docs/benchmarks/agent-mixed-load-capacity-w16-r10000-d100ms-2026-12-10.json",
+    "qualified_profile": true
+  },
+  "lanes": {
+    "runtime_workers": 16,
+    "general_workers": 15,
+    "reserved_interactive_workers": 1,
+    "task_model_effect_capacity": 16,
+    "interactive_model_effect_capacity": 16
+  },
+  "counts": {
+    "task": 7000,
+    "conversation": 2900,
+    "interactive": 100
+  },
+  "run_statuses": {
+    "conversation": {
+      "completed": 1118,
+      "queued": 1782
+    },
+    "interactive": {
+      "completed": 100
+    },
+    "task": {
+      "pending": 5005,
+      "succeeded": 1995
+    }
+  },
+  "provider_starts": {
+    "conversation": 1118,
+    "interactive": 100,
+    "task": 1995
+  },
+  "claim_latency": {
+    "samples": 13284,
+    "p50_ms": 0.456792,
+    "p95_ms": 120.028541,
+    "p99_ms": 178.195375,
+    "max_ms": 522.825959
+  },
+  "interactive_queue_to_execution": {
+    "samples": 100,
+    "p50_ms": 92.304,
+    "p95_ms": 173.208,
+    "p99_ms": 186.357,
+    "max_ms": 189.172
+  },
+  "elapsed_seconds": 183.001322209,
+  "throughput_runs_per_second": 17.55725019478567,
+  "statements": 507134,
+  "statements_per_run": 50.7134,
+  "claim_candidate_statements": 13284,
+  "successful_claim_candidate_rows": 3213,
+  "claim_candidate_attempts_per_successful_claim": 4.1344537815126055,
+  "query_errors": 0,
+  "transient_query_retries": 45,
+  "transient_query_error_samples": [
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"commit\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"UPDATE \"domainry_test_623de69ec46fe4e18ee914fd\".\"_agent_runs\" SET \"payload_json\" = $1, \"updated_at\" = $2, \"task_revision\" = $3, \"task_attempt\" = $4, \"task_payload_version\" = $5, \"task_version\" = $6, \"task_node_instance_id\" = $7, \"task_interactive_run_id\" = $8, \"task_outcome\" = $9, \"task_raw_evidence_ref\" = $10, \"task_m\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"commit\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"commit\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"commit\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"commit\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"commit\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"UPDATE \"domainry_test_623de69ec46fe4e18ee914fd\".\"_agent_runs\" SET \"payload_json\" = $1, \"updated_at\" = $2, \"task_revision\" = $3, \"task_attempt\" = $4, \"task_payload_version\" = $5, \"task_version\" = $6, \"task_node_instance_id\" = $7, \"task_interactive_run_id\" = $8, \"task_outcome\" = $9, \"task_raw_evidence_ref\" = $10, \"task_m\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"commit\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"UPDATE \"domainry_test_623de69ec46fe4e18ee914fd\".\"_agent_runs\" SET \"payload_json\" = $1, \"updated_at\" = $2, \"task_revision\" = $3, \"task_attempt\" = $4, \"task_payload_version\" = $5, \"task_version\" = $6, \"task_node_instance_id\" = $7, \"task_interactive_run_id\" = $8, \"task_outcome\" = $9, \"task_raw_evidence_ref\" = $10, \"task_m\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"commit\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"commit\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"UPDATE \"domainry_test_623de69ec46fe4e18ee914fd\".\"_agent_runs\" SET \"payload_json\" = $1, \"updated_at\" = $2, \"task_revision\" = $3, \"task_attempt\" = $4, \"task_payload_version\" = $5, \"task_version\" = $6, \"task_node_instance_id\" = $7, \"task_interactive_run_id\" = $8, \"task_outcome\" = $9, \"task_raw_evidence_ref\" = $10, \"task_m\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"commit\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"UPDATE \"domainry_test_623de69ec46fe4e18ee914fd\".\"_agent_runs\" SET \"payload_json\" = $1, \"updated_at\" = $2, \"task_revision\" = $3, \"task_attempt\" = $4, \"task_payload_version\" = $5, \"task_version\" = $6, \"task_node_instance_id\" = $7, \"task_interactive_run_id\" = $8, \"task_outcome\" = $9, \"task_raw_evidence_ref\" = $10, \"task_m\"",
+    "ERROR: could not serialize access due to read/write dependencies among transactions (SQLSTATE 40001) sql=\"commit\""
+  ],
+  "wal_bytes": 827091328,
+  "wal_bytes_per_run": 82709.1328,
+  "pool": {
+    "max_open": 8,
+    "wait_count": 163505,
+    "wait_duration_ms": 1208735,
+    "max_idle_closed": 0,
+    "max_lifetime_closed": 0,
+    "in_use_at_end": 0
+  },
+  "locks": {
+    "samples": 18171,
+    "max_waiters": 7,
+    "longest_wait_ms": 1531.229,
+    "sampler_errors": 1
+  },
+  "resources": {
+    "goroutines_start": 46,
+    "goroutines_peak": 155,
+    "goroutines_end": 6,
+    "heap_start_bytes": 5113552,
+    "heap_peak_bytes": 15934104,
+    "heap_end_bytes": 7535008,
+    "bounded": true
+  },
+  "effect_count": 5208,
+  "unsettled_effects": 0,
+  "duplicate_claims": 0,
+  "lost_runs": 6787,
+  "stale_leases": 6787,
+  "unexpected_business_effects": 0,
+  "interactive_started_while_general_blocked": true
+}

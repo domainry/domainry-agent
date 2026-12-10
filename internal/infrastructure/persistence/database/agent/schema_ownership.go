@@ -81,7 +81,7 @@ func SchemaOwnership() []schemaownership.Table {
 		{
 			Name: agentRunTable, Owner: MigrationOwner, Kind: schemaownership.KindState, TenantScope: schemaownership.ScopeTenant,
 			RetentionClass: schemaownership.RetentionProduct, PrimaryKey: []string{"id"},
-			BoundedQueryPath: "run_kind plus tenant or owner/conversation scope; priority/priority_aged_at/ready_at claim candidates use hot physical projections and exact fairness-scope lookups; kernel_retry_at and scheduler ready_at are separate; kernel/spec/handler digests form the indexed active-Runtime deployment gate; parent child-admission revision/count/delegated-cost counters are physical CAS fields",
+			BoundedQueryPath: "run_kind plus tenant or owner/conversation scope; ready_at/created_at claim candidates use hot physical projections and exact fairness-scope lookups; kernel_retry_at and scheduler ready_at are separate; kernel/spec/handler digests form the indexed active-Runtime deployment gate; parent child-admission revision/count/delegated-cost counters are physical CAS fields",
 			DeletionPolicy:   "terminal runs follow product retention; conversation and interactive rows participate in scoped deletion and subject erasure",
 		},
 		{

@@ -67,14 +67,6 @@ func (s *AgentTaskRunStore) claimInteractiveRunOnce(ctx context.Context, tenantI
 	predicates := []query.Predicate{interactiveRunEligiblePredicate(now)}
 	if runID != "" {
 		predicates = append(predicates, query.Equal("run_id", runID))
-	} else {
-		agingPredicate := query.And(predicates...)
-		if tenantID != "" {
-			agingPredicate = query.And(agingPredicate, query.Equal("tenant_id", tenantID))
-		}
-		if schedulerErr := s.readyQueue.age(ctx, tx, agingPredicate, now); schedulerErr != nil {
-			return enterpriseinteractive.RunClaim{}, false, schedulerErr
-		}
 	}
 	var statement string
 	var args []any

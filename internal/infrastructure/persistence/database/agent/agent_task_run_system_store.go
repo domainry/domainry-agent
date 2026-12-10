@@ -89,9 +89,6 @@ func (s *AgentTaskRunStore) claimNextForWorkerOnce(ctx context.Context, owner st
 	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	if err = s.readyQueue.age(ctx, tx, agentTaskEligiblePredicate(now), now); err != nil {
-		return agentpersistence.AgentTaskClaim{}, false, err
-	}
 	builder := query.NewSelectBuilder(s.store.Renderer(), agentRunTable).
 		Alias(runReadyQueueCandidateAlias).Projections(runReadyQueueProjections(runClaimCandidateColumns)...).Where(agentTaskEligiblePredicate(now)).Limit(1)
 	builder = applyRunReadyQueueFairness(builder, runReadyQueueKey(agentRunKindTask, ""), "")

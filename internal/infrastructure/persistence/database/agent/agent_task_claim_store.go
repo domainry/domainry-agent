@@ -90,9 +90,6 @@ func (s *AgentTaskRunStore) claimNextOnce(ctx context.Context, tenantID string, 
 	if err != nil {
 		return agentpersistence.AgentTaskClaim{}, false, err
 	}
-	if err = s.readyQueue.age(ctx, tx, query.And(agentTaskEligiblePredicate(now), query.Equal("tenant_id", tenantID)), now); err != nil {
-		return agentpersistence.AgentTaskClaim{}, false, err
-	}
 	candidate, candidateFound, err := s.selectAgentTaskClaimCandidate(ctx, tx, tenantID, "", now)
 	if err != nil || !candidateFound {
 		return agentpersistence.AgentTaskClaim{}, false, err

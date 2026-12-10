@@ -58,9 +58,6 @@ func (s *ConversationStore) selectConversationClaimCandidate(ctx context.Context
 			query.And(query.Equal("status", "running"), query.LessThanOrEqual("lease_expires_at", now.UnixMilli())),
 		),
 	)
-	if err := s.readyQueue.age(ctx, tx, eligible, now); err != nil {
-		return conversationClaimCandidate{}, false, err
-	}
 	predicate := eligible
 	if limits, configured := s.conversationExecutionLimits(); configured {
 		predicate = query.And(predicate, conversationClaimCapacityPredicate(limits, now.UnixMilli()))

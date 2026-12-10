@@ -88,7 +88,7 @@ func (s *AgentTaskRunStore) create(ctx context.Context, run agentmodel.AgentTask
 	if harnessAdmission.parentRunID != nil {
 		return agentmodel.AgentTaskRun{}, false, fmt.Errorf("Task child Run admission requires an atomic parent transition")
 	}
-	values := []any{agentRunKindTask, run.TenantID, run.ID, run.IdempotencyKey, run.TaskKey, run.ProcessID, string(run.Status), int64(0), timeMillis(run.NextAttemptAt), timeMillis(run.NextAttemptAt), run.Lease.Owner, run.Lease.FencingToken, timeMillisValue(run.Lease.ExpiresAt), run.Lease.Owner, run.Lease.FencingToken}
+	values := []any{agentRunKindTask, run.TenantID, run.ID, run.IdempotencyKey, run.TaskKey, run.ProcessID, string(run.Status), timeMillis(run.NextAttemptAt), timeMillis(run.NextAttemptAt), run.Lease.Owner, run.Lease.FencingToken, timeMillisValue(run.Lease.ExpiresAt), run.Lease.Owner, run.Lease.FencingToken}
 	values = append(values, agentTaskRuntimeProjectionValues(run)...)
 	values = append(values, harnessAdmission.values()...)
 	values = append(values, payload, run.CreatedAt.UnixMilli(), run.UpdatedAt.UnixMilli())
@@ -266,7 +266,7 @@ func (s *AgentTaskRunStore) List(ctx context.Context, tenantID string, filter ag
 }
 
 func agentTaskRunColumns() []string {
-	columns := []string{"run_kind", "scope_key", "run_id", "idempotency_key", "task_key", "process_id", "status", "priority", "ready_at", "kernel_retry_at", "lease_owner", "fencing_token", "lease_expires_at", "kernel_lease_owner", "kernel_fencing_token"}
+	columns := []string{"run_kind", "scope_key", "run_id", "idempotency_key", "task_key", "process_id", "status", "ready_at", "kernel_retry_at", "lease_owner", "fencing_token", "lease_expires_at", "kernel_lease_owner", "kernel_fencing_token"}
 	columns = append(columns, agentTaskRuntimeProjectionColumns()...)
 	columns = append(columns, harnessAdmissionColumns()...)
 	return append(columns, "payload_json", "created_at", "updated_at")

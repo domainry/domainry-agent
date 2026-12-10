@@ -12,7 +12,7 @@
 
 ## 已完成基线
 
-- [x] Ready Queue 公平状态已从 Run 行拆到 `_agent_run_scheduler_scopes`，单次 Claim 不再随队列宽度批量更新 Run。
+- [x] Ready Queue 公平状态已从 Run 行拆到 `_agent_run_scheduler_scopes`；无业务来源的 `priority` aging 已删除，单次 Claim 不再随队列宽度扫描并批量更新老 Run。
 - [x] PostgreSQL Ready Queue 使用数据库事务、目标行锁、`SKIP LOCKED` 和 Fence，不引入 Redis 双状态锁。
 - [x] Ready Queue 已有唯一领取、语句预算、调度时钟锁等待和宽表查询计划测试。
 - [x] Conversation Task List、Task Work、Task Artifact 已覆盖 1/10/100 条固定 SQL 阶段测试。

@@ -140,7 +140,7 @@ func TestConversationReadyQueueFairnessWritesStayConstantWithQueueWidth(t *testi
 	}
 }
 
-func TestConversationReadyQueueAgingPreventsPriorityStarvation(t *testing.T) {
+func TestConversationReadyQueueOldestEligibleRunPreventsStarvation(t *testing.T) {
 	store, database := openAgentStore(t)
 	repo := newTestConversationStore(t, store)
 	a := conversationTestAuthority()
@@ -160,11 +160,11 @@ func TestConversationReadyQueueAgingPreventsPriorityStarvation(t *testing.T) {
 	low := enqueue("aging-low", a)
 	high := enqueue("aging-high", b)
 	now := time.Now().UTC()
-	old := now.Add(-2 * runPriorityAgingInterval).UnixMilli()
-	if _, err := database.ExecContext(t.Context(), `UPDATE _agent_runs SET priority=0, priority_aged_at=?, created_at=? WHERE run_kind='conversation' AND run_id=?`, old, old, low.ID); err != nil {
+	old := now.Add(-time.Minute).UnixMilli()
+	if _, err := database.ExecContext(t.Context(), `UPDATE _agent_runs SET ready_at=?, created_at=? WHERE run_kind='conversation' AND run_id=?`, old, old, low.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.ExecContext(t.Context(), `UPDATE _agent_runs SET priority=1, priority_aged_at=?, created_at=? WHERE run_kind='conversation' AND run_id=?`, now.UnixMilli(), now.UnixMilli(), high.ID); err != nil {
+	if _, err := database.ExecContext(t.Context(), `UPDATE _agent_runs SET ready_at=?, created_at=? WHERE run_kind='conversation' AND run_id=?`, now.UnixMilli(), now.UnixMilli(), high.ID); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := database.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelSerializable})
@@ -178,7 +178,7 @@ func TestConversationReadyQueueAgingPreventsPriorityStarvation(t *testing.T) {
 	}
 	if !found || candidate.runID != low.ID {
 		_ = tx.Rollback()
-		t.Fatalf("aged candidate=%+v found=%v", candidate, found)
+		t.Fatalf("oldest eligible candidate=%+v found=%v", candidate, found)
 	}
 	if err = tx.Rollback(); err != nil {
 		t.Fatal(err)

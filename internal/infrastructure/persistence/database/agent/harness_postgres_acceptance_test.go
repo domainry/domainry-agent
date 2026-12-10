@@ -790,7 +790,7 @@ func (fixture *postgresHarnessFixture) prepareConversationClaims(testingContext 
 func TestConversationReadyQueuePostgreSQLStatementBudget(t *testing.T) {
 	const (
 		claims                 = 3
-		statementsPerClaim     = int64(13)
+		statementsPerClaim     = int64(12)
 		expectedStatementCount = int64(claims) * statementsPerClaim
 	)
 	for _, takeover := range []bool{false, true} {
