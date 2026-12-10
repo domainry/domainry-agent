@@ -197,12 +197,16 @@ func TestTaskSystemWorkerTakesOverExpiredLeaseWhenRecoveryProbeIsDue(t *testing.
 	}
 
 	scope := agentpersistence.SystemScope{Kind: agentpersistence.AgentSystemScopeKindGlobal, Purpose: "expired lease takeover test"}
+	fixture.postgresql.ResetStatementCount()
 	taken, found, err := repository.ClaimNextAgentTaskRunForWorker(t.Context(), scope, "recovery-owner", now.Add(2*time.Second), time.Minute)
 	if err != nil || !found {
 		t.Fatalf("takeover claim found=%t err=%v", found, err)
 	}
 	if taken.Run.ID != run.ID || taken.Lease.Owner != "recovery-owner" || taken.Lease.FencingToken != initial.Lease.FencingToken+1 {
 		t.Fatalf("takeover claim=%+v initial_fence=%d", taken, initial.Lease.FencingToken)
+	}
+	if statements := fixture.postgresql.StatementCount(); statements != 15 {
+		t.Fatalf("lease takeover statements=%d want=15", statements)
 	}
 }
 
