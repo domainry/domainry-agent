@@ -299,6 +299,122 @@ func TestConversationExecutionUseCasesOwnsFiveDisjointCapabilityPorts(t *testing
 	}
 }
 
+func TestConversationTaskUseCasesOwnsFiveDisjointCapabilityPorts(t *testing.T) {
+	wantPorts := map[string]bool{
+		"conversationTaskStateDependencies":         true,
+		"conversationTaskContentDependencies":       true,
+		"conversationTaskExecutionDependencies":     true,
+		"conversationTaskAuthorizationDependencies": true,
+		"conversationTaskLifecycleDependencies":     true,
+	}
+	assertConversationUseCaseCapabilityPorts(t, "conversationTaskUseCases", "conversationTaskUseCasesDependencies", "conversation_task_dependencies.go", wantPorts, 33)
+
+	state := &conversationUseCaseState{}
+	tasks := (&ConversationService{conversationUseCaseState: state}).bindConversationUseCases().conversationTaskUseCases
+	if tasks.conversationTaskStateDependencies == nil || tasks.conversationTaskContentDependencies == nil ||
+		tasks.conversationTaskExecutionDependencies == nil || tasks.conversationTaskAuthorizationDependencies == nil ||
+		tasks.conversationTaskLifecycleDependencies == nil {
+		t.Fatal("Conversation composition did not bind every Task capability port")
+	}
+}
+
+func assertConversationUseCaseCapabilityPorts(t *testing.T, useCaseName, forbiddenAggregate, dependencyFile string, wantPorts map[string]bool, wantMethods int) {
+	t.Helper()
+	useCases, err := parser.ParseFile(token.NewFileSet(), "conversation_use_cases.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundPorts := map[string]bool{}
+	for _, declaration := range useCases.Decls {
+		general, ok := declaration.(*ast.GenDecl)
+		if !ok || general.Tok != token.TYPE {
+			continue
+		}
+		for _, specification := range general.Specs {
+			typeSpec, ok := specification.(*ast.TypeSpec)
+			if !ok || typeSpec.Name.Name != useCaseName {
+				continue
+			}
+			structure, ok := typeSpec.Type.(*ast.StructType)
+			if !ok {
+				t.Fatalf("%s must be a struct", useCaseName)
+			}
+			for _, field := range structure.Fields.List {
+				identifier, embedded := field.Type.(*ast.Ident)
+				if embedded && wantPorts[identifier.Name] {
+					foundPorts[identifier.Name] = true
+				}
+				ast.Inspect(field.Type, func(node ast.Node) bool {
+					identifier, ok := node.(*ast.Ident)
+					if ok && (identifier.Name == forbiddenAggregate || identifier.Name == "conversationUseCaseGraph" || identifier.Name != useCaseName && strings.HasSuffix(identifier.Name, "UseCases")) {
+						t.Errorf("%s retains aggregate or peer dependency %s", useCaseName, identifier.Name)
+					}
+					return true
+				})
+			}
+		}
+	}
+	for name := range wantPorts {
+		if !foundPorts[name] {
+			t.Errorf("%s capability port %s is not held explicitly", useCaseName, name)
+		}
+	}
+
+	dependencies, err := parser.ParseFile(token.NewFileSet(), dependencyFile, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	foundInterfaces := map[string]bool{}
+	methodOwners := map[string]string{}
+	for _, declaration := range dependencies.Decls {
+		general, ok := declaration.(*ast.GenDecl)
+		if !ok || general.Tok != token.TYPE {
+			continue
+		}
+		for _, specification := range general.Specs {
+			typeSpec, ok := specification.(*ast.TypeSpec)
+			if !ok || !wantPorts[typeSpec.Name.Name] {
+				continue
+			}
+			contract, ok := typeSpec.Type.(*ast.InterfaceType)
+			if !ok {
+				t.Errorf("%s capability port %s is not an interface", useCaseName, typeSpec.Name.Name)
+				continue
+			}
+			foundInterfaces[typeSpec.Name.Name] = true
+			if len(contract.Methods.List) == 0 || len(contract.Methods.List) > 20 {
+				t.Errorf("%s capability port %s has %d members; keep each cohesive and bounded", useCaseName, typeSpec.Name.Name, len(contract.Methods.List))
+			}
+			for _, method := range contract.Methods.List {
+				if len(method.Names) != 1 {
+					t.Errorf("%s capability port %s embeds another interface", useCaseName, typeSpec.Name.Name)
+					continue
+				}
+				name := method.Names[0].Name
+				if owner := methodOwners[name]; owner != "" {
+					t.Errorf("%s dependency %s belongs to both %s and %s", useCaseName, name, owner, typeSpec.Name.Name)
+				}
+				methodOwners[name] = typeSpec.Name.Name
+				ast.Inspect(method.Type, func(node ast.Node) bool {
+					identifier, ok := node.(*ast.Ident)
+					if ok && (identifier.Name == "ConversationService" || identifier.Name == "conversationUseCaseGraph" || strings.HasSuffix(identifier.Name, "UseCases")) {
+						t.Errorf("%s capability %s exposes concrete composition type %s", useCaseName, name, identifier.Name)
+					}
+					return true
+				})
+			}
+		}
+	}
+	for name := range wantPorts {
+		if !foundInterfaces[name] {
+			t.Errorf("missing %s capability interface %s", useCaseName, name)
+		}
+	}
+	if len(methodOwners) != wantMethods {
+		t.Errorf("%s external capability inventory=%d want=%d; classify additions explicitly and remove obsolete dependencies", useCaseName, len(methodOwners), wantMethods)
+	}
+}
+
 func TestConversationConstructionDoesNotInferDependenciesAtRuntime(t *testing.T) {
 	for _, path := range []string{"conversation_service.go", "conversation_repository_ports.go"} {
 		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)

@@ -248,6 +248,7 @@
 - 本次机器可读基线为 `docs/benchmarks/domainry-agent-application-architecture-baseline-2026-12-11.json`，覆盖 55 个包。`internal/application` 的生产/测试文件为 `195/137`、生产/测试行数为 `48,052/20,889`、直接 Import 为 `58`、本模块 Fan-in/Fan-out 均为 `12`。最大构造依赖是 `newConversationPlanInputBatch=9`。
 - Execution 不再持有 56 项聚合接口，改为显式持有 `state=12`、`model=12`、`tool=7`、`source_authorization=19`、`lifecycle=4` 五个互不重叠的 Port。原聚合接口嵌入的 Terminal/Authorized Result 共 7 项里有 4 项是 Execution 自身方法，现由 Execution 直接满足窄策略接口，不再通过 Composition Graph 把自己反向注入自己。
 - 架构测试固定五个 Port 的显式持有、每类最多 20 项、54 项外部能力不得跨类重复，并禁止 Port 暴露 Facade、Peer Use Case 或完整 Graph；Composition 逐项绑定五个 Port，缺少任意一项都会失败。
+- Task 的 32 项聚合接口展开后实际是 33 个外部方法，现拆为 `state=6`、`content=3`、`execution=10`、`authorization=12`、`lifecycle=2` 五个互不重叠的 Port。原先四个批处理入口不再转交聚合 Graph 接口，而由 Task 自身按各批处理的窄接口满足依赖；同一套架构约束固定显式 Port、成员上限、方法唯一归属和 Composition 完整绑定。
 
 验收标准：
 

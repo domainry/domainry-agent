@@ -49,7 +49,11 @@ type conversationModelUseCases struct {
 }
 type conversationTaskUseCases struct {
 	*conversationUseCaseState
-	conversationTaskUseCasesDependencies
+	conversationTaskStateDependencies
+	conversationTaskContentDependencies
+	conversationTaskExecutionDependencies
+	conversationTaskAuthorizationDependencies
+	conversationTaskLifecycleDependencies
 }
 type conversationToolUseCases struct {
 	*conversationUseCaseState
@@ -189,41 +193,6 @@ type conversationModelUseCasesDependencies interface {
 	observeConversationLifecycle(context.Context, agentsdk.ConversationLifecycleEvent)
 }
 
-type conversationTaskUseCasesDependencies interface {
-	conversationAuthorizedResultDependencies
-	conversationDelegationAuthorizationDependencies
-	conversationTaskArtifactDependencies
-	Artifact(context.Context, string, int64, agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactVersion, error)
-	Artifacts(context.Context, agentsdk.ConversationArtifactQuery, agentsdk.ConversationAuthority) (agentsdk.ConversationArtifactPage, error)
-	Cancel(context.Context, string, string, agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error)
-	Resume(context.Context, string, string, agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error)
-	Run(context.Context, string, string, agentsdk.ConversationAuthority) (agentsdk.ConversationRun, error)
-	authorize(agentsdk.ConversationAuthority) error
-	authorizeCollaborationTask(context.Context, agentsdk.ConversationTask, string, agentsdk.ConversationAuthority) error
-	authorizeConversationExecution(context.Context, string, string, string, agentsdk.ConversationAuthority) error
-	authorizeConversationTool(context.Context, agentsdk.ConversationToolAuthorizer, agentsdk.ConversationToolRequest) (agentsdk.ConversationToolAuthorization, error)
-	availableExecutionCatalog(context.Context, agentsdk.ConversationAuthority, []agentsdk.ConversationToolDefinition, map[string]conversationCompiledTool) ([]agentsdk.ConversationToolDefinition, map[string]conversationCompiledTool, error)
-	checkCompletionAssessments(context.Context, agentsdk.ConversationTaskBrief, []agentsdk.ConversationConditionAssessment, agentsdk.ConversationAuthority, string) error
-	checkCompletionReceipts(context.Context, []agentsdk.ConversationResultReference, agentsdk.ConversationAuthority, string) error
-	checkRunSourcesBatch(context.Context, []agentsdk.ConversationRunReference, agentsdk.ConversationAuthority) error
-	collaborationRepository() (persistence.ConversationCollaborationRepository, error)
-	conversationExecutionAgentID(agentsdk.Conversation) string
-	conversationModelByKey(string) agentsdk.ConversationModel
-	conversationToolAvailable(context.Context, agentsdk.ConversationAuthority, string) (bool, error)
-	delegationRunSourceContext(context.Context, agentsdk.ConversationRun, agentsdk.ConversationAuthority) (context.Context, error)
-	dependencyStateCollections(context.Context, []agentsdk.ConversationDelegation, agentsdk.ConversationAuthority) ([][]agentsdk.ConversationDependencyState, error)
-	dependencyStates(context.Context, agentsdk.ConversationDelegation, agentsdk.ConversationAuthority) ([]agentsdk.ConversationDependencyState, error)
-	dispatchConversationQueuedTaskFinishedLifecycle(context.Context, agentsdk.ConversationTask, agentsdk.ConversationAuthority)
-	executionCatalog(context.Context, agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, map[string]conversationCompiledTool, error)
-	freezeConversationAgent(context.Context, string, agentsdk.ConversationAuthority) (*agentsdk.ConversationAgentSnapshot, error)
-	inheritedConversationRunImages(context.Context, string, string, int, agentsdk.ConversationAuthority) ([]agentsdk.ConversationContentBlock, error)
-	registeredExecutionCatalog(context.Context, agentsdk.ConversationAuthority) ([]agentsdk.ConversationToolDefinition, map[string]conversationCompiledTool, error)
-	requireConversationImageModel(context.Context, []agentsdk.ConversationContentBlock) error
-	resolveConversationModelSelectionWithRequirements(*agentsdk.ConversationModelRequestSelection, string, string, conversationModelRoutingRequirements) (*agentsdk.ConversationModelSelection, error)
-	selectConversationAgent(context.Context, *agentsdk.ConversationAgentSnapshot, agentsdk.ConversationAuthority) (context.Context, error)
-	sourceAudit(agentsdk.ConversationAuthority, ...string) *conversationSourceAudit
-}
-
 type conversationToolUseCasesDependencies interface {
 	admitConversationModelInvocation(context.Context, persistence.ConversationClaim, enterpriseconversation.ModelEffectRequest) (conversationModelInvocation, error)
 	appendConversationRunProgress(context.Context, persistence.ConversationClaim, string, string, string, string, string, string) error
@@ -331,7 +300,11 @@ func (service *ConversationService) bindConversationUseCases() *ConversationServ
 		execution.conversationExecutionSourceAuthorizationDependencies = graph
 		execution.conversationExecutionLifecycleDependencies = graph
 		models.conversationModelUseCasesDependencies = graph
-		tasks.conversationTaskUseCasesDependencies = graph
+		tasks.conversationTaskStateDependencies = graph
+		tasks.conversationTaskContentDependencies = graph
+		tasks.conversationTaskExecutionDependencies = graph
+		tasks.conversationTaskAuthorizationDependencies = graph
+		tasks.conversationTaskLifecycleDependencies = graph
 		tools.conversationToolUseCasesDependencies = graph
 		service.conversationAgentUseCases, service.conversationArtifactUseCases = agents, artifacts
 		service.conversationCollaborationUseCases, service.conversationContentUseCases = collaboration, content

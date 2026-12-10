@@ -125,7 +125,7 @@ func (s *conversationTaskUseCases) prepareConversationTaskPlan(ctx context.Conte
 		return agentsdk.ConversationPlan{}, err
 	}
 	validationCtx := context.WithValue(ctx, conversationAgentContextKey{}, run.Agent)
-	if err = newConversationPlanInputBatch(s.conversationTaskUseCasesDependencies, s.repositoryCapabilities().execution.callBatch, s.toolExecutionAdapters, s.repositoryCapabilities().content, s.options, in.Authority, in.ConversationID, in.RunID, in.Step).Validate(validationCtx, plan, catalog); err != nil {
+	if err = newConversationPlanInputBatch(s, s.repositoryCapabilities().execution.callBatch, s.toolExecutionAdapters, s.repositoryCapabilities().content, s.options, in.Authority, in.ConversationID, in.RunID, in.Step).Validate(validationCtx, plan, catalog); err != nil {
 		return agentsdk.ConversationPlan{}, err
 	}
 	return plan, nil
