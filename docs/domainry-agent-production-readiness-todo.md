@@ -40,6 +40,7 @@
 - 2026-12-11 使用当前工作区重新执行相同 1,000 Run 硬门禁，结果仍为 `7.393 SQL/Run`、`129.776 Run/s`，正确性计数仍全部为 `0`。其中固定业务路径为 `7,000` 条 SQL，另有约 `0.078 SQL/Run` 的候选竞争和约 `0.315 SQL/Run` 的恢复/维护探测及事务控制；继续降低后者会直接改变掉队 Run 与崩溃接管延迟，不能仅为压低指标放宽恢复 SLA。证据：`/tmp/domainry-agent-ordinary-task-budget-current-worktree.json`。
 - Ready Queue 终态同步原先按每个 Task 单独执行 `DELETE`，Child Control 一次处理 10 个子任务时因此形成 10 次队列删除。现在同一 Harness Commit 使用一次集合删除和一次多行 upsert；10 个子任务的固定 SQL 从 `34` 降为 `25`，1/10/100 条 Approval 过期仍固定为 `18`。普通 1,000 Task 复测为 `7.388 SQL/Run`、`129.453 Run/s`，正确性计数全部为 `0`；相对 `7.393` 的 5 条差异属于后台探测时序波动，不代表确定性路径低于 7。证据：`/tmp/domainry-agent-ordinary-task-budget-after-batch-ready-queue.json`。
 - 对 `8.856 SQL/Run` 是否还能继续优化已按 SQL 指纹复核。当前工作区再次执行 1,000 个普通 Task 为 `7.399 SQL/Run`、`129.811 Run/s`，其中固定业务路径仍恰好为 `7,000` 条 SQL；额外 `399` 条由 `79` 次候选竞争和恢复/维护轮询、事务控制构成，正确性计数全部为 `0`。在现有“Go 纯状态机 + PostgreSQL 唯一事实源 + Workflow 外部回调防重 CAS”语义下，固定 7 次已是合理下限；不得为了把 7 改成 6 而把 Kernel 逻辑复制进 SQL、取消外部回调领取，或放宽崩溃接管 SLA。证据：`/tmp/domainry-agent-ordinary-task-budget-current-final.json`。
+- 提交 `30d0ceb2599d02fa9e51d742c0f843118bbb8e40` 将复杂路径从散落行为测试收敛为 PostgreSQL 精确增量预算：Tool 预留/结算分别 `6/6`，Memory 冻结 `4`，审批等待/恢复 `8/16`，终态失败 `11`，重试调度 `10`，过期 Lease 接管 `15`（相对稳态 Claim `5` 增加 `10`）。Memory Candidate 的 8 条集合创建/幂等重放继续固定为 `6/3`，1/10/100 条审批过期继续固定为 `18`。这些是能力被显式触发时的操作预算，不是可以机械相加的完整 Run 总数；无 Tool/Memory/审批/重试时不会执行这些阶段。完整持久化包以本地 PostgreSQL 在 `92.558s` 内通过，机器可读证据：`docs/benchmarks/agent-task-incremental-statement-budget-v1.json`。
 - Conversation Interaction 过期维护曾在容量配置的 `5ms` Run Poll 下每 `50ms` 打开一次空只读事务；正常 Interaction TTL 为 `24h`，该频率没有业务价值。过期探测现在不会早于“首个 Interaction 可能过期”的时间，短 TTL 仍保持短周期，普通 TTL 最快每秒一次。相同口径下由 `7.868` 降为 `7.393 SQL/Run`，减少 `475` 条 SQL；剩余高于确定性边界的约 `0.393 SQL/Run` 主要来自崩溃恢复探测和少量 Claim 竞争。
 - 普通 Conversation 已建立独立 1,000 Run 诊断口径。根因不是 PostgreSQL 单表并发能力，而是一个业务 Run 被 Application/Repository 拆成大量重复读取和小事务：旧基线为 `140.434 SQL/Run`，第一轮收敛后仍为 `113.877 SQL/Run`、`19.337 Run/s`。
 - Conversation 输入授权现由 PostgreSQL Engine 用单条原子 CTE 同时更新 Authorization Epoch、Run Event Sequence 和不可变 Event；Model Input 冻结也由 PostgreSQL Engine 用单条 CTE 同时提交 Step Input、Context Lineage、`context.assembled` Event 和 Run Context，SQLite/MySQL 仍由各自 Engine 实现同一 Port 的事务语义，Repository 未按数据库名称分支。进一步复核发现同一冻结输入曾在 Orchestrator Admission、Effect Prepare 和 Effect Invoke 三处都完整重授权并落 `context.input_admitted`：Admission 不是最终撤权屏障，Prepare 只需要校验并冻结授权 revision，只有 Invoke 前才真正放行 Provider。现在删除 Admission 的重复检查，Effect Prepare 保留完整来源校验但不写 admission，Invoke 前再次校验、核对冻结 revision 并且只落一次最终放行事实；安全检查没有减少为一次。
@@ -93,7 +94,7 @@
 - [x] 新执行直接复用已领取的不可变 Provider 输入；只有租约接管/崩溃恢复才从数据库重建，不在正常路径重复读取完整 Run。
 - [x] 普通成功路径保留五个业务边界：Admission、Claim+Start、Provider Dispatch、Provider Settle+Run Complete、Workflow ACK；Workflow 外部调用增加数据库 CAS 领取，不新增业务状态边界，并阻止正常线程与恢复线程重复回调。
 - [x] 以“单 Provider、无 Tool、无 Memory、无审批、无重试”的 Task 为硬门禁：完整 Run 最多 `10` 次数据库往返，越低越好；BEGIN/COMMIT、空表查询和恢复扫描均计入，不修改统计口径掩盖结果。当前实测 `7.393 SQL/Run`。
-- [ ] Tool、Memory、审批、失败、重试和租约接管分别建立增量预算，不得让复杂路径成本重新无条件施加到普通 Run。
+- [x] Tool、Memory、审批、失败、重试和租约接管分别建立增量预算，不得让复杂路径成本重新无条件施加到普通 Run。
 
 实现范围：
 

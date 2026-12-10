@@ -1,0 +1,71 @@
+{
+  "contract_version": "domainry.agent.task-incremental-statement-budget.v1",
+  "source_commit": "30d0ceb2599d02fa9e51d742c0f843118bbb8e40",
+  "source_modified": false,
+  "environment": {
+    "go_version": "go1.27.1",
+    "postgresql_version": "16.16 (Debian 16.16-1.pgdg13+1)",
+    "os": "darwin",
+    "architecture": "arm64",
+    "logical_cpu": 10
+  },
+  "baseline": {
+    "scenario": "single Provider, no Tool, no Memory, no approval, no retry",
+    "fixed_business_statements_per_run": 7,
+    "observed_statements_per_run": 7.399,
+    "observed_overhead_statements_per_run": 0.399,
+    "overhead_policy": "accepted; recovery and contention probes remain enabled"
+  },
+  "budgets": {
+    "tool": {
+      "test": "TestPostgreSQLTaskComplexPathIncrementalStatementBudgets/tool_reservation",
+      "reservation_statements": 6,
+      "settlement_statements": 6
+    },
+    "memory": {
+      "freeze_test": "TestPostgreSQLTaskComplexPathIncrementalStatementBudgets/memory_freeze",
+      "freeze_statements": 4,
+      "candidate_batch_test": "TestConversationMemoryCandidateBatchPersistsPhysicalLineageAndReplays",
+      "candidate_batch_size": 8,
+      "candidate_create_statements": 6,
+      "candidate_replay_statements": 3
+    },
+    "approval": {
+      "lifecycle_test": "TestPostgreSQLTaskComplexPathIncrementalStatementBudgets/approval_wait_and_resolution",
+      "wait_statements": 8,
+      "resolution_statements": 16,
+      "expiry_test": "TestExpireTaskApprovalsUsesOneReadAndOneCommitBatch",
+      "expiry_batch_widths": [
+        1,
+        10,
+        100
+      ],
+      "expiry_batch_statements": 18
+    },
+    "terminal_failure": {
+      "test": "TestPostgreSQLTaskComplexPathIncrementalStatementBudgets/terminal_failure",
+      "statements": 11
+    },
+    "retry_schedule": {
+      "test": "TestPostgreSQLTaskComplexPathIncrementalStatementBudgets/retry_schedule",
+      "statements": 10
+    },
+    "lease_takeover": {
+      "test": "TestTaskSystemWorkerTakesOverExpiredLeaseWhenRecoveryProbeIsDue",
+      "steady_state_claim_statements": 5,
+      "takeover_claim_statements": 15,
+      "incremental_statements": 10
+    }
+  },
+  "interpretation": {
+    "unit": "PostgreSQL statements per explicitly invoked operation unless a batch width is stated",
+    "additive_total_run_budget": false,
+    "ordinary_path_charged_when_feature_absent": false,
+    "regression_policy": "exact statement equality; any increase fails the owning test"
+  },
+  "verification": {
+    "command": "go test ./internal/infrastructure/persistence/database/agent -count=1",
+    "result": "passed",
+    "duration_seconds": 92.558
+  }
+}
