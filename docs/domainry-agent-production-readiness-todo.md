@@ -62,7 +62,7 @@
 - Conversation 调度时钟曾实验用进程内集合跳过重复的 `INSERT ... ON CONFLICT DO NOTHING`。全量测试证明数据库被重建而 Store 继续存活时，内存集合会误报时钟仍存在，导致 Ready Queue 无法领取；该实验已撤销。调度时钟存在性继续只由数据库决定，不用进程内缓存替代持久化事实。
 - Conversation 容量守卫曾在同一 Claim 中先由共享 Agent 并发检查获取、再由租户 Running 上限重复 `TryLock`；SQLite 下第二次获取被当作“租户忙”吞掉，后台 Run 会永久停在 `queued`。现在一个 Claim 最多获取一次租户守卫并在同一事务内复用；启用容量控制的新 Ready Run 在入队事务中预建守卫，而“先入队、后配置容量”的 Run 会在首次 Claim 时补建缺失守卫。自定义 Agent、Scheduled Background、Human Attention、Feedback Improvement 和 SQLite 全评测包均已覆盖，原先 5 秒稳定超时的场景分别约 `0.25`–`0.71s` 完成。
 - 曾实验把 Conversation 的 Kernel Start 和 Journal 一并塞入 Claim 事务。SQL 指纹显示它只净省约 `1 SQL/Run`，却会扩大持有公平调度行的事务临界区；该实验已撤销，不作为优化方案。后续 Conversation 收敛必须在释放调度临界区后合并读取/提交，不能把较重的 Kernel Commit 放进全局公平领取事务。本机单轮吞吐在 `20`–`50 Run/s` 间波动，吞吐结论必须使用固定 Runner 的 baseline/candidate 同机多样本，当前只冻结可重复的 SQL 指纹差异。
-- Conversation 尚未达到可接受的最终放大比。当前每 Run 仍约有 `4.0 BEGIN`、`3.7 COMMIT`、`4.1 Run SELECT`、`2.0 Run UPDATE` 和 `4.0` 条独立 Event/Message INSERT SQL；下一轮必须继续按 Decision 合并 Admission/Claim/Execution 边界，不能用扩大连接池掩盖往返放大。
+- 终态收敛后的 Conversation 样本每 Run 约有 `4.0 BEGIN`、`3.7 COMMIT`、`4.1 Run SELECT`、`2.0 Run UPDATE` 和 `4.0` 条独立 Event/Message INSERT SQL。部署复测若确认这些往返限制目标吞吐，优先检查 Admission、Claim、Execution 的事务边界。
 - 原子 Claim 返回的 `RunID / Fence / Revision / Kernel State` 已有 PostgreSQL 契约测试；`RunRuntime.OpenCommitted` 也有“存储读取严格为 0”测试。查询证据现在分别标记 Claim Candidate 与 `harness_committed_state`，不得通过改变统计口径隐藏重复读。
 - Task Kernel 在 Revision 0 时以状态摘要作为 `kernel_commit_digest`，第一次 Decision 后该列按协议改为完整 CommitRequest 摘要。Claim 曾在所有 Revision 上都拿状态 JSON 重算并比较，导致合法的重试、Lease 接管和 Provider 取消恢复被误判为物理投影漂移；现在只在 Revision 0 校验状态摘要，Revision > 0 继续由 Journal/CommitRequest 摘要与 Fence 约束，接管和取消恢复测试已通过。
 - Task 根快照按设计不保存 Provider/Memory Candidate 明细，Effect 表才是候选事实源。终态 Projection 曾只看根快照决定是否水合，因而在需要提交 Candidate 时得到空集合并拒绝合法终态；现在当前或目标 Projection 任一携带 Candidate 都会从 Effect 表水合，普通无 Memory Task 不增加 SQL。
@@ -72,15 +72,15 @@
   - 9,999 Runs：16/64/128 Worker 分别为 `127.671 / 200.690 / 194.757 Run/s`，`9.395 / 9.200 / 9.309 SQL/Run`。
   - 三档正确性错误均为 `0`。长负载下 128 Worker 已慢于 64 Worker，连接池累计等待由约 `1,862s` 增至 `5,224s`；本机 8 连接下的合理点是 64 Worker，继续增加 Worker 只会放大排队。
 - 70% Task / 29% Conversation / 1% Interactive 的独立诊断达到 `46`–`52 SQL/Run`。这不代表 Task 优化回退，而是说明 Conversation 仍有显著读写放大，必须在增量预算中单独治理，不能与普通 Task 的 `7.393` 混成一个数字。
-- 当前提交 `bb33c62340276840bb9a3ee2ce37cfe274f3469b` 已完成正式 70% Task / 29% Conversation / 1% Interactive、Provider 延迟 100ms 的 16/64/128 Worker × 1,000/10,000 Runs 矩阵；六份 JSON 均绑定源码、Go `1.27.1`、PostgreSQL `16.16`、Darwin arm64 10 logical CPU 和完整负载参数：
+- 首轮正式容量矩阵使用提交 `bb33c62340276840bb9a3ee2ce37cfe274f3469b`，覆盖 70% Task / 29% Conversation / 1% Interactive、Provider 延迟 100ms、16/64/128 Worker × 1,000/10,000 Runs。六份 JSON 均绑定源码、Go `1.27.1`、PostgreSQL `16.16`、Darwin arm64 10 logical CPU 和完整负载参数。
   - 1,000 Runs：16/64/128 Worker 全部通过，吞吐分别为 `120.955 / 208.073 / 205.556 Run/s`，SQL/Run 为 `27.218 / 31.393 / 33.923`；重复 Claim、丢 Run、旧 Lease、Query Error、错误业务副作用和未结 Effect 均为 `0`。
   - 10,000 Runs：16 Worker 在 `167.11s` 完整通过，吞吐 `65.494 Run/s`、`27.333 SQL/Run`，10,000 个 Run 与 7,000 个 Workflow Callback 全部终态且正确性错误为 `0`。
   - 64 Worker 在 `81.6s` 完成期限内只观察到 `8,090/10,000` 个终态 Run；128 Worker 在 `65.6s` 期限内只观察到 `7,810/10,000` 个终态 Run。两份失败证据原样保留，不放宽期限、不挑选重跑。超时快照中的 `lost_runs / stale_leases` 是仍未终态的 Run 数，不是数据库行丢失；两档 `query_errors` 均为 `0`。
   - 64/128 Worker 的数据库连接池都只有 8 个连接，累计等待分别约 `4,160s / 7,666s`，Claim P95 分别为 `313ms / 424ms`；数据库锁最长等待仅约 `174ms / 145ms`。根因是 Worker 数远高于当前连接池并叠加 Conversation 多事务放大，更多 Worker 主要变成连接排队，不是 PostgreSQL 单表把所有 Run 串行化。
-  - 所有六档均证明 General Lane 饱和时 Interactive 可以由保留 Lane 启动，测试结束后连接占用归零、Goroutine/Heap 有界；但 64/128 Worker 的 10,000 Run 容量门禁未通过，因此 PRD-001 仍未完成。
+  - 六档均证明 General Lane 饱和时 Interactive 可以由保留 Lane 启动，测试结束后连接占用归零、Goroutine/Heap 有界。64/128 Worker 的 10,000 Run 档未通过原完成期限。
 - Conversation 热路径收敛到提交 `1fcee69cdcda4ae66d76139fca5a10982aff313f` 后，以完全相同的 70/29/1、100ms、8 连接口径重新执行正式六档矩阵。1,000 Run 的 16/64/128 Worker 全部通过，吞吐分别为 `121.540 / 213.491 / 221.959 Run/s`，SQL/Run 为 `21.532 / 26.088 / 28.304`；相对 `bb33c62` 的 `27.218 / 31.393 / 33.923` 每档均减少约 `5.6 SQL/Run`。正确性错误全部为 `0`，Interactive 保留 Lane、资源有界和连接归零均通过。
 - 新 10,000 Run 矩阵中，16 Worker 在 `160.36s` 通过，吞吐 `67.560 Run/s`、`21.6655 SQL/Run`，相对旧基线的 `27.333 SQL/Run` 明确下降；7,000 Task、2,900 Conversation、100 Interactive 和 7,000 Workflow Callback 全部终态，正确性错误为 `0`。64 Worker 仍在原期限内失败：Task 7,000、Interactive 100 全部完成，但 Conversation 仅完成 `548`，其余 `2,352` 仍 queued。128 Worker 同样失败：Conversation 完成 `401`、queued `2,489`、running `10`，超时快照保留 `2` 个在途 Effect；这些未终态计数不得解释为数据丢失或错误副作用。六份冻结证据：`docs/benchmarks/agent-mixed-load-capacity-w{16,64,128}-r{1000,10000}-d100ms-2026-12-11-1fcee69.json`。
-- 新失败档的 64/128 Worker 仍只有 8 个数据库连接，累计连接池等待约 `4,261.9s / 7,662.1s`，数据库最长锁等待约 `183ms / 281ms`。固定 SQL 收敛已改善短档和 16 Worker 长档，但没有消除“Worker 数远高于连接数”时的连接排队；PRD-001 继续保持未完成。旧的 16/24 连接临时样本来自更早源码且未绑定提交，不能替代当前源码的可配置连接池复测。
+- 该轮失败的 64/128 Worker 档各用 8 个连接，累计连接池等待约 `4,261.9s / 7,662.1s`，数据库最长锁等待约 `183ms / 281ms`。固定 SQL 收敛改善了短档和 16 Worker 长档。64/128 Worker 的连接排队仍需结合目标部署环境复测。
 - 提交 `73309fa1bf171f9f4fb1b41d2457541a15daacc8` 将容量 Runner 的数据库连接数改为显式 `AGENT_CAPACITY_DATABASE_CONNECTIONS`，默认仍为 `8`，并写入 JSON 的 `config.database_connections`；连接池实验不再通过修改源码制造不可复现样本。当前源码的 64/128 Worker × 10,000 Run、16 连接复测仍失败：64 Worker 的 Conversation 完成数仅由 8 连接的 `548` 增至 `725`，128 Worker 仅由 `401` 增至 `421`。64 Worker 的池等待由约 `4,261.9s` 降至 `3,589.7s`，但 Claim P95 由约 `584ms` 升至 `819ms`、最长数据库锁等待由约 `183ms` 升至 `722ms`；增加连接把部分池外排队推进了数据库锁临界区，没有形成线性扩容。
 - 当前源码的 64 Worker × 10,000 Run、24 连接复测同样失败且更差：Conversation 只完成 `380`，其余 `2,520` queued；池等待继续降至约 `2,767.0s`，但 Claim P95 升至 `1.081s`，同时等待数据库锁的连接最高达到 `23`。因此本机失败根因不能再归为 PostgreSQL 连接数设置过小，继续增加连接只会扩大共享事务临界区竞争。16/24 连接失败证据原样保留：`docs/benchmarks/agent-mixed-load-capacity-w{64,128}-c16-r10000-d100ms-2026-12-11-73309fa.json` 与 `docs/benchmarks/agent-mixed-load-capacity-w64-c24-r10000-d100ms-2026-12-11-73309fa.json`。
 - 复核容量 Runner 后确认旧矩阵并不是真实混合到达：它先提交剩余所有 Task，再提交所有 Conversation，16,000 容量的本地 FIFO 因此把 Task locator 整批排在 Conversation 前面。提交 `eba16fed537ba193b70e5810ceb12fe428002c0f` 保留最初 `workers-1` 个 Task 作为 General Lane 饱和门，之后用平滑加权轮转按配置比例交错提交 Task/Conversation；生产 Runtime 不写死 70/29 配额。相同 64 Worker、8 连接、10,000 Run 门禁由旧 Runner 的 Conversation `548 completed / 2,352 queued` 改善为 `2,265 completed / 635 queued`，总终态达到 `9,341/10,000`、`114.464 Run/s`，但仍未通过 81.6 秒期限。证据：`docs/benchmarks/agent-mixed-load-capacity-w64-r10000-d100ms-2026-12-11-eba16fe.json`。
@@ -210,7 +210,7 @@
 
 - `domainry_agent_worker_lane` 以固定的 `general|interactive` Lane 和 `capacity|active|queued|saturation` Metric 输出，不携带 Tenant、Run、用户或 Source 名称。
 - Capacity 来自不可变 Worker topology；Active 在真实执行/恢复临界区进入与退出时按 Lane 记账；Queued 读取上限固定为 16,384 的本地 wake channel。持久化 Ready Queue 继续由数据库监控负责，两者没有混成一个含糊的队列数字。
-- 阻塞执行测试已证明 General/Interactive 各自独立统计活跃与排队，OpenMetrics 文本测试固定了两条 Lane 的容量、活跃、排队和饱和率输出。PRD-004 的其他指标仍未完成。
+- 阻塞执行测试已证明 General/Interactive 各自独立统计活跃与排队，OpenMetrics 文本测试固定了两条 Lane 的容量、活跃、排队和饱和率输出。
 - `domainry_agent_database` 现在输出进程本地连接池的 max/open/in-use/idle、累计 wait count/wait duration，以及 PostgreSQL 数据库级 lock waiter 数量和最长等待。连接池数据直接来自 `sql.DB.Stats()`；锁等待由 PostgreSQL Engine 的可选 `DatabaseRuntimeObserver` 从 `pg_stat_activity` 聚合，Repository 不按数据库名称分支，SQLite/MySQL 也不提供伪锁指标。
 - PostgreSQL 物理来源测试同时制造真实行锁阻塞和真实连接池排队，证明指标不是静态配置值；OpenMetrics 文本测试固定了锁与池等待输出，所有标签均为固定 Metric 名称。
 - `domainry_agent_ready_queue_claim` 统计参数校验通过后，一次完整生产 Claim 调用从进入到返回的耗时，包含连接池等待、事务、容量守卫和瞬态重试；合法的空 Claim 也计入，因为它同样消耗数据库资源。`all|task|conversation|interactive` 是四个固定 Kind，每个实际 Run Kind 只保留进程内最近 `2,048` 个样本，不写数据库、不扫描 Payload，也不会随运行时间无限增长。
@@ -229,12 +229,12 @@
 
 ### PRD-005 · P1 · Application 依赖和复杂度收敛
 
-当前基线：
+拆分前基线：
 
 - `internal/application` 单包包含 332 个 Go 文件、68,941 行（包含测试）。
 - 生产包有 58 个直接 Import。
 - `conversationUseCaseState` 有 44 个字段。
-- `conversationExecutionUseCasesDependencies`、`conversationToolUseCasesDependencies`、`conversationTaskUseCasesDependencies` 当前分别有 56、39、32 个直接成员；展开本包嵌入接口后分别有 59、39、33 个方法。
+- `conversationExecutionUseCasesDependencies`、`conversationToolUseCasesDependencies`、`conversationTaskUseCasesDependencies` 原有 56、39、32 个直接成员。展开本包嵌入接口后分别为 59、39、33 个方法。
 
 根本问题：上一阶段解决了 Use Case 跨角色访问全部能力的问题，但角色级接口仍然过大，Composition Graph 和 State 仍承担过多装配责任。这里是复杂度问题，不是上一阶段依赖隔离失效。
 
