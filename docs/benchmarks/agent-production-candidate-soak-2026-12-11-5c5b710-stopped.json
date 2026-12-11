@@ -1,0 +1,60 @@
+{
+  "contract_version": "domainry-agent-soak-manual-stop-v1",
+  "source_commit": "5c5b7108d6b0dd1e5ea10033248d3d9777fac337",
+  "status": "stopped_by_request",
+  "formal_soak_passed": false,
+  "configured_duration_seconds": 86400,
+  "observed_process_elapsed_seconds": 6097,
+  "test_exit": {
+    "reason": "SIGTERM",
+    "exit_code": 1,
+    "elapsed_seconds": 6114.782
+  },
+  "cleanup": {
+    "test_process_exited": true,
+    "temporary_schema_removed": true,
+    "existing_postgresql_container_healthy": true
+  },
+  "config": {
+    "workers": 16,
+    "database_connections": 8,
+    "runs_per_wave": 1000,
+    "task_percent": 70,
+    "conversation_percent": 29,
+    "interactive_percent": 1,
+    "provider_delay_ms": 100,
+    "sample_interval_seconds": 60,
+    "wave_idle_seconds": 300
+  },
+  "process": {
+    "pid": 67616,
+    "rss_kib": 50320
+  },
+  "database_snapshot": {
+    "observed_at": "2026-12-11T00:59:19.637163+00:00",
+    "postgresql_version": "16.16 (Debian 16.16-1.pgdg13+1)",
+    "schema": "domainry_test_5e6b6c174eeafafcb169264c",
+    "total_runs": 20000,
+    "terminal_runs": 20000,
+    "run_statuses": {
+      "task": {
+        "succeeded": 14000
+      },
+      "conversation": {
+        "completed": 5800
+      },
+      "interactive": {
+        "completed": 200
+      }
+    },
+    "outbox_backlog": 0,
+    "reconciliation_backlog": 0,
+    "unsettled_effects": 0,
+    "stale_leases": 0,
+    "relation_bytes": {
+      "table": 209240064,
+      "index": 216465408,
+      "total_including_toast": 873496576
+    }
+  }
+}

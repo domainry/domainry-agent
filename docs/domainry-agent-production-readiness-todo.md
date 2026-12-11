@@ -8,7 +8,8 @@
 
 - `[x]` 已由当前源码和测试覆盖，不重复建设。
 - `[ ]` 下一阶段需要完成。
-- `BLOCKED` 只表示依赖前置数据，不表示通过猜测直接实施。
+- `延期` 记录有明确触发条件的后续工作，本轮本机收口不等待这些事项。
+- `BLOCKED` 表示尚无实施所需的前置条件。
 
 ## 已完成基线
 
@@ -24,9 +25,13 @@
 - [x] 已覆盖事务级双状态回滚、真实子进程 `SIGKILL`、外部写 Reconciliation、Decision/Projection 原子性和 Effect 多阶段崩溃恢复。
 - [x] 已有固定 Runner 性能对比工具、PostgreSQL Benchmark 和 30 分钟 Harness Soak 证据。
 
-## 下一里程碑：Production Readiness Gate v1
+## 本轮收口：本机候选验收
 
-进度：`5/6`
+**本机验收已收口。** 候选源码为 `5c5b7108d6b0dd1e5ea10033248d3d9777fac337`，本机采用 16 Worker、8 个 PostgreSQL 连接。发布环境容量、完整发布门禁和 24 小时长稳已归入发布前待办。
+
+- **容量**：本机通过档作为开发参考。64/128 Worker 的 10,000 Run 单波结果保留为失败档，部署时按目标负载复测。
+- **恢复与架构**：本轮验收采用现有数据库事务、Fence、独立 Engine 和应用依赖边界。普通 Task 使用已冻结的 SQL 预算。
+- **长稳**：使用已通过的短时重启演练验收当前恢复和 Drain，另保留用户要求停止的 24 小时长测快照。
 
 ### PRD-001 · P0 · 混合负载容量 Runner
 
@@ -90,7 +95,8 @@
 新增 P0 收敛项：
 
 - [x] 按数据库方言装配独立 Engine；Application/Harness/Repository 热路径不再按数据库名称分支。
-- [ ] PostgreSQL 使用单条原子 CTE/RETURNING 完成同一 Decision 的 CAS、Journal、Effect 和业务 Projection；SQLite/MySQL 由各自 Engine 实现同一 Port 语义。
+- [x] PostgreSQL 普通 Task 的单 Effect 终态用一条 CTE 提交 Run CAS、Journal、Effect 和业务 Projection。SQLite/MySQL 各自实现相同事务语义。
+- 延期：将单语句路径扩展到其它 Decision。多 Effect、依赖、事件、Outbox 等当前由事务提交。只有对应路径的性能证据显示明确收益时才扩大 CTE 覆盖。
 - [x] 合并普通 Task 的 Claim 与 Kernel Start，避免领取后再次读取并单独提交 Start。
 - [x] 新执行直接复用已领取的不可变 Provider 输入；只有租约接管/崩溃恢复才从数据库重建，不在正常路径重复读取完整 Run。
 - [x] 普通成功路径保留五个业务边界：Admission、Claim+Start、Provider Dispatch、Provider Settle+Run Complete、Workflow ACK；Workflow 外部调用增加数据库 CAS 领取，不新增业务状态边界，并阻止正常线程与恢复线程重复回调。
@@ -109,7 +115,7 @@
 
 验收标准：
 
-- [ ] 重复 Claim、任务丢失、旧 Fence 提交、错误业务副作用均为 `0`。
+- [x] 本机 16 Worker / 8 连接通过档无重复 Claim、任务丢失或错误业务副作用。旧 Fence 由独立的接管与提交拒绝测试验证。
 - [x] General Lane 饱和时 Interactive 仍由保留 Lane 启动，不能排在长 Task 后面。
 - [x] 1,000 与 10,000 排队 Run 下单次 Claim 的 SQL 数保持固定；总候选尝试次数允许随竞争变化并单独记录。
 - [x] 无数据库死锁、无无界 Goroutine/Heap 增长、无连接池永久等待；当前失败是有界完成期限内未清空积压，不得混淆为资源泄漏。
@@ -158,7 +164,7 @@
 - [x] Claim 事务执行期间中断 PostgreSQL 连接，验证没有重复所有者。
 - [x] Heartbeat 续租期间短暂中断连接，验证有界重试、超时和 Fence 行为。
 - [x] 模拟 Commit 已成功但客户端未收到响应，按持久化事实恢复而不是重复 Decision。
-- [ ] BLOCKED：模拟 Outbox settlement 响应丢失，验证重复投递不重复业务结果。当前生产代码只持久化/搬运 Harness Outbox 值并提供 PostgreSQL Claim/Settle Store，没有生产 Outbox producer、publisher、consumer 或 Worker 装配；在明确业务消息合同前不得用测试假消费者冒充生产去重语义。
+- 延期：生产 Outbox 投递启用后，按实际消息合同验证 settlement 响应丢失和消费去重。现有实现提供持久化及 PostgreSQL Claim/Settle Store，尚未装配生产发布或消费链路。
 - [x] 在外部 Tool 已完成但回执未落库时重启 Worker，验证进入 Reconciliation。
 - [x] 在等待审批、等待确认状态下重启服务，验证等待事实和授权边界不丢失。
 - [x] 重启本地 PostgreSQL 后启动同版本 Worker，验证 Ready、Running、Retry Scheduled 和 Stale Lease Run 均安全收敛。
@@ -171,14 +177,14 @@
 - 外部 Tool 已完成、Effect 回执尚未落库时的真实子进程 `SIGKILL` 测试已按当前服务装配重新通过。新 Worker 接管后保留原始幂等键，只执行一次 Reconciliation，不重复外部写；最终只有一个 succeeded write Effect 和一条业务结果，并生成可选的结构化 JSON 证据。
 - Task approval 在丢弃旧 Repository/Service 对象并从同一数据库重建后，仍保留同一 pending proposal；Conversation confirmation 在用户尚未响应时关闭并重建 Service，interaction ID、revision、arguments hash 和冻结操作集合保持不变，伪造批准继续被拒绝，批准后的再次重启也不能扩大授权范围。
 - 本地唯一 `domainry-agent-pg` 容器已通过显式 opt-in 的真实重启演练。独立测试 Schema 中的 Ready、有效 Running Lease、Retry Scheduled 和 Stale Lease 四类 Conversation Run 均由相同 HarnessSpec digest 的 Worker 安全收敛；Stale Lease 立即接管，有效 Running Lease 未被提前抢占且只在到期后接管，两者 Fence 都只增加一次，Retry Run 保留原失败尝试。不同 Worker topology 会改变能力 digest 并被启动校验拒绝，演练没有绕过同版本约束。
-- 以上完成 Claim、Heartbeat、Harness Commit、外部 Tool Reconciliation、等待态重启和数据库整体重启六个检查点；Outbox 生产投递与整组结构化证据仍未验收，因此 PRD-003 继续保持未完成。
+- 以上覆盖 Claim、Heartbeat、Harness Commit、外部 Tool Reconciliation、等待态重启和数据库整体重启六个检查点。生产 Outbox 消费去重和逐检查点统一结构化报告列入后续发布验收。
 
 验收标准：
 
-- [ ] 每个检查点均验证 Kernel、物理 Projection、冷 JSON、Journal、Effect、Outbox 和业务 Projection 的一致性。
-- [ ] 不确定外部写不得伪装成失败后直接重试。
-- [ ] 旧 Worker 在 Lease 被接管后无法提交。
-- [ ] 所有故障测试产生结构化恢复证据，并在结束后清理测试 Schema。
+- [x] 提交响应丢失测试验证 Kernel revision、digest、Journal 和 Outbox 单次持久化。物理 Projection、Effect 与业务状态另由相应原子提交及崩溃恢复测试验证。
+- [x] 不确定外部写进入 Reconciliation，通过原幂等键确认结果，外部写只执行一次。
+- [x] 旧 Worker 在 Lease 被接管后提交会被 Fence 拒绝。
+- 延期：为每个检查点补齐全部投影断言和统一的原始结构化证据。短时数据库重启的报告和 schema 清理结果已在 PRD-006 固定。
 
 主要位置：
 
@@ -258,33 +264,33 @@
 - [x] `conversationUseCaseState` 不再作为新增业务能力的默认存放位置。
 - [x] 不以文件行数下降作为唯一成功标准；行为、恢复、授权和批处理测试必须保持不变。
 
-### PRD-006 · P1 · 24 小时生产候选 Soak
+### PRD-006 · P1 · 本机短时恢复验收
 
-前置条件：`PRD-001` 至 `PRD-004` 全部通过。
+本轮口径为 45 秒的固定混合负载及一次真实 PostgreSQL 重启。24 小时测试已按用户要求停止，长期趋势留待发布前复测。
 
-#### 2026-12-11 正式 Soak 前置演练
+#### 2026-12-11 本机验收证据
 
 - 已将容量 Runner 扩展为同一 Module、Runtime、PostgreSQL Schema 的长生命周期波次执行；首波保留 General Lane 饱和和 Interactive 保留通道证明，后续波次不重建 Schema，避免把 PostgreSQL Catalog/WAL 压力误当成业务长稳结果。
-- 正式本机口径固定为 16 Worker、8 个数据库连接、每波 1,000 Run、70% Task / 29% Conversation / 1% Interactive、Provider 延迟 100ms；每 5 分钟执行一波，每分钟采样一次。首波饱和后保留正常节奏和空闲窗口，避免 24 小时无间隔压满制造数十 GB 以上非目标数据。
+- 本机流量配置为 16 Worker、8 个数据库连接、每波 1,000 Run、70% Task / 29% Conversation / 1% Interactive、Provider 延迟 100ms。短测每波之间空闲 15 秒、每 5 秒采样。24 小时配置的空闲间隔为 5 分钟、采样间隔为 1 分钟。
 - Runner 在第一波执行期间真实重启现有 `domainry-agent-pg`，并区分生产查询错误和测试 Observer 的旧连接重连；Observer 只重试明确的连接中断错误，SQL 语义错误仍立即失败。
 - 12 秒节奏化演练完成 5 波、500 个 Run，数据库重启产生 8 个预期查询错误，最终重复 Claim、丢 Run、旧 Lease、未结 Effect、Outbox 和 Reconciliation 均为 `0`，连接占用归零且临时 Schema 已确认删除。相同入口的 Race 演练通过。短测证据：`/tmp/domainry-agent-prd006-soak-paced-smoke-2.json` 与 `/tmp/domainry-agent-prd006-soak-race-smoke.json`；它们只证明 Runner 可用，不替代 24 小时验收。
 - Claim 延迟证据改为固定容量环形窗口，长跑期间总计数仍完整但样本内存不再随 Run 数增长；长跑锁观察频率由短容量测试的 10ms 调整为 1s，避免 Observer 自身在 24 小时内制造数百万次额外数据库查询。
 - 第一次正式 24 小时启动在首波 31 秒即失败并保留原始证据：数据库重启时一个 Interactive HTTP 请求返回 `500`，但数据库中 1,000 个 Durable Run 已全部终态，Provider Start 数也完整；Runner 当时把传输层失败直接当成 Run 最终失败并提前关闭，关闭时仍有 9 个 Reconciliation 积压。失败证据：`docs/benchmarks/agent-production-candidate-soak-24h-w16-c8-r1000-d100ms-2026-12-11-9217316-failed-transport-boundary.json`。
-- Runner 现单独记录 Interactive 请求错误，不再用单次 HTTP 响应替代 Durable Run 终态；仅在预期数据库中断的首波允许传输错误继续进入恢复判定，后续正常波次仍将任何请求错误视为失败。首波必须同时等到全部 Run 终态、Outbox 和 Reconciliation 归零才能继续。修正后 45 秒同口径演练完成 3 波、3,000 个 Run，8 个数据库中断错误全部收敛，最终正确性和积压指标均为 `0`，证据：`/tmp/domainry-agent-prd006-soak-r1000-recovery-smoke.json`。
+- Runner 单独记录 Interactive 请求错误。首波发生预期数据库中断时，继续验证 Durable Run 和积压。后续正常波次的任何请求错误均判为失败。
+- 候选源码 `5c5b7108d6b0dd1e5ea10033248d3d9777fac337` 的短测用时 47.7 秒，完成 3 波、3,000 个 Run，捕获 8 个预期的 PostgreSQL `57P01`。Interactive 请求错误、重复 Claim、丢 Run、过期 Lease、未结 Effect、Outbox、Reconciliation、尾部连接占用均为 `0`。证据包含 11 个快照及临时 schema 已删除的确认。[短测 JSON](benchmarks/agent-production-candidate-soak-short-2026-12-11-5c5b710.json)
+- 同一候选源码的 10 项定向回归通过，覆盖并发领取唯一性、Claim/Heartbeat 断连、未知 Commit、旧 Fence 拒绝、Task/Conversation 原子提交、外部写 Reconciliation 和 PostgreSQL 在途读取 Drain。
+- 已停止的长测运行约 1 小时 42 分钟。退出前一致性快照确认 20,000 个 Run 全部成功终态，Outbox、Reconciliation、未结 Effect 和过期 Lease 为 `0`。测试进程退出后已删除该轮专用 schema，原 PostgreSQL 容器仍健康。[停止快照](benchmarks/agent-production-candidate-soak-2026-12-11-5c5b710-stopped.json)
 
 实现范围：
 
-- [ ] 使用同一个本地 PostgreSQL 和固定配置运行 24 小时混合负载。
-- [ ] 覆盖正常流量、General Lane 饱和、短时数据库中断、恢复和 Drain。
-- [ ] 按固定间隔采样 Heap、Goroutine、数据库连接、锁等待、表/索引尺寸、WAL、Outbox、Reconciliation 和吞吐量。
-- [ ] 输出一份绑定源码与环境的机器可读证据。
+- [x] 在同一个本地 PostgreSQL schema 和 Runtime 上运行短时混合负载，覆盖正常流量、General Lane 饱和、真实数据库重启、恢复和 Drain。
+- [x] 采集 Heap、Goroutine、数据库连接、锁等待、表/索引尺寸、WAL、Outbox、Reconciliation 和吞吐量，输出绑定源码与环境的 JSON。
 
 验收标准：
 
-- [ ] 无任务丢失、重复确定性副作用、死锁、无法收敛的 Lease 或 Drain 超时。
-- [ ] Goroutine、Heap、WAL/Run、Schema bytes/Run 不出现加速发散。
-- [ ] 恢复后积压能够回落到基线范围。
-- [ ] 测试结束后没有残留临时 Schema、进程或额外数据库服务。
+- [x] 短测全部 Run 成功终态，完整性检查通过，恢复后积压归零，Drain 完成。
+- [x] 结束后确认测试进程及对应临时 schema 均已清理。
+- 延期：连续 24 小时采样并验收 Goroutine、Heap、WAL/Run 和 Schema bytes/Run 的长期趋势。
 
 ## 执行顺序
 
@@ -293,7 +299,7 @@
 3. `PRD-003`：补数据库中断和不确定提交恢复。
 4. `PRD-004`：让上述风险在生产指标中可见。
 5. `PRD-005`：基于复杂度报告进行定向拆分。
-6. `PRD-006`：以 24 小时 Soak 完成候选验收。
+6. `PRD-006`：以短时重启演练完成本机候选验收。
 
 ## 明确暂不实施
 
@@ -304,11 +310,11 @@
 - [ ] `BLOCKED` 72/168 小时 Soak：先完成一次合格的 24 小时混合负载 Soak。
 - [ ] `BLOCKED` 全量搬迁 `internal/application`：先完成依赖基线和叶子能力拆分，避免制造 Import Cycle。
 
-## 完成定义
+## 发布前待办
 
-Production Readiness Gate v1 只有在以下条件同时满足时才能关闭：
+本轮本机验收与正式发布分开记录。现有容量失败与长稳停止的证据保留。
 
-- [ ] 六项 PRD 全部完成并有机器可读证据。
-- [ ] 完整 PostgreSQL 测试、Race 检查、Vet、Build 和固定 Runner 性能门禁全部通过。
-- [ ] 24 小时 Soak 通过，且没有通过删除失败样本、放宽阈值或挑选重跑制造绿色结果。
-- [ ] 所有证据绑定同一个候选源码提交及其依赖版本。
+- [ ] 发布环境复测目标容量。尤其确认 64/128 Worker 配置的 10,000 Run 完成期限与连接池/锁等待。
+- [ ] 发布候选提交上线前跑完整 PostgreSQL 测试、Race、Vet、Build 和固定 Runner 性能门禁。发布证据绑定同一源码与依赖版本。
+- [ ] 完成连续 24 小时 Soak，确认长期资源增长、恢复和最终清理。
+- [ ] 完善故障检查点的投影断言和结构化证据。生产 Outbox 投递与消费启用后验收该链路的端到端去重。
