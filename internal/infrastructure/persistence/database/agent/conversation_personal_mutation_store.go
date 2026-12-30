@@ -11,6 +11,7 @@ import (
 	agentsdk "github.com/domainry/domainry-agent-sdk"
 	persistence "github.com/domainry/domainry-agent-sdk/persistence"
 	"github.com/domainry/domainry-agent/internal/capability"
+	enterpriseconversation "github.com/domainry/domainry-agent/internal/enterprise/conversation"
 	agentharness "github.com/domainry/domainry-agent/internal/harness"
 	"github.com/domainry/domainry-orm/query"
 )
@@ -55,7 +56,7 @@ func (s *ConversationStore) applyRunBoundLocalTool(ctx context.Context, in agent
 		if compareErr != nil {
 			return fmt.Errorf("compare Personal Tool call: %w", compareErr)
 		}
-		definitionEqual, compareErr := conversationValuesEqual(in.Definition, call.Definition)
+		definitionEqual, compareErr := personalToolDefinitionEqual(in.Definition, call.Definition)
 		if compareErr != nil {
 			return fmt.Errorf("compare Personal Tool definition: %w", compareErr)
 		}
@@ -68,7 +69,10 @@ func (s *ConversationStore) applyRunBoundLocalTool(ctx context.Context, in agent
 		}
 		known := false
 		for _, definition := range knownDefinitions {
-			equal, compareErr := conversationValuesEqual(definition, call.Definition)
+			if definition.Key != call.Call.Name {
+				continue
+			}
+			equal, compareErr := personalToolDefinitionEqual(definition, call.Definition)
 			if compareErr != nil {
 				return fmt.Errorf("compare registered Personal Tool definition: %w", compareErr)
 			}
@@ -119,6 +123,22 @@ func (s *ConversationStore) applyRunBoundLocalTool(ctx context.Context, in agent
 		return s.finishExecutionTool(ctx, tx, claim, in.Step, in.Call.ID, result)
 	})
 	return result, err
+}
+
+// Personal tool definitions are contracts, not opaque JSON values. Their
+// schema object property order may change while crossing the durable run
+// boundary. Use the shared canonical digest that approval and catalog layers
+// already use, while keeping call arguments on the strict comparison path.
+func personalToolDefinitionEqual(left, right agentsdk.ConversationToolDefinition) (bool, error) {
+	leftDigest, err := enterpriseconversation.ToolDefinitionDigest(left)
+	if err != nil {
+		return false, fmt.Errorf("digest left Personal Tool definition: %w", err)
+	}
+	rightDigest, err := enterpriseconversation.ToolDefinitionDigest(right)
+	if err != nil {
+		return false, fmt.Errorf("digest right Personal Tool definition: %w", err)
+	}
+	return leftDigest == rightDigest, nil
 }
 
 func (s *ConversationStore) applyPersonalMemory(ctx context.Context, tx *sql.Tx, claim persistence.ConversationClaim, call persistence.ConversationToolExecution) (agentsdk.ConversationToolResult, error) {

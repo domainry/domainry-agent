@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -51,6 +52,25 @@ func personalMutationFixture(t *testing.T, repo *ConversationStore, key, name, a
 		t.Fatal(err)
 	}
 	return claim, agentsdk.ConversationToolRequest{Authority: a, ConversationID: c.ID, RunID: claim.Run.ID, Step: 0, Call: call, Definition: definition, IdempotencyKey: ledger.IdempotencyKey, LeaseOwner: claim.Owner, Fence: claim.Fence}
+}
+
+func TestPersonalMemoryDefinitionSchemaOrderingUsesCanonicalContract(t *testing.T) {
+	store, _ := openAgentStore(t)
+	repo := newTestConversationStore(t, store)
+	_, request := personalMutationFixture(t, repo, "schema-order", "memory_save", `{"title":"周报格式","content":"按项目组织","enabled":true,"expected_revision":0}`, true)
+	var schema any
+	if err := json.Unmarshal(request.Definition.InputSchema, &schema); err != nil {
+		t.Fatal(err)
+	}
+	canonical, err := json.Marshal(schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Definition.InputSchema = canonical
+	result, err := repo.ApplyPersonalTool(t.Context(), request)
+	if err != nil || result.Status != "completed" || result.ResourceID == "" {
+		t.Fatalf("schema ordering changed a valid Personal Tool contract: result=%+v err=%v", result, err)
+	}
 }
 
 func TestPersonalMemoryEffectReceiptAndEventAreAtomic(t *testing.T) {
