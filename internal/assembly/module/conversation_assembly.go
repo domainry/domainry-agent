@@ -118,12 +118,16 @@ func (b *binding) openConversations(a *conversationAssembly, host modulehost.Con
 		// Actions during host binding even for a management-only conversation
 		// surface; actual tool assembly and execution still require a tool-capable
 		// model below.
+		_, toolCapable := a.model.(agentsdk.ConversationAgentModel)
 		if composer, ok := host.(modulehost.ConversationToolComposer); ok {
-			var err error
-			var definitions []agentsdk.ConversationToolDefinition
-			options, definitions, err = conversationassembly.ComposeHostTools(options, composer)
+			composed, definitions, err := conversationassembly.ComposeHostTools(options, composer)
 			if err != nil {
 				return err
+			}
+			// Keep unexecutable tools out of the effect registry while
+			// publishing exactly the same authorization manifest.
+			if toolCapable {
+				options = composed
 			}
 			boundToolActions, err = agentsdk.ConversationToolAuthorizationActions(definitions)
 			if err != nil {
@@ -137,7 +141,7 @@ func (b *binding) openConversations(a *conversationAssembly, host modulehost.Con
 				return err
 			}
 		}
-		if _, capable := a.model.(agentsdk.ConversationAgentModel); capable {
+		if toolCapable {
 			if options.ToolAvailability == nil {
 				options.ToolAvailability, _ = host.(agentsdk.ConversationToolAvailability)
 			}

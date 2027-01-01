@@ -12,6 +12,7 @@ import (
 	"github.com/domainry/domainry-agent-sdk/modulehost"
 	agentinfra "github.com/domainry/domainry-agent/internal/infrastructure/persistence"
 	agentmodule "github.com/domainry/domainry-agent/module"
+	"github.com/domainry/domainry-foundation/action"
 	"github.com/domainry/domainry-foundation/modulehttp"
 )
 
@@ -36,6 +37,52 @@ func (h lifecycleConversationHost) ConversationLifecycleExtensions() []agentsdk.
 
 func (h thinConversationHost) ConversationAuthorizer() agentsdk.ConversationToolAuthorizer {
 	return h.authorizer
+}
+
+type managementToolHost struct{ thinConversationHost }
+
+func (managementToolHost) ConversationToolDefinitions() []agentsdk.ConversationToolDefinition {
+	return []agentsdk.ConversationToolDefinition{{Key: "orders_lookup", Version: "1", ActionKey: agentsdk.ConversationToolActionPrefix + "orders_lookup", Effect: "read", Idempotency: "natural"}}
+}
+
+func (managementToolHost) AssembleConversationTools(agentsdk.ConversationToolHost) (agentsdk.ConversationToolHost, error) {
+	return nil, fmt.Errorf("management-only host cannot execute tools")
+}
+
+func TestDeferredConversationModulePublishesToolPermissionsWithoutModel(t *testing.T) {
+	a := conversationAuthority()
+	database := deferredModuleHost{newSQLiteModuleHost(t, a.RuntimeID)}
+	opened, err := newAgentModuleFactory(agentmodule.Options{ConversationEnabled: true}).OpenModule(t.Context(), agentsdk.ApplicationRef{RuntimeID: a.RuntimeID}, database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := opened.Close(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	host := managementToolHost{thinConversationHost{authorizer: personalReadAuthorizer{}}}
+	if err := opened.(modulehost.ConversationApplicationHostBinder).BindConversationHost(host); err != nil {
+		t.Fatal(err)
+	}
+	service := opened.(agentsdk.ConversationBinding).Conversations()
+	if _, err := service.Create(t.Context(), agentsdk.ConversationCreate{ClientID: "no-model-tools"}, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.(agentsdk.ConversationStatusProvider).ConversationReady(t.Context()); err == nil {
+		t.Fatal("management-only binding claimed model readiness")
+	}
+	actions, err := opened.(action.Provider).AuthorizationActions()
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := host.ConversationToolDefinitions()[0].ActionKey
+	for _, definition := range actions {
+		if definition.Key == key && definition.Permission != nil && definition.Permission.Key == key {
+			return
+		}
+	}
+	t.Fatalf("missing host tool permission %q", key)
 }
 
 func TestDeferredConversationModuleWithoutModelKeepsPersonalHTTPServices(t *testing.T) {
