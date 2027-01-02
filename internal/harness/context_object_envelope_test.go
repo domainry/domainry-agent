@@ -68,6 +68,47 @@ func TestContextObjectEnvelopeRejectsPayloadTamperingAndReservedField(t *testing
 	}
 }
 
+func TestContextObjectEnvelopeStrictDecoding(t *testing.T) {
+	fragment, err := FreezeContextFragment(ContextFragmentSpec{
+		ID: "external", Kind: ContextKindData, Trust: ContextTrustUntrustedData,
+		Origin:      ContextOrigin{Class: ContextOriginExternalData, Locator: "source:data", Revision: "one", Digest: NewDigest([]byte("data"))},
+		ScopeDigest: NewDigest([]byte("scope")),
+	}, json.RawMessage(`{"object":[{"number":9007199254740993}],"text":"x"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	envelope, err := NewContextObjectEnvelope(fragment)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(envelope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wire := string(raw)
+	for _, input := range []string{wire, strings.Replace(wire, `"text":"x"`, `"text":   "x"`, 1)} {
+		got, err := DecodeContextDataFragment([]byte(input))
+		if err != nil || got.PayloadJSON() != fragment.PayloadJSON() || got.Digest() != fragment.Digest() {
+			t.Fatalf("lost exact numeric value or changed fragment: %v", err)
+		}
+	}
+	for _, edit := range []struct{ original, duplicate string }{
+		{`"_context":`, `"_context":{},"_context":`},
+		{`"text":`, `"te\u0078t":"x","text":`},
+		{`"number":`, `"number":0,"number":`},
+		{`"v":1`, `"v":0,"v":1`},
+		{`"locator":`, `"locator":"other","locator":`},
+	} {
+		invalid := strings.Replace(wire, edit.original, edit.duplicate, 1)
+		if invalid == wire {
+			t.Fatalf("missing test field %s", edit.original)
+		}
+		if _, err := DecodeContextDataFragment([]byte(invalid)); err == nil {
+			t.Errorf("accepted duplicate field %s", edit.original)
+		}
+	}
+}
+
 func TestDecodeContextDataFragmentAcceptsBoundDataAndRejectsPolicyOrSpoof(t *testing.T) {
 	data, err := FreezeContextFragment(ContextFragmentSpec{
 		ID: "data", Kind: ContextKindData, Trust: ContextTrustUntrustedData,

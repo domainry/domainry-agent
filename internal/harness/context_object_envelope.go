@@ -78,22 +78,9 @@ func (envelope *ContextObjectEnvelope) UnmarshalJSON(raw []byte) error {
 	if envelope == nil {
 		return ErrContextFragmentInvalid
 	}
-	fields, err := contextObjectFields(raw)
+	manifest, payloadRaw, err := decodeContextObject(raw)
 	if err != nil {
-		return fmt.Errorf("%w: decode object envelope: %w", ErrContextFragmentInvalid, err)
-	}
-	manifestRaw, ok := fields[contextObjectManifestKey]
-	if !ok {
-		return ErrContextFragmentInvalid
-	}
-	delete(fields, contextObjectManifestKey)
-	var manifest contextFragmentManifestWire
-	if err = json.Unmarshal(manifestRaw, &manifest); err != nil {
-		return fmt.Errorf("%w: decode object manifest: %w", ErrContextFragmentInvalid, err)
-	}
-	payloadRaw, err := json.Marshal(fields)
-	if err != nil {
-		return fmt.Errorf("%w: rebuild object payload: %w", ErrContextFragmentInvalid, err)
+		return err
 	}
 	if manifest.Version != contextObjectEnvelopeVersion {
 		return ErrContextFragmentInvalid
@@ -122,6 +109,45 @@ func (envelope *ContextObjectEnvelope) UnmarshalJSON(raw []byte) error {
 	}
 	envelope.fragment = fragment
 	return nil
+}
+
+// A locally encoded envelope round-trips byte for byte through a typed
+// manifest and a JSON value tree. Neither representation can emit duplicate
+// keys. Any other encoding still needs the strict token-by-token decoder.
+func decodeContextObject(raw []byte) (contextFragmentManifestWire, []byte, error) {
+	var wire struct {
+		Manifest contextFragmentManifestWire `json:"_context"`
+	}
+	var object map[string]any
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.UseNumber()
+	if decoder.Decode(&object) == nil && object[contextObjectManifestKey] != nil && json.Unmarshal(raw, &wire) == nil {
+		object[contextObjectManifestKey] = wire.Manifest
+		if encoded, err := json.Marshal(object); err == nil && bytes.Equal(encoded, raw) {
+			delete(object, contextObjectManifestKey)
+			payload, err := json.Marshal(object)
+			return wire.Manifest, payload, err
+		}
+	}
+
+	var manifest contextFragmentManifestWire
+	fields, err := contextObjectFields(raw)
+	if err != nil {
+		return manifest, nil, fmt.Errorf("%w: decode object envelope: %w", ErrContextFragmentInvalid, err)
+	}
+	manifestRaw, ok := fields[contextObjectManifestKey]
+	if !ok {
+		return manifest, nil, ErrContextFragmentInvalid
+	}
+	delete(fields, contextObjectManifestKey)
+	if err = json.Unmarshal(manifestRaw, &manifest); err != nil {
+		return manifest, nil, fmt.Errorf("%w: decode object manifest: %w", ErrContextFragmentInvalid, err)
+	}
+	payloadRaw, err := json.Marshal(fields)
+	if err != nil {
+		return manifest, nil, fmt.Errorf("%w: rebuild object payload: %w", ErrContextFragmentInvalid, err)
+	}
+	return manifest, payloadRaw, nil
 }
 
 // DecodeContextDataFragment validates either supported wire projection for an

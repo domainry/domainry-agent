@@ -405,10 +405,19 @@ func wrapOptionalError(operation string, err error) error {
 }
 func validModelText(s string) bool         { return utf8.ValidString(s) && !strings.ContainsRune(s, 0) }
 func presentJSON(raw json.RawMessage) bool { return len(raw) > 0 && string(raw) != "null" }
-func (m *ConversationModel) GenerateConversation(ctx context.Context, in agentsdk.ConversationModelRequest) (_ agentsdk.ConversationModelResult, returnErr error) {
-	resp, err := m.request(ctx, in, false)
+
+func (m *ConversationModel) GenerateConversation(ctx context.Context, in agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error) {
+	reply, err := m.readConversation(ctx, in)
 	if err != nil {
 		return agentsdk.ConversationModelResult{}, err
+	}
+	return reply.validatedText(in.MaxOutputBytes)
+}
+
+func (m *ConversationModel) readConversation(ctx context.Context, in agentsdk.ConversationModelRequest) (_ conversationReply, returnErr error) {
+	resp, err := m.request(ctx, in, false)
+	if err != nil {
+		return conversationReply{}, err
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
@@ -417,12 +426,12 @@ func (m *ConversationModel) GenerateConversation(ctx context.Context, in agentsd
 	}()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return agentsdk.ConversationModelResult{}, conversationNetworkError(err)
+		return conversationReply{}, conversationNetworkError(err)
 	}
 	if len(raw) > maxResponseBytes || !utf8.Valid(raw) {
-		return agentsdk.ConversationModelResult{}, fmt.Errorf("invalid conversation response size or encoding")
+		return conversationReply{}, fmt.Errorf("invalid conversation response size or encoding")
 	}
-	var out agentsdk.ConversationModelResult
+	var out conversationReply
 	switch m.config.Protocol {
 	case ConversationProtocolMessages:
 		out, err = decodeMessages(raw)
@@ -432,7 +441,7 @@ func (m *ConversationModel) GenerateConversation(ctx context.Context, in agentsd
 		out, err = decodeChat(raw)
 	}
 	if err != nil {
-		return agentsdk.ConversationModelResult{}, err
+		return conversationReply{}, err
 	}
 	priceErr := m.priceUsage(out.Usage, true)
 	if priceErr != nil {
@@ -440,12 +449,16 @@ func (m *ConversationModel) GenerateConversation(ctx context.Context, in agentsd
 	}
 	budgetErr := conversationOutputBudgetError(out.Usage, m.config.MaxOutputTokens)
 	if err = errors.Join(budgetErr, priceErr); err != nil {
-		return agentsdk.ConversationModelResult{}, err
-	}
-	if !validModelText(out.Content) || strings.TrimSpace(out.Content) == "" || len(out.Content) > in.MaxOutputBytes {
-		return agentsdk.ConversationModelResult{}, fmt.Errorf("invalid conversation reply size or encoding (%d bytes, limit %d)", len(out.Content), in.MaxOutputBytes)
+		return conversationReply{}, err
 	}
 	return out, nil
+}
+
+func (r conversationReply) validatedText(maxBytes int) (agentsdk.ConversationModelResult, error) {
+	if !validModelText(r.Content) || strings.TrimSpace(r.Content) == "" || len(r.Content) > maxBytes {
+		return agentsdk.ConversationModelResult{}, fmt.Errorf("invalid conversation reply size or encoding (%d bytes, limit %d)", len(r.Content), maxBytes)
+	}
+	return r.ConversationModelResult, nil
 }
 
 var _ agentsdk.ConversationModel = (*ConversationModel)(nil)

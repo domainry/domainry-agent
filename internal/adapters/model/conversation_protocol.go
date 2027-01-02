@@ -7,6 +7,13 @@ import (
 	"strings"
 )
 
+// Refusals are displayable in a conversation but cannot supply application data.
+// Preserve the protocol signal even when the text is empty or mixed with an answer.
+type conversationReply struct {
+	agentsdk.ConversationModelResult
+	refused bool
+}
+
 type chatText struct {
 	Role             string            `json:"role"`
 	Content          string            `json:"content"`
@@ -36,19 +43,23 @@ type chatEnvelope struct {
 	} `json:"choices"`
 }
 
-func decodeChat(raw []byte) (agentsdk.ConversationModelResult, error) {
+func decodeChat(raw []byte) (conversationReply, error) {
 	var v chatEnvelope
 	if json.Unmarshal(raw, &v) != nil || presentJSON(v.Error) || len(v.Choices) != 1 || v.Choices[0].Message.Role != "assistant" {
-		return agentsdk.ConversationModelResult{}, fmt.Errorf("incomplete conversation chat response")
+		return conversationReply{}, fmt.Errorf("incomplete conversation chat response")
 	}
 	if v.Choices[0].FinishReason == "length" {
-		return agentsdk.ConversationModelResult{}, conversationOutputTruncated(v.Usage)
+		return conversationReply{}, conversationOutputTruncated(v.Usage)
 	}
 	if v.Choices[0].FinishReason != "stop" {
-		return agentsdk.ConversationModelResult{}, fmt.Errorf("incomplete conversation chat response")
+		return conversationReply{}, fmt.Errorf("incomplete conversation chat response")
 	}
-	text, err := v.Choices[0].Message.text()
-	return agentsdk.ConversationModelResult{Content: text, Model: v.Model, Usage: v.Usage}, err
+	message := v.Choices[0].Message
+	text, err := message.text()
+	return conversationReply{
+		ConversationModelResult: agentsdk.ConversationModelResult{Content: text, Model: v.Model, Usage: v.Usage},
+		refused:                 message.Refusal != "",
+	}, err
 }
 
 type contentBlock struct {
@@ -65,16 +76,19 @@ type messagesEnvelope struct {
 	Usage      map[string]any `json:"usage"`
 }
 
-func decodeMessages(raw []byte) (agentsdk.ConversationModelResult, error) {
+func decodeMessages(raw []byte) (conversationReply, error) {
 	var v messagesEnvelope
 	if json.Unmarshal(raw, &v) != nil || v.Type != "message" || v.Role != "assistant" {
-		return agentsdk.ConversationModelResult{}, fmt.Errorf("incomplete conversation Messages response")
+		return conversationReply{}, fmt.Errorf("incomplete conversation Messages response")
 	}
 	if v.StopReason == "max_tokens" {
-		return agentsdk.ConversationModelResult{}, conversationOutputTruncated(v.Usage)
+		return conversationReply{}, conversationOutputTruncated(v.Usage)
+	}
+	if v.StopReason == "refusal" {
+		return conversationReply{}, conversationModelRefusal(v.Usage)
 	}
 	if v.StopReason != "end_turn" {
-		return agentsdk.ConversationModelResult{}, fmt.Errorf("incomplete conversation Messages response")
+		return conversationReply{}, fmt.Errorf("incomplete conversation Messages response")
 	}
 	var text strings.Builder
 	for _, block := range v.Content {
@@ -83,10 +97,12 @@ func decodeMessages(raw []byte) (agentsdk.ConversationModelResult, error) {
 			text.WriteString(block.Text)
 		case "thinking", "redacted_thinking":
 		default:
-			return agentsdk.ConversationModelResult{}, fmt.Errorf("unsupported conversation content block")
+			return conversationReply{}, fmt.Errorf("unsupported conversation content block")
 		}
 	}
-	return agentsdk.ConversationModelResult{Content: text.String(), Model: v.Model, Usage: v.Usage}, nil
+	return conversationReply{
+		ConversationModelResult: agentsdk.ConversationModelResult{Content: text.String(), Model: v.Model, Usage: v.Usage},
+	}, nil
 }
 
 type responseItem struct {
@@ -104,29 +120,34 @@ type responseEnvelope struct {
 	Usage      map[string]any  `json:"usage"`
 }
 
-func decodeResponse(raw []byte) (agentsdk.ConversationModelResult, error) {
+func decodeResponse(raw []byte) (conversationReply, error) {
 	var v responseEnvelope
 	if json.Unmarshal(raw, &v) != nil || v.Status != "completed" || presentJSON(v.Error) || presentJSON(v.Incomplete) {
-		return agentsdk.ConversationModelResult{}, fmt.Errorf("incomplete conversation Responses response")
+		return conversationReply{}, fmt.Errorf("incomplete conversation Responses response")
 	}
 	var text strings.Builder
+	var refused bool
 	for _, item := range v.Output {
 		if item.Type == "reasoning" {
 			continue
 		}
 		if item.Type != "message" || item.Role != "assistant" || (item.Status != "" && item.Status != "completed") {
-			return agentsdk.ConversationModelResult{}, fmt.Errorf("unsupported conversation output item")
+			return conversationReply{}, fmt.Errorf("unsupported conversation output item")
 		}
 		for _, block := range item.Content {
 			switch block.Type {
 			case "output_text":
 				text.WriteString(block.Text)
 			case "refusal":
+				refused = true
 				text.WriteString(block.Refusal)
 			default:
-				return agentsdk.ConversationModelResult{}, fmt.Errorf("unsupported conversation output content")
+				return conversationReply{}, fmt.Errorf("unsupported conversation output content")
 			}
 		}
 	}
-	return agentsdk.ConversationModelResult{Content: text.String(), Model: v.Model, Usage: v.Usage}, nil
+	return conversationReply{
+		ConversationModelResult: agentsdk.ConversationModelResult{Content: text.String(), Model: v.Model, Usage: v.Usage},
+		refused:                 refused,
+	}, nil
 }

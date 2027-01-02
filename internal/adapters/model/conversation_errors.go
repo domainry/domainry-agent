@@ -61,6 +61,13 @@ func conversationFailureWithDetails(err error, details agentsdk.ConversationMode
 	return &conversationModelFailure{err: err, details: details}
 }
 
+func conversationModelRefusal(usage map[string]any) error {
+	return conversationFailureWithDetails(
+		&agentsdk.Error{Class: "unavailable", Code: "agent.conversation.model_refused"},
+		agentsdk.ConversationModelFailureDetails{ErrorCode: "model_refused", Usage: cloneConversationUsage(usage)},
+	)
+}
+
 func conversationOutputTruncated(usage map[string]any) error {
 	return conversationFailureWithDetails(
 		&agentsdk.Error{Class: "unavailable", Code: "agent.conversation.model_output_truncated"},

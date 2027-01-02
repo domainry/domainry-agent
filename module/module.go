@@ -40,9 +40,19 @@ func OptionsFromEnvironment() Options { return moduleassembly.OptionsFromEnviron
 
 func NewFactory(options Options) *Factory { return moduleassembly.NewFactory(options) }
 
+// DataReplyModel is the optional, tool-free entry point for an application
+// supplying a fixed system instruction followed by one authorized JSON object
+// in role "data". The caller supplies a scoped idempotency key and byte limit.
+// An explicit provider refusal returns no result and a non-retryable
+// ConversationModelFailureProvider with error code "model_refused".
+type DataReplyModel interface {
+	GenerateDataReply(context.Context, agentsdk.ConversationModelRequest) (agentsdk.ConversationModelResult, error)
+}
+
 // NewConversationModel creates Agent's protocol adapter for an embedding
 // product that resolves the endpoint and model through its own governed model
-// catalog. The product remains responsible for credentials and routing.
+// catalog. The HTTP model also implements DataReplyModel. The product remains
+// responsible for credentials, routing and authorization of the input.
 func NewConversationModel(config ConversationModelConfig) (agentsdk.ConversationModel, error) {
 	registry, err := modeladapter.NewFactoryRegistry(modeladapter.NewHTTPFactory())
 	if err != nil {
